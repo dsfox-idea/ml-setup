@@ -162,8 +162,8 @@ class ReviewerTest(unittest.TestCase):
 
         calls = {}
 
-        def fake_run(command, **kwargs):
-            calls["command"], calls["env"] = command, kwargs["env"]
+        def fake_run(command, input_text, timeout, env=None, cwd=None):
+            calls["command"], calls["env"] = command, env
             answer = Path(command[command.index("-o") + 1])
             answer.write_text('{"summary": "s", "findings": []}', encoding="utf-8")
             return mock.Mock(returncode=0, stderr="")
@@ -172,10 +172,21 @@ class ReviewerTest(unittest.TestCase):
                 mock.patch.dict(os.environ, {"CODEX_HOME": directory}), \
                 mock.patch.object(review_common.shutil, "which", lambda name: r"C:\npm\codex.cmd"), \
                 mock.patch.object(review_common, "HookConfig", lambda: mock.Mock(review_child_env=lambda: {"RECORDER_OFF": "1"})), \
-                mock.patch.object(review_common.subprocess, "run", fake_run):
+                mock.patch.object(review_common, "run_tree", fake_run):
             review_common.CodexReviewer(Path(directory)).review("requirements", "diff")
         self.assertEqual(calls["command"][0], r"C:\npm\codex.cmd")
         self.assertEqual((calls["env"]["RECORDER_OFF"], calls["env"]["REVIEW_CHILD"]), ("1", "1"))
+
+    def test_run_tree_stops_a_child_that_outlives_its_timeout(self):
+        import subprocess
+        import time
+
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            review_common.run_tree([sys.executable, "-c", "import time; time.sleep(30)"], "", 1)
+        self.assertLess(time.monotonic() - started, 15)
+        done = review_common.run_tree([sys.executable, "-c", "import sys; print(sys.stdin.read().upper())"], "ok", 30)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "OK"))
 
     def test_review_falls_back_to_codex_without_claude(self):
         which = {"claude": None, "codex": "/usr/bin/codex"}

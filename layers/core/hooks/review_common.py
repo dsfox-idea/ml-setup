@@ -40,6 +40,24 @@ def windows_drive_path(text: str) -> str:
     return text
 
 
+def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, str] | None = None,
+             cwd: Path | None = None) -> subprocess.CompletedProcess:
+    """subprocess.run that ends the whole process tree on a timeout. On Windows a .cmd shim (npm installs) runs the
+    real program as a grandchild; killing only the shim leaves it holding the pipes, and run() would wait forever."""
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, env=env, cwd=cwd)
+    try:
+        stdout, stderr = process.communicate(input_text, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False)
+        else:
+            process.kill()
+        process.communicate()
+        raise
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def run(args: list[str], cwd: Path, timeout: int = 300) -> subprocess.CompletedProcess:
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout)
 
@@ -484,10 +502,7 @@ class CodexReviewer:
                 "-C", str(self.workdir), "--output-schema", str(SCHEMA), "-o", str(answer), "-",
             ]
             environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1"}
-            result = subprocess.run(
-                command, input=self.prompt.render(description, patch),
-                capture_output=True, text=True, timeout=self.TIMEOUT, env=environment,
-            )
+            result = run_tree(command, self.prompt.render(description, patch), self.TIMEOUT, environment)
             if result.returncode != 0 or not answer.exists():
                 raise RuntimeError(f"codex exit {result.returncode}: {result.stderr[-800:]}")
             return json.loads(answer.read_text(encoding="utf-8"))
@@ -506,14 +521,12 @@ class HeadlessClaude:
 
     def ask(self, prompt: str, schema: str) -> tuple[dict, float | None]:
         command = [
-            "claude", "-p", "--model", self.model, "--effort", self.effort,
+            shutil.which("claude") or "claude", "-p", "--model", self.model, "--effort", self.effort,
             "--permission-mode", "dontAsk", "--permission-prompts", "none",
             "--output-format", "json", "--json-schema", schema, "--no-session-persistence",
         ] + (["--allowedTools", self.tools] if self.tools else ["--tools", ""])
         environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1"}
-        result = subprocess.run(
-            command, input=prompt, cwd=self.cwd, capture_output=True, text=True, timeout=self.timeout, env=environment,
-        )
+        result = run_tree(command, prompt, self.timeout, environment, self.cwd)
         if result.returncode != 0:
             raise RuntimeError(f"claude exit {result.returncode}: {(result.stderr or result.stdout)[-800:]}")
         answer = json.loads(result.stdout)

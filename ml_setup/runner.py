@@ -37,7 +37,7 @@ class CommandRunner:
             return None
 
     def run(self, argv: list[str], *, cwd: Path | None = None, interactive: bool = False, timeout: int = 1800,
-            secret_output: bool = False) -> str:
+            secret_output: bool = False, env: dict[str, str] | None = None) -> str:
         """A command that changes the machine. `interactive` hands the terminal to it (logins, installers)."""
         shown = " ".join(argv)
         if self.dry_run:
@@ -47,10 +47,11 @@ class CommandRunner:
         log.info("run: %s", shown)
         try:
             if interactive:
-                result = subprocess.run(argv, cwd=cwd, timeout=timeout, check=False)
+                result = subprocess.run(argv, cwd=cwd, timeout=timeout, check=False, env=env)
                 output = ""
             else:
-                result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout, check=False)
+                result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout,
+                                        check=False, env=env)
                 output = result.stdout + result.stderr
         except (OSError, subprocess.SubprocessError) as error:
             raise CommandError(f"{shown}: {error}") from error

@@ -22,6 +22,12 @@ log = logging.getLogger("ml_setup")
 CLAUDE_UNIX = ["bash", "-c", "curl -fsSL https://claude.ai/install.sh | bash"]
 CLAUDE_WINDOWS = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"]
 CODEX_WINDOWS = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://chatgpt.com/codex/install.ps1 | iex"]
+
+
+def windows_powershell_env() -> dict[str, str]:
+    """Windows PowerShell started from a PowerShell 7 session inherits its PSModulePath and then cannot load its own
+    modules (Get-FileHash is missing and the official installers stop); without the variable it rebuilds the default."""
+    return {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
 BREW_INSTALL = ["/bin/bash", "-c", "curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh | /bin/bash"]
 WINGET_IDS = {"git": "Git.Git", "node": "OpenJS.NodeJS.LTS", "gh": "GitHub.cli"}
 BREW_NAMES = {"git": ["git"], "node": ["node"], "gh": ["gh"], "codex": ["--cask", "codex"], "github-mcp-server": ["github-mcp-server"]}
@@ -110,14 +116,17 @@ class Toolchain:
 
     def _install(self, tool: str) -> None:
         if tool == "claude":
-            self.runner.run(CLAUDE_WINDOWS if self.layout.is_windows else CLAUDE_UNIX, interactive=True)
+            if self.layout.is_windows:
+                self.runner.run(CLAUDE_WINDOWS, interactive=True, env=windows_powershell_env())
+            else:
+                self.runner.run(CLAUDE_UNIX, interactive=True)
             return
         if self.layout.is_macos:
             self._ensure_brew()
             self.runner.run([self.environment.tools.get("brew", "brew"), "install", *BREW_NAMES[tool]])
         elif self.layout.is_windows:
             if tool == "codex":
-                self.runner.run(CODEX_WINDOWS, interactive=True)
+                self.runner.run(CODEX_WINDOWS, interactive=True, env=windows_powershell_env())
             else:
                 self._winget(WINGET_IDS[tool])
         else:
