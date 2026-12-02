@@ -157,6 +157,26 @@ class ReviewerTest(unittest.TestCase):
         with mock.patch.object(review_common.os, "name", "posix"):
             self.assertEqual(review_common.windows_drive_path("/c/Work"), "/c/Work")
 
+    def test_codex_runs_by_full_path_with_the_review_child_environment(self):
+        import tempfile
+
+        calls = {}
+
+        def fake_run(command, **kwargs):
+            calls["command"], calls["env"] = command, kwargs["env"]
+            answer = Path(command[command.index("-o") + 1])
+            answer.write_text('{"summary": "s", "findings": []}', encoding="utf-8")
+            return mock.Mock(returncode=0, stderr="")
+
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.dict(os.environ, {"CODEX_HOME": directory}), \
+                mock.patch.object(review_common.shutil, "which", lambda name: r"C:\npm\codex.cmd"), \
+                mock.patch.object(review_common, "HookConfig", lambda: mock.Mock(review_child_env=lambda: {"RECORDER_OFF": "1"})), \
+                mock.patch.object(review_common.subprocess, "run", fake_run):
+            review_common.CodexReviewer(Path(directory)).review("requirements", "diff")
+        self.assertEqual(calls["command"][0], r"C:\npm\codex.cmd")
+        self.assertEqual((calls["env"]["RECORDER_OFF"], calls["env"]["REVIEW_CHILD"]), ("1", "1"))
+
     def test_review_falls_back_to_codex_without_claude(self):
         which = {"claude": None, "codex": "/usr/bin/codex"}
         with mock.patch.object(review_evidence.shutil, "which", lambda name: which[name]):

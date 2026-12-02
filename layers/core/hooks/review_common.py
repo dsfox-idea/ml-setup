@@ -11,6 +11,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 import hashlib
@@ -476,13 +477,16 @@ class CodexReviewer:
         with tempfile.TemporaryDirectory() as temp:
             answer = Path(temp) / "answer.json"
             command = [
-                "codex", "exec", *(["-m", self.model] if self.model else []), "-c", f'model_reasoning_effort="{self.EFFORT}"',
+                # The full path: on Windows an npm install leaves codex.cmd, which CreateProcess does not find as "codex".
+                shutil.which("codex") or "codex", "exec", *(["-m", self.model] if self.model else []),
+                "-c", f'model_reasoning_effort="{self.EFFORT}"',
                 "-s", "read-only", "--skip-git-repo-check", "--ephemeral", "--color", "never",
                 "-C", str(self.workdir), "--output-schema", str(SCHEMA), "-o", str(answer), "-",
             ]
+            environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1"}
             result = subprocess.run(
                 command, input=self.prompt.render(description, patch),
-                capture_output=True, text=True, timeout=self.TIMEOUT,
+                capture_output=True, text=True, timeout=self.TIMEOUT, env=environment,
             )
             if result.returncode != 0 or not answer.exists():
                 raise RuntimeError(f"codex exit {result.returncode}: {result.stderr[-800:]}")
