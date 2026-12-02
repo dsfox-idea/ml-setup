@@ -1,0 +1,215 @@
+"""Layers: a folder with layer.json that says which rules, files, hooks and settings it contributes.
+
+The core layer ships with this repository; another layer (a workplace's) is a folder the person names with
+`--layer PATH`. Layers stack in order: rules are joined into one managed block, a file two layers write is
+joined in layer order (a later layer extends an earlier one's phase rules), template variables of a later
+layer override earlier ones.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .oslayout import OsLayout
+
+TEMPLATE = re.compile(r"\{\{(\w+)\}\}")
+TEMPLATED_SUFFIXES = {".md"}
+ALWAYS_EXCLUDED = ("__pycache__", "*.pyc", "test_*", ".DS_Store")
+
+
+class LayerError(ValueError):
+    pass
+
+
+class Renderer:
+    """Replaces {{name}} with values; an unknown name is an error, so a typo cannot ship as literal braces."""
+
+    def __init__(self, values: dict[str, str]):
+        self.values = values
+
+    def render(self, text: str, source: str) -> str:
+        missing = sorted({name for name in TEMPLATE.findall(text) if name not in self.values})
+        if missing:
+            raise LayerError(f"{source}: no value for {', '.join(missing)}")
+        return TEMPLATE.sub(lambda match: self.values[match.group(1)], text)
+
+
+@dataclass(frozen=True)
+class HookSpec:
+    agent: str
+    event: str
+    matcher: str
+    script: str
+    timeout: int
+    requires_agents: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Question:
+    key: str
+    text: str
+    default: str = ""
+
+
+@dataclass
+class Layer:
+    root: Path
+    name: str
+    vars: dict[str, str] = field(default_factory=dict)
+    questions: list[Question] = field(default_factory=list)
+    rules: dict[str, str] = field(default_factory=dict)
+    files: list[dict] = field(default_factory=list)
+    hooks: list[HookSpec] = field(default_factory=list)
+    settings: dict = field(default_factory=dict)
+    hook_config: dict = field(default_factory=dict)
+
+    MANIFEST = "layer.json"
+
+    @classmethod
+    def load(cls, root: Path) -> "Layer":
+        manifest = root / cls.MANIFEST
+        if not manifest.is_file():
+            raise LayerError(f"{root} has no {cls.MANIFEST}")
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except ValueError as error:
+            raise LayerError(f"{manifest}: {error}") from error
+        known = {"name", "vars", "questions", "rules", "files", "hooks", "settings", "hook_config"}
+        unknown = sorted(set(data) - known)
+        if unknown or not isinstance(data.get("name"), str):
+            raise LayerError(f"{manifest}: needs a name; unknown keys {unknown}")
+        hooks = []
+        for raw in data.get("hooks", []):
+            if raw.get("agent") not in ("claude", "codex") or not raw.get("event") or not raw.get("script"):
+                raise LayerError(f"{manifest}: hook needs agent claude|codex, event and script: {raw}")
+            hooks.append(HookSpec(raw["agent"], raw["event"], raw.get("matcher", ""), raw["script"],
+                                  int(raw.get("timeout", 10)), tuple(raw.get("requires_agents", ()))))
+        layer = cls(
+            root=root.resolve(), name=data["name"], vars=dict(data.get("vars", {})),
+            questions=[Question(item["key"], item["text"], item.get("default", "")) for item in data.get("questions", [])],
+            rules=cls._rules(data.get("rules")), files=list(data.get("files", [])), hooks=hooks,
+            settings=dict(data.get("settings", {})), hook_config=dict(data.get("hook_config", {})),
+        )
+        layer._check_paths()
+        return layer
+
+    @staticmethod
+    def _rules(value) -> dict[str, str]:
+        """One file for both agents, or {"claude": file, "codex": file}."""
+        if value is None:
+            return {}
+        if isinstance(value, str):
+            return {"claude": value, "codex": value}
+        if isinstance(value, dict) and set(value) <= {"claude", "codex"}:
+            return dict(value)
+        raise LayerError(f"rules must be a path or {{claude, codex}} paths, got {value!r}")
+
+    def _check_paths(self) -> None:
+        for relative in self.rules.values():
+            if not (self.root / relative).is_file():
+                raise LayerError(f"layer {self.name}: rules file {relative} is missing")
+        for entry in self.files:
+            if not (self.root / entry.get("from", "")).exists() or not entry.get("to"):
+                raise LayerError(f"layer {self.name}: bad file entry {entry}")
+        for hook in self.hooks:
+            hook_dir = "hooks"
+            if not (self.root / hook_dir / hook.script).is_file():
+                raise LayerError(f"layer {self.name}: hook script {hook_dir}/{hook.script} is missing")
+
+    def expand_files(self, layout: OsLayout) -> list[tuple[Path, Path]]:
+        """(source file, destination) for every file the layer installs; directories are copied file by file."""
+        pairs: list[tuple[Path, Path]] = []
+        for entry in self.files:
+            source = self.root / entry["from"]
+            excluded = tuple(entry.get("exclude", ())) + ALWAYS_EXCLUDED
+            if source.is_file():
+                pairs.append((source, layout.resolve(entry["to"])))
+                continue
+            base = layout.resolve(entry["to"])
+            for path in sorted(source.rglob("*")):
+                relative = path.relative_to(source)
+                if path.is_dir() or any(fnmatch.fnmatch(part, pattern) for part in relative.parts for pattern in excluded):
+                    continue
+                pairs.append((path, base / relative))
+        return pairs
+
+
+class LayerStack:
+    """The core layer plus the person's extra layers, in order."""
+
+    def __init__(self, layers: list[Layer]):
+        names = [layer.name for layer in layers]
+        if len(set(names)) != len(names):
+            raise LayerError(f"layer names repeat: {names}")
+        self.layers = layers
+
+    def renderer(self, profile_vars: dict[str, str], answers: dict[str, dict[str, str]]) -> Renderer:
+        values = dict(profile_vars)
+        for layer in self.layers:
+            values.update(answers.get(layer.name, {}))
+        for layer in self.layers:
+            for key, value in layer.vars.items():
+                values[key] = Renderer(values).render(value, f"{layer.name} var {key}")
+        return Renderer(values)
+
+    def rules_text(self, renderer: Renderer, agent: str) -> str:
+        parts = []
+        for layer in self.layers:
+            relative = layer.rules.get(agent)
+            if relative:
+                text = (layer.root / relative).read_text(encoding="utf-8")
+                parts.append(renderer.render(text, f"{layer.name}/{relative}").strip())
+        return "\n\n".join(parts) + "\n"
+
+    def files(self, layout: OsLayout, renderer: Renderer) -> dict[Path, bytes]:
+        """Destination -> content; text a later layer writes to the same destination is appended."""
+        contents: dict[Path, bytes] = {}
+        for layer in self.layers:
+            for source, destination in layer.expand_files(layout):
+                data = source.read_bytes()
+                if source.suffix in TEMPLATED_SUFFIXES:
+                    data = renderer.render(data.decode("utf-8"), f"{layer.name}/{source.relative_to(layer.root)}").encode("utf-8")
+                if destination in contents:
+                    contents[destination] = contents[destination].rstrip(b"\n") + b"\n\n" + data
+                else:
+                    contents[destination] = data
+        return contents
+
+    def hooks(self, agents: list[str]) -> list[tuple[Layer, HookSpec]]:
+        return [(layer, hook) for layer in self.layers for hook in layer.hooks
+                if hook.agent in agents and all(agent in agents for agent in hook.requires_agents)]
+
+    def hook_config(self, renderer: Renderer) -> dict:
+        merged: dict = {}
+        for layer in self.layers:
+            rendered = json.loads(renderer.render(json.dumps(layer.hook_config, ensure_ascii=False), f"{layer.name} hook_config"))
+            for key, value in rendered.items():
+                if isinstance(value, list) and isinstance(merged.get(key), list):
+                    merged[key] = merged[key] + [item for item in value if item not in merged[key]]
+                elif isinstance(value, dict) and isinstance(merged.get(key), dict):
+                    merged[key] = {**merged[key], **value}
+                else:
+                    merged[key] = value
+        return merged
+
+    def settings(self, agent: str) -> dict:
+        merged: dict = {}
+        for layer in self.layers:
+            merged = deep_merge(merged, layer.settings.get(agent, {}))
+        return merged
+
+
+def deep_merge(base: dict, extra: dict) -> dict:
+    result = dict(base)
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(result.get(key), dict):
+            result[key] = deep_merge(result[key], value)
+        elif isinstance(value, list) and isinstance(result.get(key), list):
+            result[key] = result[key] + [item for item in value if item not in result[key]]
+        else:
+            result[key] = value
+    return result

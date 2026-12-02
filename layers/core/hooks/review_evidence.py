@@ -1,0 +1,363 @@
+"""Machine-recorded evidence for publishing code: test runs and an independent review.
+
+The agent does not write the evidence. This tool runs the tests and the reviewer itself and records
+what happened (StateM's `command` and `llm_review` checks). StateM's verify and review nodes check it, and a
+workplace layer may gate its own push command on it.
+
+    review_evidence.py test   [--repo DIR] [--cwd SUBDIR] [--timeout S] -- CMD...
+    review_evidence.py review [--repo DIR] --requirements FILE
+    review_evidence.py dispute N --reason TEXT [--repo DIR]
+    review_evidence.py check  test|review|all [--repo DIR]
+    review_evidence.py status [--repo DIR]
+
+Receipts live in ~/.claude/review-gate/receipts: tests by HEAD commit, reviews by diff digest (a rebase or
+cherry-pick with the same diff reuses the review on the next `review`), plus a HEAD -> review pointer.
+The review always covers the diff from the publication base (origin HEAD, or the base the adapter names).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from review_common import BLOCKING, MAX_PATCH_CHARS, ClaudeReviewer, PatchSet, Publication, PullRequestSource, VcsRegistry, run  # noqa: E402
+
+RECEIPTS = Path.home() / ".claude" / "review-gate" / "receipts"
+LOG = Path.home() / ".claude" / "review-gate" / "evidence.log"
+OUTPUT_TAIL = 4000
+CLEAN_CHECK_TIMEOUT = 600
+
+
+def log(message: str) -> None:
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with LOG.open("a", encoding="utf-8") as handle:
+        handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + message + "\n")
+
+
+class EvidenceError(Exception):
+    """A refused request: the message says what to do instead."""
+
+
+class Repository:
+    """A working copy of a known version control system: root, HEAD and whether tracked files are committed."""
+
+    def __init__(self, path: Path):
+        self.path = path.expanduser().resolve()
+        self.adapter, self.root = self._detect()
+        self.vcs = self.adapter.names[0]
+
+    def _detect(self):
+        for adapter in VcsRegistry.adapters():
+            try:
+                result = run(adapter.root_command, self.path, 30)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            line = result.stdout.strip()
+            if result.returncode == 0 and line and Path(line).is_dir():
+                return adapter, Path(line)
+        raise EvidenceError(f"{self.path} is not a working copy of a known version control system")
+
+    def head(self) -> str:
+        result = run(self.adapter.head_command(), self.path, 30)
+        commit = result.stdout.strip()
+        if result.returncode != 0 or len(commit) != 40:
+            raise EvidenceError(f"HEAD not resolved in {self.path}: {result.stderr.strip()[:200]}")
+        return commit
+
+    def is_clean(self, untracked: bool) -> bool | None:
+        """False for uncommitted files, and with `untracked` for untracked (not ignored) ones: they take part in a
+        test run but are not published. None only when the status did not finish in time; a failed status is an error."""
+        command = self.adapter.status_command(untracked)
+        try:
+            result = run(command, self.root, CLEAN_CHECK_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            return None
+        if result.returncode != 0:
+            raise EvidenceError(f"{' '.join(command)} failed: {result.stderr.strip()[:300]}")
+        return not [line for line in result.stdout.splitlines() if line.strip()]
+
+    def patch(self, base: str) -> PatchSet:
+        publication = Publication(self.vcs, "create", self.root, None, base, None)
+        return PatchSet(PullRequestSource(publication).patch())
+
+    def default_base(self) -> str:
+        return self.adapter.default_base(self.root)
+
+
+class RunnerPolicy:
+    """Test commands accepted as evidence; anything else (true, echo, scripts) is refused.
+    A version control adapter may accept its own build system's runners (VcsAdapter.accepts_test_runner)."""
+
+    def refusal(self, argv: list[str]) -> str | None:
+        if not argv:
+            return "no test command given after --"
+        tool = Path(argv[0]).name
+        rest = argv[1:]
+        if any(adapter.accepts_test_runner(argv) for adapter in VcsRegistry.adapters()):
+            return None
+        if tool == "go" and rest[:1] == ["test"]:
+            return None
+        if tool == "cargo" and rest[:1] == ["test"]:
+            return None
+        if tool == "npm" and (rest[:1] == ["test"] or rest[:2] == ["run", "test"]):
+            return None
+        if tool == "pytest":
+            return None
+        if tool.startswith("python") and rest[:2] in (["-m", "pytest"], ["-m", "unittest"]):
+            return None
+        return (f"'{' '.join(argv[:3])}' is not an accepted test runner; use go test, pytest, "
+                "python -m pytest|unittest, cargo test or npm test")
+
+
+class ReceiptStore:
+    """JSON receipts under ~/.claude/review-gate/receipts."""
+
+    def __init__(self, root: Path = RECEIPTS):
+        self.root = root
+
+    def _write(self, path: Path, data: dict) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(path)
+        return path
+
+    def _read(self, path: Path) -> dict | None:
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+    def add_test(self, head: str, receipt: dict) -> Path:
+        return self._write(self.root / "test" / head / f"{int(time.time() * 1000)}.json", receipt)
+
+    def tests(self, head: str) -> list[dict]:
+        directory = self.root / "test" / head
+        return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(directory.glob("*.json"))] if directory.is_dir() else []
+
+    def put_review(self, receipt: dict) -> Path:
+        path = self._write(self.root / "review" / f"{receipt['digest']}.json", receipt)
+        self._write(self.root / "heads" / f"{receipt['head']}.json", {"digest": receipt["digest"], "base": receipt["base"]})
+        return path
+
+    def review_by_digest(self, digest: str) -> dict | None:
+        return self._read(self.root / "review" / f"{digest}.json")
+
+    def review_pointer(self, head: str) -> dict | None:
+        return self._read(self.root / "heads" / f"{head}.json")
+
+
+@dataclass
+class Verdict:
+    problems: list[str]
+    warnings: list[str]
+    summary: list[str]
+
+    @property
+    def passed(self) -> bool:
+        return not self.problems
+
+
+class Evidence:
+    """Decides whether the current HEAD has the evidence needed to publish it."""
+
+    def __init__(self, repository: Repository, store: ReceiptStore | None = None):
+        self.repository = repository
+        self.store = store or ReceiptStore()
+
+    def review_for(self, head: str) -> dict | None:
+        """The review recorded for this HEAD. No diff is computed here: the gate must stay fast, because a
+        hook that runs past its timeout lets the command through. `review` reuses a receipt of the same diff."""
+        pointer = self.store.review_pointer(head)
+        if not pointer or pointer.get("base") != self.repository.default_base():
+            return None
+        return self.store.review_by_digest(pointer["digest"])
+
+    def verdict(self, kinds: tuple[str, ...] = ("test", "review")) -> Verdict:
+        head = self.repository.head()
+        verdict = Verdict([], [], [])
+        if "test" in kinds:
+            self._judge_tests(head, verdict)
+        if "review" in kinds:
+            self._judge_review(head, verdict)
+        return verdict
+
+    def _judge_tests(self, head: str, verdict: Verdict) -> None:
+        passing = [receipt for receipt in self.store.tests(head) if receipt["exit_code"] == 0 and receipt.get("clean") is not False]
+        if not passing:
+            verdict.problems.append(
+                f"нет успешного прогона тестов на HEAD {head[:10]}: python3 ~/.claude/hooks/review_evidence.py test "
+                f"--repo {self.repository.root} -- <go test ... | pytest ... | npm test>"
+            )
+            return
+        for receipt in passing:
+            verdict.summary.append(f"тесты: `{' '.join(receipt['command'])}` -> 0 за {receipt['seconds']:.0f} с")
+            if receipt.get("clean") is None:
+                verdict.warnings.append(f"чистота рабочей копии при прогоне `{' '.join(receipt['command'])}` не проверена (status не успел)")
+
+    def _judge_review(self, head: str, verdict: Verdict) -> None:
+        receipt = self.review_for(head)
+        if receipt is None:
+            verdict.problems.append(
+                f"нет независимого ревью диффа HEAD {head[:10]}: python3 ~/.claude/hooks/review_evidence.py review "
+                f"--repo {self.repository.root} --requirements <тикет/описание PR>"
+            )
+            return
+        if receipt.get("truncated"):
+            verdict.warnings.append(f"дифф длиннее {MAX_PATCH_CHARS} символов: ревьюер видел только его начало ({len(receipt['files'])} файлов в диффе)")
+        findings = receipt["findings"]
+        disputes = receipt.get("disputes", {})
+        open_blocking = [index for index, item in enumerate(findings, 1) if item["priority"] in BLOCKING and str(index) not in disputes]
+        verdict.summary.append(
+            f"ревью {receipt['reviewer']}: {len(findings)} находок, P0–P1: "
+            f"{sum(item['priority'] in BLOCKING for item in findings)}, оспорено: {len(disputes)}"
+        )
+        for index in open_blocking:
+            item = findings[index - 1]
+            verdict.problems.append(
+                f"находка #{index} {item['priority']} {item['file']}:{item['line']} — {item['title']}. Исправь (новый коммит, "
+                f"новое ревью) или оспорь: review_evidence.py dispute {index} --reason '...'"
+            )
+        for index, reason in disputes.items():
+            item = findings[int(index) - 1]
+            verdict.warnings.append(f"оспорена #{index} {item['priority']} {item['title']}: {reason}")
+
+
+class EvidenceCommands:
+    """The CLI actions."""
+
+    def __init__(self, repository: Repository, store: ReceiptStore | None = None):
+        self.repository = repository
+        self.store = store or ReceiptStore()
+
+    def test(self, argv: list[str], cwd: str | None, timeout: int) -> int:
+        refusal = RunnerPolicy().refusal(argv)
+        if refusal:
+            raise EvidenceError(refusal)
+        head = self.repository.head()
+        directory = (self.repository.root / cwd).resolve() if cwd else self.repository.path
+        if not directory.is_relative_to(self.repository.root.resolve()):
+            raise EvidenceError(f"--cwd {cwd} leaves the repository {self.repository.root}")
+        clean = self.repository.is_clean(untracked=True)
+        if clean is False:
+            raise EvidenceError("uncommitted or untracked files: commit or remove them, tests must run on the published HEAD")
+        started = time.time()
+        try:
+            result = subprocess.run(argv, cwd=directory, capture_output=True, text=True, timeout=timeout)
+            exit_code, output = result.returncode, (result.stdout + result.stderr)
+        except subprocess.TimeoutExpired as error:
+            exit_code, output = 124, f"timed out after {timeout}s\n{error.stdout or ''}"
+        except FileNotFoundError as error:
+            raise EvidenceError(f"runner not found: {error}") from error
+        if self.repository.head() != head:
+            raise EvidenceError("HEAD changed while the tests ran: the result belongs to no single commit, run again")
+        receipt = {
+            "kind": "test", "head": head, "command": argv, "cwd": str(directory), "exit_code": exit_code,
+            "seconds": round(time.time() - started, 1), "clean": clean, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "output_tail": output[-OUTPUT_TAIL:],
+        }
+        path = self.store.add_test(head, receipt)
+        log(f"test {head[:10]} exit={exit_code} clean={clean} {' '.join(argv)}")
+        print(output[-OUTPUT_TAIL:])
+        print(f"\nexit {exit_code}; receipt {path}")
+        return 0 if exit_code == 0 else 1
+
+    def review(self, requirements: Path) -> int:
+        """Reviews the whole diff from the publication base: a base chosen by the agent could hide commits."""
+        if not requirements.is_file() or requirements.stat().st_size == 0:
+            raise EvidenceError(f"requirements file {requirements} is missing or empty: give the ticket or PR description")
+        head = self.repository.head()
+        if self.repository.is_clean(untracked=False) is False:
+            raise EvidenceError("uncommitted changes: the reviewer reads the working copy, commit first")
+        base = self.repository.default_base()
+        patches = self.repository.patch(base)
+        if not patches.parts:
+            raise EvidenceError(f"no code changes between {base} and HEAD")
+        known = self.store.review_by_digest(patches.digest())
+        if known:
+            known.update(head=head, base=base)
+            self.store.put_review(known)
+            log(f"review {head[:10]} reuses digest={known['digest'][:12]}")
+            print(f"the same diff was reviewed for {known['finished']}; the receipt now covers HEAD {head[:10]}")
+            return 1 if any(item["priority"] in BLOCKING and str(index) not in known.get("disputes", {})
+                            for index, item in enumerate(known["findings"], 1)) else 0
+        reviewer = ClaudeReviewer(patches.workdir(self.repository.root))
+        started = time.time()
+        answer = reviewer.review(requirements.read_text(encoding="utf-8", errors="replace"), patches.text())
+        receipt = {
+            "kind": "review", "head": head, "base": base, "digest": patches.digest(), "files": patches.files,
+            "truncated": patches.truncated,
+            "reviewer": reviewer.label, "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
+            "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
+            "disputes": {}, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        }
+        path = self.store.put_review(receipt)
+        log(f"review {head[:10]} digest={receipt['digest'][:12]} findings={len(receipt['findings'])} cost={reviewer.cost_usd}")
+        print(f"{reviewer.label}: {receipt['summary']}")
+        for index, item in enumerate(receipt["findings"], 1):
+            print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']}\n   {item['body']}")
+        print(f"receipt {path}")
+        return 1 if any(item["priority"] in BLOCKING for item in receipt["findings"]) else 0
+
+    def dispute(self, number: int, reason: str) -> int:
+        if not reason.strip():
+            raise EvidenceError("a dispute needs a reason the user can read")
+        receipt = Evidence(self.repository, self.store).review_for(self.repository.head())
+        if receipt is None:
+            raise EvidenceError("no review for the current HEAD")
+        if not 1 <= number <= len(receipt["findings"]) or receipt["findings"][number - 1]["priority"] not in BLOCKING:
+            raise EvidenceError(f"finding #{number} is not a P0–P1 of this review")
+        receipt["disputes"][str(number)] = reason.strip()
+        self.store.put_review(receipt)
+        log(f"dispute {receipt['head'][:10]} #{number}: {reason.strip()}")
+        print(f"finding #{number} disputed; the gate will show the reason to the user")
+        return 0
+
+    def check(self, kind: str) -> int:
+        kinds = ("test", "review") if kind == "all" else (kind,)
+        verdict = Evidence(self.repository, self.store).verdict(kinds)
+        for line in verdict.summary + [f"warning: {line}" for line in verdict.warnings] + [f"missing: {line}" for line in verdict.problems]:
+            print(line)
+        return 0 if verdict.passed else 1
+
+
+def main(arguments: list[str]) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="action", required=True)
+    for name in ("test", "review", "dispute", "check", "status"):
+        sub = commands.add_parser(name)
+        sub.add_argument("--repo", default=os.getcwd())
+        if name == "test":
+            sub.add_argument("--cwd")
+            sub.add_argument("--timeout", type=int, default=3600)
+            sub.add_argument("argv", nargs=argparse.REMAINDER)
+        if name == "review":
+            sub.add_argument("--requirements", required=True, type=Path)
+        if name == "dispute":
+            sub.add_argument("number", type=int)
+            sub.add_argument("--reason", required=True)
+        if name == "check":
+            sub.add_argument("kind", choices=("test", "review", "all"))
+    options = parser.parse_args(arguments)
+    try:
+        cli = EvidenceCommands(Repository(Path(options.repo)))
+        if options.action == "test":
+            argv = options.argv[1:] if options.argv[:1] == ["--"] else options.argv
+            return cli.test(argv, options.cwd, options.timeout)
+        if options.action == "review":
+            return cli.review(options.requirements.expanduser().resolve())
+        if options.action == "dispute":
+            return cli.dispute(options.number, options.reason)
+        return cli.check("all" if options.action == "status" else options.kind)
+    except EvidenceError as error:
+        print(f"refused: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

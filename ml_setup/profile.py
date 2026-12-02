@@ -1,0 +1,78 @@
+"""The person's answers, kept between runs so a second run only asks what they want to change."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+AGENTS = ("claude", "codex")
+ADDRESS_FORMS = ("male", "female", "neutral")
+PERMISSION_MODES = ("auto", "default")
+
+
+@dataclass
+class Profile:
+    agents: list[str] = field(default_factory=list)
+    name: str = ""
+    personal_email: str = ""
+    work_email: str = ""
+    address_form: str = "neutral"
+    optional_mcp: list[str] = field(default_factory=list)
+    github_mcp: bool = True
+    permission_mode: str = "auto"
+    layers: list[str] = field(default_factory=list)
+    layer_answers: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    FILE = "profile.json"
+
+    def validate(self) -> None:
+        unknown = [agent for agent in self.agents if agent not in AGENTS]
+        if unknown or not self.agents:
+            raise ValueError(f"agents must be a non-empty subset of {AGENTS}, got {self.agents}")
+        if self.address_form not in ADDRESS_FORMS:
+            raise ValueError(f"address_form must be one of {ADDRESS_FORMS}")
+        if self.permission_mode not in PERMISSION_MODES:
+            raise ValueError(f"permission_mode must be one of {PERMISSION_MODES}")
+        if not self.name.strip() or "@" not in self.personal_email:
+            raise ValueError("name and personal_email are required")
+        if self.work_email and "@" not in self.work_email:
+            raise ValueError("work_email must be an address or empty")
+
+    def uses(self, agent: str) -> bool:
+        return agent in self.agents
+
+    @classmethod
+    def load(cls, directory: Path) -> "Profile | None":
+        path = directory / cls.FILE
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        known = {key: value for key, value in data.items() if key in cls.__dataclass_fields__}
+        return cls(**known)
+
+    @classmethod
+    def from_answers(cls, data: dict) -> "Profile":
+        unknown = sorted(set(data) - set(cls.__dataclass_fields__))
+        if unknown:
+            raise ValueError(f"unknown profile fields: {unknown}")
+        return cls(**data)
+
+    def save(self, directory: Path) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / self.FILE).write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def template_vars(self) -> dict[str, str]:
+        """Values the rule templates of the layers use."""
+        if self.work_email:
+            identity = (f"All Git operations use the name {self.name}. For work projects, use the work email "
+                        f"{self.work_email} for both author and committer. For personal projects, use {self.personal_email}.")
+        else:
+            identity = f"All Git operations use the name {self.name} and the email {self.personal_email}."
+        about = {
+            "male": "# D. О пользователе\n\n41. Пользователь — мужчина. В русском обращайся к нему в мужском роде («ты прав», «ты сделал»).\n\n",
+            "female": "# D. О пользователе\n\n41. Пользователь — женщина. В русском обращайся к ней в женском роде («ты права», «ты сделала»).\n\n",
+            "neutral": "",
+        }[self.address_form]
+        return {"git_identity_rule": identity, "about_user_section": about, "name": self.name,
+                "personal_email": self.personal_email, "work_email": self.work_email}

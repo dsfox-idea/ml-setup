@@ -1,0 +1,56 @@
+"""Per-project StateM runtime directory, shared by the `statem` wrapper and the Stop hook.
+
+StateM keeps its runtime in $STATEM_STATE_DIR (default `.statem/` in the cwd). A `.statem/` inside a
+working copy would show up in status and could be committed, and one global directory
+would let a run of one project continue sessions of another. Each project root therefore gets its own
+directory under ~/.local/state/statem.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import subprocess
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+
+from hook_config import HookConfig  # noqa: E402
+
+STATE_ROOT = Path.home() / ".local" / "state" / "statem"
+
+
+class ProjectState:
+    """The project root of a working directory and the StateM state directory that belongs to it."""
+
+    def __init__(self, cwd: Path):
+        self.cwd = cwd.expanduser().resolve()
+
+    def root(self) -> Path:
+        for command in [["git", "rev-parse", "--show-toplevel"], *HookConfig().root_commands()]:
+            found = self._probe(command)
+            if found:
+                return found
+        return self.cwd
+
+    def state_dir(self) -> Path:
+        explicit = os.environ.get("STATEM_STATE_DIR")
+        if explicit:
+            return Path(explicit).expanduser()
+        root = self.root()
+        digest = hashlib.sha256(str(root).encode()).hexdigest()[:10]
+        return STATE_ROOT / f"{root.name or 'root'}-{digest}"
+
+    def environment(self) -> dict[str, str]:
+        return {**os.environ, "STATEM_STATE_DIR": str(self.state_dir()), "STATEM_PROJECT_DIR": str(self.root())}
+
+    def _probe(self, command: list[str]) -> Path | None:
+        try:
+            result = subprocess.run(command, cwd=self.cwd, capture_output=True, text=True, timeout=15, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        line = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ""
+        if result.returncode != 0 or not line or not Path(line).is_dir():
+            return None
+        return Path(line).resolve()

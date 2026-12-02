@@ -1,0 +1,28 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Wizard unit and scenario tests
+        run: uv run --no-project --python 3.12 python -m unittest discover -s tests -v
+      - name: Hook tests
+        run: uv run --no-project --python 3.12 python -m unittest discover -s layers/core/hooks -v
+      - name: Install, rerun, status and uninstall on a clean runner
+        run: uv run --no-project --python 3.12 python tests/ci_e2e.py
+      - name: Wizard log
+        if: always()
+        shell: bash
+        run: cat "${XDG_CONFIG_HOME:-$HOME/.config}/ml-setup/setup.log" 2>/dev/null || cat "$APPDATA/ml-setup/setup.log" 2>/dev/null || true

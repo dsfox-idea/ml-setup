@@ -1,0 +1,14 @@
+{
+  "agents": ["claude"],
+  "name": "CI Runner",
+  "personal_email": "ci@example.org",
+  "work_email": "",
+  "address_form": "neutral",
+  "optional_mcp": ["excalidraw"],
+  "github": "skip",
+  "permission_mode": "auto",
+  "login": "later",
+  "conflict": "backup",
+  "rules_conflict": "prepend",
+  "mcp_conflict": "no"
+}

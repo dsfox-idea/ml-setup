@@ -1,0 +1,130 @@
+"""The questions: only where the answer is not obvious from the machine or from the previous run."""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import replace
+from pathlib import Path
+
+from .detect import AgentLogin, Environment
+from .layers import Layer
+from .mcp import McpCatalog
+from .profile import AGENTS, Profile
+from .prompter import Prompter
+
+log = logging.getLogger("ml_setup")
+
+AGENT_TITLES = {"claude": "Claude Code", "codex": "Codex"}
+AGENT_NEEDS = {"claude": "подписка Claude Pro/Max/Team или API-ключ", "codex": "подписка ChatGPT или API-ключ"}
+SECTIONS = [
+    ("agents", "Агенты (Claude Code / Codex)"),
+    ("personal", "Имя, почты, обращение"),
+    ("mcp", "MCP-серверы"),
+    ("permissions", "Режим подтверждений"),
+    ("layers", "Дополнительные слои"),
+]
+
+
+class Wizard:
+    def __init__(self, environment: Environment, prompter: Prompter, catalog: McpCatalog, previous: Profile | None):
+        self.environment, self.prompter, self.catalog, self.previous = environment, prompter, catalog, previous
+
+    def sections(self) -> set[str]:
+        """Everything on the first run; on a later run only what the person wants to change."""
+        if self.previous is None:
+            return {key for key, _label in SECTIONS}
+        self.prompter.show(self.summary(self.previous))
+        chosen = self.prompter.choose_many("change", "Что поменять? (ничего — просто обновить сетап)", SECTIONS, [])
+        return set(chosen)
+
+    def summary(self, profile: Profile) -> str:
+        agents = ", ".join(f"{AGENT_TITLES[agent]} — {self._login(agent).describe()}" for agent in profile.agents)
+        return "\n".join([
+            "Текущий сетап:",
+            f"  агенты: {agents}",
+            f"  имя: {profile.name}, почта: {profile.personal_email}" + (f", рабочая: {profile.work_email}" if profile.work_email else ""),
+            f"  дополнительные MCP: {', '.join(profile.optional_mcp) or 'нет'}; GitHub MCP: {'да' if profile.github_mcp else 'нет'}",
+            f"  режим подтверждений: {profile.permission_mode}",
+            f"  слои: {', '.join(profile.layers) or 'только ядро'}",
+        ])
+
+    def _login(self, agent: str) -> AgentLogin:
+        return getattr(self.environment, agent)
+
+    def build(self, sections: set[str], extra_layers: list[Path]) -> Profile:
+        profile = replace(self.previous) if self.previous else Profile()
+        if "agents" in sections:
+            profile.agents = self.agents()
+        if "personal" in sections:
+            self.personal(profile)
+        if "mcp" in sections:
+            self.mcp(profile)
+        if "permissions" in sections:
+            profile.permission_mode = self.prompter.choose(
+                "permission_mode",
+                "Как подтверждать действия агента? auto — классификатор сам пропускает безопасное и спрашивает о рискованном.",
+                [("auto", "auto (рекомендуется)"), ("default", "Спрашивать подтверждение как обычно")],
+                profile.permission_mode or "auto",
+            )
+        if "layers" in sections and profile.layers:
+            keep = self.prompter.choose_many("layers", "Какие подключенные слои оставить?",
+                                             [(path, path) for path in profile.layers], list(profile.layers))
+            profile.layers = keep
+        for path in extra_layers:
+            resolved = str(path.expanduser().resolve())
+            if resolved not in profile.layers:
+                profile.layers.append(resolved)
+        profile.validate()
+        return profile
+
+    def agents(self) -> list[str]:
+        logins = {agent: self._login(agent) for agent in AGENTS}
+        if all(login.logged_in for login in logins.values()):
+            return list(AGENTS)
+        defaults = [agent for agent, login in logins.items() if login.logged_in] or ["claude"]
+        options = [(agent, f"{AGENT_TITLES[agent]}: {logins[agent].describe()}; нужна {AGENT_NEEDS[agent]}") for agent in AGENTS]
+        while True:
+            chosen = self.prompter.choose_many("agents", "Какими агентами пользуешься? Сетап настроит выбранные.", options, defaults)
+            if chosen:
+                return chosen
+            self.prompter.show("Нужен хотя бы один агент.")
+
+    def personal(self, profile: Profile) -> None:
+        profile.name = self.prompter.ask_text("name", "Имя для git и правил (как в коммитах)",
+                                              profile.name or self.environment.git_name)
+        profile.personal_email = self.prompter.ask_text("personal_email", "Почта для личных проектов",
+                                                        profile.personal_email or self.environment.git_email)
+        profile.work_email = self.prompter.ask_text("work_email", "Рабочая почта для рабочих проектов (пусто — нет)",
+                                                    profile.work_email, required=False)
+        profile.address_form = self.prompter.choose(
+            "address_form", "Как агенту обращаться к тебе по-русски?",
+            [("male", "В мужском роде («ты сделал»)"), ("female", "В женском роде («ты сделала»)"), ("neutral", "Не указывать")],
+            profile.address_form or "neutral",
+        )
+
+    def mcp(self, profile: Profile) -> None:
+        optional = self.catalog.optional()
+        defaults = profile.optional_mcp if self.previous else [entry["name"] for entry in optional if entry.get("default")]
+        profile.optional_mcp = self.prompter.choose_many(
+            "optional_mcp", "Какие дополнительные MCP-серверы подключить? (context7, playwright, chrome-devtools ставятся всегда)",
+            [(entry["name"], entry["label"]) for entry in optional], defaults,
+        )
+        if self.environment.gh_logged_in:
+            profile.github_mcp = True
+            return
+        choice = self.prompter.choose(
+            "github", "GitHub MCP нужен вход в GitHub CLI (gh). Как поступим?",
+            [("login", "Войти в GitHub сейчас (откроется браузер)"), ("skip", "Без GitHub MCP")],
+            "login" if profile.github_mcp else "skip",
+        )
+        profile.github_mcp = choice == "login"
+
+    def layer_answers(self, profile: Profile, layers: list[Layer], sections: set[str]) -> None:
+        """A layer's own questions: asked when unanswered, or again when the person changes the layers."""
+        for layer in layers:
+            stored = profile.layer_answers.setdefault(layer.name, {})
+            for question in layer.questions:
+                if question.key in stored and "layers" not in sections:
+                    continue
+                stored[question.key] = self.prompter.ask_text(f"{layer.name}.{question.key}", question.text,
+                                                              stored.get(question.key) or question.default)

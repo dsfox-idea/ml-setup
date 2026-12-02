@@ -1,0 +1,104 @@
+"""What the machine already has: tools, agent logins and subscriptions."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from dataclasses import dataclass, field
+
+from .oslayout import OsLayout
+from .runner import CommandRunner
+
+log = logging.getLogger("ml_setup")
+
+TOOLS = ("git", "node", "npx", "gh", "go", "gopls", "cargo", "claude", "codex", "brew", "winget", "apt-get", "uv")
+CREDENTIAL_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+
+
+@dataclass(frozen=True)
+class AgentLogin:
+    """Whether an agent CLI can work now, and how it is signed in."""
+
+    installed: bool
+    logged_in: bool
+    method: str = ""
+    plan: str = ""
+
+    def describe(self) -> str:
+        if not self.installed:
+            return "не установлен"
+        if not self.logged_in:
+            return "установлен, вход не выполнен"
+        details = ", ".join(part for part in (self.method, self.plan) if part)
+        return f"вход выполнен ({details})" if details else "вход выполнен"
+
+    @classmethod
+    def from_claude_status(cls, output: str | None, credential_env: bool) -> "AgentLogin":
+        """`claude auth status --json`; an API key or token in the environment also counts as signed in."""
+        try:
+            data = json.loads(output or "")
+        except ValueError:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        if data.get("loggedIn") is True:
+            return cls(True, True, str(data.get("authMethod") or ""), str(data.get("subscriptionType") or ""))
+        if credential_env:
+            return cls(True, True, "ключ в переменных окружения")
+        return cls(True, False)
+
+    @classmethod
+    def from_codex_status(cls, output: str | None) -> "AgentLogin":
+        """`codex login status` prints `Logged in using ChatGPT`, `Logged in using an API key ...` or `Not logged in`."""
+        text = (output or "").strip()
+        lower = text.lower()
+        if lower.startswith("logged in"):
+            method = "ChatGPT" if "chatgpt" in lower else ("API-ключ" if "api key" in lower else "")
+            return cls(True, True, method)
+        return cls(True, False)
+
+
+@dataclass
+class Environment:
+    layout: OsLayout
+    tools: dict[str, str] = field(default_factory=dict)
+    claude: AgentLogin = AgentLogin(False, False)
+    codex: AgentLogin = AgentLogin(False, False)
+    gh_logged_in: bool = False
+    git_name: str = ""
+    git_email: str = ""
+
+    def has(self, tool: str) -> bool:
+        return tool in self.tools
+
+    @classmethod
+    def detect(cls, layout: OsLayout, runner: CommandRunner) -> "Environment":
+        environment = cls(layout)
+        environment.refresh(runner)
+        return environment
+
+    def refresh(self, runner: CommandRunner) -> None:
+        self.tools = {name: path for name in TOOLS if (path := runner.which(name))}
+        for extra in (self.layout.bin_dir / "claude", self.layout.bin_dir / "claude.exe"):
+            if "claude" not in self.tools and extra.is_file():
+                self.tools["claude"] = str(extra)
+        if self.has("claude"):
+            status = runner.probe([self.tools["claude"], "auth", "status", "--json"])
+            has_env = any(os.environ.get(name) for name in CREDENTIAL_ENV)
+            self.claude = AgentLogin.from_claude_status(status.stdout if status else "", has_env)
+        else:
+            self.claude = AgentLogin(False, False)
+        if self.has("codex"):
+            status = runner.probe([self.tools["codex"], "login", "status"])
+            self.codex = AgentLogin.from_codex_status((status.stdout + status.stderr) if status else "")
+        else:
+            self.codex = AgentLogin(False, False)
+        if self.has("gh"):
+            status = runner.probe([self.tools["gh"], "auth", "status"])
+            self.gh_logged_in = bool(status and status.returncode == 0)
+        if self.has("git"):
+            for key, attribute in (("user.name", "git_name"), ("user.email", "git_email")):
+                result = runner.probe([self.tools["git"], "config", "--global", key])
+                setattr(self, attribute, result.stdout.strip() if result and result.returncode == 0 else "")
+        log.info("detected tools=%s claude=%s codex=%s gh=%s", sorted(self.tools), self.claude, self.codex, self.gh_logged_in)

@@ -1,0 +1,44 @@
+"""What this wizard installed, so a later run updates only its own things and uninstall removes only them."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+
+def digest(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+@dataclass
+class Ledger:
+    files: dict[str, str] = field(default_factory=dict)
+    blocks: list[str] = field(default_factory=list)
+    claude_hooks: list[dict] = field(default_factory=list)
+    codex_hooks: list[dict] = field(default_factory=list)
+    settings: dict[str, dict] = field(default_factory=dict)
+    mcp: dict[str, list[str]] = field(default_factory=dict)
+    plugins: list[str] = field(default_factory=list)
+    marketplaces: list[str] = field(default_factory=list)
+    statem: bool = False
+
+    FILE = "ledger.json"
+
+    @classmethod
+    def load(cls, directory: Path) -> "Ledger":
+        path = directory / cls.FILE
+        if not path.is_file():
+            return cls()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return cls(**{key: value for key, value in data.items() if key in cls.__dataclass_fields__})
+
+    def save(self, directory: Path) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / self.FILE).write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def owns_unchanged(self, path: Path) -> bool:
+        """The file is ours and nobody edited it since we wrote it."""
+        recorded = self.files.get(str(path))
+        return recorded is not None and path.is_file() and digest(path.read_bytes()) == recorded

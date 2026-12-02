@@ -1,0 +1,264 @@
+"""Behaviour of the wizard's parts on their own: parsing, merging, conflicts and the questions it asks."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from ml_setup.detect import AgentLogin, Environment  # noqa: E402
+from ml_setup.files import BLOCK_END, BLOCK_START, Backups, FileWriter, ManagedBlock  # noqa: E402
+from ml_setup.layers import Layer, LayerError, LayerStack, Renderer  # noqa: E402
+from ml_setup.ledger import Ledger  # noqa: E402
+from ml_setup.mcp import McpCatalog  # noqa: E402
+from ml_setup.oslayout import OsLayout  # noqa: E402
+from ml_setup.profile import Profile  # noqa: E402
+from ml_setup.prompter import AnswersPrompter  # noqa: E402
+from ml_setup.settings import HookEntry, HookTable, JsonDocument, SettingKeys  # noqa: E402
+from ml_setup.wizard import Wizard  # noqa: E402
+
+REPOSITORY = Path(__file__).resolve().parent.parent
+
+
+class TempDirTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+
+
+class AgentLoginTest(unittest.TestCase):
+    def test_claude_status_json(self):
+        logged = AgentLogin.from_claude_status(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "max"}), False)
+        self.assertEqual((logged.logged_in, logged.method, logged.plan), (True, "claude.ai", "max"))
+        self.assertFalse(AgentLogin.from_claude_status(json.dumps({"loggedIn": False}), False).logged_in)
+
+    def test_claude_key_in_environment_counts_and_garbage_does_not(self):
+        self.assertTrue(AgentLogin.from_claude_status("not json", True).logged_in)
+        self.assertFalse(AgentLogin.from_claude_status("", False).logged_in)
+        self.assertFalse(AgentLogin.from_claude_status("[1, 2]", False).logged_in)
+
+    def test_codex_status_lines(self):
+        self.assertEqual(AgentLogin.from_codex_status("Logged in using ChatGPT\n").method, "ChatGPT")
+        self.assertEqual(AgentLogin.from_codex_status("Logged in using an API key - sk-***").method, "API-ключ")
+        self.assertFalse(AgentLogin.from_codex_status("Not logged in").logged_in)
+        self.assertFalse(AgentLogin.from_codex_status("").logged_in)
+
+
+class ProfileTest(TempDirTest):
+    def valid(self, **changes) -> Profile:
+        data = {"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", **changes}
+        return Profile(**data)
+
+    def test_validation_rejects_bad_answers(self):
+        self.valid().validate()
+        for changes in ({"agents": []}, {"agents": ["cursor"]}, {"personal_email": "nope"}, {"name": " "},
+                        {"work_email": "nope"}, {"address_form": "x"}, {"permission_mode": "yolo"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                self.valid(**changes).validate()
+
+    def test_round_trip_and_unknown_answer_fields(self):
+        profile = self.valid(optional_mcp=["figma"])
+        profile.save(self.root)
+        self.assertEqual(Profile.load(self.root), profile)
+        self.assertIsNone(Profile.load(self.root / "absent"))
+        with self.assertRaises(ValueError):
+            Profile.from_answers({"agents": ["claude"], "colour": "red"})
+
+
+class RendererTest(unittest.TestCase):
+    def test_unknown_variable_is_an_error(self):
+        self.assertEqual(Renderer({"a": "1"}).render("x{{a}}y", "t"), "x1y")
+        with self.assertRaises(LayerError):
+            Renderer({}).render("{{missing}}", "t")
+
+    def test_later_layer_appends_to_the_same_file(self):
+        core = Layer.load(REPOSITORY / "layers" / "core")
+        workplace = Layer.load(REPOSITORY / "tests" / "fixtures" / "workplace-layer")
+        profile = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", layer_answers={"sample-workplace": {"login": "ann"}})
+        stack = LayerStack([core, workplace])
+        layout = OsLayout(Path(tempfile.gettempdir()).resolve(), "linux")
+        files = stack.files(layout, stack.renderer(profile.template_vars(), profile.layer_answers))
+        publish = files[layout.resolve("claude:phases/publish.md")].decode()
+        self.assertLess(publish.index("PUB-3."), publish.index("PUB-4."))
+        self.assertNotIn(layout.resolve("claude:hooks/test_phase_context.py"), files)
+
+    def test_duplicate_layer_names_and_bad_manifests_are_refused(self):
+        core = Layer.load(REPOSITORY / "layers" / "core")
+        with self.assertRaises(LayerError):
+            LayerStack([core, core])
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaises(LayerError):
+                Layer.load(Path(directory))
+            (Path(directory) / "layer.json").write_text(json.dumps({"name": "x", "colour": 1}), encoding="utf-8")
+            with self.assertRaises(LayerError):
+                Layer.load(Path(directory))
+
+    def test_targets_cannot_leave_their_root(self):
+        layout = OsLayout(Path(tempfile.gettempdir()).resolve(), "linux")
+        for target in ("claude:../escape", "nowhere:x", "claude:"):
+            with self.subTest(target=target), self.assertRaises(ValueError):
+                layout.resolve(target)
+
+
+class ManagedBlockTest(TempDirTest):
+    def test_insert_replace_and_remove_keep_foreign_text(self):
+        path = self.root / "CLAUDE.md"
+        foreign = "<!-- other:start -->\nTheir block\n<!-- other:end -->\n"
+        path.write_text(foreign, encoding="utf-8")
+        block = ManagedBlock(path)
+        path.write_text(block.merged("Rule one"), encoding="utf-8")
+        self.assertTrue(path.read_text().startswith(BLOCK_START))
+        path.write_text(block.merged("Rule two"), encoding="utf-8")
+        text = path.read_text()
+        self.assertIn("Rule two", text)
+        self.assertNotIn("Rule one", text)
+        self.assertEqual(text.count(BLOCK_START), 1)
+        self.assertEqual(block.without_block(), foreign)
+
+    def test_rules_installed_by_hand_are_wrapped_not_duplicated(self):
+        path = self.root / "CLAUDE.md"
+        path.write_text("Rule one\n\nTheir notes\n", encoding="utf-8")
+        merged = ManagedBlock(path).merged("Rule one")
+        self.assertEqual(merged.count("Rule one"), 1)
+        self.assertIn(f"{BLOCK_END}\nTheir notes", merged)
+
+    def test_file_without_block_has_nothing_to_remove(self):
+        path = self.root / "AGENTS.md"
+        path.write_text("plain", encoding="utf-8")
+        self.assertIsNone(ManagedBlock(path).without_block())
+        self.assertIsNone(ManagedBlock(self.root / "absent.md").without_block())
+
+
+class SettingsTest(TempDirTest):
+    def document(self, data: dict) -> JsonDocument:
+        path = self.root / "settings.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return JsonDocument(path)
+
+    def test_keys_are_set_and_previous_values_come_back(self):
+        document = self.document({"permissions": {"defaultMode": "default", "allow": ["Bash(ls)"]}, "theme": "light"})
+        record: dict = {}
+        SettingKeys(document, record).apply({"permissions": {"defaultMode": "auto", "allow": ["Read", "Bash(ls)"]}, "new": 1})
+        self.assertEqual(document.data["permissions"], {"defaultMode": "auto", "allow": ["Bash(ls)", "Read"]})
+        self.assertEqual(document.data["new"], 1)
+        SettingKeys(document, record).remove_all()
+        self.assertEqual(document.data, {"permissions": {"defaultMode": "default", "allow": ["Bash(ls)"]}, "theme": "light"})
+
+    def test_a_key_dropped_from_the_setup_is_restored_and_hand_edits_survive(self):
+        document = self.document({})
+        record: dict = {}
+        SettingKeys(document, record).apply({"a": {"b": 1}, "c": 2})
+        document.data["c"] = 99
+        SettingKeys(document, record).apply({"a": {"b": 1}})
+        self.assertEqual(document.data, {"a": {"b": 1}, "c": 99})
+        SettingKeys(document, record).remove_all()
+        self.assertEqual(document.data, {"c": 99})
+
+    def test_list_items_a_layer_no_longer_adds_are_taken_out(self):
+        document = self.document({"permissions": {"allow": ["Mine"]}})
+        record: dict = {}
+        SettingKeys(document, record).apply({"permissions": {"allow": ["Read", "Layer"]}})
+        SettingKeys(document, record).apply({"permissions": {"allow": ["Read"]}})
+        self.assertEqual(document.data["permissions"]["allow"], ["Mine", "Read"])
+        SettingKeys(document, record).remove_all()
+        self.assertEqual(document.data["permissions"]["allow"], ["Mine"])
+
+    def test_hook_table_is_idempotent_and_leaves_foreign_hooks(self):
+        foreign = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "their-hook"}]}]}}
+        document = self.document(foreign)
+        entries = [HookEntry("Stop", "", "ours", 30), HookEntry("PreToolUse", "Bash", "gate", 900)]
+        table = HookTable(document)
+        table.add(entries)
+        table.add(entries)
+        self.assertEqual(len(document.data["hooks"]["Stop"][0]["hooks"]), 2)
+        self.assertEqual(document.data["hooks"]["PreToolUse"], [{"matcher": "Bash", "hooks": [{"type": "command", "command": "gate", "timeout": 900}]}])
+        table.remove(entries)
+        self.assertEqual(document.data, foreign)
+
+    def test_broken_json_is_reported_not_overwritten(self):
+        path = self.root / "settings.json"
+        path.write_text("{broken", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            JsonDocument(path)
+
+
+class FileWriterTest(TempDirTest):
+    def writer(self, answers: dict, ledger: Ledger | None = None) -> FileWriter:
+        return FileWriter(ledger or Ledger(), AnswersPrompter(answers), Backups(self.root / "backups"), self.root, dry_run=False)
+
+    def test_same_content_is_taken_over_and_changed_own_file_is_replaced(self):
+        path = self.root / "a.md"
+        path.write_text("v1", encoding="utf-8")
+        writer = self.writer({})
+        writer.write(path, b"v1")
+        self.assertEqual(writer.changes, [])
+        writer.write(path, b"v2")
+        self.assertEqual(path.read_bytes(), b"v2")
+        self.assertEqual([item.read_text() for item in (self.root / "backups").rglob("a.md")], ["v1"])
+
+    def test_persons_file_is_kept_or_backed_up_as_answered(self):
+        path = self.root / "b.md"
+        path.write_text("mine", encoding="utf-8")
+        self.writer({"conflict": "keep"}).write(path, b"setup")
+        self.assertEqual(path.read_text(), "mine")
+        self.writer({"conflict": "backup"}).write(path, b"setup")
+        self.assertEqual(path.read_text(), "setup")
+        self.assertEqual([item.read_text() for item in (self.root / "backups").rglob("b.md")], ["mine"])
+
+    def test_dropped_files_are_removed_only_when_unchanged(self):
+        ledger = Ledger()
+        writer = self.writer({}, ledger)
+        kept, edited = self.root / "kept.md", self.root / "edited.md"
+        writer.write(kept, b"k")
+        writer.write(edited, b"e")
+        edited.write_text("edited by hand", encoding="utf-8")
+        writer.remove_unowned(set())
+        self.assertFalse(kept.exists())
+        self.assertTrue(edited.exists())
+        self.assertEqual(ledger.files, {})
+
+
+class WizardTest(unittest.TestCase):
+    def environment(self, claude: AgentLogin, codex: AgentLogin, gh: bool = True) -> Environment:
+        environment = Environment(OsLayout(Path("/tmp"), "linux"))
+        environment.claude, environment.codex, environment.gh_logged_in = claude, codex, gh
+        environment.git_name, environment.git_email = "Ann", "a@example.org"
+        return environment
+
+    def wizard(self, environment: Environment, answers: dict, previous: Profile | None = None) -> Wizard:
+        return Wizard(environment, AnswersPrompter(answers), McpCatalog(), previous)
+
+    def test_both_logged_in_asks_nothing_about_agents(self):
+        both = self.environment(AgentLogin(True, True), AgentLogin(True, True))
+        self.assertEqual(self.wizard(both, {"agents": ["codex"]}).agents(), ["claude", "codex"])
+
+    def test_missing_login_asks_with_logged_in_agent_as_default(self):
+        only_codex = self.environment(AgentLogin(True, False), AgentLogin(True, True))
+        self.assertEqual(self.wizard(only_codex, {}).agents(), ["codex"])
+        self.assertEqual(self.wizard(only_codex, {"agents": ["claude", "codex"]}).agents(), ["claude", "codex"])
+        nothing = self.environment(AgentLogin(False, False), AgentLogin(False, False))
+        self.assertEqual(self.wizard(nothing, {}).agents(), ["claude"])
+
+    def test_first_run_profile_uses_git_identity_defaults(self):
+        environment = self.environment(AgentLogin(True, True), AgentLogin(False, False), gh=False)
+        wizard = self.wizard(environment, {"agents": ["claude"], "github": "skip"})
+        profile = wizard.build(wizard.sections(), [])
+        self.assertEqual((profile.name, profile.personal_email), ("Ann", "a@example.org"))
+        self.assertEqual(profile.optional_mcp, ["excalidraw"])
+        self.assertFalse(profile.github_mcp)
+
+    def test_second_run_changes_only_chosen_sections(self):
+        previous = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", optional_mcp=["figma"])
+        environment = self.environment(AgentLogin(True, True), AgentLogin(True, True))
+        wizard = self.wizard(environment, {"change": ["personal"], "name": "Anna"}, previous)
+        profile = wizard.build(wizard.sections(), [])
+        self.assertEqual((profile.name, profile.agents, profile.optional_mcp), ("Anna", ["claude"], ["figma"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,40 @@
+"""StateM, the runbook engine behind the dev-task workflow: source at a pinned commit, its own venv, a `statem` command."""
+
+from __future__ import annotations
+
+import logging
+
+from .files import FileWriter
+from .ledger import Ledger
+from .oslayout import OsLayout
+from .runner import CommandRunner
+
+log = logging.getLogger("ml_setup")
+REPOSITORY_URL = "https://github.com/henryqin1997/statem"
+PINNED_COMMIT = "51e4ae52b552d7e7fdd4383bc7377e421ea19967"
+PYTHON_VERSION = "3.12"
+
+
+class StatemInstaller:
+    def __init__(self, layout: OsLayout, runner: CommandRunner, ledger: Ledger, uv: str, git: str):
+        self.layout, self.runner, self.ledger, self.uv, self.git = layout, runner, ledger, uv, git
+
+    def apply(self, writer: FileWriter) -> None:
+        source = self.layout.statem_source
+        if not (source / ".git").is_dir():
+            source.parent.mkdir(parents=True, exist_ok=True)
+            self.runner.run([self.git, "clone", "--quiet", REPOSITORY_URL, str(source)])
+        current = self.runner.probe([self.git, "-C", str(source), "rev-parse", "HEAD"])
+        if not current or current.stdout.strip() != PINNED_COMMIT:
+            self.runner.run([self.git, "-C", str(source), "fetch", "--quiet", "origin"])
+            self.runner.run([self.git, "-C", str(source), "checkout", "--quiet", PINNED_COMMIT])
+        python = self.layout.venv_python(self.layout.statem_venv)
+        if not python.exists():
+            self.runner.run([self.uv, "venv", "--quiet", "--python", PYTHON_VERSION, str(self.layout.statem_venv)])
+        self.runner.run([self.uv, "pip", "install", "--quiet", "--python", str(python), str(source)])
+        cli = self.layout.claude_dir / "statem" / "statem_cli.py"
+        if self.layout.is_windows:
+            writer.write(self.layout.bin_dir / "statem.cmd", f'@"{python}" "{cli}" %*\r\n'.encode())
+        else:
+            writer.write(self.layout.bin_dir / "statem", f'#!/bin/sh\nexec "{python}" "{cli}" "$@"\n'.encode(), executable=True)
+        self.ledger.statem = True

@@ -1,0 +1,14 @@
+{
+  "name": "ml-setup",
+  "owner": {
+    "name": "ml-setup"
+  },
+  "description": "Claude Code plugins of the ml-setup wizard",
+  "plugins": [
+    {
+      "name": "bg-watch",
+      "source": "./bg-watch",
+      "description": "Side pane with every background task of the session: elapsed time, last output, silence and failures"
+    }
+  ]
+}

@@ -1,0 +1,172 @@
+"""Rule numbering of the instruction files: every rule reference points to a rule that exists.
+
+General rules are numbered in CLAUDE.md, phase rules (PLAN-n, BUILD-n, ...) in phases/*.md; both refer to each
+other by number, so a renumbering that misses a reference silently changes its meaning. The Codex rules keep the
+same numbers with gaps and are read alone, so their references must resolve inside them.
+Checked on what the layers render for several profiles, with and without a sample workplace layer.
+
+Run: python3 -m unittest discover -s tests
+"""
+
+from __future__ import annotations
+
+import re
+import tempfile
+import unittest
+from collections import Counter
+from pathlib import Path
+
+import sys
+
+REPOSITORY = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPOSITORY))
+
+from ml_setup.layers import Layer, LayerStack  # noqa: E402
+from ml_setup.oslayout import OsLayout  # noqa: E402
+from ml_setup.profile import Profile  # noqa: E402
+
+PHASE_PREFIXES = {"plan": "PLAN", "build": "BUILD", "review": "REV", "publish": "PUB", "corporate": "CORP"}
+
+# The texts are Russian: the stem of "rule" ("pravil-", then any case ending), "and", "...".
+STEM = "\u043f\u0440\u0430\u0432\u0438\u043b"
+ENDINGS = {"o": "\u043e", "u": "\u0443", "om": "\u043e\u043c", "a": "\u0430"}
+RULE_STEM = "[\u041f" + STEM[0] + "]" + STEM[1:] + "[\u0430-\u044f\u0451]*"
+AND = "\u0438"
+ELLIPSIS = "\u2026"
+
+PHASE_ID = r"(?:PLAN|BUILD|REV|PUB|CORP)-\d+"
+RULE_ID = rf"(?:{PHASE_ID}|\d+)"
+SEPARATOR = rf"(?:\s*,\s*|\s+{AND}\s+|\s*(?:{ELLIPSIS}|\.\.\.)\s*)"
+NUMBERED_REFERENCE = re.compile(rf"{RULE_STEM}\s+({RULE_ID}(?:{SEPARATOR}{RULE_ID})*)\b")
+STANDALONE_PHASE_ID = re.compile(rf"\b{PHASE_ID}\b")
+DEFINITION = re.compile(rf"^\s*({RULE_ID})\.\s", re.M)
+
+
+class RuleText:
+    """The rule part of one instruction file: which rules it defines and which it refers to."""
+
+    def __init__(self, path: Path, text: str | None = None):
+        self.path = path
+        self.text = path.read_text(encoding="utf-8") if text is None else text
+
+    def definitions(self) -> list[str]:
+        return DEFINITION.findall(self.text)
+
+    def references(self) -> list[tuple[int, str]]:
+        """(line number, rule id) for every rule id this text mentions outside its own definitions."""
+        found: list[tuple[int, str]] = []
+        for number, line in enumerate(self.text.splitlines(), start=1):
+            body = DEFINITION.sub("", line, count=1)
+            ids = [rule_id for match in NUMBERED_REFERENCE.finditer(body) for rule_id in re.findall(RULE_ID, match.group(1))]
+            ids += STANDALONE_PHASE_ID.findall(body)
+            found += [(number, rule_id) for rule_id in dict.fromkeys(ids)]
+        return found
+
+    def dangling(self, known: set[str]) -> list[str]:
+        return [f"{self.path.name}:{number}: {rule_id}" for number, rule_id in self.references() if rule_id not in known]
+
+
+class ReferenceParserTest(unittest.TestCase):
+    """The parser itself, so that a regex that matches nothing cannot pass the checks below."""
+
+    @staticmethod
+    def rule(ending: str, capital: bool = False) -> str:
+        word = STEM + ENDINGS[ending]
+        return "\u041f" + word[1:] if capital else word
+
+    def references(self, line: str) -> list[str]:
+        rule_text = RuleText.__new__(RuleText)
+        rule_text.path, rule_text.text = Path("parser-sample.md"), line
+        return [rule_id for _number, rule_id in rule_text.references()]
+
+    def test_every_case_form_and_list_shape(self):
+        self.assertEqual(self.references(f"({self.rule('o')} 23)"), ["23"])
+        self.assertEqual(self.references(f"{self.rule('o', capital=True)} 16 matters"), ["16"])
+        self.assertEqual(self.references(f"{self.rule('u')} 36, {self.rule('om')} 13"), ["36", "13"])
+        self.assertEqual(self.references(f"{self.rule('a')} PUB-1, 9, PUB-3 {AND} 37."), ["PUB-1", "9", "PUB-3", "37"])
+        self.assertEqual(self.references(f"(PUB-4{ELLIPSIS}PUB-12)"), ["PUB-4", "PUB-12"])
+
+    def test_definitions_and_words_without_numbers_are_not_references(self):
+        self.assertEqual(self.references(f"38. {self.rule('o')}"), [])
+        self.assertEqual(self.references(f"BUILD-4. {self.rule('a')} code"), [])
+        self.assertEqual(self.references(f"{self.rule('o')} system prompt"), [])
+
+
+SCENARIOS = {
+    "core, male": (Profile(agents=["claude", "codex"], name="Ann", personal_email="a@example.org", address_form="male"), []),
+    "core, neutral, no work email": (Profile(agents=["claude"], name="Ann", personal_email="a@example.org"), []),
+    "core + workplace": (
+        Profile(agents=["claude", "codex"], name="Ann", personal_email="a@example.org", work_email="a@work.example",
+                address_form="female", layer_answers={"sample-workplace": {"login": "ann"}}),
+        [REPOSITORY / "tests" / "fixtures" / "workplace-layer"],
+    ),
+}
+
+
+class Rendered:
+    """What the layers write for one profile: the rules of each agent and the phase files."""
+
+    def __init__(self, profile: Profile, extra: list[Path]):
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(path) for path in extra]])
+        renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
+        layout = OsLayout(Path(tempfile.gettempdir()).resolve() / "rule-references-home", "linux")
+        self.claude = RuleText(Path("CLAUDE.md"), stack.rules_text(renderer, "claude"))
+        self.codex = RuleText(Path("AGENTS.md"), stack.rules_text(renderer, "codex"))
+        files = stack.files(layout, renderer)
+        phase_dir = layout.resolve("claude:phases/x").parent
+        self.phases = {path.stem: RuleText(path, data.decode("utf-8")) for path, data in files.items() if path.parent == phase_dir}
+        self.all_text = "\n".join([self.claude.text, self.codex.text, *[text.text for text in self.phases.values()]])
+
+
+class RuleReferencesTest(unittest.TestCase):
+    @staticmethod
+    def scenarios() -> list[Rendered]:
+        return [Rendered(profile, extra) for profile, extra in SCENARIOS.values()]
+
+    @staticmethod
+    def known(rendered: Rendered) -> set[str]:
+        return set(rendered.claude.definitions()).union(*(set(text.definitions()) for text in rendered.phases.values()))
+
+    def test_no_template_braces_survive(self):
+        for rendered in self.scenarios():
+            self.assertNotIn("{{", rendered.all_text)
+
+    def test_general_rules_are_numbered_one_by_one(self):
+        for rendered in self.scenarios():
+            numbers = rendered.claude.definitions()
+            self.assertTrue(numbers)
+            self.assertEqual(numbers, [str(number) for number in range(1, len(numbers) + 1)])
+
+    def test_each_phase_file_numbers_its_own_prefix_one_by_one(self):
+        for rendered in self.scenarios():
+            for name, text in rendered.phases.items():
+                prefix = PHASE_PREFIXES[name]
+                ids = text.definitions()
+                self.assertTrue(ids, name)
+                self.assertEqual(ids, [f"{prefix}-{number}" for number in range(1, len(ids) + 1)], name)
+
+    def test_references_in_claude_rules_and_phase_files_resolve(self):
+        for rendered in self.scenarios():
+            known = self.known(rendered)
+            dangling = [entry for text in (rendered.claude, *rendered.phases.values()) for entry in text.dangling(known)]
+            self.assertEqual(dangling, [])
+
+    def test_codex_rules_resolve_inside_themselves_and_keep_the_numbers(self):
+        for rendered in self.scenarios():
+            mirrored = rendered.codex.definitions()
+            self.assertEqual([rule_id for rule_id, count in Counter(mirrored).items() if count > 1], [])
+            self.assertEqual(rendered.codex.dangling(set(mirrored)), [])
+            self.assertEqual(sorted(set(mirrored) - self.known(rendered)), [])
+
+    def test_identity_and_address_follow_the_profile(self):
+        rendered = Rendered(*SCENARIOS["core + workplace"])
+        self.assertIn("a@work.example", rendered.phases["publish"].text)
+        self.assertIn("женщина", rendered.claude.text)
+        self.assertIn("PUB-4.", rendered.phases["publish"].text)
+        neutral = Rendered(*SCENARIOS["core, neutral, no work email"])
+        self.assertNotIn("О пользователе", neutral.claude.text)
+        self.assertIn("the email a@example.org", neutral.phases["publish"].text)
+
+
+if __name__ == "__main__":
+    unittest.main()

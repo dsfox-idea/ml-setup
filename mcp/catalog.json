@@ -1,0 +1,9 @@
+[
+  {"name": "context7", "url": "https://mcp.context7.com/mcp", "choice": "always"},
+  {"name": "playwright", "command": ["npx", "@playwright/mcp@latest"], "needs": ["node"], "choice": "always"},
+  {"name": "chrome-devtools", "command": ["npx", "-y", "chrome-devtools-mcp@latest", "--no-usage-statistics", "--no-performance-crux"], "needs": ["node"], "choice": "always"},
+  {"name": "github", "wrapper": "github_mcp.py", "needs": ["gh"], "choice": "github"},
+  {"name": "excalidraw", "url": "https://mcp.excalidraw.com", "choice": "optional", "default": true, "label": "Excalidraw: схемы и диаграммы"},
+  {"name": "figma", "url": "https://mcp.figma.com/mcp", "choice": "optional", "default": false, "label": "Figma: дизайн-макеты (нужен аккаунт Figma)"},
+  {"name": "gopls", "command": ["gopls", "mcp"], "needs": ["gopls"], "choice": "auto"}
+]

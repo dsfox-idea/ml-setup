@@ -1,0 +1,24 @@
+{
+  "name": "sample-workplace",
+  "vars": {
+    "corporate_phase_note": ", corporate.md (CORP-n, workplace tools)",
+    "corporate_publish_note": " Together with corporate.md for workplace work.",
+    "corporate_push_note": " (PUB-4)"
+  },
+  "questions": [{"key": "login", "text": "Workplace login", "default": "someone"}],
+  "rules": {"claude": "rules/workplace.md", "codex": "rules/workplace-codex.md"},
+  "files": [
+    {"from": "phases/corporate.md", "to": "claude:phases/corporate.md"},
+    {"from": "phases/publish.md", "to": "claude:phases/publish.md"},
+    {"from": "hooks", "to": "claude:hooks"}
+  ],
+  "hooks": [
+    {"agent": "claude", "event": "PreToolUse", "matcher": "Bash", "script": "workplace_gate.py", "timeout": 30}
+  ],
+  "settings": {"claude": {"permissions": {"allow": ["Bash(vcsx push *)"]}}},
+  "hook_config": {
+    "workplace_roots": ["~/work/{{login}}"],
+    "workplace_programs": ["vcsx"],
+    "workplace_skill_prefixes": ["corp-"]
+  }
+}

@@ -1,0 +1,203 @@
+"""Merging the setup's keys and hooks into JSON settings files without touching anything else in them."""
+
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+
+log = logging.getLogger("ml_setup")
+MISSING = object()
+
+
+class JsonDocument:
+    def __init__(self, path: Path):
+        self.path = path
+        if path.is_file() and path.read_text(encoding="utf-8").strip():
+            try:
+                self.data = json.loads(path.read_text(encoding="utf-8"))
+            except ValueError as error:
+                raise ValueError(f"{path} is not valid JSON ({error}); fix it or move it away and run again") from error
+        else:
+            self.data = {}
+        self.original = json.dumps(self.data, sort_keys=True)
+
+    @property
+    def changed(self) -> bool:
+        return json.dumps(self.data, sort_keys=True) != self.original
+
+    def text(self) -> str:
+        return json.dumps(self.data, ensure_ascii=False, indent=2) + "\n"
+
+
+@dataclass(frozen=True)
+class HookEntry:
+    event: str
+    matcher: str
+    command: str
+    timeout: int
+
+    def key(self) -> str:
+        return f"{self.event}\t{self.matcher}\t{self.command}"
+
+    def as_dict(self) -> dict:
+        return {"event": self.event, "matcher": self.matcher, "command": self.command, "timeout": self.timeout}
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "HookEntry":
+        return cls(data["event"], data.get("matcher", ""), data["command"], int(data.get("timeout", 10)))
+
+
+class HookTable:
+    """The `hooks` object of Claude's settings.json and Codex's hooks.json: event -> [{matcher, hooks: [...]}]."""
+
+    def __init__(self, document: JsonDocument):
+        self.document = document
+
+    def _events(self) -> dict:
+        return self.document.data.setdefault("hooks", {})
+
+    def remove(self, entries: list[HookEntry]) -> None:
+        commands = {(entry.event, entry.command) for entry in entries}
+        events = self.document.data.get("hooks", {})
+        for event in list(events):
+            groups = []
+            for group in events[event]:
+                kept = [hook for hook in group.get("hooks", []) if (event, hook.get("command")) not in commands]
+                if kept:
+                    groups.append({**group, "hooks": kept})
+            if groups:
+                events[event] = groups
+            else:
+                del events[event]
+        if "hooks" in self.document.data and not self.document.data["hooks"]:
+            del self.document.data["hooks"]
+
+    def remove_scripts(self, scripts: list[str]) -> None:
+        """Hooks that run one of these scripts with any interpreter: the setup's own scripts, installed by hand."""
+        events = self.document.data.get("hooks", {})
+        for event in list(events):
+            groups = []
+            for group in events[event]:
+                kept = [hook for hook in group.get("hooks", [])
+                        if not any(str(hook.get("command", "")).replace("\\", "/").rstrip().endswith((script, f'"{script}"', f"'{script}'"))
+                                   for script in scripts)]
+                if kept:
+                    groups.append({**group, "hooks": kept})
+            if groups:
+                events[event] = groups
+            else:
+                del events[event]
+
+    def add(self, entries: list[HookEntry]) -> None:
+        events = self._events()
+        for entry in entries:
+            groups = events.setdefault(entry.event, [])
+            group = next((item for item in groups if item.get("matcher", "") == entry.matcher), None)
+            if group is None:
+                group = {"matcher": entry.matcher, "hooks": []} if entry.matcher else {"hooks": []}
+                groups.append(group)
+            if not any(hook.get("command") == entry.command for hook in group["hooks"]):
+                group["hooks"].append({"type": "command", "command": entry.command, "timeout": entry.timeout})
+
+
+class SettingKeys:
+    """Leaf keys the setup sets, remembering what was there before so uninstall can put it back.
+
+    Lists are merged: the setup adds its items and later removes only the items it added.
+    """
+
+    def __init__(self, document: JsonDocument, record: dict):
+        self.document = document
+        self.record = record
+        self.record.setdefault("set", {})
+        self.record.setdefault("added", {})
+
+    @staticmethod
+    def flatten(data: dict, prefix: str = "") -> dict[str, object]:
+        flat: dict[str, object] = {}
+        for key, value in data.items():
+            path = f"{prefix}.{key}" if prefix else key
+            if isinstance(value, dict) and value:
+                flat.update(SettingKeys.flatten(value, path))
+            else:
+                flat[path] = value
+        return flat
+
+    def _get(self, path: str):
+        node = self.document.data
+        for part in path.split("."):
+            if not isinstance(node, dict) or part not in node:
+                return MISSING
+            node = node[part]
+        return node
+
+    def _set(self, path: str, value) -> None:
+        node = self.document.data
+        parts = path.split(".")
+        for part in parts[:-1]:
+            node = node.setdefault(part, {})
+        node[parts[-1]] = value
+
+    def _delete(self, path: str) -> None:
+        parts = path.split(".")
+        chain = [self.document.data]
+        for part in parts[:-1]:
+            nxt = chain[-1].get(part)
+            if not isinstance(nxt, dict):
+                return
+            chain.append(nxt)
+        chain[-1].pop(parts[-1], None)
+        for depth in range(len(chain) - 1, 0, -1):
+            if not chain[depth]:
+                chain[depth - 1].pop(parts[depth - 1], None)
+
+    def apply(self, desired: dict) -> None:
+        flat = self.flatten(desired)
+        for path in [path for path in self.record["set"] if path not in flat]:
+            self._restore(path)
+        for path in [path for path in self.record["added"] if path not in flat]:
+            self._remove_added(path)
+        for path, value in flat.items():
+            current = self._get(path)
+            if isinstance(value, list):
+                added = self.record["added"].setdefault(path, [])
+                dropped = [item for item in added if item not in value]
+                existing = [item for item in (current if isinstance(current, list) else []) if item not in dropped]
+                missing = [item for item in value if item not in existing]
+                if missing or dropped or current is MISSING:
+                    self._set(path, existing + missing)
+                added[:] = [item for item in added if item not in dropped]
+                added.extend(item for item in missing if item not in added)
+            else:
+                if path not in self.record["set"]:
+                    self.record["set"][path] = {"previous": None if current is MISSING else current, "had": current is not MISSING}
+                self.record["set"][path]["value"] = value
+                self._set(path, value)
+
+    def remove_all(self) -> None:
+        for path in list(self.record["set"]):
+            self._restore(path)
+        for path in list(self.record["added"]):
+            self._remove_added(path)
+
+    def _restore(self, path: str) -> None:
+        entry = self.record["set"].pop(path)
+        if self._get(path) != entry.get("value"):
+            log.info("setting %s was changed by hand; left as is", path)
+            return
+        if entry["had"]:
+            self._set(path, entry["previous"])
+        else:
+            self._delete(path)
+
+    def _remove_added(self, path: str) -> None:
+        added = self.record["added"].pop(path)
+        current = self._get(path)
+        if isinstance(current, list):
+            remaining = [item for item in current if item not in added]
+            if remaining:
+                self._set(path, remaining)
+            else:
+                self._delete(path)

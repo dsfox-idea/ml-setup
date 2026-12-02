@@ -1,0 +1,146 @@
+"""PreToolUse hook: Codex reviews a pull request before it is published.
+
+Publishing makes a PR visible to reviewers: `gh pr create` without --draft, `gh pr ready [N]`, and the
+publishing commands of a workplace version control adapter (review_common.VcsRegistry). Drafts and pushes
+are not checked here.
+
+Codex (the model of the person's Codex configuration, medium effort, read-only sandbox) gets the PR diff without documents and
+the PR description as the requirement. Findings P0-P1 deny the command once per diff; publishing
+the same diff again is allowed with a warning, so a disputed finding does not lock the PR. P2-P3
+are shown as a warning. A verdict is remembered per diff and not repeated.
+
+Manual mode for PRs published in a web UI:
+    codex_publish_gate.py --gh-pr N --repo DIR
+    codex_publish_gate.py --pr ID --vcs NAME [--repo DIR]   (a workplace adapter's PR)
+A stacked PR is reviewed as its own layer: --base PARENT --head BRANCH (the working copy should be
+checked out at BRANCH, Codex reads it for context).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from review_common import BLOCKING, CodexReviewer, PatchSet, Publication, PullRequestSource  # noqa: E402
+
+HOME = Path.home()
+STATE_DIR = HOME / ".claude" / "codex-review"
+MARKS = STATE_DIR / "publish"
+LOG = STATE_DIR / "gate.log"
+
+
+def log(message: str) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    with LOG.open("a", encoding="utf-8") as handle:
+        handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + message + "\n")
+
+
+class PublishGate:
+    """Reviews a publication once per diff and decides whether it may proceed."""
+
+    def __init__(self, publication: Publication):
+        self.publication = publication
+
+    def check(self) -> tuple[str, str]:
+        """Returns (decision, message): decision is allow, warn or deny."""
+        source = PullRequestSource(self.publication)
+        patches = PatchSet(source.patch())
+        if not patches.parts:
+            return "allow", ""
+        mark = MARKS / f"{patches.digest()}.json"
+        if mark.is_file():
+            previous = json.loads(mark.read_text(encoding="utf-8"))
+            if not previous["blocking"]:
+                return "allow", ""
+            return "warn", (
+                "Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. "
+                f"Отчет: {previous['report']}"
+            )
+        started = time.time()
+        verdict = CodexReviewer(patches.workdir(self.publication.repo)).review(source.description(), patches.text())
+        findings = verdict.get("findings", [])
+        blocking = [item for item in findings if item.get("priority") in BLOCKING]
+        report = self._report(patches, verdict, time.time() - started)
+        MARKS.mkdir(parents=True, exist_ok=True)
+        mark.write_text(json.dumps({"blocking": bool(blocking), "report": str(report)}), encoding="utf-8")
+        listing = "\n".join(
+            f"- {item['priority']} {item['file']}:{item['line']} — {item['title']}. {item['body']}" for item in findings
+        )
+        summary = f"Codex ({CodexReviewer.MODEL}, {CodexReviewer.EFFORT}): {len(findings)} находок, из них P0–P1: {len(blocking)}. Отчет: {report}"
+        if blocking:
+            return "deny", (
+                "Публикация PR остановлена: независимое ревью Codex нашло P0–P1. Исправь (с тестом, где это "
+                "поведение) или объясни пользователю, почему это не дефект; повторная публикация того же "
+                f"диффа пройдет с предупреждением.\n{summary}\n{verdict.get('summary', '')}\n{listing}"
+            )
+        if findings:
+            return "warn", summary + "\n" + listing
+        return "allow", summary
+
+    def _report(self, patches: PatchSet, verdict: dict, seconds: float) -> Path:
+        directory = STATE_DIR / "reports"
+        directory.mkdir(parents=True, exist_ok=True)
+        label = self.publication.pr or self.publication.repo.name
+        path = directory / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.publication.vcs}-{label}.md"
+        lines = [f"# Codex review ({CodexReviewer.MODEL}, {CodexReviewer.EFFORT}), {seconds:.0f} s", "", f"Repository: {self.publication.repo}",
+                 f"PR: {self.publication.pr or '(current branch)'}", "Files: " + ", ".join(patches.files), "",
+                 verdict.get("summary", ""), ""]
+        for item in verdict.get("findings", []):
+            lines.append(f"- **{item['priority']}** `{item['file']}:{item['line']}` {item['title']}\n  {item['body']}")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+
+def hook() -> int:
+    try:
+        payload = json.load(sys.stdin)
+        if payload.get("tool_name") != "Bash":
+            return 0
+        publication = Publication.parse((payload.get("tool_input") or {}).get("command", ""), Path(payload.get("cwd") or os.getcwd()))
+        if publication is None:
+            return 0
+        decision, message = PublishGate(publication).check()
+    except Exception as error:  # the gate must not stop work because of its own failure
+        log(f"gate error: {error!r}")
+        print(json.dumps({"systemMessage": f"Codex-ревью перед публикацией не выполнено: {str(error)[:300]}"}, ensure_ascii=False))
+        return 0
+    if decision == "deny":
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                 "permissionDecisionReason": message},
+                          "systemMessage": message.splitlines()[1] if "\n" in message else message}, ensure_ascii=False))
+    elif message:
+        print(json.dumps({"systemMessage": message}, ensure_ascii=False))
+    return 0
+
+
+def manual(arguments: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Codex review of a PR before publishing it in the UI")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--gh-pr")
+    group.add_argument("--pr", help="PR of the version control system named by --vcs")
+    parser.add_argument("--vcs", help="adapter name for --pr")
+    parser.add_argument("--repo", default=os.getcwd())
+    parser.add_argument("--base", help="parent branch of a stacked PR: review only its own layer")
+    parser.add_argument("--head", help="branch of the stacked PR, required with --base")
+    options = parser.parse_args(arguments)
+    if bool(options.base) != bool(options.head):
+        parser.error("--base and --head go together")
+    if options.pr and not options.vcs:
+        parser.error("--pr needs --vcs")
+    vcs, pr = (options.vcs, options.pr) if options.pr else ("gh", options.gh_pr)
+    action = "layer" if options.base else "publish"
+    publication = Publication(vcs, action, Path(options.repo), pr, options.base, None, options.head)
+    decision, message = PublishGate(publication).check()
+    print(decision.upper())
+    print(message)
+    return 2 if decision == "deny" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(manual(sys.argv[1:]) if len(sys.argv) > 1 else hook())

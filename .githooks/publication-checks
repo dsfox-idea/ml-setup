@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Checks before a push: the destination, the test suites and, when gitleaks is installed, a secret scan.
+set -euo pipefail
+
+remote_name=${1:?Missing remote name}
+remote_url=${2:?Missing remote URL}
+if [[ "$remote_name" != origin ]]; then
+  printf '%s\n' 'Refusing push: only origin is authorized.' >&2
+  exit 1
+fi
+case "$remote_url" in
+  https://github.com/dsfox-idea/ml-setup.git|https://github.com/dsfox-idea/ml-setup|git@github.com:dsfox-idea/ml-setup.git) ;;
+  *) printf '%s\n' 'Refusing push: unexpected destination.' >&2; exit 1 ;;
+esac
+
+repository=$(git rev-parse --show-toplevel)
+cd "$repository"
+uv run --no-project --python 3.12 python -m unittest discover -s tests >/dev/null 2>&1 \
+  || { printf '%s\n' 'Refusing push: wizard tests fail.' >&2; exit 1; }
+uv run --no-project --python 3.12 python -m unittest discover -s layers/core/hooks >/dev/null 2>&1 \
+  || { printf '%s\n' 'Refusing push: hook tests fail.' >&2; exit 1; }
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks git --no-banner --redact . >/dev/null 2>&1 || { printf '%s\n' 'Refusing push: gitleaks found a secret.' >&2; exit 1; }
+fi

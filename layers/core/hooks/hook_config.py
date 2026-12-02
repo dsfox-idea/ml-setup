@@ -1,0 +1,77 @@
+"""Machine-local hook settings that optional ml-setup layers write.
+
+The core hooks know only git and gh. A layer for a specific workplace adds its working-copy roots, programs,
+skill prefixes and version control adapters through `hooks.json` in the ml-setup configuration directory;
+without that file every value here is empty and the hooks behave as the core describes.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+
+def config_dir() -> Path:
+    if sys.platform == "win32":
+        return Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming") / "ml-setup"
+    base = os.environ.get("XDG_CONFIG_HOME")
+    return (Path(base) if base else Path.home() / ".config") / "ml-setup"
+
+
+class HookConfig:
+    """Values a layer contributes to the hooks; empty when no layer wrote any."""
+
+    FILE = "hooks.json"
+
+    def __init__(self, data: dict | None = None):
+        self.data = data if data is not None else self._load()
+
+    @classmethod
+    def _load(cls) -> dict:
+        try:
+            loaded = json.loads((config_dir() / cls.FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return loaded if isinstance(loaded, dict) else {}
+
+    def _strings(self, key: str) -> list[str]:
+        value = self.data.get(key)
+        return [item for item in value if isinstance(item, str) and item] if isinstance(value, list) else []
+
+    def workplace_roots(self) -> list[str]:
+        """Directory prefixes whose files and commands start the workplace phase."""
+        return [os.path.expanduser(root) for root in self._strings("workplace_roots")]
+
+    def workplace_programs(self) -> list[str]:
+        """Program names whose every invocation starts the workplace phase."""
+        return self._strings("workplace_programs")
+
+    def workplace_skill_prefixes(self) -> list[str]:
+        return self._strings("workplace_skill_prefixes")
+
+    def publish_programs(self) -> dict[str, list[list[str]]]:
+        """Extra publishing subcommands per program, as {"tool": [["push"], ["pr", "create"]]}."""
+        value = self.data.get("publish_programs")
+        if not isinstance(value, dict):
+            return {}
+        return {
+            name: [pattern for pattern in patterns if isinstance(pattern, list) and pattern]
+            for name, patterns in value.items()
+            if isinstance(name, str) and isinstance(patterns, list)
+        }
+
+    def review_child_env(self) -> dict[str, str]:
+        """Environment for headless reviewer children (keeps workplace session recorders quiet)."""
+        value = self.data.get("review_child_env")
+        if not isinstance(value, dict):
+            return {}
+        return {key: item for key, item in value.items() if isinstance(key, str) and isinstance(item, str)}
+
+    def root_commands(self) -> list[list[str]]:
+        """Commands that print a working-copy root, tried after `git rev-parse --show-toplevel`."""
+        value = self.data.get("root_commands")
+        if not isinstance(value, list):
+            return []
+        return [command for command in value if isinstance(command, list) and command and all(isinstance(word, str) for word in command)]

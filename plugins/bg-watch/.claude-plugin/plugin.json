@@ -1,0 +1,6 @@
+{
+  "name": "bg-watch",
+  "version": "0.1.0",
+  "description": "Side pane with every background task of the session: elapsed time, last output, silence and failures",
+  "types": "./types/index.d.ts"
+}

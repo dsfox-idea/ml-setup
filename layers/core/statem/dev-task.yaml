@@ -1,0 +1,61 @@
+name: dev-task
+initial: plan
+
+nodes:
+  plan:
+    prompt: |
+      Phase rules: ~/.claude/phases/plan.md (read it unless it is already in context).
+      Research the task and write the plan. Save the approved plan (or the path of the plan-mode
+      file plus the user's decisions) to $STATEM_STATE_DIR/runs/$STATEM_RUN_ID/plan.md.
+    before_transfer:
+      - type: command
+        run: 'test -s "$STATEM_STATE_DIR/runs/$STATEM_RUN_ID/plan.md"'
+
+  execute:
+    prompt: |
+      Phase rules: ~/.claude/phases/build.md (read it unless it is already in context).
+      Implement the plan in $STATEM_PROJECT_DIR. Keep the diff scoped. Commit finished steps.
+
+  verify:
+    prompt: |
+      Run the behavior tests and edge cases for the change (BUILD-3, BUILD-4) on the committed HEAD
+      through the evidence tool, so the result is recorded:
+      python3 ~/.claude/hooks/review_evidence.py test --repo "$STATEM_PROJECT_DIR" -- <runner>.
+      Return to execute on a failure.
+    before_transfer:
+      - type: command
+        run: 'python3 -I -S "$HOME/.claude/hooks/review_evidence.py" check test --repo "$STATEM_PROJECT_DIR"'
+
+  review:
+    prompt: |
+      Phase rules: ~/.claude/phases/review.md (read it unless it is already in context).
+      Get the independent review of the diff:
+      python3 ~/.claude/hooks/review_evidence.py review --repo "$STATEM_PROJECT_DIR" --requirements <file>.
+      Fix P0-P1 in execute (new commit, new tests, new review) or dispute them with a reason.
+    before_transfer:
+      - type: command
+        run: 'python3 -I -S "$HOME/.claude/hooks/review_evidence.py" check all --repo "$STATEM_PROJECT_DIR"'
+
+  handoff:
+    prompt: |
+      Report what changed, why, how it was verified, risks and limits (rule 39).
+
+edges:
+  - from: plan
+    to: execute
+    condition: "The plan is approved and saved."
+  - from: execute
+    to: verify
+    condition: "The planned change is implemented and committed."
+  - from: verify
+    to: execute
+    condition: "Verification found a defect to fix."
+  - from: verify
+    to: review
+    condition: "Tests pass on the committed HEAD."
+  - from: review
+    to: execute
+    condition: "Review found changes to make."
+  - from: review
+    to: handoff
+    condition: "Tests and review evidence exist for HEAD; findings are fixed or disputed."

@@ -1,0 +1,473 @@
+"""Shared parts of the review gates: what is being published, its diff, and the reviewers.
+
+Used by codex_publish_gate.py (Codex before a PR is published) and review_evidence.py (Claude review
+evidence before a push). The core knows git and gh; a workplace layer adds other version control systems
+through an optional `vcs_workplace.py` beside this file (see VcsRegistry).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import tempfile
+import hashlib
+from dataclasses import dataclass
+from pathlib import Path
+
+from hook_config import HookConfig
+
+HOOKS = Path(__file__).resolve().parent
+SCHEMA = HOOKS / "codex_review_schema.json"
+CHECKLIST = HOOKS / "review_checklist.md"
+MAX_PATCH_CHARS = 400_000
+DOC_SUFFIXES = {".md", ".markdown", ".rst", ".adoc"}
+BLOCKING = {"P0", "P1"}
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+HEADER = re.compile(r'^diff --git (?:"a/.+?"|a/\S+) (?:"b/(?P<quoted>.+?)"|b/(?P<plain>\S+))\s*$')
+
+
+def run(args: list[str], cwd: Path, timeout: int = 300) -> subprocess.CompletedProcess:
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout)
+
+
+class ShellCommand:
+    """Simple commands of a shell command line, with quotes, newlines and here-documents respected.
+
+    Text inside quotes or a here-document (a commit message that mentions `git push`) is never a command.
+    An unparsable line falls back to a plain split on separators.
+    """
+
+    PUNCTUATION = "();<>|&\n"
+    HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*\n)(?:.*?\n)?[ \t]*\2[ \t]*(?=\n|$)", re.DOTALL)
+
+    @classmethod
+    def is_separator(cls, token: str) -> bool:
+        """shlex joins adjacent operators (`;\\n`, `)\\n\\n`); redirections such as `>&` are not separators."""
+        if not token or any(char not in cls.PUNCTUATION for char in token):
+            return False
+        return any(char in ";|\n()" for char in token) or token in ("&", "&&")
+
+    def __init__(self, text: str):
+        self.text = self.HEREDOC.sub(lambda match: match.group(3), text)
+
+    def commands(self) -> list[list[str]]:
+        return [words for words, _scope in self._scoped()]
+
+    def _scoped(self) -> list[tuple[list[str], tuple[int, ...]]]:
+        """Commands with their subshell scope: the ids of the `(` groups still open around them."""
+        try:
+            tokens = self._tokens()
+        except ValueError:
+            return [(segment.split(), ()) for segment in re.split(r"&&|\|\||;|\||\n", self.text) if segment.strip()]
+        commands: list[tuple[list[str], tuple[int, ...]]] = []
+        current: list[str] = []
+        scope: list[int] = []
+        opened = 0
+        for token in tokens:
+            if not self.is_separator(token):
+                current.append(token)
+                continue
+            if current:
+                commands.append((current, tuple(scope)))
+            current = []
+            for char in token:
+                if char == "(":
+                    opened += 1
+                    scope.append(opened)
+                elif char == ")" and scope:
+                    scope.pop()
+        if current:
+            commands.append((current, tuple(scope)))
+        return commands
+
+    def _tokens(self) -> list[str]:
+        lexer = shlex.shlex(self.text, posix=True, punctuation_chars=self.PUNCTUATION)
+        lexer.whitespace = " \t\r"
+        lexer.whitespace_split = True
+        return list(lexer)
+
+    @staticmethod
+    def program(words: list[str]) -> list[str]:
+        """The words from the program on: without `VAR=value`, env, command, nohup, time, timeout DURATION."""
+        index = 0
+        while index < len(words):
+            word = words[index]
+            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word) or word in ("env", "command", "nohup", "time"):
+                index += 1
+            elif word == "timeout":
+                index += 2
+            else:
+                break
+        return words[index:]
+
+    def directory_of(self, index: int, cwd: Path) -> Path:
+        """The directory command `index` runs in: `cd` before it in the same or an enclosing subshell."""
+        scoped = self._scoped()
+        own_scope = scoped[index][1]
+        directory = cwd
+        for words, scope in scoped[:index]:
+            if own_scope[: len(scope)] != scope:
+                continue
+            if words[0] == "cd" and len(words) > 1:
+                target = Path(os.path.expanduser(words[1]))
+                directory = target if target.is_absolute() else directory / target
+        return directory
+
+    SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+
+    def programs(self, cwd: Path, depth: int = 0) -> list[tuple[list[str], Path]]:
+        """Every program the line runs with its directory, including `sh -c '...'` and `eval ...` bodies."""
+        found: list[tuple[list[str], Path]] = []
+        for index, words in enumerate(self.commands()):
+            program = self.program(words)
+            if not program:
+                continue
+            directory = self.directory_of(index, cwd)
+            body = self._nested_body(program)
+            if body is not None and depth < 3:
+                found += ShellCommand(body).programs(directory, depth + 1)
+            else:
+                found.append((program, directory))
+        return found
+
+    def _nested_body(self, program: list[str]) -> str | None:
+        name = Path(program[0]).name
+        if name == "eval":
+            return " ".join(program[1:])
+        if name in self.SHELLS:
+            for position, word in enumerate(program[1:-1], 1):
+                if word.startswith("-") and not word.startswith("--") and "c" in word[1:]:
+                    return program[position + 1]
+        return None
+
+
+@dataclass
+class Publication:
+    """A PR about to be published: where, which one and against what."""
+
+    vcs: str
+    action: str
+    repo: Path
+    pr: str | None
+    base: str | None
+    message_file: Path | None
+    head: str | None = None
+
+    @classmethod
+    def parse(cls, command: str, cwd: Path) -> "Publication | None":
+        for program, directory in ShellCommand(command).programs(cwd):
+            found = cls._match(program, directory)
+            if found:
+                return found
+        return None
+
+    @classmethod
+    def _match(cls, words: list[str], directory: Path) -> "Publication | None":
+        for adapter in VcsRegistry.adapters():
+            found = adapter.match(words, directory)
+            if found:
+                return found
+        return None
+
+    @staticmethod
+    def _option(words: list[str], name: str) -> str | None:
+        for index, word in enumerate(words):
+            if word == name and index + 1 < len(words):
+                return words[index + 1]
+            if word.startswith(name + "="):
+                return word.split("=", 1)[1]
+        return None
+
+    @classmethod
+    def _file(cls, words: list[str], directory: Path, names: tuple[str, ...] = ("-F", "--file")) -> Path | None:
+        for name in names:
+            value = cls._option(words, name)
+            if value:
+                path = Path(os.path.expanduser(value))
+                return path if path.is_absolute() else directory / path
+        return None
+
+
+class VcsAdapter:
+    """One version control system with its PR tool: working copies, publishing commands, diffs, descriptions."""
+
+    names: tuple[str, ...] = ()
+    root_command: list[str] = []
+
+    def match(self, words: list[str], directory: Path) -> Publication | None:
+        """The publication a command starts, or None when the command is not this system's publishing command."""
+        return None
+
+    def head_command(self) -> list[str]:
+        return [self.names[0], "rev-parse", "HEAD"]
+
+    def status_command(self, untracked: bool) -> list[str]:
+        raise NotImplementedError
+
+    def default_base(self, root: Path) -> str:
+        raise NotImplementedError
+
+    def patch(self, publication: Publication) -> str:
+        raise NotImplementedError
+
+    def pr_description(self, publication: Publication) -> str:
+        return ""
+
+    def accepts_test_runner(self, argv: list[str]) -> bool:
+        """Extra test runners this system's projects use (see review_evidence.RunnerPolicy)."""
+        return False
+
+
+class GitAdapter(VcsAdapter):
+    names = ("git", "gh")
+    root_command = ["git", "rev-parse", "--show-toplevel"]
+
+    def match(self, words: list[str], directory: Path) -> Publication | None:
+        if Path(words[0]).name != "gh":
+            return None
+        if words[1:3] == ["pr", "ready"]:
+            pr = words[3] if len(words) > 3 and not words[3].startswith("-") else None
+            return Publication("gh", "publish", directory, pr, None, None)
+        if words[1:3] == ["pr", "create"] and not set(words[3:]) & {"--draft", "-d"}:
+            base = Publication._option(words, "--base") or Publication._option(words, "-B")
+            return Publication("gh", "create", directory, None, base, Publication._file(words, directory, ("--body-file", "-F")))
+        return None
+
+    def status_command(self, untracked: bool) -> list[str]:
+        return ["git", "status", "--porcelain"] + ([] if untracked else ["--untracked-files=no"])
+
+    def default_base(self, root: Path) -> str:
+        result = run(["git", "rev-parse", "--abbrev-ref", "origin/HEAD"], root)
+        return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else "main"
+
+    def patch(self, publication: Publication) -> str:
+        p = publication
+        if p.action == "layer":
+            return run(["git", "diff", p.base, p.head], p.repo, 600).stdout
+        if p.action == "publish":
+            return run(["gh", "pr", "diff"] + ([p.pr] if p.pr else []), p.repo, 600).stdout
+        base = p.base or run(["git", "rev-parse", "--abbrev-ref", "origin/HEAD"], p.repo).stdout.strip()
+        merge = run(["git", "merge-base", base, "HEAD"], p.repo).stdout.strip()
+        return run(["git", "diff", merge, "HEAD"], p.repo, 600).stdout
+
+    def pr_description(self, publication: Publication) -> str:
+        args = ["gh", "pr", "view", "--json", "title,body"] + ([publication.pr] if publication.pr else [])
+        try:
+            data = json.loads(run(args, publication.repo).stdout)
+            return f"{data.get('title', '')}\n\n{data.get('body', '')}"
+        except ValueError:
+            return ""
+
+
+class VcsRegistry:
+    """The adapters this machine has: git always, plus whatever `vcs_workplace.adapters()` returns."""
+
+    @staticmethod
+    def adapters() -> list[VcsAdapter]:
+        found: list[VcsAdapter] = [GitAdapter()]
+        try:
+            import vcs_workplace  # type: ignore[import-not-found]  # written by a workplace layer
+        except ImportError:
+            return found
+        return found + list(vcs_workplace.adapters())
+
+    @classmethod
+    def for_name(cls, name: str) -> VcsAdapter:
+        for adapter in cls.adapters():
+            if name in adapter.names:
+                return adapter
+        raise ValueError(f"no version control adapter for {name!r}")
+
+
+class PullRequestSource:
+    """The diff and the description of the PR being published."""
+
+    def __init__(self, publication: Publication):
+        self.publication = publication
+        self.repo = publication.repo
+        self.adapter = VcsRegistry.for_name(publication.vcs)
+
+    def patch(self) -> str:
+        return self.adapter.patch(self.publication)
+
+    def description(self) -> str:
+        p = self.publication
+        if p.message_file and p.message_file.is_file():
+            return p.message_file.read_text(encoding="utf-8", errors="replace")
+        return self.adapter.pr_description(p)
+
+
+class PatchSet:
+    """Per-file patches without documents."""
+
+    def __init__(self, patch: str):
+        self.parts: list[str] = []
+        self.files: list[str] = []
+        for chunk in re.split(r"(?=^diff --git )", patch, flags=re.MULTILINE):
+            if not chunk.startswith("diff --git "):
+                continue
+            header = HEADER.match(chunk.splitlines()[0])
+            if header is None:
+                continue
+            name = header.group("quoted") or header.group("plain")
+            if Path(name).suffix.lower() in DOC_SUFFIXES:
+                continue
+            self.parts.append(chunk)
+            self.files.append(name)
+
+    @property
+    def truncated(self) -> bool:
+        return len("".join(self.parts)) > MAX_PATCH_CHARS
+
+    def text(self) -> str:
+        joined = "".join(self.parts)
+        if len(joined) > MAX_PATCH_CHARS:
+            return joined[:MAX_PATCH_CHARS] + "\n# [patch truncated]\n"
+        return joined
+
+    def digest(self) -> str:
+        """Over the whole diff, so a change past the truncation point is a different diff."""
+        return hashlib.sha256("".join(self.parts).encode()).hexdigest()
+
+    def workdir(self, repo: Path) -> Path:
+        """The narrowest directory holding the changed files: no search from a monorepo root."""
+        common = Path(os.path.commonpath([str((repo / name).parent) for name in self.files]))
+        while not common.is_dir() and common != repo:
+            common = common.parent
+        return common
+
+
+class ReviewPrompt:
+    """The reviewer instruction: what a finding is, which failure classes to check, the answer format."""
+
+    TEMPLATE = """Ты независимый ревьюер кода. Ниже дифф pull request перед публикацией ревьюерам и его описание — это источник требований. Найди реальные дефекты.
+
+Находка — реальный дефект: дискретный и исправимый, внесенный этим изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. Перечисли все подходящие находки. Без похвал и пересказа диффа.
+
+{checklist}
+
+Можно читать файлы рабочей копии, чтобы проверить контекст. Ничего не изменяй. Не запускай рекурсивный поиск от корня большого монорепозитория: читай файлы из диффа и соседние каталоги.
+
+Ответ — JSON по схеме: summary (1–3 предложения по-русски) и findings (priority, file, line, title, body по-русски; body — один абзац с условием, при котором дефект проявляется).
+
+Описание PR:
+{description}
+
+Дифф (без документации):
+{patch}
+"""
+
+    INLINE_CHECKLIST = (
+        "Проверь классы ошибок: полный внешний контракт; что на самом деле принимает библиотека; равные значения "
+        "времени; повторная доставка; постоянные и временные сбои; параллельность; все пути записи; NULL с двумя "
+        "смыслами; порядок выкладки; утверждения в описании и комментариях без тестов; соответствие описанию PR; "
+        "тесты, которые проверяют реализацию, а не поведение."
+    )
+
+    def __init__(self, checklist: str):
+        self.checklist = checklist
+
+    @classmethod
+    def inline(cls) -> "ReviewPrompt":
+        return cls(cls.INLINE_CHECKLIST)
+
+    @classmethod
+    def from_checklist(cls, path: Path = CHECKLIST) -> "ReviewPrompt":
+        """The failure-class checklist (review_checklist.md beside this file), items 1..N."""
+        text = path.read_text(encoding="utf-8")
+        return cls("Проверь каждый класс ошибок из чек-листа (каждый пункт уже находил реальные дефекты):\n" + text.strip())
+
+    def render(self, description: str, patch: str) -> str:
+        return self.TEMPLATE.format(checklist=self.checklist, description=description[:8000], patch=patch)
+
+
+class CodexReviewer:
+    """Runs Codex non-interactively in a read-only sandbox and parses its JSON answer.
+
+    MODEL None uses the model of the person's Codex configuration."""
+
+    MODEL: str | None = None
+    EFFORT = "medium"
+    TIMEOUT = 840
+
+    def __init__(self, workdir: Path, prompt: ReviewPrompt | None = None):
+        self.workdir = workdir
+        self.prompt = prompt or ReviewPrompt.inline()
+
+    @property
+    def label(self) -> str:
+        return f"Codex ({self.MODEL or 'default model'}, {self.EFFORT})"
+
+    def review(self, description: str, patch: str) -> dict:
+        with tempfile.TemporaryDirectory() as temp:
+            answer = Path(temp) / "answer.json"
+            command = [
+                "codex", "exec", *(["-m", self.MODEL] if self.MODEL else []), "-c", f'model_reasoning_effort="{self.EFFORT}"',
+                "-s", "read-only", "--skip-git-repo-check", "--ephemeral", "--color", "never",
+                "-C", str(self.workdir), "--output-schema", str(SCHEMA), "-o", str(answer), "-",
+            ]
+            result = subprocess.run(
+                command, input=self.prompt.render(description, patch),
+                capture_output=True, text=True, timeout=self.TIMEOUT,
+            )
+            if result.returncode != 0 or not answer.exists():
+                raise RuntimeError(f"codex exit {result.returncode}: {result.stderr[-800:]}")
+            return json.loads(answer.read_text(encoding="utf-8"))
+
+
+class HeadlessClaude:
+    """One non-interactive Claude call with a JSON-schema answer.
+
+    The child sees user hooks (guards stay on); REVIEW_CHILD keeps phase_context quiet, and a workplace
+    layer's review_child_env (hook_config) keeps its session recorders from recording the child.
+    `tools` is the read-only allowlist; an empty string removes all built-in tools.
+    """
+
+    def __init__(self, model: str, effort: str, tools: str, cwd: Path, timeout: int = 1800):
+        self.model, self.effort, self.tools, self.cwd, self.timeout = model, effort, tools, cwd, timeout
+
+    def ask(self, prompt: str, schema: str) -> tuple[dict, float | None]:
+        command = [
+            "claude", "-p", "--model", self.model, "--effort", self.effort,
+            "--permission-mode", "dontAsk", "--permission-prompts", "none",
+            "--output-format", "json", "--json-schema", schema, "--no-session-persistence",
+        ] + (["--allowedTools", self.tools] if self.tools else ["--tools", ""])
+        environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1"}
+        result = subprocess.run(
+            command, input=prompt, cwd=self.cwd, capture_output=True, text=True, timeout=self.timeout, env=environment,
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"claude exit {result.returncode}: {(result.stderr or result.stdout)[-800:]}")
+        answer = json.loads(result.stdout)
+        structured = answer.get("structured_output")
+        if not isinstance(structured, dict):
+            raise RuntimeError(f"claude returned no structured answer: {str(answer.get('result', ''))[-800:]}")
+        return structured, answer.get("total_cost_usd")
+
+
+class ClaudeReviewer:
+    """A fresh headless Claude with read-only tools reviews the diff against the requirements."""
+
+    MODEL = "claude-opus-5-5"
+    EFFORT = "high"
+
+    def __init__(self, workdir: Path, prompt: ReviewPrompt | None = None, model: str | None = None, effort: str | None = None):
+        self.workdir = workdir
+        self.prompt = prompt or ReviewPrompt.from_checklist()
+        self.model = model or self.MODEL
+        self.effort = effort or self.EFFORT
+        self.cost_usd: float | None = None
+
+    @property
+    def label(self) -> str:
+        return f"Claude ({self.model}, {self.effort})"
+
+    def review(self, description: str, patch: str) -> dict:
+        claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob", self.workdir)
+        structured, self.cost_usd = claude.ask(self.prompt.render(description, patch), SCHEMA.read_text(encoding="utf-8"))
+        if "findings" not in structured:
+            raise RuntimeError("claude returned a review without findings")
+        return structured

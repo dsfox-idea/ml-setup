@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+plugins/*/.claude-plugin/types/
+plugins/*/tsconfig.json
+.DS_Store
