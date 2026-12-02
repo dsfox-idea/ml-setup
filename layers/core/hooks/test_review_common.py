@@ -185,6 +185,13 @@ class ReviewerTest(unittest.TestCase):
         with self.assertRaises(subprocess.TimeoutExpired):
             review_common.run_tree([sys.executable, "-c", "import time; time.sleep(30)"], "", 1)
         self.assertLess(time.monotonic() - started, 15)
+        # A child that starts a long-lived grandchild sharing its output pipes, the shape of npm wrappers.
+        wrapper = ("import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+                   "time.sleep(30)")
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            review_common.run_tree([sys.executable, "-c", wrapper], "", 1)
+        self.assertLess(time.monotonic() - started, 15)
         done = review_common.run_tree([sys.executable, "-c", "import sys; print(sys.stdin.read().upper())"], "ok", 30)
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "OK"))
 

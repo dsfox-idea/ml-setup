@@ -42,17 +42,24 @@ def windows_drive_path(text: str) -> str:
 
 def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, str] | None = None,
              cwd: Path | None = None) -> subprocess.CompletedProcess:
-    """subprocess.run that ends the whole process tree on a timeout. On Windows a .cmd shim (npm installs) runs the
-    real program as a grandchild; killing only the shim leaves it holding the pipes, and run() would wait forever."""
+    """subprocess.run that ends the whole process tree on a timeout. npm installs start the real program as a
+    grandchild (a .cmd shim on Windows, a node wrapper elsewhere); killing only the child leaves the grandchild
+    holding the pipes, and run() would wait for it. The child gets its own process group (POSIX) to kill at once."""
+    posix = os.name != "nt"
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, env=env, cwd=cwd)
+                               text=True, env=env, cwd=cwd, start_new_session=posix)
     try:
         stdout, stderr = process.communicate(input_text, timeout=timeout)
     except subprocess.TimeoutExpired:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False)
+        if posix:
+            import signal
+
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         else:
-            process.kill()
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False)
         process.communicate()
         raise
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
@@ -555,7 +562,9 @@ class ClaudeReviewer:
 
     def review(self, description: str, patch: str) -> dict:
         claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob", self.workdir)
-        structured, self.cost_usd = claude.ask(self.prompt.render(description, patch), SCHEMA.read_text(encoding="utf-8"))
+        # One line: through a .cmd shim on Windows, cmd.exe would cut a multi-line argument at its first newline.
+        schema = json.dumps(json.loads(SCHEMA.read_text(encoding="utf-8")), separators=(",", ":"))
+        structured, self.cost_usd = claude.ask(self.prompt.render(description, patch), schema)
         if "findings" not in structured:
             raise RuntimeError("claude returned a review without findings")
         return structured

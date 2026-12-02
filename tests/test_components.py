@@ -296,6 +296,19 @@ class WizardTest(unittest.TestCase):
         self.assertEqual((profile.name, profile.agents, profile.optional_mcp), ("Anna", ["claude"], ["figma"]))
 
 
+class WindowsPowershellTest(unittest.TestCase):
+    def test_inherited_module_path_is_dropped_for_the_installers(self):
+        import os
+        from unittest import mock
+
+        from ml_setup.toolchain import windows_powershell_env
+
+        with mock.patch.dict(os.environ, {"PSModulePath": "C:/pwsh7/Modules", "KEEP": "1"}):
+            environment = windows_powershell_env()
+        self.assertNotIn("PSModulePath", environment)
+        self.assertEqual(environment["KEEP"], "1")
+
+
 class NodeTest(unittest.TestCase):
     def toolchain(self, version: str, managed: bool):
         from unittest import mock
