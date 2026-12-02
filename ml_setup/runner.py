@@ -29,7 +29,9 @@ class CommandRunner:
     def probe(self, argv: list[str], timeout: int = 30) -> subprocess.CompletedProcess | None:
         """A read-only command (version, status): runs even in dry-run; None when the program is missing."""
         try:
-            return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout, check=False)
+            # No terminal input: a program that would ask a question must fail instead of waiting unseen.
+            return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout, check=False,
+                                  stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as error:
             log.debug("probe %s failed: %s", argv, error)
             return None

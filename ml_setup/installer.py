@@ -154,7 +154,8 @@ class Installer:
                 if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} удален тобой; вернуть его", "", rules.strip()):
                     self.changes.append(f"блок правил не возвращен: {path}")
                     return
-            elif current is not None and digest(current.encode()) != state.get("digest") and current != rules.strip():
+            elif (current is not None and state.get("digest") is not None
+                  and digest(current.encode()) != state["digest"] and current != rules.strip()):
                 if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} (ты его правил)", current, rules.strip()):
                     self.changes.append(f"блок правил оставлен с твоими правками: {path}")
                     return
@@ -311,6 +312,6 @@ class Installer:
             content = ManagedBlock(Path(name)).content()
             if content is None:
                 found.append(f"блок правил удален: {name}")
-            elif digest(content.encode()) != state.get("digest"):
+            elif state.get("digest") is not None and digest(content.encode()) != state["digest"]:
                 found.append(f"блок правил изменен вручную: {name}")
         return found

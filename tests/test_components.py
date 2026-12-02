@@ -304,13 +304,14 @@ class NodeTest(unittest.TestCase):
         from ml_setup.toolchain import Toolchain
 
         environment = Environment(OsLayout(Path("/tmp"), "darwin"))
-        environment.tools = {"node": "/usr/local/bin/node", "brew": "/opt/homebrew/bin/brew"}
+        node = "/opt/homebrew/bin/node" if managed else "/tmp/nvm-sample/versions/node/v18/bin/node"
+        environment.tools = {"node": node, "brew": "/opt/homebrew/bin/brew"}
         environment.refresh = lambda runner: None
         runner = CommandRunner()
         runner.commands = []
         runner.probe = lambda argv, timeout=30: (
             mock.Mock(returncode=0, stdout=version, stderr="") if argv[-1] == "--version"
-            else mock.Mock(returncode=0 if managed else 1, stdout="node 18.0.0" if managed else "", stderr=""))
+            else mock.Mock(returncode=0, stdout="/opt/homebrew\n", stderr=""))
         runner.run = lambda argv, **kwargs: runner.commands.append(argv) or ""
         return Toolchain(environment, runner, AnswersPrompter({})), runner
 

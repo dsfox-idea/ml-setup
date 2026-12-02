@@ -49,14 +49,18 @@ class Toolchain:
         return (int(match.group(1)), int(match.group(2))) if match else None
 
     def _managed_node(self) -> bool:
-        """Whether the system installer we would use also manages the Node on PATH (so it may upgrade it)."""
+        """Whether the Node first on PATH is the one the system installer manages, so upgrading it changes that Node."""
+        node = Path(os.path.realpath(self.environment.tools.get("node", "")))
         if self.layout.is_macos:
-            result = self.runner.probe([self.environment.tools.get("brew", "brew"), "list", "--versions", "node"])
-        elif self.layout.is_windows:
-            result = self.runner.probe([self.environment.tools.get("winget", "winget"), "list", "--id", WINGET_IDS["node"], "-e"])
-        else:
-            result = self.runner.probe(["dpkg", "-s", "nodejs"])
-        return bool(result and result.returncode == 0 and result.stdout.strip())
+            prefix = self.runner.probe([self.environment.tools.get("brew", "brew"), "--prefix"])
+            if not prefix or prefix.returncode != 0 or not prefix.stdout.strip():
+                return False
+            return node.is_relative_to(Path(os.path.realpath(prefix.stdout.strip())))
+        if self.layout.is_windows:
+            program_files = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+            return node.is_relative_to(program_files / "nodejs")
+        installed = self.runner.probe(["dpkg", "-s", "nodejs"])
+        return node == Path("/usr/bin/node") and bool(installed and installed.returncode == 0)
 
     def ensure_node(self) -> str | None:
         """Node.js NODE_MINIMUM or newer for the MCP servers that run through npx (chrome-devtools-mcp needs 20.19+).
