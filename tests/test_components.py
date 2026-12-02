@@ -309,6 +309,30 @@ class WindowsPowershellTest(unittest.TestCase):
         self.assertEqual(environment["KEEP"], "1")
 
 
+class WindowsInstallerTest(unittest.TestCase):
+    def test_agent_installers_run_without_the_inherited_module_path(self):
+        import os
+        from unittest import mock
+
+        from ml_setup.runner import CommandRunner
+        from ml_setup.toolchain import Toolchain
+
+        environment = Environment(OsLayout(Path("C:/Users/ann"), "win32"))
+        environment.refresh = lambda runner: None
+        runner = CommandRunner()
+        calls = []
+        runner.run = lambda argv, **kwargs: calls.append((argv, kwargs.get("env"))) or ""
+        toolchain = Toolchain(environment, runner, AnswersPrompter({}))
+        with mock.patch.dict(os.environ, {"PSModulePath": "C:/pwsh7/Modules"}):
+            toolchain._install("claude")
+            toolchain._install("codex")
+        self.assertEqual(len(calls), 2)
+        for argv, env in calls:
+            self.assertEqual(argv[0], "powershell")
+            self.assertIsNotNone(env)
+            self.assertNotIn("PSModulePath", env)
+
+
 class NodeTest(unittest.TestCase):
     def toolchain(self, version: str, managed: bool):
         from unittest import mock

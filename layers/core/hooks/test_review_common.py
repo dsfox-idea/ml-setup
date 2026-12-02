@@ -195,6 +195,20 @@ class ReviewerTest(unittest.TestCase):
         done = review_common.run_tree([sys.executable, "-c", "import sys; print(sys.stdin.read().upper())"], "ok", 30)
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "OK"))
 
+    def test_claude_runs_by_full_path_with_a_one_line_schema(self):
+        calls = {}
+
+        def fake_run(command, input_text, timeout, env=None, cwd=None):
+            calls["command"] = command
+            return mock.Mock(returncode=0, stdout='{"structured_output": {"summary": "s", "findings": []}}', stderr="")
+
+        with mock.patch.object(review_common.shutil, "which", lambda name: r"C:\npm\claude.cmd"), \
+                mock.patch.object(review_common, "run_tree", fake_run):
+            review_common.ClaudeReviewer(Path("/tmp"), review_common.ReviewPrompt.inline()).review("requirements", "diff")
+        command = calls["command"]
+        self.assertEqual(command[0], r"C:\npm\claude.cmd")
+        self.assertNotIn("\n", command[command.index("--json-schema") + 1])
+
     def test_review_falls_back_to_codex_without_claude(self):
         which = {"claude": None, "codex": "/usr/bin/codex"}
         with mock.patch.object(review_evidence.shutil, "which", lambda name: which[name]):

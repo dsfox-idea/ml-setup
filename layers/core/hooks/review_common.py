@@ -50,7 +50,8 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
                                text=True, env=env, cwd=cwd, start_new_session=posix)
     try:
         stdout, stderr = process.communicate(input_text, timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except BaseException:
+        # A timeout, Ctrl+C or any other interruption: the reviewer is in its own group and would outlive us.
         if posix:
             import signal
 
