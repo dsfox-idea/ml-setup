@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 from pathlib import Path
 
 from .detect import Environment
-from .files import Backups, FileWriter, ManagedBlock
+from .files import Backups, FileWriter, ManagedBlock, ReplaceQuestion
 from .layers import LayerStack
 from .ledger import Ledger, digest
 from .mcp import REPOSITORY as MCP_REPOSITORY
@@ -19,11 +20,12 @@ from .prompter import Prompter
 from .runner import CommandRunner
 from .settings import HookEntry, HookTable, JsonDocument, SettingKeys
 from .statem import PYTHON_VERSION, StatemInstaller
-from .toolchain import Toolchain
+from .toolchain import Toolchain, ToolchainError
 
 log = logging.getLogger("ml_setup")
 
-NODE_SERVERS_NEED = "node"
+AGENT_TITLES = {"claude": "Claude Code", "codex": "Codex"}
+LOGIN_HINTS = {"claude": "claude auth login", "codex": "codex login", "gh": "gh auth login"}
 
 
 class Installer:
@@ -33,6 +35,7 @@ class Installer:
         self.toolchain = Toolchain(environment, runner, prompter)
         self.backups = Backups(self.layout.config_dir / "backups")
         self.writer = FileWriter(ledger, prompter, self.backups, self.layout.home, runner.dry_run)
+        self.question = ReplaceQuestion(prompter)
         self.changes: list[str] = []
         self.warnings: list[str] = []
 
@@ -40,12 +43,16 @@ class Installer:
     def hook_python(self) -> Path:
         return self.layout.venv_python(self.layout.venv)
 
+    def _tool(self, name: str) -> str:
+        """The program's path; in --dry-run a missing program is only planned, so its name stands in."""
+        return self.environment.tools.get(name, name)
+
     # ---- install -------------------------------------------------------------------------------------------------
 
     def prepare_tools(self, profile: Profile) -> None:
         """Programs first: the rest of the setup calls them."""
-        for tool in ("git", "node"):
-            self.toolchain.ensure(tool)
+        self.toolchain.ensure("git")
+        self.toolchain.ensure_node()
         for agent in profile.agents:
             self.toolchain.ensure(agent)
             if not getattr(self.environment, agent).logged_in:
@@ -53,17 +60,26 @@ class Installer:
         if profile.github_mcp:
             self.toolchain.ensure("gh")
             if not self.environment.gh_logged_in:
-                self.toolchain.login("gh")
-        if not self.environment.has("uv"):
+                self._login("gh", "GitHub CLI")
+        if not self.environment.has("uv") and not self.runner.dry_run:
             raise RuntimeError("uv не найден: запускай визард через setup.sh / setup.ps1, они его ставят")
 
     def _offer_login(self, agent: str) -> None:
-        title = {"claude": "Claude Code", "codex": "Codex"}[agent]
+        title = AGENT_TITLES[agent]
         if self.prompter.choose(f"login:{agent}", f"{title} установлен, но вход не выполнен. Войти сейчас?",
                                 [("login", "Войти сейчас"), ("later", "Позже")], "login") == "login":
-            self.toolchain.login(agent)
+            self._login(agent, title)
         if not getattr(self.environment, agent).logged_in:
-            self.warnings.append(f"{title}: вход не выполнен; войди позже ({'claude auth login' if agent == 'claude' else 'codex login'})")
+            self.warnings.append(f"{title}: вход не выполнен; войди позже ({LOGIN_HINTS[agent]})")
+
+    def _login(self, tool: str, title: str) -> None:
+        """A failed or cancelled login is a warning: the rest of the setup does not need it."""
+        try:
+            self.toolchain.login(tool)
+        except ToolchainError as error:
+            log.warning("login %s: %s", tool, error)
+            if tool == "gh":
+                self.warnings.append(f"{title}: вход не выполнен, GitHub MCP не заработает, пока не войдешь ({LOGIN_HINTS[tool]})")
 
     def install(self, profile: Profile, stack: LayerStack) -> None:
         self.prepare_tools(profile)
@@ -73,9 +89,8 @@ class Installer:
         wrapper = self.layout.data_dir / "mcp" / "github_mcp.py"
         contents[wrapper] = (MCP_REPOSITORY / "mcp" / "github_mcp.py").read_bytes()
         hook_config = stack.hook_config(renderer)
-        config_path = self.layout.config_dir / "hooks.json"
         if hook_config:
-            contents[config_path] = (json.dumps(hook_config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            contents[self.layout.config_dir / "hooks.json"] = (json.dumps(hook_config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
         for path, data in sorted(contents.items()):
             self.writer.write(path, data, executable=path.suffix == ".py" and path.parent.name == "hooks")
         self._blocks(profile, {agent: stack.rules_text(renderer, agent) for agent in ("claude", "codex")})
@@ -84,27 +99,42 @@ class Installer:
         else:
             self._remove_claude_settings()
         self._codex_hooks(profile, stack)
-        StatemInstaller(self.layout, self.runner, self.ledger, self.environment.tools["uv"],
-                        self.environment.tools["git"]).apply(self.writer)
+        StatemInstaller(self.layout, self.runner, self.ledger, self._tool("uv"), self._tool("git")).apply(self.writer)
         statem_wrappers = {self.layout.bin_dir / "statem", self.layout.bin_dir / "statem.cmd"}
         self.writer.remove_unowned(set(contents) | statem_wrappers)
         self.changes += self.writer.changes
         self._mcp(profile)
+        plugins = PluginInstaller(self.environment, self.runner, self.ledger)
         if profile.uses("claude"):
-            plugins = PluginInstaller(self.environment, self.runner, self.ledger)
             plugins.apply()
-            self.changes += plugins.changes
+        elif (self.ledger.plugins or self.ledger.marketplaces) and self.environment.has("claude"):
+            plugins.remove_all()
+        self.changes += plugins.changes
+        self.warnings += plugins.warnings
 
     def _hook_venv(self) -> None:
         if not self.hook_python.exists():
-            self.runner.run([self.environment.tools["uv"], "venv", "--quiet", "--python", PYTHON_VERSION, str(self.layout.venv)])
+            created = not self.layout.venv.exists()
+            self.runner.run([self._tool("uv"), "venv", "--quiet", "--python", PYTHON_VERSION, str(self.layout.venv)])
             self.changes.append(f"создан Python для хуков: {self.layout.venv}")
+            if created and not self.runner.dry_run:
+                self.ledger.created(self.layout.venv)
+
+    # ---- rules blocks --------------------------------------------------------------------------------------------
 
     def _blocks(self, profile: Profile, rules: dict[str, str]) -> None:
         targets = {"claude": self.layout.claude_dir / "CLAUDE.md", "codex": self.layout.codex_dir / "AGENTS.md"}
         for agent, path in targets.items():
-            block = ManagedBlock(path)
-            if profile.uses(agent) and str(path) not in self.ledger.blocks and block.needs_consent(rules[agent]):
+            if profile.uses(agent):
+                self._put_block(agent, path, rules[agent])
+            elif str(path) in self.ledger.blocks:
+                self._take_block(path, f"правила сетапа убраны из {path}")
+
+    def _put_block(self, agent: str, path: Path, rules: str) -> None:
+        block = ManagedBlock(path)
+        state = self.ledger.blocks.get(str(path))
+        if state is None:
+            if block.needs_consent(rules):
                 choice = self.prompter.choose(
                     f"rules_conflict:{agent}",
                     f"В {path} уже есть твои инструкции. Правила сетапа добавятся отдельным блоком в начало; "
@@ -114,18 +144,32 @@ class Installer:
                 )
                 if choice == "skip":
                     self.changes.append(f"правила не добавлены, файл оставлен как есть: {path}")
-                    continue
-            if profile.uses(agent):
-                text = block.merged(rules[agent])
-                if not path.is_file() or path.read_text(encoding="utf-8") != text:
-                    self._write_text(path, text, f"правила обновлены: {path}")
-                if str(path) not in self.ledger.blocks:
-                    self.ledger.blocks.append(str(path))
-            elif str(path) in self.ledger.blocks:
-                remaining = block.without_block()
-                if remaining is not None:
-                    self._write_text(path, remaining, f"правила сетапа убраны из {path}")
-                self.ledger.blocks.remove(str(path))
+                    return
+            state = {"created": not path.exists(), "wrapped": rules.strip() if block.wraps_existing(rules) else None}
+        else:
+            current = block.content()
+            if current is not None and digest(current.encode()) != state.get("digest") and current != rules.strip():
+                if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} (ты его правил)", current, rules.strip()):
+                    self.changes.append(f"блок правил оставлен с твоими правками: {path}")
+                    return
+        text = block.merged(rules)
+        if not path.is_file() or path.read_text(encoding="utf-8") != text:
+            self._write_text(path, text, f"правила обновлены: {path}")
+        if not self.runner.dry_run:
+            self.ledger.blocks[str(path)] = {**state, "digest": digest(rules.strip().encode())}
+
+    def _take_block(self, path: Path, change: str) -> None:
+        state = self.ledger.blocks.get(str(path), {})
+        remaining = ManagedBlock(path).without_block(state.get("wrapped") or "")
+        if remaining is not None:
+            if state.get("created") and not remaining.strip():
+                self.changes.append(f"удален файл, созданный сетапом: {path}")
+                if not self.runner.dry_run:
+                    path.unlink()
+            else:
+                self._write_text(path, remaining, change)
+        if not self.runner.dry_run:
+            self.ledger.blocks.pop(str(path), None)
 
     def _write_text(self, path: Path, text: str, change: str) -> None:
         self.changes.append(change)
@@ -135,6 +179,8 @@ class Installer:
             self.backups.save(path, self.layout.home)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+
+    # ---- settings and hooks --------------------------------------------------------------------------------------
 
     def _hook_entries(self, profile: Profile, stack: LayerStack, agent: str) -> list[HookEntry]:
         directory = (self.layout.claude_dir if agent == "claude" else self.layout.codex_dir) / "hooks"
@@ -147,16 +193,22 @@ class Installer:
         """The script each hook runs: a hook installed by hand with another Python runs the same script."""
         return [entry.command.rsplit('"', 2)[-2] for entry in entries]
 
+    def _replace_hooks(self, table: HookTable, agent: str, previous: list[dict], entries: list[HookEntry]) -> None:
+        table.remove([HookEntry.from_dict(item) for item in previous])
+        replaced = self.ledger.replaced_hooks.setdefault(agent, [])
+        for item in table.remove_scripts(self._script_paths(entries)):
+            if item not in replaced:
+                replaced.append(item)
+        table.add(entries)
+
     def _claude_settings(self, profile: Profile, stack: LayerStack) -> None:
         document = JsonDocument(self.layout.claude_dir / "settings.json")
-        table = HookTable(document)
-        table.remove([HookEntry.from_dict(item) for item in self.ledger.claude_hooks])
         entries = self._hook_entries(profile, stack, "claude")
-        table.remove_scripts(self._script_paths(entries))
-        table.add(entries)
+        self._replace_hooks(HookTable(document), "claude", self.ledger.claude_hooks, entries)
         self.ledger.claude_hooks = [entry.as_dict() for entry in entries]
         desired = stack.settings("claude")
-        desired.setdefault("permissions", {})["defaultMode"] = profile.permission_mode
+        if profile.permission_mode == "auto":
+            desired.setdefault("permissions", {})["defaultMode"] = "auto"
         SettingKeys(document, self.ledger.settings.setdefault("claude", {})).apply(desired)
         self._save_json(document, "настройки Claude Code")
 
@@ -165,22 +217,25 @@ class Installer:
         if not path.is_file() or not (self.ledger.claude_hooks or self.ledger.settings.get("claude")):
             return
         document = JsonDocument(path)
-        HookTable(document).remove([HookEntry.from_dict(item) for item in self.ledger.claude_hooks])
+        table = HookTable(document)
+        table.remove([HookEntry.from_dict(item) for item in self.ledger.claude_hooks])
+        table.restore(self.ledger.replaced_hooks.pop("claude", []))
         SettingKeys(document, self.ledger.settings.setdefault("claude", {})).remove_all()
         self.ledger.claude_hooks = []
         self.ledger.settings.pop("claude", None)
         self._save_json(document, "настройки сетапа убраны из Claude Code")
 
     def _codex_hooks(self, profile: Profile, stack: LayerStack) -> None:
-        path = self.layout.codex_dir / "hooks.json"
         entries = self._hook_entries(profile, stack, "codex") if profile.uses("codex") else []
         if not entries and not self.ledger.codex_hooks:
             return
-        document = JsonDocument(path)
+        document = JsonDocument(self.layout.codex_dir / "hooks.json")
         table = HookTable(document)
-        table.remove([HookEntry.from_dict(item) for item in self.ledger.codex_hooks])
-        table.remove_scripts(self._script_paths(entries))
-        table.add(entries)
+        if entries:
+            self._replace_hooks(table, "codex", self.ledger.codex_hooks, entries)
+        else:
+            table.remove([HookEntry.from_dict(item) for item in self.ledger.codex_hooks])
+            table.restore(self.ledger.replaced_hooks.pop("codex", []))
         self.ledger.codex_hooks = [entry.as_dict() for entry in entries]
         if self._save_json(document, "хуки Codex") and entries:
             self.warnings.append("Codex спросит подтверждение для новых хуков при первом запуске: это его защита, так и задумано")
@@ -191,8 +246,10 @@ class Installer:
         self._write_text(document.path, document.text(), f"{label}: {document.path}")
         return True
 
+    # ---- MCP -----------------------------------------------------------------------------------------------------
+
     def _mcp(self, profile: Profile) -> None:
-        github_binary = self.toolchain.github_mcp_server() if profile.github_mcp else None
+        github_binary = self.toolchain.github_mcp_server(self.ledger) if profile.github_mcp else None
         servers = McpCatalog().desired(self.environment, profile.optional_mcp, profile.github_mcp, self.hook_python,
                                        github_binary, self.layout.data_dir / "mcp")
         for agent in ("claude", "codex"):
@@ -209,27 +266,34 @@ class Installer:
         for agent in ("claude", "codex"):
             if self.ledger.mcp.get(agent) and self.environment.has(agent):
                 McpInstaller(agent, self.environment, self.runner, self.ledger, self.prompter).remove_all()
-        if self.ledger.plugins and self.environment.has("claude"):
-            PluginInstaller(self.environment, self.runner, self.ledger).remove_all()
+        if (self.ledger.plugins or self.ledger.marketplaces) and self.environment.has("claude"):
+            plugins = PluginInstaller(self.environment, self.runner, self.ledger)
+            plugins.remove_all()
+            self.warnings += plugins.warnings
         self._remove_claude_settings()
         if self.ledger.codex_hooks:
             document = JsonDocument(self.layout.codex_dir / "hooks.json")
-            HookTable(document).remove([HookEntry.from_dict(item) for item in self.ledger.codex_hooks])
+            table = HookTable(document)
+            table.remove([HookEntry.from_dict(item) for item in self.ledger.codex_hooks])
+            table.restore(self.ledger.replaced_hooks.pop("codex", []))
             self.ledger.codex_hooks = []
             self._save_json(document, "хуки сетапа убраны из Codex")
         for name in list(self.ledger.blocks):
-            remaining = ManagedBlock(Path(name)).without_block()
-            if remaining is not None:
-                self._write_text(Path(name), remaining, f"правила сетапа убраны из {name}")
-        self.ledger.blocks = []
+            self._take_block(Path(name), f"правила сетапа убраны из {name}")
         self.writer.remove_unowned(set())
         self.changes += self.writer.changes
-        self.ledger.statem = False
+        for name in reversed(self.ledger.created_paths):
+            path = Path(name)
+            self.changes.append(f"удалено созданное сетапом: {path}")
+            if not self.runner.dry_run:
+                shutil.rmtree(path, ignore_errors=True) if path.is_dir() else path.unlink(missing_ok=True)
+        if not self.runner.dry_run:
+            self.ledger.created_paths = []
 
     # ---- status --------------------------------------------------------------------------------------------------
 
     def drift(self) -> list[str]:
-        """Files of the setup that were edited or deleted since the last run."""
+        """Setup files and rules blocks edited or deleted since the last run (settings keys are not compared)."""
         found = []
         for name, recorded in sorted(self.ledger.files.items()):
             path = Path(name)
@@ -237,4 +301,10 @@ class Installer:
                 found.append(f"удален: {path}")
             elif digest(path.read_bytes()) != recorded:
                 found.append(f"изменен вручную: {path}")
+        for name, state in sorted(self.ledger.blocks.items()):
+            content = ManagedBlock(Path(name)).content()
+            if content is None:
+                found.append(f"блок правил удален: {name}")
+            elif digest(content.encode()) != state.get("digest"):
+                found.append(f"блок правил изменен вручную: {name}")
         return found

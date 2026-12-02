@@ -26,6 +26,8 @@ WINGET_IDS = {"git": "Git.Git", "node": "OpenJS.NodeJS.LTS", "gh": "GitHub.cli"}
 BREW_NAMES = {"git": ["git"], "node": ["node"], "gh": ["gh"], "codex": ["--cask", "codex"], "github-mcp-server": ["github-mcp-server"]}
 APT_NAMES = {"git": "git", "node": "nodejs npm", "gh": "gh"}
 GITHUB_MCP_REPO = "github/github-mcp-server"
+NODE_MIN_MAJOR = 22
+NODESOURCE = ["bash", "-c", "curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -"]
 
 
 class ToolchainError(RuntimeError):
@@ -36,6 +38,38 @@ class Toolchain:
     def __init__(self, environment: Environment, runner: CommandRunner, prompter: Prompter):
         self.environment, self.runner, self.prompter = environment, runner, prompter
         self.layout = environment.layout
+        self.apt_updated = False
+
+    def node_major(self) -> int | None:
+        if not self.environment.has("node"):
+            return None
+        result = self.runner.probe([self.environment.tools["node"], "--version"])
+        version = (result.stdout.strip().lstrip("v") if result and result.returncode == 0 else "")
+        return int(version.split(".")[0]) if version.split(".")[0].isdigit() else None
+
+    def ensure_node(self) -> None:
+        """Node.js 22 or newer: the MCP servers run through npx and need a current LTS (chrome-devtools-mcp: 20.19+/22.12+)."""
+        major = self.node_major()
+        if major is not None and major >= NODE_MIN_MAJOR:
+            return
+        log.info("node %s is missing or older than %s", major, NODE_MIN_MAJOR)
+        self.prompter.show(f"Ставлю Node.js {NODE_MIN_MAJOR}+…" if major is None else f"Node.js {major} устарел, обновляю до {NODE_MIN_MAJOR}+…")
+        if self.layout.is_macos:
+            self._ensure_brew()
+            brew = self.environment.tools.get("brew", "brew")
+            self.runner.run([brew, "upgrade" if major is not None and self.runner.probe([brew, "list", "node"]) else "install", "node"])
+        elif self.layout.is_windows:
+            self._winget(WINGET_IDS["node"], upgrade=major is not None)
+        elif self.environment.has("apt-get"):
+            self.runner.run(NODESOURCE, interactive=True)
+            self.runner.run(["sudo", "apt-get", "install", "-y", "nodejs"], interactive=True)
+        else:
+            raise ToolchainError(f"нужен Node.js {NODE_MIN_MAJOR}+: поставь его сам и запусти setup еще раз")
+        self.refresh_path()
+        self.environment.refresh(self.runner)
+        major = self.node_major()
+        if not self.runner.dry_run and (major is None or major < NODE_MIN_MAJOR):
+            raise ToolchainError(f"Node.js {NODE_MIN_MAJOR}+ не найден после установки (сейчас: {major}); открой новый терминал и запусти setup еще раз")
 
     def ensure(self, tool: str) -> None:
         if self.environment.has(tool):
@@ -62,10 +96,13 @@ class Toolchain:
                 self._winget(WINGET_IDS[tool])
         else:
             if tool == "codex":
-                self.ensure("node")
+                self.ensure_node()
                 npm = shutil.which("npm") or "npm"
                 self.runner.run([npm, "install", "-g", "--prefix", str(self.layout.home / ".local"), "@openai/codex"])
             elif self.environment.has("apt-get"):
+                if not self.apt_updated:
+                    self.runner.run(["sudo", "apt-get", "update"], interactive=True)
+                    self.apt_updated = True
                 self.runner.run(["sudo", "apt-get", "install", "-y", *APT_NAMES[tool].split()], interactive=True)
             else:
                 raise ToolchainError(f"не умею ставить {tool} на этом Linux без apt-get: поставь его сам и запусти setup еще раз")
@@ -79,11 +116,11 @@ class Toolchain:
         self.refresh_path()
         self.environment.refresh(self.runner)
 
-    def _winget(self, package: str) -> None:
+    def _winget(self, package: str, upgrade: bool = False) -> None:
         if not self.environment.has("winget"):
             raise ToolchainError("нужен winget (App Installer из Microsoft Store), чтобы поставить недостающие программы")
-        self.runner.run([self.environment.tools["winget"], "install", "--id", package, "-e", "--source", "winget",
-                         "--accept-package-agreements", "--accept-source-agreements"])
+        self.runner.run([self.environment.tools["winget"], "upgrade" if upgrade else "install", "--id", package, "-e",
+                         "--source", "winget", "--accept-package-agreements", "--accept-source-agreements"])
 
     def refresh_path(self) -> None:
         """Installers update PATH for new shells only; this process needs the new directories now."""
@@ -98,7 +135,7 @@ class Toolchain:
                     with winreg.OpenKey(hive, key) as handle:
                         value, _kind = winreg.QueryValueEx(handle, "Path")
                         extra += [Path(os.path.expandvars(part)) for part in value.split(";") if part]
-            except OSError as error:
+            except (OSError, ImportError) as error:
                 log.warning("could not read PATH from the registry: %s", error)
         parts = os.environ.get("PATH", "").split(os.pathsep)
         for directory in extra:
@@ -106,8 +143,9 @@ class Toolchain:
                 parts.append(str(directory))
         os.environ["PATH"] = os.pathsep.join(parts)
 
-    def github_mcp_server(self) -> Path:
-        """The github-mcp-server binary: Homebrew on macOS, the verified release asset elsewhere."""
+    def github_mcp_server(self, ledger) -> Path:
+        """The github-mcp-server binary: Homebrew on macOS, the verified release asset elsewhere (recorded in the
+        ledger as created by the setup, so uninstall removes it)."""
         found = shutil.which("github-mcp-server") or shutil.which("github-mcp-server", path=str(self.layout.data_dir / "bin"))
         if found:
             return Path(found)
@@ -115,7 +153,10 @@ class Toolchain:
             self._ensure_brew()
             self.runner.run([self.environment.tools.get("brew", "brew"), "install", "github-mcp-server"])
             return Path(shutil.which("github-mcp-server") or "/opt/homebrew/bin/github-mcp-server")
-        return self._github_mcp_release()
+        target = self._github_mcp_release()
+        if not self.runner.dry_run:
+            ledger.created(target)
+        return target
 
     def _github_mcp_release(self) -> Path:
         system = "Windows" if self.layout.is_windows else "Linux"
@@ -127,7 +168,7 @@ class Toolchain:
         if self.runner.dry_run:
             self.runner.planned.append(f"download {asset} from {GITHUB_MCP_REPO}")
             return target
-        gh = self.environment.tools["gh"]
+        gh = self.environment.tools.get("gh", "gh")
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             self.runner.run([gh, "release", "download", "--repo", GITHUB_MCP_REPO, "--pattern", asset,

@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .detect import AgentLogin, Environment
-from .layers import Layer
+from .layers import TEMPLATE, Layer
 from .mcp import McpCatalog
 from .profile import AGENTS, Profile
 from .prompter import Prompter
@@ -54,7 +54,7 @@ class Wizard:
     def build(self, sections: set[str], extra_layers: list[Path]) -> Profile:
         profile = replace(self.previous) if self.previous else Profile()
         if "agents" in sections:
-            profile.agents = self.agents()
+            profile.agents = self.agents(always_ask=self.previous is not None)
         if "personal" in sections:
             self.personal(profile)
         if "mcp" in sections:
@@ -77,11 +77,16 @@ class Wizard:
         profile.validate()
         return profile
 
-    def agents(self) -> list[str]:
+    def agents(self, always_ask: bool = False) -> list[str]:
+        """Both agents signed in on a first run: both, without a question. Otherwise, or when the person chose to
+        change the agents on a later run, they pick."""
         logins = {agent: self._login(agent) for agent in AGENTS}
-        if all(login.logged_in for login in logins.values()):
+        if all(login.logged_in for login in logins.values()) and not always_ask:
             return list(AGENTS)
-        defaults = [agent for agent, login in logins.items() if login.logged_in] or ["claude"]
+        if always_ask and self.previous:
+            defaults = list(self.previous.agents)
+        else:
+            defaults = [agent for agent, login in logins.items() if login.logged_in] or ["claude"]
         options = [(agent, f"{AGENT_TITLES[agent]}: {logins[agent].describe()}; нужна {AGENT_NEEDS[agent]}") for agent in AGENTS]
         while True:
             chosen = self.prompter.choose_many("agents", "Какими агентами пользуешься? Сетап настроит выбранные.", options, defaults)
@@ -126,5 +131,5 @@ class Wizard:
             for question in layer.questions:
                 if question.key in stored and "layers" not in sections:
                     continue
-                stored[question.key] = self.prompter.ask_text(f"{layer.name}.{question.key}", question.text,
-                                                              stored.get(question.key) or question.default)
+                default = stored.get(question.key) or TEMPLATE.sub(lambda match: stored.get(match.group(1), match.group(0)), question.default)
+                stored[question.key] = self.prompter.ask_text(f"{layer.name}.{question.key}", question.text, default)

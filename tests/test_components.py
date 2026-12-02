@@ -87,6 +87,14 @@ class RendererTest(unittest.TestCase):
         self.assertLess(publish.index("PUB-3."), publish.index("PUB-4."))
         self.assertNotIn(layout.resolve("claude:hooks/test_phase_context.py"), files)
 
+    def test_answers_with_backslashes_and_quotes_stay_text(self):
+        workplace = Layer.load(REPOSITORY / "tests" / "fixtures" / "workplace-layer")
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), workplace])
+        profile = Profile(agents=["claude"], name="Ann", personal_email="a@example.org",
+                          layer_answers={"sample-workplace": {"login": 'C:\\src "x"'}})
+        config = stack.hook_config(stack.renderer(profile.template_vars(), profile.layer_answers))
+        self.assertEqual(config["workplace_roots"], ['~/work/C:\\src "x"'])
+
     def test_duplicate_layer_names_and_bad_manifests_are_refused(self):
         core = Layer.load(REPOSITORY / "layers" / "core")
         with self.assertRaises(LayerError):
@@ -251,6 +259,20 @@ class WizardTest(unittest.TestCase):
         self.assertEqual((profile.name, profile.personal_email), ("Ann", "a@example.org"))
         self.assertEqual(profile.optional_mcp, ["excalidraw"])
         self.assertFalse(profile.github_mcp)
+
+    def test_changing_agents_on_a_later_run_asks_even_when_both_are_signed_in(self):
+        previous = Profile(agents=["claude", "codex"], name="Ann", personal_email="a@example.org")
+        environment = self.environment(AgentLogin(True, True), AgentLogin(True, True))
+        wizard = self.wizard(environment, {"change": ["agents"], "agents": ["claude"]}, previous)
+        self.assertEqual(wizard.build(wizard.sections(), []).agents, ["claude"])
+
+    def test_layer_question_default_uses_earlier_answers(self):
+        workplace = Layer.load(REPOSITORY / "tests" / "fixtures" / "workplace-layer")
+        workplace.questions.append(type(workplace.questions[0])("area", "Area", "junk/{{login}}"))
+        profile = Profile(agents=["claude"], name="Ann", personal_email="a@example.org")
+        environment = self.environment(AgentLogin(True, True), AgentLogin(True, True))
+        self.wizard(environment, {"sample-workplace.login": "ann"}).layer_answers(profile, [workplace], set())
+        self.assertEqual(profile.layer_answers["sample-workplace"]["area"], "junk/ann")
 
     def test_second_run_changes_only_chosen_sections(self):
         previous = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", optional_mcp=["figma"])

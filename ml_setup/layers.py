@@ -186,7 +186,7 @@ class LayerStack:
     def hook_config(self, renderer: Renderer) -> dict:
         merged: dict = {}
         for layer in self.layers:
-            rendered = json.loads(renderer.render(json.dumps(layer.hook_config, ensure_ascii=False), f"{layer.name} hook_config"))
+            rendered = self._render_value(layer.hook_config, renderer, f"{layer.name} hook_config")
             for key, value in rendered.items():
                 if isinstance(value, list) and isinstance(merged.get(key), list):
                     merged[key] = merged[key] + [item for item in value if item not in merged[key]]
@@ -195,6 +195,17 @@ class LayerStack:
                 else:
                     merged[key] = value
         return merged
+
+    @classmethod
+    def _render_value(cls, value, renderer: Renderer, source: str):
+        """Renders the strings inside a JSON value; answers are inserted as text, never parsed as JSON."""
+        if isinstance(value, str):
+            return renderer.render(value, source)
+        if isinstance(value, list):
+            return [cls._render_value(item, renderer, source) for item in value]
+        if isinstance(value, dict):
+            return {key: cls._render_value(item, renderer, source) for key, item in value.items()}
+        return value
 
     def settings(self, agent: str) -> dict:
         merged: dict = {}

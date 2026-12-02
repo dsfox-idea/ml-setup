@@ -12,11 +12,14 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 }
 
 if ((Test-Path (Join-Path $repo ".git")) -and (Get-Command git -ErrorAction SilentlyContinue)) {
-    git -C $repo rev-parse --abbrev-ref '@{upstream}' 2>$null | Out-Null
-}
-if ((Test-Path (Join-Path $repo ".git")) -and (Get-Command git -ErrorAction SilentlyContinue) -and $LASTEXITCODE -eq 0) {
-    git -C $repo pull --ff-only --quiet
-    if ($LASTEXITCODE -ne 0) { Write-Host "Could not update the setup repository; continuing with the local copy." }
+    # git writes "no upstream" to stderr; under "Stop" Windows PowerShell 5.1 would turn that into a terminating error.
+    $ErrorActionPreference = "Continue"
+    git -C $repo rev-parse --abbrev-ref '@{upstream}' *> $null
+    if ($LASTEXITCODE -eq 0) {
+        git -C $repo pull --ff-only --quiet *> $null
+        if ($LASTEXITCODE -ne 0) { Write-Host "Could not update the setup repository; continuing with the local copy." }
+    }
+    $ErrorActionPreference = "Stop"
 }
 
 Set-Location $repo

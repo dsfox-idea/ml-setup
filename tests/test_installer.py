@@ -25,7 +25,7 @@ from ml_setup.ledger import Ledger  # noqa: E402
 from ml_setup.oslayout import OsLayout  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
-from ml_setup.runner import CommandRunner  # noqa: E402
+from ml_setup.runner import CommandError, CommandRunner  # noqa: E402
 
 WORKPLACE = REPOSITORY / "tests" / "fixtures" / "workplace-layer"
 FOREIGN_RULES = "<!-- other:start -->\nTheir rules\n<!-- other:end -->\n"
@@ -38,12 +38,18 @@ class FakeRunner(CommandRunner):
         self.home = home
         self.commands: list[list[str]] = []
         self.codex_servers: dict[str, str] = {}
+        self.marketplaces: set[str] = set()
+        self.fail_on: tuple[str, ...] | None = None
 
     @staticmethod
     def which(name: str) -> str | None:
         return None
 
     def probe(self, argv, timeout=30):
+        if argv[1:] == ["--version"] and Path(argv[0]).name == "node":
+            return mock.Mock(returncode=0, stdout="v22.12.0\n", stderr="")
+        if argv[1:4] == ["plugin", "marketplace", "list"]:
+            return mock.Mock(returncode=0, stdout="\n".join(self.marketplaces), stderr="")
         if argv[1:4] == ["mcp", "list", "--json"]:
             data = [{"name": name, "transport": {"url": value}} for name, value in self.codex_servers.items()]
             return mock.Mock(returncode=0, stdout=json.dumps(data), stderr="")
@@ -51,7 +57,18 @@ class FakeRunner(CommandRunner):
 
     def run(self, argv, **kwargs) -> str:
         self.commands.append(list(argv))
+        if self.fail_on and all(word in argv for word in self.fail_on):
+            self.fail_on = None
+            raise CommandError(f"{' '.join(argv)} exited with 1: simulated failure")
         agent = Path(argv[0]).name
+        if argv[1:4] == ["plugin", "marketplace", "add"]:
+            self.marketplaces.add("ml-setup")
+        elif argv[1:4] == ["plugin", "marketplace", "remove"]:
+            self.marketplaces.discard(argv[-1])
+        elif argv[1:3] == ["plugin", "install"]:
+            self._plugin(argv[3], True)
+        elif argv[1:3] == ["plugin", "uninstall"]:
+            self._plugin(argv[3], False)
         if argv[1:3] == ["mcp", "add"]:
             self._mcp_add(agent, argv)
         elif argv[1:3] == ["mcp", "remove"]:
@@ -61,6 +78,18 @@ class FakeRunner(CommandRunner):
             python.parent.mkdir(parents=True, exist_ok=True)
             python.write_text("")
         return ""
+
+    def _plugin(self, plugin: str, enabled: bool) -> None:
+        path = self.home / ".claude" / "settings.json"
+        data = json.loads(path.read_text()) if path.is_file() else {}
+        plugins = data.setdefault("enabledPlugins", {})
+        if enabled:
+            plugins[plugin] = True
+        else:
+            plugins.pop(plugin, None)
+            if not plugins:
+                data.pop("enabledPlugins")
+        path.write_text(json.dumps(data))
 
     def _mcp_add(self, agent: str, argv: list[str]) -> None:
         if agent == "codex":
@@ -92,7 +121,7 @@ class FakeRunner(CommandRunner):
         return any(all(word in command for word in words) for command in self.commands)
 
 
-class InstallerTest(unittest.TestCase):
+class InstallerBase(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -121,10 +150,15 @@ class InstallerTest(unittest.TestCase):
                        layers=[str(WORKPLACE)] if workplace else [],
                        layer_answers={"sample-workplace": {"login": "ann"}} if workplace else {})
 
-    def install(self, profile: Profile) -> Installer:
+    def install(self, profile: Profile, answers: dict | None = None) -> Installer:
         stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(Path(path)) for path in profile.layers]])
-        installer = Installer(self.environment(), self.runner, AnswersPrompter({}), self.ledger)
+        installer = Installer(self.environment(), self.runner, AnswersPrompter(answers or {}), self.ledger)
         installer.install(profile, stack)
+        return installer
+
+    def uninstall(self) -> Installer:
+        installer = Installer(self.environment(), self.runner, AnswersPrompter({}), self.ledger)
+        installer.uninstall()
         return installer
 
     def read(self, relative: str) -> str:
@@ -136,6 +170,8 @@ class InstallerTest(unittest.TestCase):
     def hook_commands(self, data: dict) -> list[str]:
         return [hook["command"] for groups in data.get("hooks", {}).values() for group in groups for hook in group["hooks"]]
 
+
+class InstallerTest(InstallerBase):
     def test_full_cycle(self):
         self.install(self.profile(["claude", "codex"], workplace=True))
 
@@ -169,7 +205,7 @@ class InstallerTest(unittest.TestCase):
         self.assertFalse(any(command[1:3] == ["mcp", "add"] for command in self.runner.commands[before:]))
 
         self.install(self.profile(["claude"], workplace=False))
-        self.assertNotIn(BLOCK_START, self.read(".codex/AGENTS.md"))
+        self.assertFalse((self.home / ".codex/AGENTS.md").exists())
         self.assertFalse((self.home / ".claude/phases/corporate.md").exists())
         self.assertNotIn("PUB-4.", self.read(".claude/phases/publish.md"))
         self.assertFalse((self.home / ".config/ml-setup/hooks.json").exists())
@@ -178,8 +214,7 @@ class InstallerTest(unittest.TestCase):
         self.assertNotIn("Bash(vcsx push *)", self.settings()["permissions"]["allow"])
         self.assertEqual(self.runner.codex_servers, {})
 
-        installer = Installer(self.environment(), self.runner, AnswersPrompter({}), self.ledger)
-        installer.uninstall()
+        self.uninstall()
         self.assertEqual(self.read(".claude/CLAUDE.md"), FOREIGN_RULES)
         self.assertEqual(self.settings(), FOREIGN_SETTINGS)
         self.assertFalse((self.home / ".claude/phases/plan.md").exists())
@@ -214,6 +249,7 @@ class InstallerTest(unittest.TestCase):
         before = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file()}
         runner = CommandRunner(dry_run=True)
         runner.which = lambda name: None
+        runner.probe = FakeRunner(self.home).probe
         stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
         installer = Installer(self.environment(), runner, AnswersPrompter({}), Ledger())
         installer.install(self.profile(["claude", "codex"], workplace=False), stack)
@@ -221,6 +257,102 @@ class InstallerTest(unittest.TestCase):
         self.assertTrue(runner.planned)
         after = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file()}
         self.assertEqual(after, before)
+
+
+class RestoreTest(InstallerBase):
+    """What the person had before the setup comes back on uninstall, also after a failed run."""
+
+    def test_settings_survive_a_run_that_failed_midway(self):
+        (self.home / ".claude/settings.json").write_text(json.dumps({"permissions": {"defaultMode": "acceptEdits"}}), encoding="utf-8")
+        self.runner.fail_on = ("plugin", "install")
+        with self.assertRaises(CommandError):
+            self.install(self.profile(["claude"], workplace=False))
+        self.ledger = Ledger.load(self.layout.config_dir) if (self.layout.config_dir / "ledger.json").exists() else self.ledger
+        self.install(self.profile(["claude"], workplace=False))
+        self.uninstall()
+        self.assertEqual(self.settings(), {"permissions": {"defaultMode": "acceptEdits"}})
+
+    def test_replaced_file_comes_back_and_identical_file_stays(self):
+        plan = self.home / ".claude/phases/plan.md"
+        plan.parent.mkdir(parents=True)
+        plan.write_text("MY PLAN RULES", encoding="utf-8")
+        agent = self.home / ".claude/agents/statem-runbook-reviewer.md"
+        agent.parent.mkdir(parents=True)
+        agent.write_bytes((REPOSITORY / "layers/core/agents/statem-runbook-reviewer.md").read_bytes())
+        self.install(self.profile(["claude"], workplace=False), {"conflict": "backup"})
+        self.assertNotEqual(plan.read_text(), "MY PLAN RULES")
+        self.uninstall()
+        self.assertEqual(plan.read_text(), "MY PLAN RULES")
+        self.assertTrue(agent.is_file())
+
+    def test_hand_installed_hooks_come_back(self):
+        script = (self.home / ".claude/hooks/statem_stop.py").as_posix()
+        mine = {"type": "command", "command": f"/usr/bin/python3 {script}"}
+        (self.home / ".claude/settings.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": [mine]}]}}), encoding="utf-8")
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertNotIn(mine["command"], self.hook_commands(self.settings()))
+        self.uninstall()
+        self.assertEqual(self.settings(), {"hooks": {"Stop": [{"hooks": [mine]}]}})
+
+    def test_own_mcp_server_and_plugin_stay_after_uninstall(self):
+        (self.home / ".claude.json").write_text(json.dumps({"mcpServers": {"context7": {"type": "http", "url": "https://mcp.context7.com/mcp"}}}))
+        settings = {"enabledPlugins": {"bg-watch@ml-setup": True}}
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.runner.marketplaces.add("ml-setup")
+        self.install(self.profile(["claude"], workplace=False))
+        self.uninstall()
+        self.assertIn("context7", json.loads(self.read(".claude.json"))["mcpServers"])
+        self.assertEqual(self.settings(), settings)
+        self.assertIn("ml-setup", self.runner.marketplaces)
+
+    def test_created_rules_file_goes_and_wrapped_rules_come_back(self):
+        (self.home / ".claude/CLAUDE.md").unlink()
+        self.install(self.profile(["claude", "codex"], workplace=False))
+        rules = (self.home / ".codex/AGENTS.md").read_text()
+        self.uninstall()
+        self.assertFalse((self.home / ".codex/AGENTS.md").exists())
+        self.assertFalse((self.home / ".claude/CLAUDE.md").exists())
+        inner = rules.split("<!-- ml-setup:start -->\n", 1)[1].split("\n<!-- ml-setup:end -->", 1)[0]
+        (self.home / ".codex/AGENTS.md").write_text(inner + "\n\nmy notes\n", encoding="utf-8")
+        self.ledger = Ledger()
+        self.install(self.profile(["codex"], workplace=False))
+        self.uninstall()
+        self.assertEqual((self.home / ".codex/AGENTS.md").read_text(), inner + "\nmy notes\n")
+
+    def test_edited_rules_block_is_asked_about(self):
+        self.install(self.profile(["claude"], workplace=False))
+        path = self.home / ".claude/CLAUDE.md"
+        path.write_text(path.read_text().replace("# A. ", "# A (edited). "), encoding="utf-8")
+        installer = Installer(self.environment(), self.runner, AnswersPrompter({"conflict": "keep"}), self.ledger)
+        installer.install(self.profile(["claude"], workplace=False), LayerStack([Layer.load(REPOSITORY / "layers" / "core")]))
+        self.assertIn("# A (edited). ", path.read_text())
+        self.assertTrue(any("блок правил изменен" in line for line in installer.drift()))
+
+    def test_usual_confirmations_leave_default_mode_unset(self):
+        profile = self.profile(["claude"], workplace=False)
+        profile.permission_mode = "default"
+        self.install(profile)
+        self.assertNotIn("defaultMode", self.settings().get("permissions", {}))
+
+    def test_plugin_removal_problems_do_not_stop_uninstall(self):
+        self.install(self.profile(["claude"], workplace=False))
+        self.runner.fail_on = ("plugin", "uninstall")
+        installer = self.uninstall()
+        self.assertTrue(installer.warnings)
+        self.assertEqual(self.ledger.plugins, [])
+
+
+class DryRunWithoutToolsTest(InstallerBase):
+    def test_clean_machine_dry_run_plans_instead_of_crashing(self):
+        environment = Environment(OsLayout(self.home, "win32"))
+        environment.tools = {"winget": "winget"}
+        environment.refresh = lambda runner: None
+        runner = CommandRunner(dry_run=True)
+        runner.which = lambda name: None
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
+        installer = Installer(environment, runner, AnswersPrompter({"login": "later"}), Ledger())
+        installer.install(self.profile(["claude"], workplace=False), stack)
+        self.assertTrue(any("winget" in line for line in runner.planned))
 
 
 if __name__ == "__main__":

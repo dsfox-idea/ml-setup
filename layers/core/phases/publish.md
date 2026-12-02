@@ -1,6 +1,6 @@
 # Фаза: commit, push и PR
 
-Подгружается: первый git commit, push, создание или публикация PR в сессии: команда один раз отклоняется с этими правилами, повтори ее.{{corporate_publish_note}}
+Подгружается: первый commit, push, создание или публикация PR в сессии: команда один раз отклоняется с этими правилами, повтори ее.{{corporate_publish_note}}
 
 PUB-1. {{git_identity_rule}} Configure identity per repository; preserve personal-project and global Git defaults. If a project's classification is unclear, ask before committing. Do not rewrite existing commit history without explicit authorization.
 PUB-2. Откат в git. Откат только через `git revert`. `git reset --hard`, `git checkout --`, `git commit --amend`, `git push --force` — только по моей явной просьбе. Чужие правки не откатывай. При неожиданных изменениях в файлах, которых ты не делала, остановись и спроси.

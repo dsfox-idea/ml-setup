@@ -96,16 +96,20 @@ class McpInstaller:
 
     def apply(self, desired: list[McpServer]) -> None:
         owned = set(self.ledger.mcp.get(self.agent, []))
+        adopted = self.ledger.mcp_adopted.setdefault(self.agent, [])
         existing = self.existing()
         wanted = {server.name for server in desired}
         for name in sorted(owned - wanted):
-            if name in existing:
+            if name in existing and name not in adopted:
                 self._remove(name)
                 self.changes.append(f"{self.agent}: MCP {name} удален")
+        adopted[:] = [name for name in adopted if name in wanted]
         kept: list[str] = []
         for server in desired:
             current = existing.get(server.name)
             if current == server.signature():
+                if server.name not in owned and server.name not in adopted:
+                    adopted.append(server.name)
                 kept.append(server.name)
                 continue
             if current is not None:
@@ -113,10 +117,13 @@ class McpInstaller:
                 shown = current if current.startswith("http") else (current.split() or ["?"])[0]
                 if server.name not in owned and not self.prompter.confirm(
                         f"mcp_conflict:{server.name}",
-                        f"У {self.agent} уже есть свой MCP-сервер {server.name} ({shown}). Заменить версией сетапа?", False):
+                        f"У {self.agent} уже есть свой MCP-сервер {server.name} ({shown}). Заменить версией сетапа? "
+                        "При удалении сетапа твой вариант не вернется.", False):
                     self.changes.append(f"{self.agent}: MCP {server.name} оставлен твой")
                     continue
                 self._remove(server.name)
+                if server.name in adopted:
+                    adopted.remove(server.name)
             self._add(server)
             kept.append(server.name)
             self.changes.append(f"{self.agent}: MCP {server.name} {'обновлен' if current else 'добавлен'}")
@@ -124,10 +131,12 @@ class McpInstaller:
 
     def remove_all(self) -> None:
         existing = self.existing()
+        adopted = set(self.ledger.mcp_adopted.get(self.agent, []))
         for name in self.ledger.mcp.get(self.agent, []):
-            if name in existing:
+            if name in existing and name not in adopted:
                 self._remove(name)
         self.ledger.mcp.pop(self.agent, None)
+        self.ledger.mcp_adopted.pop(self.agent, None)
 
     def _add(self, server: McpServer) -> None:
         cli = self._cli()

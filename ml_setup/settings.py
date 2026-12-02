@@ -74,21 +74,42 @@ class HookTable:
         if "hooks" in self.document.data and not self.document.data["hooks"]:
             del self.document.data["hooks"]
 
-    def remove_scripts(self, scripts: list[str]) -> None:
-        """Hooks that run one of these scripts with any interpreter: the setup's own scripts, installed by hand."""
+    def remove_scripts(self, scripts: list[str]) -> list[dict]:
+        """Removes hooks that run one of these scripts with any interpreter (the setup's scripts installed by hand)
+        and returns them as {event, matcher, hook}, so uninstall can put them back."""
+        removed: list[dict] = []
         events = self.document.data.get("hooks", {})
         for event in list(events):
             groups = []
             for group in events[event]:
-                kept = [hook for hook in group.get("hooks", [])
-                        if not any(str(hook.get("command", "")).replace("\\", "/").rstrip().endswith((script, f'"{script}"', f"'{script}'"))
-                                   for script in scripts)]
+                kept = []
+                for hook in group.get("hooks", []):
+                    command = str(hook.get("command", "")).replace("\\", "/").rstrip()
+                    if any(command.endswith((script, f'"{script}"', f"'{script}'")) for script in scripts):
+                        removed.append({"event": event, "matcher": group.get("matcher", ""), "hook": hook})
+                    else:
+                        kept.append(hook)
                 if kept:
                     groups.append({**group, "hooks": kept})
             if groups:
                 events[event] = groups
             else:
                 del events[event]
+        return removed
+
+    def restore(self, removed: list[dict]) -> None:
+        """Puts back hooks that remove_scripts took out."""
+        if not removed:
+            return
+        events = self._events()
+        for item in removed:
+            groups = events.setdefault(item["event"], [])
+            group = next((entry for entry in groups if entry.get("matcher", "") == item["matcher"]), None)
+            if group is None:
+                group = {"matcher": item["matcher"], "hooks": []} if item["matcher"] else {"hooks": []}
+                groups.append(group)
+            if item["hook"] not in group["hooks"]:
+                group["hooks"].append(item["hook"])
 
     def add(self, entries: list[HookEntry]) -> None:
         events = self._events()

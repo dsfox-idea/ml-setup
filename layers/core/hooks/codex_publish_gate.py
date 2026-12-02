@@ -72,7 +72,7 @@ class PublishGate:
         listing = "\n".join(
             f"- {item['priority']} {item['file']}:{item['line']} — {item['title']}. {item['body']}" for item in findings
         )
-        summary = f"Codex ({CodexReviewer.MODEL}, {CodexReviewer.EFFORT}): {len(findings)} находок, из них P0–P1: {len(blocking)}. Отчет: {report}"
+        summary = f"Codex ({CodexReviewer.MODEL or 'default model'}, {CodexReviewer.EFFORT}): {len(findings)} находок, из них P0–P1: {len(blocking)}. Отчет: {report}"
         if blocking:
             return "deny", (
                 "Публикация PR остановлена: независимое ревью Codex нашло P0–P1. Исправь (с тестом, где это "
@@ -88,7 +88,7 @@ class PublishGate:
         directory.mkdir(parents=True, exist_ok=True)
         label = self.publication.pr or self.publication.repo.name
         path = directory / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.publication.vcs}-{label}.md"
-        lines = [f"# Codex review ({CodexReviewer.MODEL}, {CodexReviewer.EFFORT}), {seconds:.0f} s", "", f"Repository: {self.publication.repo}",
+        lines = [f"# Codex review ({CodexReviewer.MODEL or 'default model'}, {CodexReviewer.EFFORT}), {seconds:.0f} s", "", f"Repository: {self.publication.repo}",
                  f"PR: {self.publication.pr or '(current branch)'}", "Files: " + ", ".join(patches.files), "",
                  verdict.get("summary", ""), ""]
         for item in verdict.get("findings", []):

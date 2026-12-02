@@ -21,20 +21,28 @@ class StatemInstaller:
 
     def apply(self, writer: FileWriter) -> None:
         source = self.layout.statem_source
+        dry_run = self.runner.dry_run
         if not (source / ".git").is_dir():
-            source.parent.mkdir(parents=True, exist_ok=True)
+            if not dry_run:
+                source.parent.mkdir(parents=True, exist_ok=True)
             self.runner.run([self.git, "clone", "--quiet", REPOSITORY_URL, str(source)])
+            if not dry_run:
+                self.ledger.created(source)
         current = self.runner.probe([self.git, "-C", str(source), "rev-parse", "HEAD"])
-        if not current or current.stdout.strip() != PINNED_COMMIT:
+        changed = not current or current.stdout.strip() != PINNED_COMMIT
+        if changed:
             self.runner.run([self.git, "-C", str(source), "fetch", "--quiet", "origin"])
             self.runner.run([self.git, "-C", str(source), "checkout", "--quiet", PINNED_COMMIT])
         python = self.layout.venv_python(self.layout.statem_venv)
         if not python.exists():
             self.runner.run([self.uv, "venv", "--quiet", "--python", PYTHON_VERSION, str(self.layout.statem_venv)])
-        self.runner.run([self.uv, "pip", "install", "--quiet", "--python", str(python), str(source)])
+            changed = True
+            if not dry_run:
+                self.ledger.created(self.layout.statem_venv)
+        if changed:
+            self.runner.run([self.uv, "pip", "install", "--quiet", "--python", str(python), str(source)])
         cli = self.layout.claude_dir / "statem" / "statem_cli.py"
         if self.layout.is_windows:
             writer.write(self.layout.bin_dir / "statem.cmd", f'@"{python}" "{cli}" %*\r\n'.encode())
         else:
             writer.write(self.layout.bin_dir / "statem", f'#!/bin/sh\nexec "{python}" "{cli}" "$@"\n'.encode(), executable=True)
-        self.ledger.statem = True

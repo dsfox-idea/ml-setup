@@ -51,14 +51,15 @@ The wizard:
 4. Asks the permission mode: `auto` (recommended) or the usual confirmations.
 5. Shows the summary and applies it after your confirmation.
 
-A file that already exists and differs from the setup's version is never overwritten silently: you choose to
-replace it (the old one goes to a backup), keep yours, or see the difference first.
+A file that already exists and differs from the setup's version, or a rules block you edited, is never
+overwritten silently: you choose to replace it (the old one goes to a backup), keep yours, or see the difference
+first. `uninstall` puts back the files, hooks and settings values that were there before the setup.
 
 ## Run again, check, remove
 
 ```sh
 ~/ml-setup/setup.sh            # shows the current setup, asks what to change, updates everything
-~/ml-setup/setup.sh status     # current setup and setup files you edited by hand
+~/ml-setup/setup.sh status     # current setup, setup files and rules blocks you edited by hand
 ~/ml-setup/setup.sh uninstall  # removes what the wizard added; your own files and edits stay
 ~/ml-setup/setup.sh --dry-run  # what would change, without changing anything
 ```
@@ -93,4 +94,7 @@ uv run --no-project --python 3.12 python -m unittest discover -s tests
 uv run --no-project --python 3.12 python -m unittest discover -s layers/core/hooks
 ```
 
-CI runs both suites and a full install, rerun, status and uninstall on macOS, Linux and Windows runners.
+CI runs both suites on macOS, Linux and Windows runners, and on each of them a real install of the Claude Code
+path (Claude Code installed but not signed in, GitHub MCP skipped), a rerun that must change nothing, `status`
+and `uninstall`. Codex, signed-in agents, the GitHub MCP server and the answers to conflicts are covered by the
+scenario tests with a simulated command line, not by a real install.

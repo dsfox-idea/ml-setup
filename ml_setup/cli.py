@@ -14,6 +14,7 @@ import argparse
 import json
 import logging
 import sys
+import tempfile
 from pathlib import Path
 
 from .detect import Environment
@@ -33,9 +34,13 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 CORE_LAYER = REPOSITORY / "layers" / "core"
 
 
-def configure_logging(layout: OsLayout, verbose: bool) -> Path:
-    layout.config_dir.mkdir(parents=True, exist_ok=True)
-    path = layout.config_dir / "setup.log"
+def configure_logging(layout: OsLayout, verbose: bool, dry_run: bool) -> Path:
+    """setup.log in the configuration folder; a --dry-run logs to a temporary file and leaves the machine as it is."""
+    if dry_run:
+        path = Path(tempfile.gettempdir()) / "ml-setup-dry-run.log"
+    else:
+        layout.config_dir.mkdir(parents=True, exist_ok=True)
+        path = layout.config_dir / "setup.log"
     handler = logging.FileHandler(path, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     console = logging.StreamHandler(sys.stderr)
@@ -50,7 +55,7 @@ class SetupCommand:
     def __init__(self, options: argparse.Namespace):
         self.options = options
         self.layout = OsLayout.current()
-        self.log_path = configure_logging(self.layout, options.verbose)
+        self.log_path = configure_logging(self.layout, options.verbose, getattr(options, "dry_run", False))
         self.runner = CommandRunner(dry_run=getattr(options, "dry_run", False))
         self.prompter = self._prompter()
         self.ledger = Ledger.load(self.layout.config_dir)
@@ -77,12 +82,16 @@ class SetupCommand:
             self.prompter.show("Ничего не изменено.")
             return 1
         installer = Installer(environment, self.runner, self.prompter, self.ledger)
-        installer.install(profile, stack)
+        try:
+            installer.install(profile, stack)
+        finally:
+            # What was written must be on record even when a later step fails, or a rerun takes it for the person's.
+            if not self.runner.dry_run:
+                self.ledger.save(self.layout.config_dir)
         if self.runner.dry_run:
             self.report("План (--dry-run, ничего не изменено):", installer.changes + [f"команда: {line}" for line in self.runner.planned], installer.warnings)
             return 0
         profile.save(self.layout.config_dir)
-        self.ledger.save(self.layout.config_dir)
         self.report("Готово.", installer.changes or ["все уже было настроено"], installer.warnings)
         self.prompter.show("Повторный запуск setup покажет текущий сетап и спросит, что поменять. Лог: " + str(self.log_path))
         return 0
@@ -107,8 +116,11 @@ class SetupCommand:
             return 1
         environment = Environment.detect(self.layout, self.runner)
         installer = Installer(environment, self.runner, self.prompter, self.ledger)
-        installer.uninstall()
-        self.ledger.save(self.layout.config_dir)
+        try:
+            installer.uninstall()
+        finally:
+            self.ledger.save(self.layout.config_dir)
+        (self.layout.config_dir / Profile.FILE).unlink(missing_ok=True)
         self.report("Сетап убран.", installer.changes, installer.warnings)
         return 0
 
