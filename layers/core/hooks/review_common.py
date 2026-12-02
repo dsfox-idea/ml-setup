@@ -49,29 +49,36 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
     import threading
 
     posix = os.name != "nt"
-    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, env=env, cwd=cwd, start_new_session=posix)
-    # SIGTERM and SIGHUP (a host ending the hook) would end Python without running the cleanup below: turn them into
-    # an exception for the time of the run. Signal handlers can be set from the main thread only.
     previous: dict[int, object] = {}
-    if posix and threading.current_thread() is threading.main_thread():
-        def stop(signum, _frame):
-            raise SystemExit(128 + signum)
-
-        for signum in (signal.SIGTERM, signal.SIGHUP):
-            previous[signum] = signal.signal(signum, stop)
+    process: subprocess.Popen | None = None
     try:
+        # SIGTERM and SIGHUP (a host ending the hook) would end Python without the cleanup below: for the time of the
+        # run they become an exception. Only default handlers are replaced (nohup's ignored SIGHUP stays ignored),
+        # before the child starts, and only from the main thread, the one place handlers can be set.
+        if posix and threading.current_thread() is threading.main_thread():
+            def stop(signum, _frame):
+                raise SystemExit(128 + signum)
+
+            for signum in (signal.SIGTERM, signal.SIGHUP):
+                if signal.getsignal(signum) is signal.SIG_DFL:
+                    previous[signum] = signal.signal(signum, stop)
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, env=env, cwd=cwd, start_new_session=posix)
         stdout, stderr = process.communicate(input_text, timeout=timeout)
     except BaseException:
         # A timeout, Ctrl+C, SIGTERM or any other interruption: the reviewer is in its own group and would outlive us.
-        if posix:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        else:
-            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False)
-        process.communicate()
+        # A repeated signal must not cut the cleanup short.
+        for signum in previous:
+            signal.signal(signum, signal.SIG_IGN)
+        if process is not None:
+            if posix:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False)
+            process.communicate()
         raise
     finally:
         for signum, handler in previous.items():

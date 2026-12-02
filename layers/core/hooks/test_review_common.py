@@ -217,6 +217,28 @@ class ReviewerTest(unittest.TestCase):
                 self.assertLess(time.monotonic() - started, 15)
         self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
 
+    @unittest.skipIf(os.name == "nt", "SIGHUP is POSIX")
+    def test_ignored_sighup_stays_ignored_during_a_review(self):
+        import signal
+        import threading
+
+        previous = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        try:
+            threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGHUP)).start()
+            done = review_common.run_tree([sys.executable, "-c", "import time; time.sleep(1); print('done')"], "", 30)
+            self.assertEqual((done.returncode, done.stdout.strip()), (0, "done"))
+            self.assertIs(signal.getsignal(signal.SIGHUP), signal.SIG_IGN)
+        finally:
+            signal.signal(signal.SIGHUP, previous)
+
+    def test_a_program_that_cannot_start_restores_the_handlers(self):
+        import signal
+
+        before = signal.getsignal(signal.SIGTERM)
+        with self.assertRaises(OSError):
+            review_common.run_tree(["/nonexistent/reviewer-program"], "", 5)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+
     def test_claude_runs_by_full_path_with_a_one_line_schema(self):
         calls = {}
 
