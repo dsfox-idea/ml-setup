@@ -131,10 +131,12 @@ class ReviewerTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "config.toml"
-            config.write_text('model = "top"  # main\nprofile = "work"\n[features]\nmodel = "not-a-model"\n'
-                              '[profiles.work]\nreview_model = "work-review"\n', encoding="utf-8")
+            config.write_text('model = "top#1"  # main\nprofile = "work"\n[features]\nmodel = "not-a-model"\n'
+                              "[profiles.'work']\nreview_model = 'work-review'\n", encoding="utf-8")
             with mock.patch.object(builtins, "__import__", no_tomllib):
-                self.assertEqual(review_common.CodexReviewer.configured_models(config), {"model": "top", "review_model": "work-review"})
+                self.assertEqual(review_common.CodexReviewer.configured_models(config), {"model": "top#1", "review_model": "work-review"})
+            config.write_bytes("model = \"\u043c\"\n".encode("cp1251"))
+            self.assertEqual(review_common.CodexReviewer.configured_models(config), {})
 
     def test_gate_report_title_names_the_reviewer(self):
         import tempfile

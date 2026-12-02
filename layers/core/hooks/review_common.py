@@ -419,7 +419,7 @@ class CodexReviewer:
     def configured_models(path: Path | None = None) -> dict[str, str]:
         try:
             text = (path or codex_config()).read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return {}
         try:
             import tomllib
@@ -448,18 +448,20 @@ class CodexReviewer:
         """Python before 3.11 has no tomllib: the string keys and [profiles.<name>] tables these checks need."""
         data: dict = {}
         table = data
+        quoted = r"(?:\"([^\"]*)\"|'([^']*)')"
         for raw in text.splitlines():
-            line = raw.split("#", 1)[0].strip()
-            header = re.fullmatch(r"\[\s*profiles\.([A-Za-z0-9_-]+)\s*\]", line)
+            line = raw.strip()
+            header = re.fullmatch(rf"\[\s*profiles\.(?:{quoted}|([A-Za-z0-9_-]+))\s*\](?:\s*#.*)?", line)
             if header:
-                table = data.setdefault("profiles", {}).setdefault(header.group(1), {})
+                name = next(group for group in header.groups() if group is not None)
+                table = data.setdefault("profiles", {}).setdefault(name, {})
                 continue
             if line.startswith("["):
                 table = {}
                 continue
-            pair = re.fullmatch(r"([A-Za-z0-9_-]+)\s*=\s*\"([^\"]*)\"", line)
+            pair = re.fullmatch(rf"([A-Za-z0-9_-]+)\s*=\s*{quoted}\s*(?:#.*)?", line)
             if pair:
-                table[pair.group(1)] = pair.group(2)
+                table[pair.group(1)] = pair.group(2) if pair.group(2) is not None else pair.group(3)
         return data
 
     @classmethod

@@ -138,8 +138,8 @@ class PhaseRouter:
 
 def comparable_path(path: str) -> str:
     """One spelling for a path on every system: forward slashes; on Windows, Git Bash's /c/... as C:/... and no case."""
-    text = windows_drive_path(os.path.expanduser(path)).replace("\\", "/")
-    return text.casefold() if os.name == "nt" else text
+    text = windows_drive_path(os.path.expanduser(path))
+    return text.replace("\\", "/").casefold() if os.name == "nt" else text
 
 
 class PhaseContext:

@@ -220,6 +220,7 @@ class ComparablePathTest(unittest.TestCase):
             self.assertEqual(phase_context.comparable_path("C:\\Work\\Repo"), "c:/work/repo")
             self.assertEqual(phase_context.comparable_path("/c/Work/repo/x"), "c:/work/repo/x")
 
+    @unittest.skipIf(sys.version_info < (3, 12), "pathlib picks WindowsPath when os.name is patched before 3.12")
     def test_git_bash_file_path_meets_a_windows_root(self):
         router = phase_context.PhaseRouter({"hook_event_name": "PreToolUse", "tool_name": "Read", "cwd": "/tmp",
                                             "tool_input": {"file_path": "/c/Work/repo/x.py"}},
@@ -227,9 +228,10 @@ class ComparablePathTest(unittest.TestCase):
         with mock.patch.object(phase_context.os, "name", "nt"):
             self.assertTrue(router._corporate_path(router._tool_paths()))
 
-    def test_posix_paths_keep_their_case(self):
+    def test_posix_paths_keep_their_case_and_backslashes(self):
         with mock.patch.object(phase_context.os, "name", "posix"):
             self.assertEqual(phase_context.comparable_path("/Work/Repo"), "/Work/Repo")
+            self.assertEqual(phase_context.comparable_path("/work\\x"), "/work\\x")
 
 
 class CoreOnlyTest(PhaseContextTestCase):
