@@ -42,6 +42,8 @@ class Ledger:
         if not path.is_file():
             return cls()
         data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data.get("blocks"), list):
+            data["blocks"] = {name: {"created": False, "wrapped": None, "digest": None} for name in data["blocks"]}
         return cls(**{key: value for key, value in data.items() if key in cls.__dataclass_fields__})
 
     def save(self, directory: Path) -> None:

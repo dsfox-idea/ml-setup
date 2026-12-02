@@ -218,6 +218,20 @@ class FileWriterTest(TempDirTest):
         self.assertEqual(path.read_text(), "setup")
         self.assertEqual([item.read_text() for item in (self.root / "backups").rglob("b.md")], ["mine"])
 
+    def test_taken_over_file_comes_back_after_the_setup_version_changed(self):
+        ledger = Ledger()
+        writer = self.writer({}, ledger)
+        path = self.root / "same.md"
+        path.write_text("v1", encoding="utf-8")
+        writer.write(path, b"v1")
+        writer.write(path, b"v2")
+        writer.remove_unowned(set())
+        self.assertEqual(path.read_text(), "v1")
+
+    def test_old_ledger_with_a_list_of_blocks_loads(self):
+        (self.root / "ledger.json").write_text(json.dumps({"blocks": ["/x/CLAUDE.md"], "files": {}}), encoding="utf-8")
+        self.assertEqual(Ledger.load(self.root).blocks, {"/x/CLAUDE.md": {"created": False, "wrapped": None, "digest": None}})
+
     def test_dropped_files_are_removed_only_when_unchanged(self):
         ledger = Ledger()
         writer = self.writer({}, ledger)
@@ -280,6 +294,41 @@ class WizardTest(unittest.TestCase):
         wizard = self.wizard(environment, {"change": ["personal"], "name": "Anna"}, previous)
         profile = wizard.build(wizard.sections(), [])
         self.assertEqual((profile.name, profile.agents, profile.optional_mcp), ("Anna", ["claude"], ["figma"]))
+
+
+class NodeTest(unittest.TestCase):
+    def toolchain(self, version: str, managed: bool):
+        from unittest import mock
+
+        from ml_setup.runner import CommandRunner
+        from ml_setup.toolchain import Toolchain
+
+        environment = Environment(OsLayout(Path("/tmp"), "darwin"))
+        environment.tools = {"node": "/usr/local/bin/node", "brew": "/opt/homebrew/bin/brew"}
+        environment.refresh = lambda runner: None
+        runner = CommandRunner()
+        runner.commands = []
+        runner.probe = lambda argv, timeout=30: (
+            mock.Mock(returncode=0, stdout=version, stderr="") if argv[-1] == "--version"
+            else mock.Mock(returncode=0 if managed else 1, stdout="node 18.0.0" if managed else "", stderr=""))
+        runner.run = lambda argv, **kwargs: runner.commands.append(argv) or ""
+        return Toolchain(environment, runner, AnswersPrompter({})), runner
+
+    def test_current_node_is_left_alone(self):
+        toolchain, runner = self.toolchain("v20.19.1\n", managed=False)
+        self.assertIsNone(toolchain.ensure_node())
+        self.assertEqual(runner.commands, [])
+
+    def test_old_node_from_nvm_gets_a_warning_not_an_upgrade(self):
+        toolchain, runner = self.toolchain("v18.20.0\n", managed=False)
+        self.assertIn("nvm", toolchain.ensure_node())
+        self.assertEqual(runner.commands, [])
+
+    def test_old_node_from_homebrew_is_upgraded(self):
+        toolchain, runner = self.toolchain("v18.20.0\n", managed=True)
+        warning = toolchain.ensure_node()
+        self.assertEqual(runner.commands, [["/opt/homebrew/bin/brew", "upgrade", "node"]])
+        self.assertIn("PATH", warning)
 
 
 if __name__ == "__main__":

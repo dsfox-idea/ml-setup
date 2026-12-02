@@ -6,6 +6,7 @@ import hashlib
 import logging
 import os
 import platform
+import re
 import shutil
 import tarfile
 import tempfile
@@ -26,7 +27,7 @@ WINGET_IDS = {"git": "Git.Git", "node": "OpenJS.NodeJS.LTS", "gh": "GitHub.cli"}
 BREW_NAMES = {"git": ["git"], "node": ["node"], "gh": ["gh"], "codex": ["--cask", "codex"], "github-mcp-server": ["github-mcp-server"]}
 APT_NAMES = {"git": "git", "node": "nodejs npm", "gh": "gh"}
 GITHUB_MCP_REPO = "github/github-mcp-server"
-NODE_MIN_MAJOR = 22
+NODE_MINIMUM = (20, 19)
 NODESOURCE = ["bash", "-c", "curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -"]
 
 
@@ -40,36 +41,57 @@ class Toolchain:
         self.layout = environment.layout
         self.apt_updated = False
 
-    def node_major(self) -> int | None:
+    def node_version(self) -> tuple[int, int] | None:
         if not self.environment.has("node"):
             return None
         result = self.runner.probe([self.environment.tools["node"], "--version"])
-        version = (result.stdout.strip().lstrip("v") if result and result.returncode == 0 else "")
-        return int(version.split(".")[0]) if version.split(".")[0].isdigit() else None
+        match = re.match(r"v?(\d+)\.(\d+)", result.stdout.strip()) if result and result.returncode == 0 else None
+        return (int(match.group(1)), int(match.group(2))) if match else None
 
-    def ensure_node(self) -> None:
-        """Node.js 22 or newer: the MCP servers run through npx and need a current LTS (chrome-devtools-mcp: 20.19+/22.12+)."""
-        major = self.node_major()
-        if major is not None and major >= NODE_MIN_MAJOR:
-            return
-        log.info("node %s is missing or older than %s", major, NODE_MIN_MAJOR)
-        self.prompter.show(f"Ставлю Node.js {NODE_MIN_MAJOR}+…" if major is None else f"Node.js {major} устарел, обновляю до {NODE_MIN_MAJOR}+…")
+    def _managed_node(self) -> bool:
+        """Whether the system installer we would use also manages the Node on PATH (so it may upgrade it)."""
+        if self.layout.is_macos:
+            result = self.runner.probe([self.environment.tools.get("brew", "brew"), "list", "--versions", "node"])
+        elif self.layout.is_windows:
+            result = self.runner.probe([self.environment.tools.get("winget", "winget"), "list", "--id", WINGET_IDS["node"], "-e"])
+        else:
+            result = self.runner.probe(["dpkg", "-s", "nodejs"])
+        return bool(result and result.returncode == 0 and result.stdout.strip())
+
+    def ensure_node(self) -> str | None:
+        """Node.js NODE_MINIMUM or newer for the MCP servers that run through npx (chrome-devtools-mcp needs 20.19+).
+
+        A missing Node is installed. An old one is upgraded only when the system installer owns it; an old Node from
+        nvm or a manual install is left alone, and the returned warning says what to do.
+        """
+        version = self.node_version()
+        if version is not None and version >= NODE_MINIMUM:
+            return None
+        shown = ".".join(map(str, NODE_MINIMUM))
+        if version is not None and not self._managed_node():
+            return (f"Node.js {version[0]}.{version[1]} на PATH старше {shown} и поставлен не системным установщиком "
+                    f"(nvm или вручную): обнови его сам (например, nvm install 22), иначе MCP-серверы через npx не запустятся")
+        log.info("node %s is missing or older than %s", version, shown)
+        self.prompter.show(f"Ставлю Node.js {shown}+…" if version is None else f"Node.js {version[0]} устарел, обновляю…")
         if self.layout.is_macos:
             self._ensure_brew()
-            brew = self.environment.tools.get("brew", "brew")
-            self.runner.run([brew, "upgrade" if major is not None and self.runner.probe([brew, "list", "node"]) else "install", "node"])
+            self.runner.run([self.environment.tools.get("brew", "brew"), "upgrade" if version else "install", "node"])
         elif self.layout.is_windows:
-            self._winget(WINGET_IDS["node"], upgrade=major is not None)
+            self._winget(WINGET_IDS["node"], upgrade=version is not None)
         elif self.environment.has("apt-get"):
             self.runner.run(NODESOURCE, interactive=True)
             self.runner.run(["sudo", "apt-get", "install", "-y", "nodejs"], interactive=True)
         else:
-            raise ToolchainError(f"нужен Node.js {NODE_MIN_MAJOR}+: поставь его сам и запусти setup еще раз")
+            raise ToolchainError(f"нужен Node.js {shown}+: поставь его сам и запусти setup еще раз")
         self.refresh_path()
         self.environment.refresh(self.runner)
-        major = self.node_major()
-        if not self.runner.dry_run and (major is None or major < NODE_MIN_MAJOR):
-            raise ToolchainError(f"Node.js {NODE_MIN_MAJOR}+ не найден после установки (сейчас: {major}); открой новый терминал и запусти setup еще раз")
+        version = self.node_version()
+        if self.runner.dry_run or (version is not None and version >= NODE_MINIMUM):
+            return None
+        if version is None:
+            raise ToolchainError("Node.js установлен, но не найден в PATH; открой новый терминал и запусти setup еще раз")
+        return (f"Node.js {version[0]}.{version[1]} все еще первый на PATH (другой источник, например nvm): "
+                f"переключи его на {shown}+, иначе MCP-серверы через npx не запустятся")
 
     def ensure(self, tool: str) -> None:
         if self.environment.has(tool):

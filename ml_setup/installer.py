@@ -52,7 +52,9 @@ class Installer:
     def prepare_tools(self, profile: Profile) -> None:
         """Programs first: the rest of the setup calls them."""
         self.toolchain.ensure("git")
-        self.toolchain.ensure_node()
+        node_warning = self.toolchain.ensure_node()
+        if node_warning:
+            self.warnings.append(node_warning)
         for agent in profile.agents:
             self.toolchain.ensure(agent)
             if not getattr(self.environment, agent).logged_in:
@@ -148,7 +150,11 @@ class Installer:
             state = {"created": not path.exists(), "wrapped": rules.strip() if block.wraps_existing(rules) else None}
         else:
             current = block.content()
-            if current is not None and digest(current.encode()) != state.get("digest") and current != rules.strip():
+            if current is None and path.is_file():
+                if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} удален тобой; вернуть его", "", rules.strip()):
+                    self.changes.append(f"блок правил не возвращен: {path}")
+                    return
+            elif current is not None and digest(current.encode()) != state.get("digest") and current != rules.strip():
                 if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} (ты его правил)", current, rules.strip()):
                     self.changes.append(f"блок правил оставлен с твоими правками: {path}")
                     return

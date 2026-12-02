@@ -104,13 +104,15 @@ class McpInstaller:
                 self._remove(name)
                 self.changes.append(f"{self.agent}: MCP {name} удален")
         adopted[:] = [name for name in adopted if name in wanted]
-        kept: list[str] = []
+        # Recorded as each command succeeds: a failed run must not leave added servers looking like the person's.
+        kept = self.ledger.mcp[self.agent] = [name for name in owned if name in wanted]
         for server in desired:
             current = existing.get(server.name)
             if current == server.signature():
                 if server.name not in owned and server.name not in adopted:
                     adopted.append(server.name)
-                kept.append(server.name)
+                if server.name not in kept:
+                    kept.append(server.name)
                 continue
             if current is not None:
                 # Only the program or URL is shown: the arguments of someone's own server may hold a secret.
@@ -125,9 +127,9 @@ class McpInstaller:
                 if server.name in adopted:
                     adopted.remove(server.name)
             self._add(server)
-            kept.append(server.name)
+            if server.name not in kept:
+                kept.append(server.name)
             self.changes.append(f"{self.agent}: MCP {server.name} {'обновлен' if current else 'добавлен'}")
-        self.ledger.mcp[self.agent] = kept
 
     def remove_all(self) -> None:
         existing = self.existing()

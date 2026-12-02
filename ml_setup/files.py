@@ -82,7 +82,8 @@ class FileWriter:
                 return
             if not self.dry_run:
                 backup = self.backups.save(path, self.home)
-                if not owned and name not in self.ledger.files and name not in self.ledger.adopted_files:
+                # The person's content (theirs from the start, taken over, or their edit of ours) comes back on uninstall.
+                if not owned or name in self.ledger.adopted_files:
                     self.ledger.replaced_files.setdefault(name, str(backup))
             self.changes.append(f"обновлен: {path}")
         else:

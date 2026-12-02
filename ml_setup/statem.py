@@ -39,7 +39,8 @@ class StatemInstaller:
             changed = True
             if not dry_run:
                 self.ledger.created(self.layout.statem_venv)
-        if changed:
+        importable = self.runner.probe([str(python), "-c", "import statem"]) if python.exists() else None
+        if changed or not importable or importable.returncode != 0:
             self.runner.run([self.uv, "pip", "install", "--quiet", "--python", str(python), str(source)])
         cli = self.layout.claude_dir / "statem" / "statem_cli.py"
         if self.layout.is_windows:

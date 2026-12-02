@@ -319,6 +319,13 @@ class RestoreTest(InstallerBase):
         self.uninstall()
         self.assertEqual((self.home / ".codex/AGENTS.md").read_text(), inner + "\nmy notes\n")
 
+    def test_deleted_rules_block_is_asked_about(self):
+        self.install(self.profile(["claude"], workplace=False))
+        path = self.home / ".claude/CLAUDE.md"
+        path.write_text(FOREIGN_RULES, encoding="utf-8")
+        self.install(self.profile(["claude"], workplace=False), {"conflict": "keep"})
+        self.assertEqual(path.read_text(), FOREIGN_RULES)
+
     def test_edited_rules_block_is_asked_about(self):
         self.install(self.profile(["claude"], workplace=False))
         path = self.home / ".claude/CLAUDE.md"
@@ -340,6 +347,40 @@ class RestoreTest(InstallerBase):
         installer = self.uninstall()
         self.assertTrue(installer.warnings)
         self.assertEqual(self.ledger.plugins, [])
+
+
+class PartialRunTest(InstallerBase):
+    """Things a failed run did are on record, and broken installs are repaired by the next run."""
+
+    def test_servers_added_before_a_failure_are_not_taken_for_the_persons(self):
+        self.runner.fail_on = ("mcp", "add", "excalidraw")
+        with self.assertRaises(CommandError):
+            self.install(self.profile(["claude"], workplace=False))
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertEqual(self.ledger.mcp_adopted.get("claude", []), [])
+        self.uninstall()
+        self.assertEqual(json.loads(self.read(".claude.json"))["mcpServers"], {})
+
+    def test_statem_that_does_not_import_is_installed_again(self):
+        from ml_setup.statem import PINNED_COMMIT
+
+        source = self.home / ".local/share/statem/src/.git"
+        source.mkdir(parents=True)
+        python = self.home / ".venvs/statem/bin/python"
+        python.parent.mkdir(parents=True)
+        python.write_text("")
+        original = self.runner.probe
+
+        def probe(argv, timeout=30):
+            if argv[-2:] == ["rev-parse", "HEAD"]:
+                return mock.Mock(returncode=0, stdout=PINNED_COMMIT + "\n", stderr="")
+            if argv[1:] == ["-c", "import statem"]:
+                return mock.Mock(returncode=1, stdout="", stderr="ModuleNotFoundError")
+            return original(argv, timeout)
+
+        self.runner.probe = probe
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertTrue(self.runner.ran("pip", "install"))
 
 
 class DryRunWithoutToolsTest(InstallerBase):

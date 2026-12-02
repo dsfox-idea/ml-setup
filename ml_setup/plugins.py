@@ -39,13 +39,20 @@ class PluginInstaller:
         data = json.loads((MARKETPLACE_DIR / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
         return [plugin["name"] for plugin in data["plugins"]]
 
-    def _enabled(self) -> set[str]:
+    def _plugin_map(self) -> dict[str, bool]:
         path = self.environment.layout.claude_dir / "settings.json"
         try:
-            enabled = json.loads(path.read_text(encoding="utf-8")).get("enabledPlugins", {})
+            plugins = json.loads(path.read_text(encoding="utf-8")).get("enabledPlugins", {})
         except (OSError, ValueError):
-            return set()
-        return {name for name, on in enabled.items() if on}
+            return {}
+        return plugins if isinstance(plugins, dict) else {}
+
+    def _enabled(self) -> set[str]:
+        return {name for name, on in self._plugin_map().items() if on}
+
+    def _installed(self) -> set[str]:
+        """Installed plugins, enabled or disabled by the person."""
+        return set(self._plugin_map())
 
     def _known_marketplaces(self) -> str:
         result = self.runner.probe([self._claude(), "plugin", "marketplace", "list"])
@@ -67,32 +74,32 @@ class PluginInstaller:
             self.changes.append(f"маркетплейс плагинов {MARKETPLACE} подключен")
             if MARKETPLACE not in self.ledger.marketplaces:
                 self.ledger.marketplaces.append(MARKETPLACE)
-        enabled = self._enabled()
+        installed = self._installed()
         for plugin in [plugin for plugin in self.ledger.plugins if plugin not in desired]:
-            if plugin in enabled and plugin not in self.ledger.plugins_adopted:
+            if plugin in installed and plugin not in self.ledger.plugins_adopted:
                 if self._try([self._claude(), "plugin", "uninstall", plugin], f"удалить плагин {plugin}"):
                     self.changes.append(f"плагин {plugin} удален")
+            self.ledger.plugins.remove(plugin)
         self.ledger.plugins_adopted = [plugin for plugin in self.ledger.plugins_adopted if plugin in desired]
-        installed: list[str] = []
         for plugin in desired:
             name = plugin.split("@", 1)[0]
-            elsewhere = sorted(other for other in enabled if other.split("@", 1)[0] == name and other != plugin)
+            elsewhere = sorted(other for other in installed if other.split("@", 1)[0] == name and other != plugin)
             if elsewhere and plugin not in self.ledger.plugins:
                 self.changes.append(f"плагин {name} уже стоит из другого источника ({elsewhere[0]}), оставлен он")
                 continue
-            if plugin in enabled:
+            if plugin in installed:
                 if plugin not in self.ledger.plugins and plugin not in self.ledger.plugins_adopted:
                     self.ledger.plugins_adopted.append(plugin)
             else:
                 self.runner.run([self._claude(), "plugin", "install", plugin, "--scope", "user"])
                 self.changes.append(f"плагин {plugin} установлен")
-            installed.append(plugin)
-        self.ledger.plugins = installed
+            if plugin not in self.ledger.plugins:
+                self.ledger.plugins.append(plugin)
 
     def remove_all(self) -> None:
-        enabled = self._enabled()
+        installed = self._installed()
         for plugin in self.ledger.plugins:
-            if plugin in enabled and plugin not in self.ledger.plugins_adopted:
+            if plugin in installed and plugin not in self.ledger.plugins_adopted:
                 self._try([self._claude(), "plugin", "uninstall", plugin], f"удалить плагин {plugin}")
         known = self._known_marketplaces()
         for marketplace in self.ledger.marketplaces:
