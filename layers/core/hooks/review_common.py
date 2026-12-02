@@ -423,8 +423,19 @@ class CodexReviewer:
             data = tomllib.loads((path or codex_config()).read_text(encoding="utf-8"))
         except (OSError, ValueError, ImportError):
             return {}
-        return {key: value for key in ("review_model", "model")
-                if isinstance(value := data.get(key), str) and value.strip()}
+        # The selected profile ([profiles.<name>], chosen by the top-level `profile` key) overrides the top-level keys.
+        layers = [data]
+        profile = data.get("profile")
+        profiles = data.get("profiles")
+        if isinstance(profile, str) and isinstance(profiles, dict) and isinstance(profiles.get(profile), dict):
+            layers.append(profiles[profile])
+        found: dict[str, str] = {}
+        for layer in layers:
+            for key in ("review_model", "model"):
+                value = layer.get(key)
+                if isinstance(value, str) and value.strip():
+                    found[key] = value
+        return found
 
     @classmethod
     def configured_review_model(cls, path: Path | None = None) -> str | None:

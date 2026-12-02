@@ -127,7 +127,7 @@ class PhaseRouter:
         for key in ("file_path", "notebook_path", "path"):
             value = self.tool_input.get(key)
             if value:
-                path = Path(os.path.expanduser(str(value)))
+                path = Path(windows_drive_path(os.path.expanduser(str(value))))
                 paths.append(path if path.is_absolute() else self.cwd / path)
         return paths
 

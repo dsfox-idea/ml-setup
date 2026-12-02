@@ -107,6 +107,17 @@ class ReviewerTest(unittest.TestCase):
             (Path(directory) / "config.toml").write_text("", encoding="utf-8")
             self.assertIn("Codex default model", review_common.CodexReviewer(Path(directory)).label)
 
+    def test_selected_codex_profile_overrides_top_level_models(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.toml"
+            config.write_text('model = "top"\nprofile = "work"\n[profiles.work]\nreview_model = "work-review"\nmodel = "work-main"\n'
+                              '[profiles.other]\nreview_model = "other-review"\n', encoding="utf-8")
+            self.assertEqual(review_common.CodexReviewer.configured_models(config), {"review_model": "work-review", "model": "work-main"})
+            config.write_text('model = "top"\nprofile = "missing"\n', encoding="utf-8")
+            self.assertEqual(review_common.CodexReviewer.configured_models(config), {"model": "top"})
+
     def test_gate_report_title_names_the_reviewer(self):
         import tempfile
 
