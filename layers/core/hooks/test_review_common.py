@@ -118,6 +118,24 @@ class ReviewerTest(unittest.TestCase):
             config.write_text('model = "top"\nprofile = "missing"\n', encoding="utf-8")
             self.assertEqual(review_common.CodexReviewer.configured_models(config), {"model": "top"})
 
+    def test_config_is_read_without_tomllib(self):
+        import builtins
+        import tempfile
+
+        real_import = builtins.__import__
+
+        def no_tomllib(name, *args, **kwargs):
+            if name == "tomllib":
+                raise ImportError(name)
+            return real_import(name, *args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.toml"
+            config.write_text('model = "top"  # main\nprofile = "work"\n[features]\nmodel = "not-a-model"\n'
+                              '[profiles.work]\nreview_model = "work-review"\n', encoding="utf-8")
+            with mock.patch.object(builtins, "__import__", no_tomllib):
+                self.assertEqual(review_common.CodexReviewer.configured_models(config), {"model": "top", "review_model": "work-review"})
+
     def test_gate_report_title_names_the_reviewer(self):
         import tempfile
 

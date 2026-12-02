@@ -4,7 +4,7 @@ Publishing makes a PR visible to reviewers: `gh pr create` without --draft, `gh 
 publishing commands of a workplace version control adapter (review_common.VcsRegistry). Drafts and pushes
 are not checked here.
 
-Codex (the model of the person's Codex configuration, medium effort, read-only sandbox) gets the PR diff without documents and
+Codex (review_model of the person's Codex configuration, else its model; medium effort, read-only sandbox) gets the PR diff without documents and
 the PR description as the requirement. Findings P0-P1 deny the command once per diff; publishing
 the same diff again is allowed with a warning, so a disputed finding does not lock the PR. P2-P3
 are shown as a warning. A verdict is remembered per diff and not repeated.

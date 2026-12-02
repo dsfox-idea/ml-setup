@@ -1,7 +1,7 @@
 """Shared parts of the review gates: what is being published, its diff, and the reviewers.
 
-Used by codex_publish_gate.py (Codex before a PR is published) and review_evidence.py (Claude review
-evidence before a push). The core knows git and gh; a workplace layer adds other version control systems
+Used by codex_publish_gate.py (Codex before a PR is published) and review_evidence.py (review evidence
+before a push: a headless Claude, or Codex when Claude Code is not installed). The core knows git and gh; a workplace layer adds other version control systems
 through an optional `vcs_workplace.py` beside this file (see VcsRegistry).
 """
 
@@ -418,10 +418,16 @@ class CodexReviewer:
     @staticmethod
     def configured_models(path: Path | None = None) -> dict[str, str]:
         try:
+            text = (path or codex_config()).read_text(encoding="utf-8")
+        except OSError:
+            return {}
+        try:
             import tomllib
 
-            data = tomllib.loads((path or codex_config()).read_text(encoding="utf-8"))
-        except (OSError, ValueError, ImportError):
+            data = tomllib.loads(text)
+        except ImportError:
+            data = CodexReviewer._simple_toml(text)
+        except ValueError:
             return {}
         # The selected profile ([profiles.<name>], chosen by the top-level `profile` key) overrides the top-level keys.
         layers = [data]
@@ -436,6 +442,25 @@ class CodexReviewer:
                 if isinstance(value, str) and value.strip():
                     found[key] = value
         return found
+
+    @staticmethod
+    def _simple_toml(text: str) -> dict:
+        """Python before 3.11 has no tomllib: the string keys and [profiles.<name>] tables these checks need."""
+        data: dict = {}
+        table = data
+        for raw in text.splitlines():
+            line = raw.split("#", 1)[0].strip()
+            header = re.fullmatch(r"\[\s*profiles\.([A-Za-z0-9_-]+)\s*\]", line)
+            if header:
+                table = data.setdefault("profiles", {}).setdefault(header.group(1), {})
+                continue
+            if line.startswith("["):
+                table = {}
+                continue
+            pair = re.fullmatch(r"([A-Za-z0-9_-]+)\s*=\s*\"([^\"]*)\"", line)
+            if pair:
+                table[pair.group(1)] = pair.group(2)
+        return data
 
     @classmethod
     def configured_review_model(cls, path: Path | None = None) -> str | None:
