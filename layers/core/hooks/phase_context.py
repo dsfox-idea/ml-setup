@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import time
 from pathlib import Path
@@ -24,7 +23,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
-from review_common import ShellCommand  # noqa: E402
+from review_common import ShellCommand, windows_drive_path  # noqa: E402
 
 HOME = Path.home()
 PHASES = HOME / ".claude" / "phases"
@@ -139,13 +138,8 @@ class PhaseRouter:
 
 def comparable_path(path: str) -> str:
     """One spelling for a path on every system: forward slashes; on Windows, Git Bash's /c/... as C:/... and no case."""
-    text = os.path.expanduser(path).replace("\\", "/")
-    if os.name == "nt":
-        drive = re.match(r"^/([A-Za-z])(/|$)", text)
-        if drive:
-            text = f"{drive.group(1)}:/{text[drive.end():]}"
-        text = text.casefold()
-    return text
+    text = windows_drive_path(os.path.expanduser(path)).replace("\\", "/")
+    return text.casefold() if os.name == "nt" else text
 
 
 class PhaseContext:

@@ -29,6 +29,16 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 HEADER = re.compile(r'^diff --git (?:"a/.+?"|a/\S+) (?:"b/(?P<quoted>.+?)"|b/(?P<plain>\S+))\s*$')
 
 
+def windows_drive_path(text: str) -> str:
+    """Git Bash spells C:\\x as /c/x; on Windows that spelling becomes C:/x so pathlib sees an absolute path."""
+    if os.name == "nt":
+        normalized = text.replace("\\", "/")
+        drive = re.match(r"^/([A-Za-z])(/|$)", normalized)
+        if drive:
+            return f"{drive.group(1)}:/{normalized[drive.end():]}"
+    return text
+
+
 def run(args: list[str], cwd: Path, timeout: int = 300) -> subprocess.CompletedProcess:
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout)
 
@@ -112,7 +122,7 @@ class ShellCommand:
             if own_scope[: len(scope)] != scope:
                 continue
             if words[0] == "cd" and len(words) > 1:
-                target = Path(os.path.expanduser(words[1]))
+                target = Path(windows_drive_path(os.path.expanduser(words[1])))
                 directory = target if target.is_absolute() else directory / target
         return directory
 
@@ -399,23 +409,30 @@ class CodexReviewer:
     def __init__(self, workdir: Path, prompt: ReviewPrompt | None = None, model: str | None = None):
         self.workdir = workdir
         self.prompt = prompt or ReviewPrompt.inline()
-        self.model = model or self.configured_review_model()
+        configured = self.configured_models()
+        self.model = model or configured.get("review_model")
+        # Without -m Codex runs its `model`: the label names it, or its built-in default when none is set.
+        self.shown_model = self.model or configured.get("model") or "Codex default model"
         self.cost_usd: float | None = None
 
     @staticmethod
-    def configured_review_model(path: Path | None = None) -> str | None:
+    def configured_models(path: Path | None = None) -> dict[str, str]:
         try:
             import tomllib
 
             data = tomllib.loads((path or codex_config()).read_text(encoding="utf-8"))
         except (OSError, ValueError, ImportError):
-            return None
-        value = data.get("review_model")
-        return value if isinstance(value, str) and value.strip() else None
+            return {}
+        return {key: value for key in ("review_model", "model")
+                if isinstance(value := data.get(key), str) and value.strip()}
+
+    @classmethod
+    def configured_review_model(cls, path: Path | None = None) -> str | None:
+        return cls.configured_models(path).get("review_model")
 
     @property
     def label(self) -> str:
-        return f"Codex ({self.model or 'model from the Codex config'}, {self.EFFORT})"
+        return f"Codex ({self.shown_model}, {self.EFFORT})"
 
     def review(self, description: str, patch: str) -> dict:
         with tempfile.TemporaryDirectory() as temp:

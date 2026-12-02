@@ -96,6 +96,36 @@ class ReviewerTest(unittest.TestCase):
                 self.assertEqual(reviewer.model, "review-model")
                 self.assertIn("review-model", reviewer.label)
 
+    def test_label_names_the_config_model_when_there_is_no_review_model(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.dict(os.environ, {"CODEX_HOME": directory}):
+            (Path(directory) / "config.toml").write_text('model = "main-model"\n', encoding="utf-8")
+            reviewer = review_common.CodexReviewer(Path(directory))
+            self.assertIsNone(reviewer.model)
+            self.assertIn("main-model", reviewer.label)
+            (Path(directory) / "config.toml").write_text("", encoding="utf-8")
+            self.assertIn("Codex default model", review_common.CodexReviewer(Path(directory)).label)
+
+    def test_gate_report_title_names_the_reviewer(self):
+        import tempfile
+
+        import codex_publish_gate
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(codex_publish_gate, "STATE_DIR", Path(directory)):
+            publication = Publication("gh", "publish", Path(directory), "12", None, None)
+            report = codex_publish_gate.PublishGate(publication)._report(
+                review_common.PatchSet(""), {"summary": "s", "findings": []}, 1.0, "Codex (review-model, medium)")
+            self.assertTrue(report.read_text(encoding="utf-8").startswith("# Codex (review-model, medium) review"))
+
+    def test_git_bash_drive_paths_on_windows(self):
+        with mock.patch.object(review_common.os, "name", "nt"):
+            self.assertEqual(review_common.windows_drive_path("/c/Work/junk"), "c:/Work/junk")
+            self.assertEqual(review_common.windows_drive_path("/d"), "d:/")
+            self.assertEqual(review_common.windows_drive_path("/tmp/x"), "/tmp/x")
+        with mock.patch.object(review_common.os, "name", "posix"):
+            self.assertEqual(review_common.windows_drive_path("/c/Work"), "/c/Work")
+
     def test_review_falls_back_to_codex_without_claude(self):
         which = {"claude": None, "codex": "/usr/bin/codex"}
         with mock.patch.object(review_evidence.shutil, "which", lambda name: which[name]):

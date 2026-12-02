@@ -87,8 +87,8 @@ class PublishGate:
     def _report(self, patches: PatchSet, verdict: dict, seconds: float, label: str) -> Path:
         directory = STATE_DIR / "reports"
         directory.mkdir(parents=True, exist_ok=True)
-        label = self.publication.pr or self.publication.repo.name
-        path = directory / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.publication.vcs}-{label}.md"
+        name = self.publication.pr or self.publication.repo.name
+        path = directory / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.publication.vcs}-{name}.md"
         lines = [f"# {label} review, {seconds:.0f} s", "", f"Repository: {self.publication.repo}",
                  f"PR: {self.publication.pr or '(current branch)'}", "Files: " + ", ".join(patches.files), "",
                  verdict.get("summary", ""), ""]
