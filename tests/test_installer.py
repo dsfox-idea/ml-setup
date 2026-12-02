@@ -264,7 +264,7 @@ class RestoreTest(InstallerBase):
 
     def test_settings_survive_a_run_that_failed_midway(self):
         (self.home / ".claude/settings.json").write_text(json.dumps({"permissions": {"defaultMode": "acceptEdits"}}), encoding="utf-8")
-        self.runner.fail_on = ("plugin", "install")
+        self.runner.fail_on = ("mcp", "add", "excalidraw")
         with self.assertRaises(CommandError):
             self.install(self.profile(["claude"], workplace=False))
         self.ledger = Ledger.load(self.layout.config_dir) if (self.layout.config_dir / "ledger.json").exists() else self.ledger

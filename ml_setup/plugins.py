@@ -90,9 +90,10 @@ class PluginInstaller:
             if plugin in installed:
                 if plugin not in self.ledger.plugins and plugin not in self.ledger.plugins_adopted:
                     self.ledger.plugins_adopted.append(plugin)
-            else:
-                self.runner.run([self._claude(), "plugin", "install", plugin, "--scope", "user"])
+            elif self._try([self._claude(), "plugin", "install", plugin, "--scope", "user"], f"установить плагин {plugin}"):
                 self.changes.append(f"плагин {plugin} установлен")
+            else:
+                continue
             if plugin not in self.ledger.plugins:
                 self.ledger.plugins.append(plugin)
 

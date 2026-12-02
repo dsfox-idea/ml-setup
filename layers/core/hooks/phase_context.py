@@ -171,7 +171,7 @@ class PhaseContext:
     @staticmethod
     def _render(phase: str) -> str:
         path = PHASES / f"{phase}.md"
-        return f"Правила фазы из {path}:\n\n{path.read_text(encoding='utf-8').strip()}"
+        return f"Правила фазы из {path.as_posix()}:\n\n{path.read_text(encoding='utf-8').strip()}"
 
 
 def main() -> int:
