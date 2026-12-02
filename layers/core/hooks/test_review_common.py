@@ -77,6 +77,36 @@ class WorkplaceAdapterTest(unittest.TestCase):
         self.assertIsNotNone(policy.refusal(["vcsx", "build"]))
 
 
+class ReviewerTest(unittest.TestCase):
+    def test_codex_review_model_comes_from_the_codex_config(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.toml"
+            config.write_text('model = "main-model"\nreview_model = "review-model"\n', encoding="utf-8")
+            self.assertEqual(review_common.CodexReviewer.configured_review_model(config), "review-model")
+            config.write_text('model = "main-model"\n', encoding="utf-8")
+            self.assertIsNone(review_common.CodexReviewer.configured_review_model(config))
+            config.write_text('review_model = [broken', encoding="utf-8")
+            self.assertIsNone(review_common.CodexReviewer.configured_review_model(config))
+            self.assertIsNone(review_common.CodexReviewer.configured_review_model(Path(directory) / "absent.toml"))
+            with mock.patch.dict(os.environ, {"CODEX_HOME": directory}):
+                config.write_text('review_model = "review-model"\n', encoding="utf-8")
+                reviewer = review_common.CodexReviewer(Path(directory))
+                self.assertEqual(reviewer.model, "review-model")
+                self.assertIn("review-model", reviewer.label)
+
+    def test_review_falls_back_to_codex_without_claude(self):
+        which = {"claude": None, "codex": "/usr/bin/codex"}
+        with mock.patch.object(review_evidence.shutil, "which", lambda name: which[name]):
+            self.assertIsInstance(review_evidence.ReviewerChoice.make(Path("/tmp")), review_common.CodexReviewer)
+            which["claude"] = "/usr/bin/claude"
+            self.assertIsInstance(review_evidence.ReviewerChoice.make(Path("/tmp")), review_common.ClaudeReviewer)
+            which["claude"] = which["codex"] = None
+            with self.assertRaises(review_evidence.EvidenceError):
+                review_evidence.ReviewerChoice.make(Path("/tmp"))
+
+
 class CoreRunnerPolicyTest(unittest.TestCase):
     def test_core_runners_and_refusals(self):
         policy = review_evidence.RunnerPolicy()

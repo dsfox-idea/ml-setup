@@ -63,16 +63,17 @@ class PublishGate:
                 f"Отчет: {previous['report']}"
             )
         started = time.time()
-        verdict = CodexReviewer(patches.workdir(self.publication.repo)).review(source.description(), patches.text())
+        reviewer = CodexReviewer(patches.workdir(self.publication.repo))
+        verdict = reviewer.review(source.description(), patches.text())
         findings = verdict.get("findings", [])
         blocking = [item for item in findings if item.get("priority") in BLOCKING]
-        report = self._report(patches, verdict, time.time() - started)
+        report = self._report(patches, verdict, time.time() - started, reviewer.label)
         MARKS.mkdir(parents=True, exist_ok=True)
         mark.write_text(json.dumps({"blocking": bool(blocking), "report": str(report)}), encoding="utf-8")
         listing = "\n".join(
             f"- {item['priority']} {item['file']}:{item['line']} — {item['title']}. {item['body']}" for item in findings
         )
-        summary = f"Codex ({CodexReviewer.MODEL or 'default model'}, {CodexReviewer.EFFORT}): {len(findings)} находок, из них P0–P1: {len(blocking)}. Отчет: {report}"
+        summary = f"{reviewer.label}: {len(findings)} находок, из них P0–P1: {len(blocking)}. Отчет: {report}"
         if blocking:
             return "deny", (
                 "Публикация PR остановлена: независимое ревью Codex нашло P0–P1. Исправь (с тестом, где это "
@@ -83,12 +84,12 @@ class PublishGate:
             return "warn", summary + "\n" + listing
         return "allow", summary
 
-    def _report(self, patches: PatchSet, verdict: dict, seconds: float) -> Path:
+    def _report(self, patches: PatchSet, verdict: dict, seconds: float, label: str) -> Path:
         directory = STATE_DIR / "reports"
         directory.mkdir(parents=True, exist_ok=True)
         label = self.publication.pr or self.publication.repo.name
         path = directory / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.publication.vcs}-{label}.md"
-        lines = [f"# Codex review ({CodexReviewer.MODEL or 'default model'}, {CodexReviewer.EFFORT}), {seconds:.0f} s", "", f"Repository: {self.publication.repo}",
+        lines = [f"# {label} review, {seconds:.0f} s", "", f"Repository: {self.publication.repo}",
                  f"PR: {self.publication.pr or '(current branch)'}", "Files: " + ", ".join(patches.files), "",
                  verdict.get("summary", ""), ""]
         for item in verdict.get("findings", []):

@@ -28,7 +28,12 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from review_common import BLOCKING, MAX_PATCH_CHARS, ClaudeReviewer, PatchSet, Publication, PullRequestSource, VcsRegistry, run  # noqa: E402
+import shutil  # noqa: E402
+
+from review_common import (  # noqa: E402
+    BLOCKING, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewPrompt,
+    VcsRegistry, run,
+)
 
 RECEIPTS = Path.home() / ".claude" / "review-gate" / "receipts"
 LOG = Path.home() / ".claude" / "review-gate" / "evidence.log"
@@ -90,6 +95,18 @@ class Repository:
 
     def default_base(self) -> str:
         return self.adapter.default_base(self.root)
+
+
+class ReviewerChoice:
+    """A fresh headless Claude when Claude Code is installed, otherwise Codex with the same checklist."""
+
+    @staticmethod
+    def make(workdir: Path):
+        if shutil.which("claude"):
+            return ClaudeReviewer(workdir)
+        if shutil.which("codex"):
+            return CodexReviewer(workdir, ReviewPrompt.from_checklist())
+        raise EvidenceError("no reviewer: neither claude nor codex is on PATH")
 
 
 class RunnerPolicy:
@@ -286,7 +303,7 @@ class EvidenceCommands:
             print(f"the same diff was reviewed for {known['finished']}; the receipt now covers HEAD {head[:10]}")
             return 1 if any(item["priority"] in BLOCKING and str(index) not in known.get("disputes", {})
                             for index, item in enumerate(known["findings"], 1)) else 0
-        reviewer = ClaudeReviewer(patches.workdir(self.repository.root))
+        reviewer = ReviewerChoice.make(patches.workdir(self.repository.root))
         started = time.time()
         answer = reviewer.review(requirements.read_text(encoding="utf-8", errors="replace"), patches.text())
         receipt = {

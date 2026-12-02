@@ -384,28 +384,44 @@ class ReviewPrompt:
         return self.TEMPLATE.format(checklist=self.checklist, description=description[:8000], patch=patch)
 
 
+def codex_config() -> Path:
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
+
+
 class CodexReviewer:
     """Runs Codex non-interactively in a read-only sandbox and parses its JSON answer.
 
-    MODEL None uses the model of the person's Codex configuration."""
+    The model is `review_model` of the person's Codex configuration; without it, Codex uses its `model`."""
 
-    MODEL: str | None = None
     EFFORT = "medium"
     TIMEOUT = 840
 
-    def __init__(self, workdir: Path, prompt: ReviewPrompt | None = None):
+    def __init__(self, workdir: Path, prompt: ReviewPrompt | None = None, model: str | None = None):
         self.workdir = workdir
         self.prompt = prompt or ReviewPrompt.inline()
+        self.model = model or self.configured_review_model()
+        self.cost_usd: float | None = None
+
+    @staticmethod
+    def configured_review_model(path: Path | None = None) -> str | None:
+        try:
+            import tomllib
+
+            data = tomllib.loads((path or codex_config()).read_text(encoding="utf-8"))
+        except (OSError, ValueError, ImportError):
+            return None
+        value = data.get("review_model")
+        return value if isinstance(value, str) and value.strip() else None
 
     @property
     def label(self) -> str:
-        return f"Codex ({self.MODEL or 'default model'}, {self.EFFORT})"
+        return f"Codex ({self.model or 'model from the Codex config'}, {self.EFFORT})"
 
     def review(self, description: str, patch: str) -> dict:
         with tempfile.TemporaryDirectory() as temp:
             answer = Path(temp) / "answer.json"
             command = [
-                "codex", "exec", *(["-m", self.MODEL] if self.MODEL else []), "-c", f'model_reasoning_effort="{self.EFFORT}"',
+                "codex", "exec", *(["-m", self.model] if self.model else []), "-c", f'model_reasoning_effort="{self.EFFORT}"',
                 "-s", "read-only", "--skip-git-repo-check", "--ephemeral", "--color", "never",
                 "-C", str(self.workdir), "--output-schema", str(SCHEMA), "-o", str(answer), "-",
             ]

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -132,8 +133,19 @@ class PhaseRouter:
         return paths
 
     def _corporate_path(self, paths: list[Path]) -> bool:
-        roots = self.config.workplace_roots()
-        return any(str(path).startswith(root) for path in paths for root in roots)
+        roots = [comparable_path(root) for root in self.config.workplace_roots()]
+        return any(comparable_path(str(path)).startswith(root) for path in paths for root in roots)
+
+
+def comparable_path(path: str) -> str:
+    """One spelling for a path on every system: forward slashes; on Windows, Git Bash's /c/... as C:/... and no case."""
+    text = os.path.expanduser(path).replace("\\", "/")
+    if os.name == "nt":
+        drive = re.match(r"^/([A-Za-z])(/|$)", text)
+        if drive:
+            text = f"{drive.group(1)}:/{text[drive.end():]}"
+        text = text.casefold()
+    return text
 
 
 class PhaseContext:

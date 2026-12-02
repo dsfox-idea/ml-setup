@@ -211,7 +211,18 @@ class ReviewAndCorporateTest(PhaseContextTestCase):
 
     def test_bash_under_workplace_root_brings_corporate_rules(self):
         self.assertPhases(HookSession(cwd=str(WORKPLACE_ROOT / "junk")).bash("ls"), ["corporate", "publish"])
-        self.assertPhases(HookSession(session_id="cd").bash(f"cd {WORKPLACE_ROOT}/junk && ls"), ["corporate", "publish"])
+        self.assertPhases(HookSession(session_id="cd").bash(f"cd {WORKPLACE_ROOT.as_posix()}/junk && ls"), ["corporate", "publish"])
+
+
+class ComparablePathTest(unittest.TestCase):
+    def test_windows_spellings_meet(self):
+        with mock.patch.object(phase_context.os, "name", "nt"):
+            self.assertEqual(phase_context.comparable_path("C:\\Work\\Repo"), "c:/work/repo")
+            self.assertEqual(phase_context.comparable_path("/c/Work/repo/x"), "c:/work/repo/x")
+
+    def test_posix_paths_keep_their_case(self):
+        with mock.patch.object(phase_context.os, "name", "posix"):
+            self.assertEqual(phase_context.comparable_path("/Work/Repo"), "/Work/Repo")
 
 
 class CoreOnlyTest(PhaseContextTestCase):
