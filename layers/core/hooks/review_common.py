@@ -45,16 +45,26 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
     """subprocess.run that ends the whole process tree on a timeout. npm installs start the real program as a
     grandchild (a .cmd shim on Windows, a node wrapper elsewhere); killing only the child leaves the grandchild
     holding the pipes, and run() would wait for it. The child gets its own process group (POSIX) to kill at once."""
+    import signal
+    import threading
+
     posix = os.name != "nt"
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                text=True, env=env, cwd=cwd, start_new_session=posix)
+    # SIGTERM and SIGHUP (a host ending the hook) would end Python without running the cleanup below: turn them into
+    # an exception for the time of the run. Signal handlers can be set from the main thread only.
+    previous: dict[int, object] = {}
+    if posix and threading.current_thread() is threading.main_thread():
+        def stop(signum, _frame):
+            raise SystemExit(128 + signum)
+
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            previous[signum] = signal.signal(signum, stop)
     try:
         stdout, stderr = process.communicate(input_text, timeout=timeout)
     except BaseException:
-        # A timeout, Ctrl+C or any other interruption: the reviewer is in its own group and would outlive us.
+        # A timeout, Ctrl+C, SIGTERM or any other interruption: the reviewer is in its own group and would outlive us.
         if posix:
-            import signal
-
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -63,6 +73,9 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False)
         process.communicate()
         raise
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 

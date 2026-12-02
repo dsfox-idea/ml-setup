@@ -195,6 +195,28 @@ class ReviewerTest(unittest.TestCase):
         done = review_common.run_tree([sys.executable, "-c", "import sys; print(sys.stdin.read().upper())"], "ok", 30)
         self.assertEqual((done.returncode, done.stdout.strip()), (0, "OK"))
 
+    @unittest.skipIf(os.name == "nt", "process groups and SIGTERM are POSIX")
+    def test_run_tree_stops_the_reviewer_on_ctrl_c_and_sigterm(self):
+        import signal
+        import threading
+        import time
+
+        script = "import time; time.sleep(30)"
+        for interrupt, expected in (("ctrl-c", KeyboardInterrupt), ("sigterm", SystemExit)):
+            with self.subTest(interrupt=interrupt):
+                killed = []
+                real_killpg = os.killpg
+                signum = signal.SIGINT if interrupt == "ctrl-c" else signal.SIGTERM
+                timer = threading.Timer(0.5, os.kill, (os.getpid(), signum))
+                started = time.monotonic()
+                with mock.patch.object(review_common.os, "killpg", lambda pid, sig: (killed.append(pid), real_killpg(pid, sig))):
+                    timer.start()
+                    with self.assertRaises(expected):
+                        review_common.run_tree([sys.executable, "-c", script], "", 60)
+                self.assertEqual(len(killed), 1)
+                self.assertLess(time.monotonic() - started, 15)
+        self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+
     def test_claude_runs_by_full_path_with_a_one_line_schema(self):
         calls = {}
 
