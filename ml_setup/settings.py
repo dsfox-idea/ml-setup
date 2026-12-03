@@ -75,10 +75,12 @@ class HookTable:
             del self.document.data["hooks"]
 
     def missing(self, entries: list[HookEntry]) -> list[HookEntry]:
-        """Entries no longer in the table: deleted or edited by hand."""
-        present = {(event, hook.get("command")) for event, groups in self.document.data.get("hooks", {}).items()
+        """Entries no longer in the table as the setup wrote them: deleted, or matcher or timeout edited by hand."""
+        present = {(event, group.get("matcher", ""), hook.get("command"), hook.get("timeout"))
+                   for event, groups in self.document.data.get("hooks", {}).items()
                    for group in groups for hook in group.get("hooks", [])}
-        return [entry for entry in entries if (entry.event, entry.command) not in present]
+        return [entry for entry in entries
+                if (entry.event, entry.matcher, entry.command, entry.timeout) not in present]
 
     def remove_scripts(self, scripts: list[str]) -> list[dict]:
         """Removes hooks that run one of these scripts with any interpreter (the setup's scripts installed by hand)

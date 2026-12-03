@@ -6,6 +6,7 @@ External programs are not run: FakeRunner records the commands and plays the par
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import sys
@@ -339,10 +340,15 @@ class RestoreTest(InstallerBase):
         installer = self.install(self.profile(["claude"], workplace=False))
         self.assertEqual(installer.drift(), [])
         settings = self.settings()
+        event = self.ledger.claude_hooks[0]["event"]
+        retimed = next(hook for hook in self.ledger.claude_hooks if hook["event"] != event)
+        for group in settings["hooks"][retimed["event"]]:
+            for hook in group["hooks"]:
+                if hook["command"] == retimed["command"]:
+                    hook["timeout"] += 1
         settings["permissions"]["defaultMode"] = "default"
         settings["permissions"]["allow"].remove("Grep")
         settings["skillListingBudgetFraction"] = 0.05
-        event = self.ledger.claude_hooks[0]["event"]
         del settings["hooks"][event]
         path = self.home / ".claude/settings.json"
         path.write_text(json.dumps(settings), encoding="utf-8")
@@ -351,6 +357,11 @@ class RestoreTest(InstallerBase):
         self.assertIn(f"настройка изменена вручную: permissions.allow в {path}", drift)
         self.assertFalse(any("skillListingBudgetFraction" in line for line in drift))
         self.assertTrue(any(line.startswith(f"хук удален или изменен вручную: {event} ") for line in drift))
+        self.assertTrue(any(line.startswith(f"хук удален или изменен вручную: {retimed['event']} ") for line in drift))
+        self.ledger.settings["claude"].pop("added")
+        ledger_before = json.dumps(dataclasses.asdict(self.ledger), sort_keys=True)
+        installer.drift()
+        self.assertEqual(json.dumps(dataclasses.asdict(self.ledger), sort_keys=True), ledger_before)
         for broken in ("{broken", "[]", '{"hooks": []}', '{"hooks": {"Stop": ["text"]}}'):
             path.write_text(broken, encoding="utf-8")
             self.assertIn(f"не читается: {path}", installer.drift(), broken)
