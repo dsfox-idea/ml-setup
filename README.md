@@ -23,24 +23,22 @@ You need a subscription or API key for at least one agent: Claude (Pro, Max, Tea
 ChatGPT for Codex. The wizard installs whatever else is missing (git, Node.js, GitHub CLI, the agent CLIs) with
 the system's usual installer: Homebrew on macOS, apt on Debian/Ubuntu, winget on Windows.
 
-The repository is private: ask the owner to invite your GitHub account, then:
-
 macOS / Linux:
 
 ```sh
-git clone https://github.com/dsfox-idea/ml-setup.git ~/ml-setup
-~/ml-setup/setup.sh
+curl -LsSf https://raw.githubusercontent.com/dsfox-idea/ml-setup/main/setup.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-git clone https://github.com/dsfox-idea/ml-setup.git $HOME\ml-setup
-powershell -ExecutionPolicy Bypass -File $HOME\ml-setup\setup.ps1
+irm https://raw.githubusercontent.com/dsfox-idea/ml-setup/main/setup.ps1 | iex
 ```
 
-`setup.sh` / `setup.ps1` install [uv](https://docs.astral.sh/uv/) when it is missing (it brings Python 3.12 for
-the wizard and the hooks), update the checkout with `git pull --ff-only` and start the wizard.
+Started this way, the launcher clones the repository into `~/ml-setup` (git is needed for that) and runs the
+setup from there; later runs use `~/ml-setup/setup.sh` or `setup.ps1`. `setup.sh` / `setup.ps1` install
+[uv](https://docs.astral.sh/uv/) when it is missing (it brings Python 3.12 for the wizard and the hooks),
+update the checkout with `git pull --ff-only` and start the wizard.
 
 The wizard:
 

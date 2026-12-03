@@ -1,6 +1,27 @@
 # Windows: installs uv when it is missing, updates this checkout, runs the wizard on Python 3.12.
+#   Run on its own (irm .../setup.ps1 | iex), it first clones the repository into ~\ml-setup. That branch
+#   runs in the caller's session, so it neither changes $ErrorActionPreference nor calls exit.
+$self = $MyInvocation.MyCommand.Path
+if (-not $self -or -not (Test-Path (Join-Path (Split-Path -Parent $self) "ml_setup"))) {
+    $target = if ($env:ML_SETUP_HOME) { $env:ML_SETUP_HOME } else { Join-Path $HOME "ml-setup" }
+    $url = if ($env:ML_SETUP_URL) { $env:ML_SETUP_URL } else { "https://github.com/dsfox-idea/ml-setup.git" }
+    $ready = Test-Path (Join-Path $target "ml_setup")
+    if (-not $ready -and -not (Get-Command git -ErrorAction SilentlyContinue)) {
+        Write-Host "The setup needs git. Install it (winget install --id Git.Git -e) and run this command again."
+    } else {
+        if (-not $ready) {
+            Write-Host "Downloading the setup into $target..."
+            git clone --quiet $url $target
+        }
+        if ($LASTEXITCODE -eq 0 -or $ready) {
+            powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $target "setup.ps1") @args
+        }
+    }
+    return
+}
+
 $ErrorActionPreference = "Stop"
-$repo = Split-Path -Parent $MyInvocation.MyCommand.Path
+$repo = Split-Path -Parent $self
 $localBin = Join-Path $env:USERPROFILE ".local\bin"
 
 if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
