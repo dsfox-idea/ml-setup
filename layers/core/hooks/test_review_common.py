@@ -238,33 +238,68 @@ class ReviewerTest(unittest.TestCase):
         during_start = []
 
         def cannot_start(*_args, **_kwargs):
-            during_start.append(signal.getsignal(signal.SIGTERM))
+            during_start.append((signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)))
             raise FileNotFoundError("reviewer-program")
 
-        with mock.patch.object(review_common.subprocess, "Popen", cannot_start):
-            with self.assertRaises(FileNotFoundError):
-                review_common.run_tree(["reviewer-program"], "", 5)
-        self.assertIsNot(during_start[0], signal.SIG_DFL)
+        previous_sigint = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            with mock.patch.object(review_common.subprocess, "Popen", cannot_start):
+                with self.assertRaises(FileNotFoundError):
+                    review_common.run_tree(["reviewer-program"], "", 5)
+            self.assertIsNot(during_start[0][0], signal.SIG_DFL)
+            self.assertIs(during_start[0][1], signal.SIG_IGN)
+            self.assertIs(signal.getsignal(signal.SIGINT), signal.SIG_IGN)
+        finally:
+            signal.signal(signal.SIGINT, previous_sigint)
         self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
 
+    @unittest.skipIf(os.name == "nt", "signal handlers are set on POSIX only")
+    def test_a_signal_during_a_failed_start_is_not_lost(self):
+        import signal
+
+        def signal_then_fail(*_args, **_kwargs):
+            os.kill(os.getpid(), signal.SIGTERM)
+            raise FileNotFoundError("reviewer-program")
+
+        with mock.patch.object(review_common.subprocess, "Popen", signal_then_fail):
+            with self.assertRaises(SystemExit) as raised:
+                review_common.run_tree(["reviewer-program"], "", 5)
+        self.assertEqual(raised.exception.code, 128 + signal.SIGTERM)
+
     @unittest.skipIf(os.name == "nt", "process groups and SIGTERM are POSIX")
-    def test_sigterm_while_the_reviewer_starts_still_kills_it(self):
+    def test_a_signal_while_the_reviewer_starts_still_kills_it(self):
         import signal
         import subprocess
 
         real_popen = subprocess.Popen
-        children = []
+        for signum, expected in ((signal.SIGTERM, SystemExit), (signal.SIGINT, KeyboardInterrupt)):
+            with self.subTest(signal=signum.name):
+                children = []
 
-        def popen_then_sigterm(*args, **kwargs):
-            children.append(real_popen(*args, **kwargs))
-            os.kill(os.getpid(), signal.SIGTERM)
-            return children[0]
+                def popen_then_signal(*args, **kwargs):
+                    children.append(real_popen(*args, **kwargs))
+                    os.kill(os.getpid(), signum)
+                    return children[0]
 
-        with mock.patch.object(review_common.subprocess, "Popen", popen_then_sigterm):
-            with self.assertRaises(SystemExit):
-                review_common.run_tree([sys.executable, "-c", "import time; time.sleep(30)"], "", 60)
-        self.assertEqual(children[0].returncode, -signal.SIGKILL)
+                with mock.patch.object(review_common.subprocess, "Popen", popen_then_signal):
+                    with self.assertRaises(expected):
+                        review_common.run_tree([sys.executable, "-c", "import time; time.sleep(30)"], "", 60)
+                self.assertEqual(children[0].returncode, -signal.SIGKILL)
         self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+        self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
+
+    @unittest.skipIf(os.name == "nt", "sessions are POSIX")
+    def test_cleanup_does_not_wait_for_a_process_that_left_the_group(self):
+        import subprocess
+        import time
+
+        escapee = ("import subprocess, sys, time; "
+                   "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], start_new_session=True); "
+                   "time.sleep(30)")
+        started = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            review_common.run_tree([sys.executable, "-c", escapee], "", 1)
+        self.assertLess(time.monotonic() - started, 12)
 
     @unittest.skipIf(os.name == "nt", "process groups and SIGTERM are POSIX")
     def test_a_repeated_sigterm_does_not_cut_the_cleanup_short(self):

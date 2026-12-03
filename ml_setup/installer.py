@@ -321,11 +321,13 @@ class Installer:
                 continue
             try:
                 document = JsonDocument(path)
-            except ValueError:
+                missing = HookTable(document).missing([HookEntry.from_dict(item) for item in hooks])
+                changed = SettingKeys(document, json.loads(json.dumps(keys))).drift() if keys else []
+            except (ValueError, OSError, AttributeError, TypeError):
                 found.append(f"не читается: {path}")
                 continue
-            for entry in HookTable(document).missing([HookEntry.from_dict(item) for item in hooks]):
+            for entry in missing:
                 found.append(f"хук удален или изменен вручную: {entry.event} {self._script_paths([entry])[0]} в {path}")
-            for key in SettingKeys(document, json.loads(json.dumps(keys))).drift() if keys else []:
+            for key in changed:
                 found.append(f"настройка изменена вручную: {key} в {path}")
         return found

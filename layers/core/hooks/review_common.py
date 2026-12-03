@@ -52,6 +52,10 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
     previous: dict[int, object] = {}
     deferred: list[int] = []
     process: subprocess.Popen | None = None
+
+    def interruption(signum: int) -> BaseException:
+        return KeyboardInterrupt() if signum == signal.SIGINT else SystemExit(128 + signum)
+
     try:
         # SIGTERM and SIGHUP (a host ending the hook) would end Python without the cleanup below: for the time of the
         # run they become an exception. Only default handlers are replaced (nohup's ignored SIGHUP stays ignored),
@@ -62,7 +66,7 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
                 if process is None:
                     deferred.append(signum)
                     return
-                raise KeyboardInterrupt() if signum == signal.SIGINT else SystemExit(128 + signum)
+                raise interruption(signum)
 
             defaults = {signal.SIGINT: signal.default_int_handler, signal.SIGTERM: signal.SIG_DFL,
                         signal.SIGHUP: signal.SIG_DFL}
@@ -74,9 +78,10 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
         if deferred:
             stop(deferred[0], None)
         stdout, stderr = process.communicate(input_text, timeout=timeout)
-    except BaseException:
+    except BaseException as error:
         # A timeout, Ctrl+C, SIGTERM or any other interruption: the reviewer is in its own group and would outlive us.
-        # A repeated signal must not cut the cleanup short.
+        # A repeated signal must not cut the cleanup short; a process that left the group may keep the pipes open, so
+        # the final drain is bounded.
         for signum in previous:
             signal.signal(signum, signal.SIG_IGN)
         if process is not None:
@@ -87,7 +92,12 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
                     pass
             else:
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False)
-            process.communicate()
+            try:
+                process.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        if process is None and deferred:
+            raise interruption(deferred[0]) from error
         raise
     finally:
         for signum, handler in previous.items():

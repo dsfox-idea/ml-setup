@@ -351,8 +351,9 @@ class RestoreTest(InstallerBase):
         self.assertIn(f"настройка изменена вручную: permissions.allow в {path}", drift)
         self.assertFalse(any("skillListingBudgetFraction" in line for line in drift))
         self.assertTrue(any(line.startswith(f"хук удален или изменен вручную: {event} ") for line in drift))
-        path.write_text("{broken", encoding="utf-8")
-        self.assertIn(f"не читается: {path}", installer.drift())
+        for broken in ("{broken", "[]", '{"hooks": []}', '{"hooks": {"Stop": ["text"]}}'):
+            path.write_text(broken, encoding="utf-8")
+            self.assertIn(f"не читается: {path}", installer.drift(), broken)
 
     def test_usual_confirmations_leave_default_mode_unset(self):
         profile = self.profile(["claude"], workplace=False)
