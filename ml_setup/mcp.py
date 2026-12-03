@@ -1,4 +1,5 @@
-"""MCP servers for Claude Code and Codex, added and removed through their own CLIs."""
+"""MCP servers for Claude Code and Codex, added and removed through their own CLIs (Codex HTTP servers are
+written to its config.toml directly, see McpInstaller._add_codex_url)."""
 
 from __future__ import annotations
 
@@ -147,9 +148,28 @@ class McpInstaller:
                 argv = [cli, "mcp", "add", "--scope", "user", "--transport", "http", server.name, server.url]
             else:
                 argv = [cli, "mcp", "add", "--scope", "user", server.name, "--", *server.command]
+        elif server.url:
+            self._add_codex_url(server)
+            return
         else:
-            argv = [cli, "mcp", "add", server.name, "--url", server.url] if server.url else [cli, "mcp", "add", server.name, "--", *server.command]
+            argv = [cli, "mcp", "add", server.name, "--", *server.command]
         self.runner.run(argv)
+
+    def _add_codex_url(self, server: McpServer) -> None:
+        """`codex mcp add --url` starts a browser OAuth login when the server offers one (context7 does) and waits
+        for it, with its output hidden by the setup. The setup writes the same table itself; logging in stays
+        optional (`codex mcp login NAME`)."""
+        path = self.environment.layout.codex_dir / "config.toml"
+        if self.runner.dry_run:
+            self.runner.planned.append(f"add [mcp_servers.{server.name}] to {path}")
+            return
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        if text and not text.endswith("\n"):
+            text += "\n"
+        text += f"\n[mcp_servers.{server.name}]\nurl = {json.dumps(server.url)}\n"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        log.info("codex: wrote [mcp_servers.%s] to %s", server.name, path)
 
     def _remove(self, name: str) -> None:
         cli = self._cli()

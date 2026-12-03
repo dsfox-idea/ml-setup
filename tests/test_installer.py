@@ -10,7 +10,9 @@ import dataclasses
 import json
 import os
 import sys
+import re
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -38,13 +40,24 @@ class FakeRunner(CommandRunner):
         super().__init__(dry_run=False)
         self.home = home
         self.commands: list[list[str]] = []
-        self.codex_servers: dict[str, str] = {}
+        self.codex_commands: dict[str, str] = {}
         self.marketplaces: set[str] = set()
         self.fail_on: tuple[str, ...] | None = None
 
     @staticmethod
     def which(name: str) -> str | None:
         return None
+
+    @property
+    def codex_config(self) -> Path:
+        return self.home / ".codex" / "config.toml"
+
+    @property
+    def codex_servers(self) -> dict[str, str]:
+        """Codex servers: commands added through the CLI, URLs the setup writes to config.toml."""
+        text = self.codex_config.read_text(encoding="utf-8") if self.codex_config.is_file() else ""
+        urls = {name: table["url"] for name, table in tomllib.loads(text).get("mcp_servers", {}).items() if "url" in table}
+        return {**self.codex_commands, **urls}
 
     def probe(self, argv, timeout=30):
         if argv[1:] == ["--version"] and Path(argv[0]).name == "node":
@@ -94,8 +107,7 @@ class FakeRunner(CommandRunner):
 
     def _mcp_add(self, agent: str, argv: list[str]) -> None:
         if agent == "codex":
-            name = argv[3]
-            self.codex_servers[name] = argv[argv.index("--url") + 1] if "--url" in argv else " ".join(argv[argv.index("--") + 1:])
+            self.codex_commands[argv[3]] = " ".join(argv[argv.index("--") + 1:])
             return
         path = self.home / ".claude.json"
         data = json.loads(path.read_text()) if path.is_file() else {}
@@ -111,7 +123,10 @@ class FakeRunner(CommandRunner):
 
     def _mcp_remove(self, agent: str, name: str) -> None:
         if agent == "codex":
-            self.codex_servers.pop(name, None)
+            self.codex_commands.pop(name, None)
+            if self.codex_config.is_file():
+                text = self.codex_config.read_text(encoding="utf-8")
+                self.codex_config.write_text(re.sub(rf"\n*\[mcp_servers\.{re.escape(name)}\]\n[^\[]*", "\n", text), encoding="utf-8")
             return
         path = self.home / ".claude.json"
         data = json.loads(path.read_text())
@@ -314,6 +329,8 @@ class RestoreTest(InstallerBase):
         self.assertFalse((self.home / ".claude.json").exists())
         self.assertFalse(self.runner.ran("plugin"))
         self.assertEqual(set(self.runner.codex_servers), {"context7", "playwright", "chrome-devtools", "excalidraw"})
+        # codex mcp add --url waits for a browser login on servers that offer OAuth.
+        self.assertFalse(self.runner.ran("mcp", "add", "--url"))
         for relative in (".claude/phases/plan.md", ".claude/hooks/review_evidence.py", ".claude/hooks/review_checklist.md",
                          ".claude/statem/dev-task.yaml", ".local/bin/statem"):
             self.assertTrue((self.home / relative).is_file(), relative)
