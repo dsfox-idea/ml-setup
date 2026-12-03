@@ -1,0 +1,117 @@
+"""PreToolUse hook for Claude Code and Codex: a PR is published only with recorded evidence for HEAD.
+
+Gated: `gh pr create` (not --draft), `gh pr ready`, and `git push` from a branch with an open non-draft PR.
+Evidence comes from review_evidence.py, which runs the tests and an independent review itself: a passing test
+run on HEAD and a review of the diff without undisputed P0-P1 (Claude reviews when Claude Code is installed,
+otherwise Codex). The agent cannot write either. Pushes without a PR (a personal project's main) are not gated.
+
+Evidence that cannot be checked blocks the command. Fail-open only when the gate itself crashes: it must not
+stop work because of its own bug; a warning is returned then.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from review_common import ShellCommand, run  # noqa: E402
+from review_evidence import Evidence, EvidenceError, Repository  # noqa: E402
+
+GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
+
+
+class OpenPullRequest:
+    """Whether the branch checked out in a directory has an open PR that reviewers see."""
+
+    @staticmethod
+    def exists(directory: Path) -> bool:
+        try:
+            result = run(["gh", "pr", "view", "--json", "state,isDraft"], directory, 20)
+        except (OSError, subprocess.SubprocessError):
+            return False  # no gh or no answer: nothing says a PR is open
+        if result.returncode != 0:
+            return False
+        try:
+            data = json.loads(result.stdout)
+        except ValueError:
+            return False
+        return data.get("state") == "OPEN" and not data.get("isDraft")
+
+
+def git_subcommand(words: list[str], directory: Path) -> tuple[str | None, Path]:
+    """`git -C dir -c k=v push ...` -> ("push", dir)."""
+    index = 1
+    while index < len(words) and words[index].startswith("-"):
+        option = words[index]
+        if option in GIT_OPTIONS_WITH_VALUE and index + 1 < len(words):
+            if option == "-C":
+                target = Path(os.path.expanduser(words[index + 1]))
+                directory = target if target.is_absolute() else directory / target
+            index += 2
+        else:
+            index += 1
+    return (words[index] if index < len(words) else None), directory
+
+
+def gated_directory(command: str, cwd: Path, pull_requests=OpenPullRequest) -> Path | None:
+    """The directory of the first command of the line that publishes code to reviewers, or None."""
+    for words, directory in ShellCommand(command).launched(cwd, {"git", "gh"}):
+        if Path(words[0]).name == "gh":
+            if words[1:3] == ["pr", "ready"]:
+                return directory
+            if words[1:3] == ["pr", "create"] and not set(words[3:]) & {"--draft", "-d"}:
+                return directory
+            continue
+        subcommand, directory = git_subcommand(words, directory)
+        if subcommand == "push" and not set(words) & {"--dry-run", "-n"} and pull_requests.exists(directory):
+            return directory
+    return None
+
+
+def deny(reason: str) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}
+
+
+def command_of(tool_input: dict) -> str:
+    command = tool_input.get("command") or tool_input.get("cmd") or ""
+    return shlex.join(command) if isinstance(command, list) else str(command)
+
+
+def decide(payload: dict, pull_requests=OpenPullRequest) -> dict | None:
+    if payload.get("tool_name") not in ("Bash", "exec_command"):
+        return None
+    tool_input = payload.get("tool_input") or {}
+    cwd = Path(str(tool_input.get("workdir") or payload.get("cwd") or os.getcwd()))
+    directory = gated_directory(command_of(tool_input), cwd, pull_requests)
+    if directory is None:
+        return None
+    try:
+        verdict = Evidence(Repository(directory)).verdict()
+    except (EvidenceError, subprocess.SubprocessError, OSError, ValueError) as error:
+        return deny(f"Публикация PR заблокирована: доказательства не проверены ({type(error).__name__}: {error})")
+    if verdict.passed:
+        return None
+    reason = "Публикация PR заблокирована, не хватает доказательств:\n- " + "\n- ".join(verdict.problems)
+    if verdict.warnings:
+        reason += "\nПредупреждения:\n- " + "\n- ".join(verdict.warnings)
+    return deny(reason)
+
+
+def main() -> None:
+    try:
+        decision = decide(json.loads(sys.stdin.read(1_000_000) or "{}"))
+    except Exception as error:  # noqa: BLE001 - fail-open by design
+        print(f"review_gate failed open: {type(error).__name__}: {error}", file=sys.stderr)
+        return
+    if decision:
+        print(json.dumps(decision, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

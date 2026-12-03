@@ -222,6 +222,56 @@ class ShellCommand:
                 found.append((program, directory))
         return found
 
+    WRAPPERS = {"command", "env", "exec", "ionice", "nice", "nohup", "stdbuf", "sudo", "time", "timeout", "xargs"}
+
+    def launched(self, cwd: Path, names: set[str], depth: int = 0) -> list[tuple[list[str], Path]]:
+        """Runs of the programs called `names`, from that program's word on, with their directories. Wrappers
+        (sudo -u x, env -i, nice -n 5, xargs, ...) are looked through, and `$(...)` and backtick bodies are read,
+        also out of assignments such as x=`git push`."""
+        found: list[tuple[list[str], Path]] = []
+        for program, directory in self.programs(cwd):
+            if Path(program[0]).name in self.WRAPPERS or program[0].startswith("-"):
+                program = next((program[index:] for index, word in enumerate(program) if Path(word).name in names), program)
+            if Path(program[0]).name in names:
+                found.append((program, directory))
+        if depth < 3:
+            commands = [" ".join(words) for words in self.commands()]
+            for body in self.substitutions():
+                index = next((index for index, text in enumerate(commands) if body in text), None)
+                directory = cwd if index is None else self.directory_of(index, cwd)
+                found += ShellCommand(body).launched(directory, names, depth + 1)
+        return found
+
+    def substitutions(self) -> list[str]:
+        """Bodies of `$(...)` and backticks the shell runs: outside single quotes, also inside double quotes."""
+        bodies: list[str] = []
+        text, index, single, double = self.text, 0, False, False
+        while index < len(text):
+            char = text[index]
+            if single:
+                single = char != "'"
+            elif char == "\\":
+                index += 1
+            elif char == "'" and not double:
+                single = True
+            elif char == '"':
+                double = not double
+            elif char == "`":
+                end = text.find("`", index + 1)
+                if end < 0:
+                    break
+                bodies.append(text[index + 1:end])
+                index = end
+            elif text.startswith("$(", index):
+                depth, end = 1, index + 2
+                while end < len(text) and depth:
+                    depth += {"(": 1, ")": -1}.get(text[end], 0)
+                    end += 1
+                bodies.append(text[index + 2:end - 1])
+                index = end - 1
+            index += 1
+        return bodies
+
     def _nested_body(self, program: list[str]) -> str | None:
         name = Path(program[0]).name
         if name == "eval":

@@ -11,11 +11,13 @@ see on the machine; run it again to change anything.
 | --- | --- | --- |
 | Rules (`CLAUDE.md` / `AGENTS.md`, a managed block; your own text stays) | yes | yes |
 | Phase rules (`~/.claude/phases`) brought into context by a hook at the start of planning, editing, review and publishing | yes | inline in `AGENTS.md` |
-| StateM (`statem`) with the `dev-task` runbook, the `use-statem` skill, a runbook reviewer agent and a Stop hook | yes | `statem` command |
+| StateM (`statem`) with the `dev-task` runbook, the `use-statem` skill, a runbook reviewer agent and a Stop hook | yes | `statem` and the `use-statem` skill |
 | Review evidence (`review_evidence.py`): recorded test runs and a fresh-reviewer review of the diff (headless Claude; Codex when Claude Code is not installed) | yes | yes |
+| Review gate (`review_gate.py`): `gh pr create` (not a draft), `gh pr ready` and `git push` to a branch with an open PR need a passing test run on HEAD and a review without open P0–P1 | yes | yes |
 | Codex review before a PR is published (`gh pr create`, `gh pr ready`), with `review_model` from your Codex config | when Codex is also set up | — |
 | MCP: context7, playwright, chrome-devtools; GitHub (via `gh`); excalidraw, figma (optional); gopls (when Go is installed) | yes | yes |
-| Plugins: `bg-watch` (a side pane with background tasks), Go and Rust language servers when installed | yes | — |
+| Plugins: `bg-watch` (a side pane with background tasks), `plan-pane` (the plan in a side pane, with the fullscreen layout), Go and Rust language servers when installed | yes | — |
+| Skills from other repositories at a pinned commit (`skills/catalog.json`): `code-review-skill` | — | yes |
 
 ## Install
 

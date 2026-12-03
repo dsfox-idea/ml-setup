@@ -201,7 +201,7 @@ class InstallerTest(InstallerBase):
         self.assertFalse((self.home / ".claude/hooks/test_phase_context.py").exists())
         commands = self.hook_commands(self.settings())
         self.assertIn("their-stop-hook", commands)
-        for script in ("phase_context.py", "codex_publish_gate.py", "statem_stop.py", "workplace_gate.py"):
+        for script in ("phase_context.py", "codex_publish_gate.py", "statem_stop.py", "workplace_gate.py", "review_gate.py"):
             self.assertTrue(any(script in command for command in commands), script)
         self.assertEqual(self.settings()["permissions"]["defaultMode"], "auto")
         self.assertIn("Bash(vcsx push *)", self.settings()["permissions"]["allow"])
@@ -333,6 +333,10 @@ class RestoreTest(InstallerBase):
         self.assertFalse((self.home / ".claude.json").exists())
         self.assertFalse(self.runner.ran("plugin"))
         self.assertEqual(set(self.runner.codex_servers), {"context7", "playwright", "chrome-devtools", "excalidraw"})
+        codex_hooks = self.hook_commands(json.loads(self.read(".codex/hooks.json")))
+        self.assertTrue(any("review_gate.py" in command for command in codex_hooks))
+        for command in codex_hooks:
+            self.assertTrue(Path(command.rsplit('"', 2)[-2]).is_file(), command)
         # codex mcp add --url waits for a browser login on servers that offer OAuth.
         self.assertFalse(self.runner.ran("mcp", "add", "--url"))
         for relative in (".claude/phases/plan.md", ".claude/hooks/review_evidence.py", ".claude/hooks/review_checklist.md",

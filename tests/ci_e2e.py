@@ -55,7 +55,8 @@ def check_installed(agents: list[str]) -> None:
     settings = HOME / ".claude" / "settings.json"
     if "claude" in agents:
         assert json.loads(text(settings))["permissions"]["defaultMode"] == "auto"
-        assert any("phase_context.py" in command for command in hook_commands(settings)), "phase hook missing"
+        for script in ("phase_context.py", "review_gate.py"):
+            assert any(script in command for command in hook_commands(settings)), f"{script} hook missing"
         data = json.loads(text(settings))
         assert data["tui"] == "fullscreen", "fullscreen layout missing"
         assert {"bg-watch@ml-setup", "plan-pane@ml-setup"} <= set(data.get("enabledPlugins", {})), data.get("enabledPlugins")
@@ -65,6 +66,11 @@ def check_installed(agents: list[str]) -> None:
         assert {"context7", "playwright", "chrome-devtools", "excalidraw"} <= codex_servers(), f"Codex MCP: {codex_servers()}"
         for skill in ("use-statem", "code-review-skill"):
             assert (CODEX / "skills" / skill / "SKILL.md").is_file(), f"Codex skill {skill} missing"
+        assert any("review_gate.py" in command for command in hook_commands(CODEX / "hooks.json")), "Codex review gate missing"
+    for hooks in (HOME / ".claude" / "settings.json", CODEX / "hooks.json"):
+        for command in hook_commands(hooks):
+            if '"' in command:  # the setup's own hooks: "python" -I -S "script"
+                assert Path(command.rsplit('"', 2)[-2]).is_file(), f"hook script missing: {command}"
     # Phase rules, review evidence and StateM are shared: the Codex rules point at them too.
     for relative in ("phases/plan.md", "hooks/review_evidence.py", "hooks/review_checklist.md", "statem/dev-task.yaml"):
         assert (HOME / ".claude" / relative).is_file(), f"{relative} missing"
