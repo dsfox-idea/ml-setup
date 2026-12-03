@@ -167,14 +167,17 @@ class ShellCommand:
 
     @staticmethod
     def program(words: list[str]) -> list[str]:
-        """The words from the program on: without `VAR=value`, env, command, nohup, time, timeout DURATION."""
+        """The words from the program on: without `VAR=value`, env, command, nohup, time, timeout [OPTIONS] DURATION."""
         index = 0
         while index < len(words):
             word = words[index]
             if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word) or word in ("env", "command", "nohup", "time"):
                 index += 1
             elif word == "timeout":
-                index += 2
+                index += 1
+                while index < len(words) and words[index].startswith("-"):
+                    index += 2 if words[index] in ("-k", "-s", "--kill-after", "--signal") else 1
+                index += 1
             else:
                 break
         return words[index:]

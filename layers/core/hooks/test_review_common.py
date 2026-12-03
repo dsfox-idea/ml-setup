@@ -49,6 +49,12 @@ class GitPublicationTest(unittest.TestCase):
         ready = self.parse("cd /tmp/other && gh pr ready 12")
         self.assertEqual((ready.action, ready.pr, ready.repo), ("publish", "12", Path("/tmp/other")))
 
+    def test_timeout_options_do_not_hide_the_program(self):
+        for command in ("timeout 60 gh pr ready 12", "timeout -k 5 60 gh pr ready 12",
+                        "timeout --preserve-status -s KILL 1m gh pr ready 12"):
+            with self.subTest(command=command):
+                self.assertEqual(self.parse(command).pr, "12")
+
     def test_drafts_and_other_commands_are_not_publications(self):
         for command in ("gh pr create --draft", "gh pr view 3", "git push", "echo 'gh pr ready'", "vcsx pr publish 7"):
             with self.subTest(command=command):
