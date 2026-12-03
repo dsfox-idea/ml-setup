@@ -16,13 +16,15 @@ from review_evidence import EvidenceError  # noqa: E402
 
 
 class PullRequests:
-    def __init__(self, open_in: set[Path]):
-        self.open_in = open_in
-        self.asked: list[Path] = []
+    """Open PRs by directory (the checked-out branch) or by "directory@branch"."""
 
-    def exists(self, directory: Path) -> bool:
-        self.asked.append(directory)
-        return directory in self.open_in
+    def __init__(self, open_in: set):
+        self.open_in = {str(item) for item in open_in}
+        self.asked: list[tuple[Path, str | None]] = []
+
+    def exists(self, directory: Path, branch: str | None = None) -> bool:
+        self.asked.append((directory, branch))
+        return (str(directory) if branch is None else f"{directory}@{branch}") in self.open_in
 
 
 class ReviewGateTest(unittest.TestCase):
@@ -48,6 +50,42 @@ class ReviewGateTest(unittest.TestCase):
         self.assertTrue(self.denied(self.decide("git -C ../pr push origin HEAD", self.missing, open_in=["/tmp/repo/../pr"])))
         self.assertTrue(self.denied(self.decide(["git", "push"], self.missing, ["/tmp/repo"], "exec_command", "cmd")))
 
+    def test_comments_keywords_wrapped_shells_and_substitutions_do_not_hide_a_publication(self):
+        commands = [
+            'git commit -m "x"  # commit\ngit push',
+            "git status  # check\ngh pr create --fill",
+            "git commit -m wip#2 && git push",
+            "# Open the PR when it's ready\nURL=\"$(gh pr create --fill)\"",
+            "if git diff --quiet; then git push; fi",
+            "for b in a; do git push origin HEAD; done",
+            "{ git push; }",
+            "! git push",
+            "nice bash -c 'git push'",
+            "sudo sh -c 'git push'",
+            "echo a | xargs -n1 sh -c 'git push'",
+            "bash -c 'echo \"$(gh pr create)\"'",
+        ]
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.decide(command, self.missing, open_in=["/tmp/repo"])))
+
+    def test_evidence_is_read_where_the_publication_runs(self):
+        line = 'cd /work/proj && URL="$(gh pr create --title "Fix x" --body "y")"'
+        self.assertEqual(review_gate.gated_directory(line, Path("/tmp/session"), PullRequests(set())), Path("/work/proj"))
+        self.assertEqual(review_gate.gated_directory("git -C /c/work/repo push", Path("/tmp"), PullRequests({"/c/work/repo"})),
+                         Path(review_gate.windows_drive_path("/c/work/repo")))
+
+    def test_the_pushed_branch_decides(self):
+        open_feature = PullRequests({"/tmp/repo@feature"})
+        self.assertIsNotNone(review_gate.gated_directory("git push origin feature", Path("/tmp/repo"), open_feature))
+        self.assertIsNotNone(review_gate.gated_directory("git push -u origin local:feature", Path("/tmp/repo"), open_feature))
+        on_pr_branch = PullRequests({"/tmp/repo"})
+        for command in ("git push origin v1.2", "git push origin --delete old", "git push origin :old",
+                        "git push origin refs/tags/v1", "git push --dry-run"):
+            with self.subTest(command=command):
+                self.assertIsNone(review_gate.gated_directory(command, Path("/tmp/repo"), on_pr_branch))
+        self.assertIsNotNone(review_gate.gated_directory("git push origin HEAD", Path("/tmp/repo"), on_pr_branch))
+
     def test_evidence_that_cannot_be_checked_blocks(self):
         for error in (EvidenceError("no HEAD"), subprocess.TimeoutExpired(["git"], 30), OSError("gone")):
             broken = mock.Mock(**{"verdict.side_effect": error})
@@ -56,6 +94,7 @@ class ReviewGateTest(unittest.TestCase):
 
     def test_drafts_pushes_without_a_pr_and_mentions_pass(self):
         for command in ("gh pr create --draft", "gh pr create -d", "gh pr view", "git push", "git push --dry-run",
+                        "gh pr ready 5 --undo", "echo '# not a comment' && git status",
                         "git commit -m 'never `gh pr create` here'", "echo 'gh pr ready'", "git status"):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, self.missing, open_in=[] if "push" in command else ["/tmp/repo"]))

@@ -127,7 +127,41 @@ class ShellCommand:
         return any(char in ";|\n()" for char in token) or token in ("&", "&&")
 
     def __init__(self, text: str):
-        self.text = self.HEREDOC.sub(lambda match: match.group(3), text)
+        self.text = self.without_comments(self.HEREDOC.sub(lambda match: match.group(3), text))
+
+    @staticmethod
+    def scan(text: str):
+        """(position, character, inside single quotes, inside double quotes) for each character the shell reads;
+        the character after a backslash outside single quotes is skipped."""
+        index, single, double = 0, False, False
+        while index < len(text):
+            char = text[index]
+            yield index, char, single, double
+            if single:
+                single = char != "'"
+            elif char == "\\":
+                index += 1
+            elif char == "'" and not double:
+                single = True
+            elif char == '"':
+                double = not double
+            index += 1
+
+    @classmethod
+    def without_comments(cls, text: str) -> str:
+        """The line without `# ...` comments: a # that starts a word outside quotes, up to the end of the line."""
+        cut: list[tuple[int, int]] = []
+        skip_to = -1
+        for index, char, single, double in cls.scan(text):
+            if index < skip_to or single or double or char != "#":
+                continue
+            if index == 0 or text[index - 1] in " \t\n;&|()":
+                end = text.find("\n", index)
+                skip_to = len(text) if end < 0 else end
+                cut.append((index, skip_to))
+        for start, end in reversed(cut):
+            text = text[:start] + text[end:]
+        return text
 
     def commands(self) -> list[list[str]]:
         return [words for words, _scope in self._scoped()]
@@ -163,6 +197,7 @@ class ShellCommand:
         lexer = shlex.shlex(self.text, posix=True, punctuation_chars=self.PUNCTUATION)
         lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
+        lexer.commenters = ""  # comments are cut before (without_comments): a # inside a word is text
         return list(lexer)
 
     @staticmethod
@@ -175,13 +210,17 @@ class ShellCommand:
                 return position == len(word) - 1
         return False
 
+    KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{"}
+
     @classmethod
     def program(cls, words: list[str]) -> list[str]:
-        """The words from the program on: without `VAR=value`, env, command, nohup, time, timeout [OPTIONS] DURATION."""
+        """The words from the program on: without shell keywords (if, then, do, {, !), `VAR=value`, env, command,
+        nohup, time, timeout [OPTIONS] DURATION."""
         index = 0
         while index < len(words):
             word = words[index]
-            if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word) or word in ("env", "command", "nohup", "time"):
+            if (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word) or word in ("env", "command", "nohup", "time")
+                    or word in cls.KEYWORDS):
                 index += 1
             elif word == "timeout":
                 index += 1
@@ -215,7 +254,7 @@ class ShellCommand:
             if not program:
                 continue
             directory = self.directory_of(index, cwd)
-            body = self._nested_body(program)
+            body = self._nested_body(self._shell_behind_wrappers(program))
             if body is not None and depth < 3:
                 found += ShellCommand(body).programs(directory, depth + 1)
             else:
@@ -224,53 +263,64 @@ class ShellCommand:
 
     WRAPPERS = {"command", "env", "exec", "ionice", "nice", "nohup", "stdbuf", "sudo", "time", "timeout", "xargs"}
 
+    @classmethod
+    def _shell_behind_wrappers(cls, program: list[str]) -> list[str]:
+        """`sudo sh -c ...`, `nice bash -c ...`, `xargs sh -c ...` -> the shell's words on."""
+        if Path(program[0]).name not in cls.WRAPPERS:
+            return program
+        return next((program[index:] for index, word in enumerate(program)
+                     if Path(word).name in cls.SHELLS or word == "eval"), program)
+
     def launched(self, cwd: Path, names: set[str], depth: int = 0) -> list[tuple[list[str], Path]]:
         """Runs of the programs called `names`, from that program's word on, with their directories. Wrappers
         (sudo -u x, env -i, nice -n 5, xargs, ...) are looked through, and `$(...)` and backtick bodies are read,
         also out of assignments such as x=`git push`."""
         found: list[tuple[list[str], Path]] = []
-        for program, directory in self.programs(cwd):
+        for index, words in enumerate(self.commands()):
+            program = self.program(words)
+            if not program:
+                continue
+            directory = self.directory_of(index, cwd)
+            body = self._nested_body(self._shell_behind_wrappers(program))
+            if body is not None:
+                if depth < 3:
+                    found += ShellCommand(body).launched(directory, names, depth + 1)
+                continue
             if Path(program[0]).name in self.WRAPPERS or program[0].startswith("-"):
                 program = next((program[index:] for index, word in enumerate(program) if Path(word).name in names), program)
             if Path(program[0]).name in names:
                 found.append((program, directory))
         if depth < 3:
-            commands = [" ".join(words) for words in self.commands()]
-            for body in self.substitutions():
-                index = next((index for index, text in enumerate(commands) if body in text), None)
-                directory = cwd if index is None else self.directory_of(index, cwd)
+            for start, body, quoted in self.substitutions():
+                # The command the substitution belongs to is the last one of the line up to it.
+                before = ShellCommand(self.text[:start] + ('"' if quoted else "") + " x")
+                commands = before.commands()
+                directory = before.directory_of(len(commands) - 1, cwd) if commands else cwd
                 found += ShellCommand(body).launched(directory, names, depth + 1)
         return found
 
-    def substitutions(self) -> list[str]:
-        """Bodies of `$(...)` and backticks the shell runs: outside single quotes, also inside double quotes."""
-        bodies: list[str] = []
-        text, index, single, double = self.text, 0, False, False
-        while index < len(text):
-            char = text[index]
-            if single:
-                single = char != "'"
-            elif char == "\\":
-                index += 1
-            elif char == "'" and not double:
-                single = True
-            elif char == '"':
-                double = not double
-            elif char == "`":
-                end = text.find("`", index + 1)
+    def substitutions(self) -> list[tuple[int, str, bool]]:
+        """(position, body, inside double quotes) of each `$(...)` and backtick body the shell runs: outside single
+        quotes, also inside double quotes."""
+        found: list[tuple[int, str, bool]] = []
+        skip_to = -1
+        for index, char, single, double in self.scan(self.text):
+            if index < skip_to or single:
+                continue
+            if char == "`":
+                end = self.text.find("`", index + 1)
                 if end < 0:
                     break
-                bodies.append(text[index + 1:end])
-                index = end
-            elif text.startswith("$(", index):
+                found.append((index, self.text[index + 1:end], double))
+                skip_to = end + 1
+            elif self.text.startswith("$(", index):
                 depth, end = 1, index + 2
-                while end < len(text) and depth:
-                    depth += {"(": 1, ")": -1}.get(text[end], 0)
+                while end < len(self.text) and depth:
+                    depth += {"(": 1, ")": -1}.get(self.text[end], 0)
                     end += 1
-                bodies.append(text[index + 2:end - 1])
-                index = end - 1
-            index += 1
-        return bodies
+                found.append((index, self.text[index + 2:end - 1], double))
+                skip_to = end
+        return found
 
     def _nested_body(self, program: list[str]) -> str | None:
         name = Path(program[0]).name

@@ -20,19 +20,23 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from review_common import ShellCommand, run  # noqa: E402
+from review_common import ShellCommand, run, windows_drive_path  # noqa: E402
 from review_evidence import Evidence, EvidenceError, Repository  # noqa: E402
 
 GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
 
 
 class OpenPullRequest:
-    """Whether the branch checked out in a directory has an open PR that reviewers see."""
+    """Whether a branch (None: the one checked out in the directory) has an open PR that reviewers see."""
 
     @staticmethod
-    def exists(directory: Path) -> bool:
+    def exists(directory: Path, branch: str | None = None) -> bool:
+        if branch is None:
+            command = ["gh", "pr", "view", "--json", "state,isDraft"]
+        else:
+            command = ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "state,isDraft"]
         try:
-            result = run(["gh", "pr", "view", "--json", "state,isDraft"], directory, 20)
+            result = run(command, directory, 20)
         except (OSError, subprocess.SubprocessError):
             return False  # no gh or no answer: nothing says a PR is open
         if result.returncode != 0:
@@ -41,7 +45,41 @@ class OpenPullRequest:
             data = json.loads(result.stdout)
         except ValueError:
             return False
-        return data.get("state") == "OPEN" and not data.get("isDraft")
+        pulls = data if isinstance(data, list) else [data]
+        return any(isinstance(pull, dict) and pull.get("state") == "OPEN" and not pull.get("isDraft") for pull in pulls)
+
+
+PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--signed"}
+
+
+def pushed_branches(arguments: list[str]) -> list[str | None] | None:
+    """Branches a `git push` sends (None: the checked-out one), or None when it publishes no code: --delete,
+    --dry-run, or only tags."""
+    words = arguments
+    if set(words) & {"--delete", "-d", "--dry-run", "-n"}:
+        return None
+    positional, index = [], 0
+    while index < len(words):
+        word = words[index]
+        if word in PUSH_OPTIONS_WITH_VALUE:
+            index += 2
+            continue
+        if not word.startswith("-"):
+            positional.append(word)
+        index += 1
+    refspecs = positional[1:]
+    if not refspecs:
+        return [None]
+    branches: list[str | None] = []
+    for refspec in refspecs:
+        target = refspec.lstrip("+").split(":", 1)[-1]
+        if not target or target.startswith("refs/tags/"):
+            continue  # `:branch` deletes it; tags are not code under review
+        if target == "HEAD":
+            branches.append(None)
+        else:
+            branches.append(target.removeprefix("refs/heads/"))
+    return branches or None
 
 
 def git_subcommand(words: list[str], directory: Path) -> tuple[str | None, Path]:
@@ -51,7 +89,7 @@ def git_subcommand(words: list[str], directory: Path) -> tuple[str | None, Path]
         option = words[index]
         if option in GIT_OPTIONS_WITH_VALUE and index + 1 < len(words):
             if option == "-C":
-                target = Path(os.path.expanduser(words[index + 1]))
+                target = Path(windows_drive_path(os.path.expanduser(words[index + 1])))
                 directory = target if target.is_absolute() else directory / target
             index += 2
         else:
@@ -63,13 +101,16 @@ def gated_directory(command: str, cwd: Path, pull_requests=OpenPullRequest) -> P
     """The directory of the first command of the line that publishes code to reviewers, or None."""
     for words, directory in ShellCommand(command).launched(cwd, {"git", "gh"}):
         if Path(words[0]).name == "gh":
-            if words[1:3] == ["pr", "ready"]:
+            if words[1:3] == ["pr", "ready"] and "--undo" not in words:
                 return directory
             if words[1:3] == ["pr", "create"] and not set(words[3:]) & {"--draft", "-d"}:
                 return directory
             continue
         subcommand, directory = git_subcommand(words, directory)
-        if subcommand == "push" and not set(words) & {"--dry-run", "-n"} and pull_requests.exists(directory):
+        if subcommand != "push":
+            continue
+        branches = pushed_branches(words[words.index("push") + 1:])
+        if branches and any(pull_requests.exists(directory, branch) for branch in branches):
             return directory
     return None
 
