@@ -66,8 +66,6 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
                 if process is None:
                     deferred.append(signum)
                     return
-                for held in previous:
-                    signal.signal(held, signal.SIG_IGN)
                 raise interruption(signum)
 
             defaults = {signal.SIGINT: signal.default_int_handler, signal.SIGTERM: signal.SIG_DFL,
