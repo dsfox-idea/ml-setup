@@ -45,7 +45,8 @@ The wizard:
 1. Finds Claude Code and Codex and whether you are signed in. Both signed in: both are set up without a
    question. Otherwise it asks which agents you use and offers to sign in.
 2. Asks your name and emails (used in the git identity rule) and how the agent should address you in Russian.
-3. Asks which optional MCP servers you want and offers `gh auth login` for the GitHub server.
+3. Asks which optional MCP servers you want and offers `gh auth login` for the GitHub server. Choose
+   "Без GitHub MCP" or press Ctrl+C during the login to go on without it; run the setup again later to add it.
 4. Asks the permission mode: `auto` (recommended) or the usual confirmations.
 5. Shows the summary and applies it after your confirmation.
 

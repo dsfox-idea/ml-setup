@@ -63,6 +63,10 @@ class Installer:
             self.toolchain.ensure("gh")
             if not self.environment.gh_logged_in:
                 self._login("gh", "GitHub CLI")
+            if not self.environment.gh_logged_in and not self.runner.dry_run:
+                profile.github_mcp = False
+                self.warnings.append(f"GitHub MCP пропущен: вход в GitHub не выполнен. Чтобы подключить, войди "
+                                     f"({LOGIN_HINTS['gh']}) и запусти setup снова")
         if not self.environment.has("uv") and not self.runner.dry_run:
             raise RuntimeError("uv не найден: запускай визард через setup.sh / setup.ps1, они его ставят")
 
@@ -75,13 +79,14 @@ class Installer:
             self.warnings.append(f"{title}: вход не выполнен; войди позже ({LOGIN_HINTS[agent]})")
 
     def _login(self, tool: str, title: str) -> None:
-        """A failed or cancelled login is a warning: the rest of the setup does not need it."""
+        """A failed login, or one cancelled with Ctrl+C, is skipped: the rest of the setup does not need it."""
         try:
             self.toolchain.login(tool)
         except ToolchainError as error:
             log.warning("login %s: %s", tool, error)
-            if tool == "gh":
-                self.warnings.append(f"{title}: вход не выполнен, GitHub MCP не заработает, пока не войдешь ({LOGIN_HINTS[tool]})")
+        except KeyboardInterrupt:
+            log.warning("login %s: cancelled", tool)
+            print(f"\n{title}: вход пропущен, продолжаю установку.")
 
     def install(self, profile: Profile, stack: LayerStack) -> None:
         self.prepare_tools(profile)
