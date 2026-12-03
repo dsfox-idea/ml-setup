@@ -50,20 +50,29 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
 
     posix = os.name != "nt"
     previous: dict[int, object] = {}
+    deferred: list[int] = []
     process: subprocess.Popen | None = None
     try:
         # SIGTERM and SIGHUP (a host ending the hook) would end Python without the cleanup below: for the time of the
         # run they become an exception. Only default handlers are replaced (nohup's ignored SIGHUP stays ignored),
-        # before the child starts, and only from the main thread, the one place handlers can be set.
+        # before the child starts, and only from the main thread, the one place handlers can be set. A signal that
+        # arrives while Popen is still starting the child is held until the child is known, so it can be killed.
         if posix and threading.current_thread() is threading.main_thread():
             def stop(signum, _frame):
-                raise SystemExit(128 + signum)
+                if process is None:
+                    deferred.append(signum)
+                    return
+                raise KeyboardInterrupt() if signum == signal.SIGINT else SystemExit(128 + signum)
 
-            for signum in (signal.SIGTERM, signal.SIGHUP):
-                if signal.getsignal(signum) is signal.SIG_DFL:
+            defaults = {signal.SIGINT: signal.default_int_handler, signal.SIGTERM: signal.SIG_DFL,
+                        signal.SIGHUP: signal.SIG_DFL}
+            for signum, default in defaults.items():
+                if signal.getsignal(signum) is default:
                     previous[signum] = signal.signal(signum, stop)
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True, env=env, cwd=cwd, start_new_session=posix)
+        if deferred:
+            stop(deferred[0], None)
         stdout, stderr = process.communicate(input_text, timeout=timeout)
     except BaseException:
         # A timeout, Ctrl+C, SIGTERM or any other interruption: the reviewer is in its own group and would outlive us.

@@ -231,13 +231,60 @@ class ReviewerTest(unittest.TestCase):
         finally:
             signal.signal(signal.SIGHUP, previous)
 
+    @unittest.skipIf(os.name == "nt", "signal handlers are set on POSIX only")
     def test_a_program_that_cannot_start_restores_the_handlers(self):
         import signal
 
-        before = signal.getsignal(signal.SIGTERM)
-        with self.assertRaises(OSError):
-            review_common.run_tree(["/nonexistent/reviewer-program"], "", 5)
-        self.assertIs(signal.getsignal(signal.SIGTERM), before)
+        during_start = []
+
+        def cannot_start(*_args, **_kwargs):
+            during_start.append(signal.getsignal(signal.SIGTERM))
+            raise FileNotFoundError("reviewer-program")
+
+        with mock.patch.object(review_common.subprocess, "Popen", cannot_start):
+            with self.assertRaises(FileNotFoundError):
+                review_common.run_tree(["reviewer-program"], "", 5)
+        self.assertIsNot(during_start[0], signal.SIG_DFL)
+        self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+
+    @unittest.skipIf(os.name == "nt", "process groups and SIGTERM are POSIX")
+    def test_sigterm_while_the_reviewer_starts_still_kills_it(self):
+        import signal
+        import subprocess
+
+        real_popen = subprocess.Popen
+        children = []
+
+        def popen_then_sigterm(*args, **kwargs):
+            children.append(real_popen(*args, **kwargs))
+            os.kill(os.getpid(), signal.SIGTERM)
+            return children[0]
+
+        with mock.patch.object(review_common.subprocess, "Popen", popen_then_sigterm):
+            with self.assertRaises(SystemExit):
+                review_common.run_tree([sys.executable, "-c", "import time; time.sleep(30)"], "", 60)
+        self.assertEqual(children[0].returncode, -signal.SIGKILL)
+        self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+
+    @unittest.skipIf(os.name == "nt", "process groups and SIGTERM are POSIX")
+    def test_a_repeated_sigterm_does_not_cut_the_cleanup_short(self):
+        import signal
+        import threading
+
+        killed = []
+        real_killpg = os.killpg
+
+        def killpg_after_a_second_sigterm(pid, sig):
+            os.kill(os.getpid(), signal.SIGTERM)
+            real_killpg(pid, sig)
+            killed.append(pid)
+
+        threading.Timer(0.5, os.kill, (os.getpid(), signal.SIGTERM)).start()
+        with mock.patch.object(review_common.os, "killpg", killpg_after_a_second_sigterm):
+            with self.assertRaises(SystemExit):
+                review_common.run_tree([sys.executable, "-c", "import time; time.sleep(30)"], "", 60)
+        self.assertEqual(len(killed), 1)
+        self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
 
     def test_claude_runs_by_full_path_with_a_one_line_schema(self):
         calls = {}
