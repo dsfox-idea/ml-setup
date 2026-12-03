@@ -120,10 +120,13 @@ class Layer:
             if not (self.root / hook_dir / hook.script).is_file():
                 raise LayerError(f"layer {self.name}: hook script {hook_dir}/{hook.script} is missing")
 
-    def expand_files(self, layout: OsLayout) -> list[tuple[Path, Path]]:
-        """(source file, destination) for every file the layer installs; directories are copied file by file."""
+    def expand_files(self, layout: OsLayout, agents: list[str] | None = None) -> list[tuple[Path, Path]]:
+        """(source file, destination) for every file the layer installs; directories are copied file by file.
+        An entry with `requires_agents` is installed only when all of those agents are set up."""
         pairs: list[tuple[Path, Path]] = []
         for entry in self.files:
+            if agents is not None and not all(agent in agents for agent in entry.get("requires_agents", ())):
+                continue
             source = self.root / entry["from"]
             excluded = tuple(entry.get("exclude", ())) + ALWAYS_EXCLUDED
             if source.is_file():
@@ -165,11 +168,11 @@ class LayerStack:
                 parts.append(renderer.render(text, f"{layer.name}/{relative}").strip())
         return "\n\n".join(parts) + "\n"
 
-    def files(self, layout: OsLayout, renderer: Renderer) -> dict[Path, bytes]:
+    def files(self, layout: OsLayout, renderer: Renderer, agents: list[str] | None = None) -> dict[Path, bytes]:
         """Destination -> content; text a later layer writes to the same destination is appended."""
         contents: dict[Path, bytes] = {}
         for layer in self.layers:
-            for source, destination in layer.expand_files(layout):
+            for source, destination in layer.expand_files(layout, agents):
                 data = source.read_bytes()
                 if source.suffix in TEMPLATED_SUFFIXES:
                     data = renderer.render(data.decode("utf-8"), f"{layer.name}/{source.relative_to(layer.root)}").encode("utf-8")

@@ -211,6 +211,9 @@ class InstallerTest(InstallerBase):
         self.assertEqual(set(json.loads(self.read(".claude.json"))["mcpServers"]), {"context7", "playwright", "chrome-devtools", "excalidraw"})
         self.assertEqual(set(self.runner.codex_servers), {"context7", "playwright", "chrome-devtools", "excalidraw"})
         self.assertTrue(self.runner.ran("plugin", "install", "bg-watch@ml-setup"))
+        self.assertTrue(self.runner.ran("plugin", "install", "plan-pane@ml-setup"))
+        self.assertEqual(self.settings()["tui"], "fullscreen")
+        self.assertTrue((self.home / ".codex/skills/use-statem/SKILL.md").is_file())
 
         snapshot = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file() and ".config/ml-setup/backups" not in str(path)}
         before = len(self.runner.commands)
@@ -222,6 +225,7 @@ class InstallerTest(InstallerBase):
 
         self.install(self.profile(["claude"], workplace=False))
         self.assertFalse((self.home / ".codex/AGENTS.md").exists())
+        self.assertFalse((self.home / ".codex/skills/use-statem/SKILL.md").exists())
         self.assertFalse((self.home / ".claude/phases/corporate.md").exists())
         self.assertNotIn("PUB-4.", self.read(".claude/phases/publish.md"))
         self.assertFalse((self.home / ".config/ml-setup/hooks.json").exists())
@@ -332,7 +336,7 @@ class RestoreTest(InstallerBase):
         # codex mcp add --url waits for a browser login on servers that offer OAuth.
         self.assertFalse(self.runner.ran("mcp", "add", "--url"))
         for relative in (".claude/phases/plan.md", ".claude/hooks/review_evidence.py", ".claude/hooks/review_checklist.md",
-                         ".claude/statem/dev-task.yaml", ".local/bin/statem"):
+                         ".claude/statem/dev-task.yaml", ".local/bin/statem", ".codex/skills/use-statem/SKILL.md"):
             self.assertTrue((self.home / relative).is_file(), relative)
         self.uninstall()
         self.assertFalse((self.home / ".codex/AGENTS.md").exists())

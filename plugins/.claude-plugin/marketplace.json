@@ -9,6 +9,15 @@
       "name": "bg-watch",
       "source": "./bg-watch",
       "description": "Side pane with every background task of the session: elapsed time, last output, silence and failures"
+    },
+    {
+      "name": "plan-pane",
+      "source": {
+        "source": "github",
+        "repo": "ellenrchen/claude-plan-pane",
+        "sha": "2ec0f0dced7ca88b60693662adbc2a7563d1dc05"
+      },
+      "description": "Plan in a side pane while Claude writes it, with a comment button on every section (needs the fullscreen layout)"
     }
   ]
 }

@@ -13,6 +13,7 @@
     {"from": "statem/project_state.py", "to": "claude:statem/project_state.py"},
     {"from": "statem/statem_cli.py", "to": "claude:statem/statem_cli.py"},
     {"from": "skills/use-statem", "to": "claude:skills/use-statem"},
+    {"from": "skills/use-statem", "to": "codex:skills/use-statem", "requires_agents": ["codex"]},
     {"from": "agents", "to": "claude:agents"}
   ],
   "hooks": [
@@ -27,7 +28,8 @@
     "claude": {
       "permissions": {"allow": ["Read", "Glob", "Grep"]},
       "modelSettings": {"claude-opus-5-5": {"effortLevel": "high"}},
-      "skillListingBudgetFraction": 0.05
+      "skillListingBudgetFraction": 0.05,
+      "tui": "fullscreen"
     }
   }
 }
