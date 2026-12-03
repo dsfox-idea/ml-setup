@@ -48,9 +48,6 @@ class GitPublicationTest(unittest.TestCase):
         self.assertEqual(created.message_file, Path("/tmp/repo/body.md"))
         ready = self.parse("cd /tmp/other && gh pr ready 12")
         self.assertEqual((ready.action, ready.pr, ready.repo), ("publish", "12", Path("/tmp/other")))
-        with mock.patch.dict(os.environ, {"WORK": "/tmp/work"}):
-            ready = self.parse("cd $WORK/app && gh pr ready 12")
-        self.assertEqual(ready.repo, Path("/tmp/work/app"))
 
     def test_drafts_and_other_commands_are_not_publications(self):
         for command in ("gh pr create --draft", "gh pr view 3", "git push", "echo 'gh pr ready'", "vcsx pr publish 7"):

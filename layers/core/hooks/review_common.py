@@ -188,7 +188,7 @@ class ShellCommand:
             if own_scope[: len(scope)] != scope:
                 continue
             if words[0] == "cd" and len(words) > 1:
-                target = Path(windows_drive_path(os.path.expandvars(os.path.expanduser(words[1]))))
+                target = Path(windows_drive_path(os.path.expanduser(words[1])))
                 directory = target if target.is_absolute() else directory / target
         return directory
 
