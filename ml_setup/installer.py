@@ -300,7 +300,7 @@ class Installer:
     # ---- status --------------------------------------------------------------------------------------------------
 
     def drift(self) -> list[str]:
-        """Setup files and rules blocks edited or deleted since the last run (settings keys are not compared)."""
+        """Setup files, rules blocks, hooks and settings keys edited or deleted since the last run."""
         found = []
         for name, recorded in sorted(self.ledger.files.items()):
             path = Path(name)
@@ -314,4 +314,18 @@ class Installer:
                 found.append(f"блок правил удален: {name}")
             elif state.get("digest") is not None and digest(content.encode()) != state["digest"]:
                 found.append(f"блок правил изменен вручную: {name}")
+        for path, hooks, keys in ((self.layout.claude_dir / "settings.json", self.ledger.claude_hooks,
+                                   self.ledger.settings.get("claude")),
+                                  (self.layout.codex_dir / "hooks.json", self.ledger.codex_hooks, None)):
+            if not (hooks or keys):
+                continue
+            try:
+                document = JsonDocument(path)
+            except ValueError:
+                found.append(f"не читается: {path}")
+                continue
+            for entry in HookTable(document).missing([HookEntry.from_dict(item) for item in hooks]):
+                found.append(f"хук удален или изменен вручную: {entry.event} {self._script_paths([entry])[0]} в {path}")
+            for key in SettingKeys(document, json.loads(json.dumps(keys))).drift() if keys else []:
+                found.append(f"настройка изменена вручную: {key} в {path}")
         return found

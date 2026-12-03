@@ -107,7 +107,7 @@ class SetupCommand:
         drift = installer.drift()
         self.prompter.show(f"Файлов сетапа: {len(self.ledger.files)}; MCP: "
                            + ", ".join(f"{agent}: {len(names)}" for agent, names in self.ledger.mcp.items()))
-        self.prompter.show("Ручные правки файлов сетапа:\n  " + "\n  ".join(drift) if drift else "Файлы сетапа не менялись.")
+        self.prompter.show("Ручные правки сетапа:\n  " + "\n  ".join(drift) if drift else "Сетап вручную не менялся.")
         return 0
 
     def uninstall(self) -> int:

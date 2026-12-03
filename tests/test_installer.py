@@ -335,6 +335,25 @@ class RestoreTest(InstallerBase):
         self.assertIn("# A (edited). ", path.read_text())
         self.assertTrue(any("блок правил изменен" in line for line in installer.drift()))
 
+    def test_status_reports_hand_edits_to_settings_and_hooks(self):
+        installer = self.install(self.profile(["claude"], workplace=False))
+        self.assertEqual(installer.drift(), [])
+        settings = self.settings()
+        settings["permissions"]["defaultMode"] = "default"
+        settings["permissions"]["allow"].remove("Grep")
+        settings["skillListingBudgetFraction"] = 0.05
+        event = self.ledger.claude_hooks[0]["event"]
+        del settings["hooks"][event]
+        path = self.home / ".claude/settings.json"
+        path.write_text(json.dumps(settings), encoding="utf-8")
+        drift = installer.drift()
+        self.assertIn(f"настройка изменена вручную: permissions.defaultMode в {path}", drift)
+        self.assertIn(f"настройка изменена вручную: permissions.allow в {path}", drift)
+        self.assertFalse(any("skillListingBudgetFraction" in line for line in drift))
+        self.assertTrue(any(line.startswith(f"хук удален или изменен вручную: {event} ") for line in drift))
+        path.write_text("{broken", encoding="utf-8")
+        self.assertIn(f"не читается: {path}", installer.drift())
+
     def test_usual_confirmations_leave_default_mode_unset(self):
         profile = self.profile(["claude"], workplace=False)
         profile.permission_mode = "default"

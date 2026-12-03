@@ -74,6 +74,12 @@ class HookTable:
         if "hooks" in self.document.data and not self.document.data["hooks"]:
             del self.document.data["hooks"]
 
+    def missing(self, entries: list[HookEntry]) -> list[HookEntry]:
+        """Entries no longer in the table: deleted or edited by hand."""
+        present = {(event, hook.get("command")) for event, groups in self.document.data.get("hooks", {}).items()
+                   for group in groups for hook in group.get("hooks", [])}
+        return [entry for entry in entries if (entry.event, entry.command) not in present]
+
     def remove_scripts(self, scripts: list[str]) -> list[dict]:
         """Removes hooks that run one of these scripts with any interpreter (the setup's scripts installed by hand)
         and returns them as {event, matcher, hook}, so uninstall can put them back."""
@@ -196,6 +202,15 @@ class SettingKeys:
                     self.record["set"][path] = {"previous": None if current is MISSING else current, "had": current is not MISSING}
                 self.record["set"][path]["value"] = value
                 self._set(path, value)
+
+    def drift(self) -> list[str]:
+        """Keys the setup set that now hold another value, and lists missing items the setup added."""
+        changed = [path for path, entry in self.record["set"].items() if self._get(path) != entry.get("value")]
+        for path, added in self.record["added"].items():
+            current = self._get(path)
+            if any(item not in (current if isinstance(current, list) else []) for item in added):
+                changed.append(path)
+        return sorted(changed)
 
     def remove_all(self) -> None:
         for path in list(self.record["set"]):
