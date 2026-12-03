@@ -365,6 +365,13 @@ class RestoreTest(InstallerBase):
         for broken in ("{broken", "[]", '{"hooks": []}', '{"hooks": {"Stop": ["text"]}}'):
             path.write_text(broken, encoding="utf-8")
             self.assertIn(f"не читается: {path}", installer.drift(), broken)
+        if os.name != "nt" and os.geteuid() != 0:
+            path.write_text("{}", encoding="utf-8")
+            path.chmod(0)
+            try:
+                self.assertIn(f"не читается: {path}", installer.drift())
+            finally:
+                path.chmod(0o600)
 
     def test_usual_confirmations_leave_default_mode_unset(self):
         profile = self.profile(["claude"], workplace=False)
