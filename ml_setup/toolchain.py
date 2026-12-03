@@ -13,7 +13,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from .detect import Environment
+from .detect import Environment, extend_path
 from .prompter import Prompter
 from .runner import CommandError, CommandRunner
 
@@ -158,25 +158,7 @@ class Toolchain:
                          "--source", "winget", "--accept-package-agreements", "--accept-source-agreements"])
 
     def refresh_path(self) -> None:
-        """Installers update PATH for new shells only; this process needs the new directories now."""
-        extra = [self.layout.bin_dir, self.layout.data_dir / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
-        if self.layout.is_windows:
-            extra = [self.layout.bin_dir, self.layout.data_dir / "bin"]
-            try:
-                import winreg  # noqa: PLC0415 - Windows only
-
-                for hive, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
-                                  (winreg.HKEY_CURRENT_USER, "Environment")):
-                    with winreg.OpenKey(hive, key) as handle:
-                        value, _kind = winreg.QueryValueEx(handle, "Path")
-                        extra += [Path(os.path.expandvars(part)) for part in value.split(";") if part]
-            except (OSError, ImportError) as error:
-                log.warning("could not read PATH from the registry: %s", error)
-        parts = os.environ.get("PATH", "").split(os.pathsep)
-        for directory in extra:
-            if str(directory) not in parts and directory.is_dir():
-                parts.append(str(directory))
-        os.environ["PATH"] = os.pathsep.join(parts)
+        extend_path(self.layout)
 
     def github_mcp_server(self, ledger) -> Path:
         """The github-mcp-server binary: Homebrew on macOS, the verified release asset elsewhere (recorded in the

@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .oslayout import OsLayout
 from .runner import CommandRunner
@@ -14,6 +15,30 @@ log = logging.getLogger("ml_setup")
 
 TOOLS = ("git", "node", "npx", "gh", "go", "gopls", "cargo", "claude", "codex", "brew", "winget", "apt-get", "uv")
 CREDENTIAL_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+
+
+def extend_path(layout: OsLayout) -> None:
+    """Installers update PATH for new shells only: codex on Windows goes to %LOCALAPPDATA%\\Programs\\OpenAI and
+    lands in the registry PATH. This process, and any later run started from an older window, needs those
+    directories now."""
+    extra = [layout.bin_dir, layout.data_dir / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+    if layout.is_windows:
+        extra = [layout.bin_dir, layout.data_dir / "bin"]
+        try:
+            import winreg  # noqa: PLC0415 - Windows only
+
+            for hive, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+                              (winreg.HKEY_CURRENT_USER, "Environment")):
+                with winreg.OpenKey(hive, key) as handle:
+                    value, _kind = winreg.QueryValueEx(handle, "Path")
+                    extra += [Path(os.path.expandvars(part)) for part in value.split(";") if part]
+        except (OSError, ImportError) as error:
+            log.warning("could not read PATH from the registry: %s", error)
+    parts = os.environ.get("PATH", "").split(os.pathsep)
+    for directory in extra:
+        if str(directory) not in parts and directory.is_dir():
+            parts.append(str(directory))
+    os.environ["PATH"] = os.pathsep.join(parts)
 
 
 @dataclass(frozen=True)
@@ -75,6 +100,7 @@ class Environment:
     @classmethod
     def detect(cls, layout: OsLayout, runner: CommandRunner) -> "Environment":
         environment = cls(layout)
+        extend_path(layout)
         environment.refresh(runner)
         return environment
 

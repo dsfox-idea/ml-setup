@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -18,6 +20,7 @@ from ml_setup.mcp import McpCatalog  # noqa: E402
 from ml_setup.oslayout import OsLayout  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
+from ml_setup.runner import CommandRunner  # noqa: E402
 from ml_setup.settings import HookEntry, HookTable, JsonDocument, SettingKeys  # noqa: E402
 from ml_setup.wizard import Wizard  # noqa: E402
 
@@ -47,6 +50,19 @@ class AgentLoginTest(unittest.TestCase):
         self.assertEqual(AgentLogin.from_codex_status("Logged in using an API key - sk-***").method, "API-ключ")
         self.assertFalse(AgentLogin.from_codex_status("Not logged in").logged_in)
         self.assertFalse(AgentLogin.from_codex_status("").logged_in)
+
+
+class DetectionTest(TempDirTest):
+    @unittest.skipIf(sys.platform == "win32", "a shell script stands in for the program")
+    def test_a_program_installed_outside_this_shells_path_is_found_on_a_later_run(self):
+        codex = self.root / ".local" / "bin" / "codex"
+        codex.parent.mkdir(parents=True)
+        codex.write_text("#!/bin/sh\necho 'Logged in using ChatGPT'\n", encoding="utf-8")
+        codex.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}):
+            environment = Environment.detect(OsLayout(self.root, sys.platform), CommandRunner())
+        self.assertEqual(environment.tools.get("codex"), str(codex))
+        self.assertTrue(environment.codex.logged_in)
 
 
 class ProfileTest(TempDirTest):
