@@ -19,12 +19,18 @@ class PullRequests:
     """Open PRs by directory (the checked-out branch) or by "directory@branch"."""
 
     def __init__(self, open_in: set):
-        self.open_in = {str(item) for item in open_in}
+        # Paths as this OS spells them: "/tmp/repo" is "\\tmp\\repo" on Windows.
+        self.open_in = {self.key(Path(directory), branch or None) for directory, _, branch in
+                        (str(item).partition("@") for item in open_in)}
         self.asked: list[tuple[Path, str | None]] = []
+
+    @staticmethod
+    def key(directory: Path, branch: str | None) -> str:
+        return str(directory) if branch is None else f"{directory}@{branch}"
 
     def exists(self, directory: Path, branch: str | None = None) -> bool:
         self.asked.append((directory, branch))
-        return (str(directory) if branch is None else f"{directory}@{branch}") in self.open_in
+        return self.key(directory, branch) in self.open_in
 
 
 class ReviewGateTest(unittest.TestCase):
@@ -72,7 +78,7 @@ class ReviewGateTest(unittest.TestCase):
     def test_evidence_is_read_where_the_publication_runs(self):
         line = 'cd /work/proj && URL="$(gh pr create --title "Fix x" --body "y")"'
         self.assertEqual(review_gate.gated_directory(line, Path("/tmp/session"), PullRequests(set())), Path("/work/proj"))
-        self.assertEqual(review_gate.gated_directory("git -C /c/work/repo push", Path("/tmp"), PullRequests({"/c/work/repo"})),
+        self.assertEqual(review_gate.gated_directory("git -C /c/work/repo push", Path("/tmp"), PullRequests({review_gate.windows_drive_path("/c/work/repo")})),
                          Path(review_gate.windows_drive_path("/c/work/repo")))
 
     def test_the_pushed_branch_decides(self):
