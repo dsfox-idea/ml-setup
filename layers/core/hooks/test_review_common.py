@@ -52,7 +52,8 @@ class GitPublicationTest(unittest.TestCase):
     def test_timeout_options_do_not_hide_the_program(self):
         for command in ("timeout 60 gh pr ready 12", "timeout -k 5 60 gh pr ready 12",
                         "timeout --preserve-status -s KILL 1m gh pr ready 12", "timeout -vk 5 60 gh pr ready 12",
-                        "timeout --kill 5 --sig=KILL 60 gh pr ready 12", "timeout -k5 60 gh pr ready 12"):
+                        "timeout --kill 5 --sig=KILL 60 gh pr ready 12", "timeout -k5 60 gh pr ready 12",
+                        "timeout -k5s 60 gh pr ready 12", "timeout -sbus -vk 1.5s 60 gh pr ready 12"):
             with self.subTest(command=command):
                 self.assertEqual(self.parse(command).pr, "12")
 

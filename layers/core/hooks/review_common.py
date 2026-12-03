@@ -170,7 +170,10 @@ class ShellCommand:
         """-k/-s, also at the end of a cluster (-vk), and --kill-after/--signal or a prefix of them, without =."""
         if word.startswith("--"):
             return "=" not in word and len(word) > 2 and any(name.startswith(word) for name in ("--kill-after", "--signal"))
-        return word[-1] in "ks"
+        for position, char in enumerate(word[1:], 1):
+            if char in "ks":
+                return position == len(word) - 1
+        return False
 
     @classmethod
     def program(cls, words: list[str]) -> list[str]:
