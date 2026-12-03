@@ -44,7 +44,8 @@ def main() -> int:
     assert any("phase_context.py" in hook["command"] for groups in settings["hooks"].values() for group in groups for hook in group["hooks"])
     second = wizard("install", "--answers", str(ANSWERS), "--yes")
     assert changed_lines(second) == [], f"second run changed files: {changed_lines(second)}"
-    wizard("status")
+    status = wizard("status")
+    assert "Сетап вручную не менялся." in status, "status reports hand edits right after an install"
     wizard("uninstall", "--yes")
     assert MARKER not in (CLAUDE_MD.read_text(encoding="utf-8") if CLAUDE_MD.exists() else ""), "rules block left after uninstall"
     assert not (Path.home() / ".claude" / "phases" / "plan.md").exists(), "phase files left after uninstall"
