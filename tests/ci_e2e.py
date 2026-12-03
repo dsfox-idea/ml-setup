@@ -1,8 +1,8 @@
 """End-to-end run on a clean CI machine: install, an idempotent second run, status, uninstall.
 
-    python tests/ci_e2e.py
+    python tests/ci_e2e.py [ANSWERS]     # default tests/ci-answers.json (Claude Code); ci-answers-codex.json: Codex only
 
-Runs the real wizard (real Claude Code installer, MCP and plugin commands) with tests/ci-answers.json.
+Runs the real wizard (real agent installers, MCP and plugin commands) with the answers file.
 Meant for disposable CI runners only: it changes the home directory of the user running it.
 """
 
@@ -12,11 +12,12 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parent.parent
-ANSWERS = REPOSITORY / "tests" / "ci-answers.json"
-CLAUDE_MD = Path.home() / ".claude" / "CLAUDE.md"
+HOME = Path.home()
+CODEX = Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
 MARKER = "<!-- ml-setup:start -->"
 
 
@@ -34,22 +35,58 @@ def changed_lines(output: str) -> list[str]:
     return [line for line in output.splitlines() if line.strip().startswith(("- создан", "- обновлен", "- удален"))]
 
 
+def text(path: Path) -> str:
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def hook_commands(path: Path) -> list[str]:
+    data = json.loads(text(path) or "{}")
+    return [hook["command"] for groups in data.get("hooks", {}).values() for group in groups for hook in group["hooks"]]
+
+
+def codex_servers() -> set[str]:
+    return set(tomllib.loads(text(CODEX / "config.toml")).get("mcp_servers", {}))
+
+
+def check_installed(agents: list[str]) -> None:
+    claude_rules, codex_rules = HOME / ".claude" / "CLAUDE.md", CODEX / "AGENTS.md"
+    assert (MARKER in text(claude_rules)) == ("claude" in agents), "Claude rules block does not match the agents"
+    assert (MARKER in text(codex_rules)) == ("codex" in agents), "Codex rules block does not match the agents"
+    settings = HOME / ".claude" / "settings.json"
+    if "claude" in agents:
+        assert json.loads(text(settings))["permissions"]["defaultMode"] == "auto"
+        assert any("phase_context.py" in command for command in hook_commands(settings)), "phase hook missing"
+    else:
+        assert not any("phase_context.py" in command for command in hook_commands(settings)), "Claude hooks without Claude"
+    if "codex" in agents:
+        assert {"context7", "playwright", "chrome-devtools", "excalidraw"} <= codex_servers(), f"Codex MCP: {codex_servers()}"
+    # Phase rules, review evidence and StateM are shared: the Codex rules point at them too.
+    for relative in ("phases/plan.md", "hooks/review_evidence.py", "hooks/review_checklist.md", "statem/dev-task.yaml"):
+        assert (HOME / ".claude" / relative).is_file(), f"{relative} missing"
+    assert any((HOME / ".local" / "bin" / name).is_file() for name in ("statem", "statem.cmd")), "statem missing"
+
+
+def check_removed() -> None:
+    assert MARKER not in text(HOME / ".claude" / "CLAUDE.md"), "Claude rules block left after uninstall"
+    assert MARKER not in text(CODEX / "AGENTS.md"), "Codex rules block left after uninstall"
+    assert not (HOME / ".claude" / "phases" / "plan.md").exists(), "phase files left after uninstall"
+    assert not {"context7", "playwright"} & codex_servers(), f"Codex MCP left after uninstall: {codex_servers()}"
+
+
 def main() -> int:
     if os.environ.get("CI") != "true":
         raise SystemExit("ci_e2e.py changes the home directory; it runs on CI runners only")
-    wizard("install", "--answers", str(ANSWERS), "--yes", "--verbose")
-    assert MARKER in CLAUDE_MD.read_text(encoding="utf-8"), "rules block missing after install"
-    settings = json.loads((Path.home() / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    assert settings["permissions"]["defaultMode"] == "auto"
-    assert any("phase_context.py" in hook["command"] for groups in settings["hooks"].values() for group in groups for hook in group["hooks"])
-    second = wizard("install", "--answers", str(ANSWERS), "--yes")
+    answers = Path(sys.argv[1]) if len(sys.argv) > 1 else REPOSITORY / "tests" / "ci-answers.json"
+    agents = json.loads(answers.read_text(encoding="utf-8"))["agents"]
+    wizard("install", "--answers", str(answers), "--yes", "--verbose")
+    check_installed(agents)
+    second = wizard("install", "--answers", str(answers), "--yes")
     assert changed_lines(second) == [], f"second run changed files: {changed_lines(second)}"
     status = wizard("status")
     assert "Сетап вручную не менялся." in status, "status reports hand edits right after an install"
     wizard("uninstall", "--yes")
-    assert MARKER not in (CLAUDE_MD.read_text(encoding="utf-8") if CLAUDE_MD.exists() else ""), "rules block left after uninstall"
-    assert not (Path.home() / ".claude" / "phases" / "plan.md").exists(), "phase files left after uninstall"
-    print("ci_e2e: ok")
+    check_removed()
+    print(f"ci_e2e ({', '.join(agents)}): ok")
     return 0
 
 

@@ -306,6 +306,46 @@ class RestoreTest(InstallerBase):
         self.assertEqual(self.settings(), settings)
         self.assertIn("ml-setup", self.runner.marketplaces)
 
+    def test_codex_only_setup_leaves_claude_alone_and_has_the_shared_tools(self):
+        self.install(self.profile(["codex"], workplace=False))
+        self.assertIn(BLOCK_START, self.read(".codex/AGENTS.md"))
+        self.assertEqual(self.read(".claude/CLAUDE.md"), FOREIGN_RULES)
+        self.assertEqual(self.settings(), FOREIGN_SETTINGS)
+        self.assertFalse((self.home / ".claude.json").exists())
+        self.assertFalse(self.runner.ran("plugin"))
+        self.assertEqual(set(self.runner.codex_servers), {"context7", "playwright", "chrome-devtools", "excalidraw"})
+        for relative in (".claude/phases/plan.md", ".claude/hooks/review_evidence.py", ".claude/hooks/review_checklist.md",
+                         ".claude/statem/dev-task.yaml", ".local/bin/statem"):
+            self.assertTrue((self.home / relative).is_file(), relative)
+        self.uninstall()
+        self.assertFalse((self.home / ".codex/AGENTS.md").exists())
+        self.assertEqual(self.runner.codex_servers, {})
+        self.assertEqual(self.settings(), FOREIGN_SETTINGS)
+
+    def test_a_skipped_github_login_skips_github_mcp_and_the_setup_goes_on(self):
+        for failure in (KeyboardInterrupt(), CommandError("gh auth login exited with 1")):
+            with self.subTest(failure=type(failure).__name__):
+                self.runner.commands.clear()
+                run = self.runner.run
+
+                def login_fails(argv, **kwargs):
+                    if argv[1:3] == ["auth", "login"]:
+                        raise failure
+                    return run(argv, **kwargs)
+
+                environment = self.environment()
+                environment.gh_logged_in = False
+                profile = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", github_mcp=True)
+                stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
+                installer = Installer(environment, self.runner, AnswersPrompter({}), self.ledger)
+                with mock.patch.object(self.runner, "run", login_fails):
+                    installer.install(profile, stack)
+                self.assertFalse(profile.github_mcp)
+                self.assertTrue(any("GitHub MCP пропущен" in warning for warning in installer.warnings))
+                self.assertNotIn("github", json.loads(self.read(".claude.json"))["mcpServers"])
+                self.assertFalse(self.runner.ran("release", "download"))
+                self.assertIn(BLOCK_START, self.read(".claude/CLAUDE.md"))
+
     def test_created_rules_file_goes_and_wrapped_rules_come_back(self):
         (self.home / ".claude/CLAUDE.md").unlink()
         self.install(self.profile(["claude", "codex"], workplace=False))
