@@ -19,6 +19,7 @@ from .profile import Profile
 from .prompter import Prompter
 from .runner import CommandRunner
 from .settings import HookEntry, HookTable, JsonDocument, SettingKeys
+from .skills import ExternalSkills
 from .statem import PYTHON_VERSION, StatemInstaller
 from .toolchain import Toolchain, ToolchainError
 
@@ -93,6 +94,7 @@ class Installer:
         self._hook_venv()
         renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
         contents = stack.files(self.layout, renderer, profile.agents)
+        contents.update(ExternalSkills(self.layout, self.runner, self.ledger, self._tool("git")).contents(profile.agents))
         wrapper = self.layout.data_dir / "mcp" / "github_mcp.py"
         contents[wrapper] = (MCP_REPOSITORY / "mcp" / "github_mcp.py").read_bytes()
         hook_config = stack.hook_config(renderer)

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -21,6 +23,7 @@ from ml_setup.oslayout import OsLayout  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
 from ml_setup.runner import CommandRunner  # noqa: E402
+from ml_setup.skills import ExternalSkills  # noqa: E402
 from ml_setup.settings import HookEntry, HookTable, JsonDocument, SettingKeys  # noqa: E402
 from ml_setup.wizard import Wizard  # noqa: E402
 
@@ -63,6 +66,32 @@ class DetectionTest(TempDirTest):
             environment = Environment.detect(OsLayout(self.root, sys.platform), CommandRunner())
         self.assertEqual(environment.tools.get("codex"), str(codex))
         self.assertTrue(environment.codex.logged_in)
+
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class ExternalSkillsTest(TempDirTest):
+    def test_a_skill_comes_from_its_repository_at_the_pinned_commit_for_its_agents_only(self):
+        upstream = self.root / "upstream"
+        (upstream / "reference").mkdir(parents=True)
+        (upstream / "SKILL.md").write_text("pinned", encoding="utf-8")
+        (upstream / "reference" / "go.md").write_text("go", encoding="utf-8")
+        git = ["git", "-C", str(upstream), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-qm", "one"], check=True)
+        pinned = subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        (upstream / "SKILL.md").write_text("newer", encoding="utf-8")
+        subprocess.run([*git, "commit", "-qam", "two"], check=True)
+        catalog = self.root / "catalog.json"
+        catalog.write_text(json.dumps([{"name": "review", "repo": str(upstream), "commit": pinned, "agents": ["codex"]}]))
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "home" / ".codex")}):
+            layout = OsLayout(self.root / "home", sys.platform)
+            skills = ExternalSkills(layout, CommandRunner(), Ledger(), "git", catalog)
+            self.assertEqual(skills.contents(["claude"]), {})
+            contents = skills.contents(["claude", "codex"])
+            base = layout.codex_dir / "skills" / "review"
+        self.assertEqual(contents, {base / "SKILL.md": b"pinned", base / "reference" / "go.md": b"go"})
 
 
 class ProfileTest(TempDirTest):

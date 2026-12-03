@@ -56,10 +56,15 @@ def check_installed(agents: list[str]) -> None:
     if "claude" in agents:
         assert json.loads(text(settings))["permissions"]["defaultMode"] == "auto"
         assert any("phase_context.py" in command for command in hook_commands(settings)), "phase hook missing"
+        data = json.loads(text(settings))
+        assert data["tui"] == "fullscreen", "fullscreen layout missing"
+        assert {"bg-watch@ml-setup", "plan-pane@ml-setup"} <= set(data.get("enabledPlugins", {})), data.get("enabledPlugins")
     else:
         assert not any("phase_context.py" in command for command in hook_commands(settings)), "Claude hooks without Claude"
     if "codex" in agents:
         assert {"context7", "playwright", "chrome-devtools", "excalidraw"} <= codex_servers(), f"Codex MCP: {codex_servers()}"
+        for skill in ("use-statem", "code-review-skill"):
+            assert (CODEX / "skills" / skill / "SKILL.md").is_file(), f"Codex skill {skill} missing"
     # Phase rules, review evidence and StateM are shared: the Codex rules point at them too.
     for relative in ("phases/plan.md", "hooks/review_evidence.py", "hooks/review_checklist.md", "statem/dev-task.yaml"):
         assert (HOME / ".claude" / relative).is_file(), f"{relative} missing"
@@ -71,6 +76,8 @@ def check_removed() -> None:
     assert MARKER not in text(CODEX / "AGENTS.md"), "Codex rules block left after uninstall"
     assert not (HOME / ".claude" / "phases" / "plan.md").exists(), "phase files left after uninstall"
     assert not {"context7", "playwright"} & codex_servers(), f"Codex MCP left after uninstall: {codex_servers()}"
+    for skill in ("use-statem", "code-review-skill"):
+        assert not (CODEX / "skills" / skill / "SKILL.md").exists(), f"Codex skill {skill} left after uninstall"
 
 
 def main() -> int:
