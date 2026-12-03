@@ -51,7 +51,8 @@ class GitPublicationTest(unittest.TestCase):
 
     def test_timeout_options_do_not_hide_the_program(self):
         for command in ("timeout 60 gh pr ready 12", "timeout -k 5 60 gh pr ready 12",
-                        "timeout --preserve-status -s KILL 1m gh pr ready 12"):
+                        "timeout --preserve-status -s KILL 1m gh pr ready 12", "timeout -vk 5 60 gh pr ready 12",
+                        "timeout --kill 5 --sig=KILL 60 gh pr ready 12", "timeout -k5 60 gh pr ready 12"):
             with self.subTest(command=command):
                 self.assertEqual(self.parse(command).pr, "12")
 
@@ -278,6 +279,9 @@ class ReviewerTest(unittest.TestCase):
         import subprocess
 
         real_popen = subprocess.Popen
+        # Python leaves SIGINT ignored when it started ignored (a background job); the test needs the usual handler.
+        previous_sigint = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, previous_sigint)
         for signum, expected in ((signal.SIGTERM, SystemExit), (signal.SIGINT, KeyboardInterrupt)):
             with self.subTest(signal=signum.name):
                 children = []

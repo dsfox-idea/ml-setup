@@ -166,7 +166,14 @@ class ShellCommand:
         return list(lexer)
 
     @staticmethod
-    def program(words: list[str]) -> list[str]:
+    def timeout_option_takes_value(word: str) -> bool:
+        """-k/-s, also at the end of a cluster (-vk), and --kill-after/--signal or a prefix of them, without =."""
+        if word.startswith("--"):
+            return "=" not in word and len(word) > 2 and any(name.startswith(word) for name in ("--kill-after", "--signal"))
+        return word[-1] in "ks"
+
+    @classmethod
+    def program(cls, words: list[str]) -> list[str]:
         """The words from the program on: without `VAR=value`, env, command, nohup, time, timeout [OPTIONS] DURATION."""
         index = 0
         while index < len(words):
@@ -176,7 +183,7 @@ class ShellCommand:
             elif word == "timeout":
                 index += 1
                 while index < len(words) and words[index].startswith("-"):
-                    index += 2 if words[index] in ("-k", "-s", "--kill-after", "--signal") else 1
+                    index += 2 if cls.timeout_option_takes_value(words[index]) else 1
                 index += 1
             else:
                 break
