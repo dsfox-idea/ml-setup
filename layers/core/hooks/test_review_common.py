@@ -301,16 +301,27 @@ class ReviewerTest(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "sessions are POSIX")
     def test_cleanup_does_not_wait_for_a_process_that_left_the_group(self):
+        import signal
         import subprocess
+        import tempfile
         import time
 
-        escapee = ("import subprocess, sys, time; "
-                   "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], start_new_session=True); "
-                   "time.sleep(30)")
-        started = time.monotonic()
-        with self.assertRaises(subprocess.TimeoutExpired):
-            review_common.run_tree([sys.executable, "-c", escapee], "", 1)
-        self.assertLess(time.monotonic() - started, 12)
+        with tempfile.TemporaryDirectory() as directory:
+            pid_file = Path(directory) / "escapee.pid"
+            escapee = ("import pathlib, subprocess, sys, time; "
+                       "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], start_new_session=True); "
+                       "pathlib.Path(sys.argv[1]).write_text(str(child.pid)); time.sleep(30)")
+            started = time.monotonic()
+            try:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    review_common.run_tree([sys.executable, "-c", escapee, str(pid_file)], "", 1)
+                self.assertLess(time.monotonic() - started, 12)
+            finally:
+                if pid_file.is_file():
+                    try:
+                        os.kill(int(pid_file.read_text()), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
 
     @unittest.skipIf(os.name == "nt", "process groups and SIGTERM are POSIX")
     def test_a_repeated_sigterm_does_not_cut_the_cleanup_short(self):

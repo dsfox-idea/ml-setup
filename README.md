@@ -59,7 +59,8 @@ first. `uninstall` puts back the files, hooks and settings values that were ther
 
 ```sh
 ~/ml-setup/setup.sh            # shows the current setup, asks what to change, updates everything
-~/ml-setup/setup.sh status     # current setup, setup files and rules blocks you edited by hand
+~/ml-setup/setup.sh status     # current setup and what was edited by hand: setup files, rules blocks,
+                               # hooks, settings keys, settings files that no longer parse
 ~/ml-setup/setup.sh uninstall  # removes what the wizard added; your own files and edits stay
 ~/ml-setup/setup.sh --dry-run  # what would change, without changing anything
 ```
