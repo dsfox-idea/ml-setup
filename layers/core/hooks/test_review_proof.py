@@ -251,6 +251,17 @@ class ReviewFindingsOfProofTest(unittest.TestCase):
 
 
 class SecondReviewOfProofTest(unittest.TestCase):
+    def test_a_filter_for_the_quoted_text_still_confirms(self):
+        def rerun(output):
+            return lambda prompt, schema: {"results": [{"index": 1, "exit_code": 0, "output": output}]}
+
+        filtered = [finding(command="python3 -m unittest tests.test_x 2>&1 | grep FAILED", observed="FAILED")]
+        ProofCheck(rerun("FAILED (failures=1)")).confirm(filtered)
+        self.assertTrue(filtered[0]["confirmed"])
+        echoed = [finding(command="echo FAILED | grep FAILED", observed="FAILED")]
+        ProofCheck(rerun("FAILED")).confirm(echoed)
+        self.assertFalse(echoed[0]["confirmed"])
+
     def test_a_command_that_prints_the_quoted_text_itself_confirms_nothing(self):
         findings = [finding(command='echo "AssertionError: 2 != 3"', observed="AssertionError: 2 != 3")]
         ProofCheck(lambda prompt, schema: {"results": [{"index": 1, "exit_code": 0, "output": "AssertionError: 2 != 3"}]}).confirm(findings)
@@ -356,6 +367,16 @@ class GateOfProofTest(unittest.TestCase):
             self.sandbox.assert_not_called()
             self.assertIn("коммита PR нет", self.reviewer.review_and_prove.call_args.kwargs["no_runs"])
 
+    def test_a_review_without_runs_is_not_remembered(self):
+        def review(reviewer):
+            reviewer.warnings.append("находки не подтверждались запуском: коммита PR нет в этом клоне (git fetch)")
+            return {"summary": "s", "findings": [finding(command="python3 r.py", observed="boom", confirmed=False)]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.gate(Path(directory), review, pr="5", revision=None)
+            marks = Path(directory) / "marks"
+            self.assertFalse(marks.exists() and any(marks.iterdir()), "after a fetch the same diff is reviewed with runs")
+
     def test_the_commit_of_a_pr_is_used_only_when_this_clone_has_it(self):
         import codex_publish_gate
         from review_common import Publication
@@ -373,6 +394,13 @@ class GateOfProofTest(unittest.TestCase):
                 self.assertEqual(codex_publish_gate.PublishGate(publication).revision(), expected)
         local = Publication("gh", "create", Path("/tmp"), None, "main", None)
         self.assertEqual(codex_publish_gate.PublishGate(local).revision(), "HEAD")
+        # `gh pr ready` without a number publishes the current branch's PR as GitHub has it.
+        asked = []
+        current = Publication("gh", "publish", Path("/tmp"), None, None, None)
+        with mock.patch.object(codex_publish_gate, "run", lambda args, cwd, timeout=300: asked.append(args) or
+                               subprocess.CompletedProcess(args, 0, "abc123\n", "")):
+            self.assertEqual(codex_publish_gate.PublishGate(current).revision(), "abc123")
+        self.assertEqual(asked[0][:4], ["gh", "pr", "view", "--json"])
 
     def test_a_review_voided_by_a_changed_working_copy_denies_the_publication(self):
         def review(reviewer):
@@ -386,6 +414,7 @@ class GateOfProofTest(unittest.TestCase):
     def test_a_failed_rerun_is_not_remembered_for_the_next_attempt(self):
         def review(reviewer):
             reviewer.proof_problem = "перепроверка не прошла (TimeoutExpired), находки не подтверждены"
+            reviewer.warnings.append(reviewer.proof_problem)
             return {"summary": "s", "findings": [finding(confirmed=False)]}
 
         with tempfile.TemporaryDirectory() as directory:

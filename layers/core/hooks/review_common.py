@@ -37,6 +37,15 @@ def blocks(item: dict) -> bool:
     return item.get("priority") in BLOCKING and (bool(item.get("confirmed", True)) or bool(item.get("proof_unchecked")))
 
 
+UNPROVED = ("находки не подтверждались запуском", "перепроверка не прошла")
+
+
+def settled(warnings: list[str]) -> bool:
+    """A verdict may be remembered for the same diff only when its findings were run: a review without runs (no
+    sandbox, the PR's commit missing) or with a failed rerun is done again next time."""
+    return not any(warning.startswith(UNPROVED) for warning in warnings)
+
+
 def proof_label(item: dict) -> str:
     if item.get("confirmed"):
         return "подтверждена запуском"
@@ -904,6 +913,14 @@ class ProofCheck:
     def _flat(text: str) -> str:
         return " ".join(text.split())
 
+    FILTERS = {"grep", "egrep", "fgrep", "rg", "findstr", "select-string"}
+
+    @classmethod
+    def _producer(cls, command: str) -> str:
+        """The command without the filters it pipes into: `... | grep FAILED` names what it looks for."""
+        parts = re.split(r"(?<!\|)\|(?!\|)", command)
+        return "|".join(part for part in parts if (part.split() or [""])[0].lower() not in cls.FILTERS)
+
     def confirm(self, findings: list[dict]) -> None:
         self.unconfirmed(findings)
         pending = [item for item in findings
@@ -924,7 +941,7 @@ class ProofCheck:
             output = str(result.get("output", ""))
             observed = self._flat(item["proof"]["observed"])
             # A command that prints the quoted text itself (echo, printf) proves nothing about the code.
-            prints_itself = observed in self._flat(item["proof"]["command"])
+            prints_itself = observed in self._flat(self._producer(item["proof"]["command"]))
             item["confirmed"] = bool(result) and not prints_itself and observed in self._flat(output)
             item["proof_check"] = {"exit_code": result.get("exit_code"), "output_tail": output[-1500:]}
 

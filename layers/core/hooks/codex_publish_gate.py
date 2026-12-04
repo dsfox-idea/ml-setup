@@ -30,7 +30,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from review_common import (  # noqa: E402
-    BLOCKING, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewSandbox, VcsRegistry, blocks, proof_label,
+    BLOCKING, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewSandbox, VcsRegistry, blocks, proof_label, settled,
     run,
 )
 
@@ -59,10 +59,12 @@ class PublishGate:
         publication = self.publication
         if publication.head:
             return publication.head
-        if publication.vcs != "gh" or not publication.pr:
+        # `gh pr create` publishes the local branch; `gh pr ready [N]` the PR's head on GitHub.
+        if publication.vcs != "gh" or publication.action == "create":
             return "HEAD"
         try:
-            result = run(["gh", "pr", "view", publication.pr, "--json", "headRefOid", "-q", ".headRefOid"], publication.repo, 60)
+            result = run(["gh", "pr", "view", *([publication.pr] if publication.pr else []), "--json", "headRefOid", "-q",
+                          ".headRefOid"], publication.repo, 60)
         except (OSError, subprocess.SubprocessError):
             return None
         commit = result.stdout.strip()
@@ -110,7 +112,7 @@ class PublishGate:
         blocking = [item for item in findings if blocks(item)]
         unconfirmed = [item for item in findings if item.get("priority") in BLOCKING and not blocks(item)]
         report = self._report(patches, verdict, time.time() - started, reviewer.label)
-        if not reviewer.proof_problem:
+        if settled(reviewer.warnings):
             # A rerun that failed (a timeout, a crash) proved nothing either way: the next attempt reviews again.
             MARKS.mkdir(parents=True, exist_ok=True)
             mark.write_text(json.dumps({"blocking": bool(blocking), "report": str(report)}), encoding="utf-8")

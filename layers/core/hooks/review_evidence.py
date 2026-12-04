@@ -32,7 +32,7 @@ import shutil  # noqa: E402
 
 from review_common import (  # noqa: E402
     BLOCKING, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewPrompt,
-    ReviewSandbox, VcsRegistry, blocks, proof_label, run,
+    ReviewSandbox, VcsRegistry, blocks, proof_label, run, settled,
 )
 
 RECEIPTS = Path.home() / ".claude" / "review-gate" / "receipts"
@@ -330,7 +330,7 @@ class EvidenceCommands:
             "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
             "warnings": list(reviewer.warnings),
             # A rerun that failed proved nothing: the next `review` of the same diff runs again.
-            "proof_problem": any("перепроверка не прошла" in warning for warning in reviewer.warnings),
+            "proof_problem": not settled(reviewer.warnings),
             "disputes": {}, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }
         path = self.store.put_review(receipt)
