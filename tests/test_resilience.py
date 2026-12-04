@@ -465,7 +465,7 @@ class OwnRulesSecondReviewTest(ResilienceBase):
         self.fresh()
         installer = self.install_claude()
         hint = next(warning for warning in installer.warnings if ".bak" in warning)
-        command = hint.rsplit(" или ", 1)[1]
+        command = hint.split("Вручную: ", 1)[1].split(" (тогда", 1)[0]
         self.assertNotIn('"~', command)
         source, target = shlex.split(command)[1:]
         self.assertEqual(Path(source), self.home / ".claude" / "CLAUDE.md.bak")
@@ -495,6 +495,28 @@ class OwnRulesSecondReviewTest(ResilienceBase):
         self.install_claude({"conflict": "keep"})
         self.assertIn("my edit of the setup rules", rules.read_text(encoding="utf-8"))
         self.assertFalse((self.home / ".claude" / "CLAUDE.md.bak").exists())
+
+
+class OwnRulesThirdReviewTest(ResilienceBase):
+    def test_a_block_removed_on_an_older_install_is_asked_about_and_kept_out(self):
+        self.fresh()
+        rules = self.home / ".claude" / "CLAUDE.md"
+        self.ledger.blocks[str(rules)] = {"created": False, "wrapped": None, "digest": None}
+        profile = self.profile(["claude"], workplace=False)
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
+        prompter = RecordingAnswers({"conflict": "keep"})
+        Installer(self.environment(), FaultyRunner(self.home), prompter, self.ledger).install(profile, stack)
+        self.assertIn("conflict:rules:claude", prompter.asked)
+        self.assertEqual(rules.read_text(encoding="utf-8"), FOREIGN_RULES)
+        self.assertFalse((self.home / ".claude" / "CLAUDE.md.bak").exists())
+
+    def test_the_powershell_restore_command_quotes_an_apostrophe(self):
+        self.fresh()
+        installer = Installer(self.environment(), FaultyRunner(self.home), AnswersPrompter({}), self.ledger)
+        installer.layout = OsLayout(self.home, "win32")
+        command = installer._restore_command(Path("C:/Users/O'Brien/.claude/CLAUDE.md.bak"), Path("C:/Users/O'Brien/.claude/CLAUDE.md"))
+        self.assertIn("O''Brien", command)
+        self.assertNotIn("O'Brien", command.replace("O''Brien", ""))
 
 
 class DoctorTest(unittest.TestCase):
@@ -543,6 +565,17 @@ class DoctorTest(unittest.TestCase):
             code, runner, output = self.run_cli(home, terminal=True)
             self.assertEqual(self.doctor_runs(runner), 0)
             self.assertNotIn("/doctor", output)
+
+    def test_doctor_does_not_come_back_after_a_stopped_update(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            self.run_cli(home, terminal=True)
+            config = home / ".config" / "ml-setup"
+            ledger = json.loads((config / "ledger.json").read_text(encoding="utf-8"))
+            ledger["last_run"] = {"status": "stopped", "step": "MCP"}
+            (config / "ledger.json").write_text(json.dumps(ledger), encoding="utf-8")
+            self.run_cli(home, terminal=True)
+            self.assertEqual(self.doctor_runs(None), 0)
 
     def test_without_a_terminal_the_report_asks_for_doctor(self):
         with tempfile.TemporaryDirectory() as directory:

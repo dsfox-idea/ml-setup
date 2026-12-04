@@ -351,6 +351,15 @@ class Installer:
             if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} (ты его правил)", current, rules.strip()):
                 self.changes.append(f"блок правил оставлен с твоими правками: {path}")
                 return
+        if state is not None and current is None and path.is_file():
+            # The person removed the setup's block from a file the setup shares with them: asked, as before.
+            if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} удален тобой; вернуть его", "", rules.strip()):
+                self.changes.append(f"блок правил не возвращен: {path}")
+                if not self.runner.dry_run:
+                    self.ledger.blocks[str(path)] = {**state, "backup": None}
+                return
+            # Agreed: the file is taken as on a first install (the person's text to .bak, the setup's rules in it).
+            state = {key: value for key, value in state.items() if key != "backup"}
         backup = None
         recorded = Path(state["backup"]) if state and state.get("backup") else None
         if state is None or "backup" not in state or (recorded is not None and not recorded.exists()):
@@ -358,8 +367,7 @@ class Installer:
             # instructions in one file contradict each other. Also on a machine where an older setup put its block on
             # top of the person's rules, when the ledger was lost, and when the person moved the .bak back by hand.
             own = self._own_text(block, rules)
-            if own:
-                backup = self._rules_backup(path, own)
+            backup = self._free_backup_name(path) if own else None
             if state is None:
                 state = {"created": not path.exists(), "wrapped": rules.strip() if block.wraps_existing(rules) else None}
             state = {**state, "backup": str(backup) if backup else None}
@@ -367,26 +375,26 @@ class Installer:
                 state["wrapped"] = None
                 state["created"] = False
                 if not self.runner.dry_run:
-                    # On record before the file is overwritten: a run killed right after still gives the file back.
+                    # On record before the .bak and the file are written: a run killed in between still knows them.
                     self.ledger.blocks[str(path)] = {**state, "digest": None}
                     self.ledger.save(self.layout.config_dir)
-        elif current is None and path.is_file():
-            if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} удален тобой; вернуть его", "", rules.strip()):
-                self.changes.append(f"блок правил не возвращен: {path}")
-                return
+                    backup.write_text(own, encoding="utf-8")
+                self.changes.append(f"твои правила сохранены: {backup}")
         text = ManagedBlock.alone(rules) if backup else block.merged(rules)
         if not path.is_file() or path.read_text(encoding="utf-8") != text:
             self._write_text(path, text, f"правила обновлены: {path}")
         if backup:
             self.warnings.append(f"Твой прежний {path.name} сохранен в {self._short(str(backup))}: правила сетапа заменили "
-                                 f"его. Вернуть: setup uninstall или {self._restore_command(backup, path)}")
+                                 f"его. Вернуть: setup uninstall. Вручную: {self._restore_command(backup, path)} "
+                                 "(тогда следующий запуск setup снова заменит файл)")
         if not self.runner.dry_run:
             self.ledger.blocks[str(path)] = {**state, "digest": digest(rules.strip().encode())}
 
     def _restore_command(self, backup: Path, path: Path) -> str:
         """A command that works when pasted: full paths, quoted for the shell the person uses."""
         if self.layout.is_windows:
-            return f"Move-Item -Force '{backup}' '{path}'"
+            quoted = [str(item).replace("'", "''") for item in (backup, path)]
+            return f"Move-Item -Force '{quoted[0]}' '{quoted[1]}'"
         return f"mv {shlex.quote(str(backup))} {shlex.quote(str(path))}"
 
     @staticmethod
@@ -403,15 +411,13 @@ class Installer:
             return whole if whole[len(rules.strip()):].strip() else ""
         return whole if whole.strip() else ""
 
-    def _rules_backup(self, path: Path, own: str) -> Path:
+    @staticmethod
+    def _free_backup_name(path: Path) -> Path:
         """A new `CLAUDE.md.bak` next to the file (`.bak.2`, ... when one is already there: it is not the setup's)."""
         candidate, number = path.with_name(path.name + ".bak"), 1
         while candidate.exists():
             number += 1
             candidate = path.with_name(f"{path.name}.bak.{number}")
-        if not self.runner.dry_run:
-            candidate.write_text(own, encoding="utf-8")
-        self.changes.append(f"твои правила сохранены: {candidate}")
         return candidate
 
     def _take_block(self, path: Path, change: str) -> None:

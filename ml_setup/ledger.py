@@ -35,6 +35,8 @@ class Ledger:
     created_paths: list[str] = field(default_factory=list)
     # How the last install ended: {"status": "done" | "partial" | "stopped", "step": title}.
     last_run: dict = field(default_factory=dict)
+    # An install got through once (done or partial): later runs, stopped or not, are not first installs.
+    completed: bool = False
 
     FILE = "ledger.json"
 

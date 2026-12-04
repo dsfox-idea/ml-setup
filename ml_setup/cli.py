@@ -83,8 +83,10 @@ class SetupCommand:
         environment = Environment.detect(self.layout, self.runner)
         # The first install that gets through, also when it continues a stopped one: /doctor follows it. An
         # install made by an older wizard (no last_run yet, files on record) is not a first one.
-        completed_before = self.ledger.last_run.get("status") in ("done", "partial") or (
+        completed_before = self.ledger.completed or self.ledger.last_run.get("status") in ("done", "partial") or (
             not self.ledger.last_run and bool(self.ledger.files))
+        if completed_before and not self.ledger.completed and not self.runner.dry_run:
+            self.ledger.completed = True  # kept from now on, whatever later runs end with
         if self.previous is not None and self.ledger.last_run.get("status") in ("stopped", "running"):
             where = f" на шаге «{self.ledger.last_run['step']}»" if self.ledger.last_run.get("step") else ""
             self.prompter.show(f"Прошлый запуск не дошел до конца{where}: сделанное сохранено, продолжаю. "
@@ -122,6 +124,7 @@ class SetupCommand:
         if not self.runner.dry_run:
             status = {EXIT_DONE: "done", EXIT_PARTIAL: "partial"}.get(report.exit_code, "stopped")
             self.ledger.last_run = {"status": status, "step": stopped.step.title if stopped else ""}
+            self.ledger.completed = self.ledger.completed or status in ("done", "partial")
             self.ledger.save(self.layout.config_dir)
         doctor = (not completed_before and profile.uses("claude") and not self.runner.dry_run
                   and report.exit_code in (EXIT_DONE, EXIT_PARTIAL))
