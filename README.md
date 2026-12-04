@@ -93,9 +93,10 @@ back. Any other file that differs from the setup's version, or a rules block you
 overwritten silently: you choose to replace it (the old one goes to a backup), keep yours, or see the difference
 first. `uninstall` puts back the files, hooks and settings values that were there before the setup.
 
-The first interactive Claude Code session after the first install starts with `/doctor`: a one-time check-up of
+After the first install the wizard opens Claude Code in the same terminal with `/doctor`: a one-time check-up of
 the installation and a cleanup of what the machine carried from before (unused MCP servers, plugins and skills,
-duplicated instructions). `claude -p` runs and resumed sessions do not trigger it.
+duplicated instructions). `/doctor` can only be started by a person, so without a terminal (an answers file,
+`--yes`) or before signing in to Claude Code the report asks you to run it.
 
 ## Run again, check, remove
 

@@ -96,7 +96,15 @@ class Installer:
         return self._progress()
 
     def _step(self, key: str, title: str, action, **options) -> Step:
-        return Step(key, title, action, begin=self._mark, progress=self._progress, **options)
+        def run() -> StepResult:
+            try:
+                return action()
+            finally:
+                # On disk after every step: a run killed later (a closed terminal) still knows what it did.
+                if not self.runner.dry_run:
+                    self.ledger.save(self.layout.config_dir)
+
+        return Step(key, title, run, begin=self._mark, progress=self._progress, **options)
 
     def _short(self, text: str) -> str:
         return text.replace(str(self.layout.home), "~")
@@ -336,16 +344,21 @@ class Installer:
         block = ManagedBlock(path)
         state = self.ledger.blocks.get(str(path))
         backup = None
-        if state is None:
-            if block.needs_consent(rules):
-                # The person's own instructions go to .bak next to the file, and the file becomes the setup's rules:
-                # two sets of rules in one file contradict each other. The report says how to get the old one back.
-                backup = self._rules_backup(path)
-            state = {"created": not path.exists(), "wrapped": rules.strip() if block.wraps_existing(rules) else None,
-                     "backup": str(backup) if backup else None}
-        else:
+        if state is None or "backup" not in state:
+            # The person's own text (anything outside the setup's block) goes to .bak once, and the file becomes the
+            # setup's rules: two sets of instructions in one file contradict each other. Also on a machine where an
+            # older setup put its block on top of the person's rules, and when the ledger was lost.
+            own = self._own_text(block, rules)
+            if own:
+                backup = self._rules_backup(path, own)
+            if state is None:
+                state = {"created": not path.exists(), "wrapped": rules.strip() if block.wraps_existing(rules) else None}
+            state = {**state, "backup": str(backup) if backup else None}
+            if backup:
+                state["wrapped"] = None
+        if backup is None:
             current = block.content()
-            if current is None and path.is_file():
+            if current is None and path.is_file() and str(path) in self.ledger.blocks:
                 if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} удален тобой; вернуть его", "", rules.strip()):
                     self.changes.append(f"блок правил не возвращен: {path}")
                     return
@@ -358,21 +371,32 @@ class Installer:
         if not path.is_file() or path.read_text(encoding="utf-8") != text:
             self._write_text(path, text, f"правила обновлены: {path}")
         if backup:
-            restore = f"move {backup} {path}" if self.layout.is_windows else f"mv {backup} {path}"
+            if self.layout.is_windows:
+                restore = f'Move-Item -Force "{backup}" "{path}"'
+            else:
+                restore = f'mv "{self._short(str(backup))}" "{self._short(str(path))}"'
             self.warnings.append(f"Твой прежний {path.name} сохранен в {self._short(str(backup))}: правила сетапа заменили "
-                                 f"его. Вернуть: setup uninstall или {self._short(restore)}")
+                                 f"его. Вернуть: setup uninstall или {restore}")
         if not self.runner.dry_run:
             self.ledger.blocks[str(path)] = {**state, "digest": digest(rules.strip().encode())}
 
-    def _rules_backup(self, path: Path) -> Path:
-        """`CLAUDE.md.bak` next to the file (`.bak.2`, ... when a different .bak is already there)."""
-        data = path.read_bytes()
+    @staticmethod
+    def _own_text(block: ManagedBlock, rules: str) -> str:
+        """The person's text in the file: everything outside the setup's block ("" when there is none)."""
+        if not block.path.is_file() or block.wraps_existing(rules):
+            return ""
+        outside = block.without_block()
+        text = block.path.read_text(encoding="utf-8") if outside is None else outside
+        return text if text.strip() else ""
+
+    def _rules_backup(self, path: Path, own: str) -> Path:
+        """A new `CLAUDE.md.bak` next to the file (`.bak.2`, ... when one is already there: it is not the setup's)."""
         candidate, number = path.with_name(path.name + ".bak"), 1
-        while candidate.exists() and candidate.read_bytes() != data:
+        while candidate.exists():
             number += 1
             candidate = path.with_name(f"{path.name}.bak.{number}")
         if not self.runner.dry_run:
-            candidate.write_bytes(data)
+            candidate.write_text(own, encoding="utf-8")
         self.changes.append(f"твои правила сохранены: {candidate}")
         return candidate
 

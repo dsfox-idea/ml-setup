@@ -77,13 +77,6 @@
     },
     {
       "agent": "claude",
-      "event": "SessionStart",
-      "matcher": "startup",
-      "script": "first_start_doctor.py",
-      "timeout": 10
-    },
-    {
-      "agent": "claude",
       "event": "PreToolUse",
       "matcher": "Edit|Write|NotebookEdit|Bash|Read|Grep|Glob|Skill",
       "script": "phase_context.py",

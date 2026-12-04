@@ -217,11 +217,13 @@ class InstallerTest(InstallerBase):
         self.assertEqual(self.settings()["tui"], "fullscreen")
         self.assertTrue((self.home / ".codex/skills/use-statem/SKILL.md").is_file())
 
-        snapshot = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file() and ".config/ml-setup/backups" not in str(path)}
+        snapshot = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file() and ".config/ml-setup/backups" not in str(path)
+                    and path.name != "ledger.json"}
         before = len(self.runner.commands)
         rerun = self.install(self.profile(["claude", "codex"], workplace=True))
         self.assertEqual([change for change in rerun.changes if "MCP" in change or "создан" in change or "обновлен" in change], [])
-        after = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file() and ".config/ml-setup/backups" not in str(path)}
+        after = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file() and ".config/ml-setup/backups" not in str(path)
+                    and path.name != "ledger.json"}
         self.assertEqual(after, snapshot)
         self.assertFalse(any(command[1:3] == ["mcp", "add"] for command in self.runner.commands[before:]))
 

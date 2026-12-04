@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from test_installer import FOREIGN_RULES, FOREIGN_SETTINGS, REPOSITORY, FakeRunner, InstallerBase  # noqa: E402
 
+from ml_setup.files import BLOCK_END, BLOCK_START  # noqa: E402
 from ml_setup.installer import Installer  # noqa: E402
 from ml_setup.layers import Layer, LayerStack  # noqa: E402
 from ml_setup.ledger import Ledger, digest  # noqa: E402
@@ -118,7 +119,9 @@ class ResilienceBase(InstallerBase):
         files = {}
         for path in sorted(self.home.rglob("*")):
             relative = path.relative_to(self.home).as_posix()
-            if path.is_file() and "/backups/" not in f"/{relative}" and not relative.endswith("setup.log"):
+            # The ledger file is compared through self.ledger below; its digests depend on the home path.
+            if (path.is_file() and "/backups/" not in f"/{relative}" and not relative.endswith("setup.log")
+                    and not relative.endswith("ml-setup/ledger.json")):
                 text = path.read_bytes().decode("utf-8", "replace")
                 if path.suffix == ".json":
                     # Key order of a JSON file does not change what it means.
@@ -423,45 +426,83 @@ class OwnRulesTest(ResilienceBase):
         self.assertTrue(any("CLAUDE.md.bak" in warning for warning in installer.warnings))
 
 
-class DoctorMarkTest(unittest.TestCase):
-    """The wizard leaves the /doctor mark after a first install with Claude Code only."""
+class OwnRulesMigrationTest(OwnRulesTest):
+    def test_an_older_install_with_the_block_on_top_moves_the_persons_text_to_bak(self):
+        self.fresh()
+        rules = self.home / ".claude" / "CLAUDE.md"
+        rules.write_text(f"{BLOCK_START}\nold setup rules\n{BLOCK_END}\n" + FOREIGN_RULES, encoding="utf-8")
+        self.ledger.blocks[str(rules)] = {"created": False, "wrapped": None, "digest": None}
+        self.install_claude()
+        self.assertEqual((self.home / ".claude" / "CLAUDE.md.bak").read_text(encoding="utf-8").strip(), FOREIGN_RULES.strip())
+        self.assertNotIn("Their rules", rules.read_text(encoding="utf-8"))
+        self.assertEqual(json.loads((self.layout.config_dir / "ledger.json").read_text(encoding="utf-8"))["blocks"][str(rules)]["backup"],
+                         str(self.home / ".claude" / "CLAUDE.md.bak"), "the ledger on disk knows the .bak right after the step")
 
-    def run_cli(self, home: Path, answers: dict) -> int:
+    def test_an_identical_bak_of_the_person_is_not_taken_over(self):
+        self.fresh()
+        (self.home / ".claude" / "CLAUDE.md.bak").write_text(FOREIGN_RULES, encoding="utf-8")
+        self.install_claude()
+        Installer(self.environment(), FaultyRunner(self.home), AnswersPrompter({}), self.ledger).uninstall()
+        self.assertEqual((self.home / ".claude" / "CLAUDE.md.bak").read_text(encoding="utf-8"), FOREIGN_RULES)
+        self.assertFalse((self.home / ".claude" / "CLAUDE.md.bak.2").exists())
+
+
+class DoctorTest(unittest.TestCase):
+    """After the first install that gets through, the wizard opens claude "/doctor" in a terminal, or says to."""
+
+    ANSWERS = {"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", "github": "skip", "optional_mcp": []}
+
+    def run_cli(self, home: Path, terminal: bool = False) -> tuple[int, FaultyRunner, str]:
         from ml_setup import cli
         answers_file = home / "answers.json"
-        answers_file.write_text(json.dumps(answers), encoding="utf-8")
+        answers_file.write_text(json.dumps(self.ANSWERS), encoding="utf-8")
         environment = InstallerBase.environment(mock.Mock(layout=OsLayout(home, "linux")))
+        runner = FaultyRunner(home)
+        shown = []
         with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(home / ".config"), "CODEX_HOME": str(home / ".codex")}), \
                 mock.patch.object(cli.OsLayout, "current", return_value=OsLayout(home, "linux")), \
                 mock.patch.object(cli.Environment, "detect", return_value=environment), \
-                mock.patch.object(cli, "CommandRunner", lambda dry_run=False: FaultyRunner(home)), \
-                mock.patch("ml_setup.toolchain.shutil.which", lambda name, path=None: "/usr/bin/github-mcp-server" if name == "github-mcp-server" else None), \
-                mock.patch("sys.stdout"):
-            return cli.main(["install", "--answers", str(answers_file), "--yes"])
+                mock.patch.object(cli, "CommandRunner", lambda dry_run=False: runner), \
+                mock.patch.object(cli.SetupCommand, "_terminal", lambda self: terminal), \
+                mock.patch("ml_setup.toolchain.shutil.which",
+                           lambda name, path=None: "/usr/bin/github-mcp-server" if name == "github-mcp-server" else None), \
+                mock.patch("builtins.print", lambda *args, **kwargs: shown.append(" ".join(map(str, args)))):
+            code = cli.main(["install", "--answers", str(answers_file), "--yes"])
+        return code, runner, "\n".join(shown)
 
-    def test_first_install_leaves_the_mark_and_a_rerun_does_not(self):
-        answers = {"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", "github": "skip",
-                   "optional_mcp": []}
+    def doctor_runs(self, runner: FaultyRunner) -> int:
+        return sum(1 for command in runner.commands if command[1:] == ["/doctor"])
+
+    def test_the_first_install_opens_doctor_in_a_terminal_and_a_rerun_does_not(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
-            mark = home / ".config" / "ml-setup" / "doctor-pending"
-            self.assertEqual(self.run_cli(home, answers), EXIT_DONE)
-            self.assertTrue(mark.is_file())
-            mark.unlink()
-            self.assertEqual(self.run_cli(home, answers), EXIT_DONE)
-            self.assertFalse(mark.exists())
+            code, runner, output = self.run_cli(home, terminal=True)
+            self.assertEqual(code, EXIT_DONE)
+            self.assertEqual(self.doctor_runs(runner), 1)
+            self.assertIn("Сейчас откроется Claude Code с /doctor", output)
+            code, runner, output = self.run_cli(home, terminal=True)
+            self.assertEqual(self.doctor_runs(runner), 0)
+            self.assertNotIn("/doctor", output)
 
-    def test_an_install_that_continues_a_stopped_one_leaves_the_mark(self):
-        answers = {"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", "github": "skip",
-                   "optional_mcp": []}
+    def test_without_a_terminal_the_report_asks_for_doctor(self):
         with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory)
-            config = home / ".config" / "ml-setup"
-            config.mkdir(parents=True)
-            (config / "ledger.json").write_text(json.dumps({"last_run": {"status": "stopped", "step": "MCP"}}), encoding="utf-8")
-            (config / "profile.json").write_text(json.dumps({**answers, "agents": ["claude"]}), encoding="utf-8")
-            self.assertEqual(self.run_cli(home, answers), EXIT_DONE)
-            self.assertTrue((config / "doctor-pending").is_file())
+            code, runner, output = self.run_cli(Path(directory))
+            self.assertEqual(self.doctor_runs(runner), 0)
+            self.assertIn("Запусти Claude Code и набери /doctor", output)
+
+    def test_an_install_that_continues_a_stopped_one_gets_doctor_and_an_older_install_does_not(self):
+        for ledger, expected in (({"last_run": {"status": "stopped", "step": "MCP"}}, 1),
+                                 ("older install", 0)):
+            with self.subTest(ledger=ledger), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                config = home / ".config" / "ml-setup"
+                config.mkdir(parents=True)
+                if ledger == "older install":
+                    ledger = {"files": {str(home / ".claude" / "phases" / "plan.md"): "0" * 64}}
+                (config / "ledger.json").write_text(json.dumps(ledger), encoding="utf-8")
+                (config / "profile.json").write_text(json.dumps(self.ANSWERS), encoding="utf-8")
+                _code, runner, _output = self.run_cli(home, terminal=True)
+                self.assertEqual(self.doctor_runs(runner), expected)
 
 
 class ClosedInputTest(unittest.TestCase):
