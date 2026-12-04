@@ -81,6 +81,11 @@ class HookConfig:
         value = self.data.get("review_effort")
         return value.strip() if isinstance(value, str) and value.strip() in self.REVIEW_EFFORTS else None
 
+    def direct_push_repos(self) -> set[str]:
+        """`owner/name` of repositories that keep pushing to their default branch (older projects without
+        accepted test runners); the review gate leaves their pushes and PRs alone. Lowercase."""
+        return {repo.strip().lower() for repo in self._strings("direct_push_repos")}
+
     def root_commands(self) -> list[list[str]]:
         """Commands that print a working-copy root, tried after `git rev-parse --show-toplevel`."""
         value = self.data.get("root_commands")

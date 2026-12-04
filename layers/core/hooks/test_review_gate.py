@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -35,19 +36,31 @@ class PullRequests:
 
 
 class Branches:
-    """A repository on `current` whose remote names `default` as its default branch."""
+    """A repository on `current` whose remote names `default` as its default branch; `exempt` lists remote names
+    or URLs whose repository may take direct pushes."""
 
-    def __init__(self, current="feature", default="main", remote_empty=False):
-        self.current_branch, self.default, self.remote_empty = current, default, remote_empty
+    NAMES = review_gate.ProtectedBranches.NAMES
+
+    def __init__(self, current="feature", default="main", remote_empty=False, exempt=()):
+        self.current_branch, self.default, self.remote_empty, self.exempted = current, default, remote_empty, set(exempt)
 
     def current(self, directory: Path) -> str | None:
         return self.current_branch
 
     def names(self, directory: Path, remote: str) -> set[str]:
-        return review_gate.ProtectedBranches.NAMES | {self.default}
+        return self.NAMES | {self.default}
 
     def remote_has_branches(self, directory: Path, remote: str) -> bool:
         return not self.remote_empty
+
+    def url_has_branches(self, directory: Path, url: str) -> bool:
+        return not self.remote_empty
+
+    def exempt(self, directory: Path, remote_or_url: str) -> bool:
+        return remote_or_url in self.exempted
+
+    def exempt_slug(self, slug: str | None) -> bool:
+        return slug in self.exempted
 
 
 class ReviewGateTest(unittest.TestCase):
@@ -62,9 +75,15 @@ class ReviewGateTest(unittest.TestCase):
                                   ("git push -u origin main", Branches()), ("git push origin heads/main", Branches()),
                                   ("git push origin feature:master", Branches()), ("git push origin HEAD:trunk", Branches(default="trunk")),
                                   ("git push origin :", Branches()), ("git push origin 'refs/heads/*:refs/heads/*'", Branches()),
+                                  ("git push origin 'refs/*:refs/*'", Branches()), ("git push origin '+refs/*:refs/*'", Branches()),
                                   ("git push --all", Branches()), ("git commit -m x && git push", on_main),
                                   ("git -C ../other push origin main", Branches()), ("git push --follow-tags", on_main),
-                                  ('cd "$REPO" && git push', unknown), ("git push origin HEAD", unknown)):
+                                  ("git checkout main && git merge feature && git push", Branches()),
+                                  ("git switch main && git push origin HEAD", Branches()),
+                                  ("git branch -M main && git push -u origin HEAD", Branches()),
+                                  ('cd "$REPO" && git push', unknown), ("git push origin HEAD", unknown),
+                                  ('git push origin "$BRANCH"', Branches()), ("git push -u origin $(git branch --show-current)", Branches()),
+                                  ('git checkout "$BRANCH" && git push', Branches())):
             with self.subTest(command=command):
                 answer = self.decide(command, self.present, branches=branches)
                 self.assertTrue(self.denied(answer))
@@ -76,22 +95,57 @@ class ReviewGateTest(unittest.TestCase):
                                   ("git push origin v1.2", Branches()), ("git push --dry-run", on_main), ("git push --all -n", on_main),
                                   ("git push origin --delete old", on_main), ("git push -u origin main", Branches(remote_empty=True)),
                                   ("git push origin feature", Branches(current=None)), ("git push origin 'refs/heads/feat-*'", on_main),
+                                  ("git checkout -b fix && git commit -am x && git push -u origin HEAD", on_main),
+                                  ("git switch -c fix main && git push -u origin fix", on_main),
+                                  ("git checkout main -- a.txt && git push", Branches()),
+                                  ("git push origin main", Branches(exempt={"origin"})), ("git push", Branches(current="main", exempt={"origin"})),
                                   ("git commit -m 'git push origin main'", on_main)):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, self.present, branches=branches))
 
+    def test_a_remote_added_in_the_same_line_is_checked_by_its_url(self):
+        self.assertIsNone(self.decide("git remote add origin git@github.com:o/new.git && git push -u origin main", self.present,
+                                      branches=Branches(remote_empty=True)))
+        self.assertTrue(self.denied(self.decide("git remote add up git@github.com:o/r.git && git push up main", self.present)))
+        self.assertIsNone(self.decide("git remote add up git@github.com:o/r.git && git push up main", self.present,
+                                      branches=Branches(exempt={"git@github.com:o/r.git"})))
+
     def test_merging_a_pull_request_asks_in_claude_and_is_denied_in_codex(self):
         for command in ("gh pr merge 3", "gh pr merge --squash", "gh pr -R owner/repo merge 3", "env gh pr merge 3",
                         "sh -c 'gh pr merge 3'", "git status && gh pr merge 3", "gh api -X PUT repos/o/r/pulls/3/merge",
-                        "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'"):
+                        'gh api -X PUT "repos/o/r/pulls/$PR/merge"',
+                        "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+                        "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'"):
             with self.subTest(command=command):
                 answer = self.decide(command, self.present)
                 self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "ask")
-                self.assertTrue(self.denied(self.decide([*__import__("shlex").split(command)], self.present, tool="exec_command", key="cmd")))
+                self.assertTrue(self.denied(self.decide(shlex.split(command), self.present, tool="exec_command", key="cmd")))
         for command in ("gh pr view 3", "gh pr list --search merge", "git merge main", "gh api repos/o/r/pulls/3",
-                        "echo 'gh pr merge 3'"):
+                        "gh api -H 'Accept: application/vnd.github+json' repos/o/r/pulls/3/merge", "echo 'gh pr merge 3'"):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, self.present))
+
+    def test_evidence_is_checked_before_a_merge_is_offered(self):
+        for command in ("gh pr create --fill && gh pr merge --squash", "gh pr ready && gh pr merge 3"):
+            with self.subTest(command=command):
+                answer = self.decide(command, self.missing)
+                self.assertTrue(self.denied(answer))
+                self.assertIn("доказательств", answer["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_code_and_ref_writes_through_gh_api_are_denied(self):
+        for command in ("gh api repos/o/r/merges -f base=main -f head=feature", "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=x",
+                        "gh api -X PUT repos/o/r/contents/a.txt -f message=x -f content=eA==", "gh api --method DELETE repos/o/r/contents/a.txt",
+                        "gh api graphql -f query='mutation { createCommitOnBranch(input: {}) { commit { oid } } }'"):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.decide(command, self.present)))
+        for command in ("gh api repos/o/r/contents/a.txt", "gh api repos/o/r/git/refs/heads/main", "gh api -X POST repos/o/r/issues -f title=x"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, self.present))
+        self.assertIsNone(self.decide("gh api -X PUT repos/o/r/contents/a.txt -f message=x", self.present, branches=Branches(exempt={"o/r"})))
+
+    def test_an_exempt_repository_publishes_without_evidence(self):
+        self.assertIsNone(self.decide("gh pr create --fill", self.missing, branches=Branches(exempt={"origin"})))
+        self.assertTrue(self.denied(self.decide("gh pr create --fill", self.missing)))
 
     @staticmethod
     def denied(answer: dict | None) -> bool:
@@ -210,11 +264,31 @@ class ProtectedBranchesTest(unittest.TestCase):
             self.assertTrue(review_gate.ProtectedBranches().remote_has_branches(self.work, remote))
         self.assertFalse(marker.exists())
 
+    def decide(self, command, config=None):
+        payload = {"tool_name": "Bash", "cwd": str(self.work), "tool_input": {"command": command}}
+        return review_gate.decide(payload, PullRequests(set()), review_gate.ProtectedBranches(review_gate.HookConfig(config or {})))
+
     def test_the_gate_refuses_a_push_of_the_default_branch_and_allows_a_first_push(self):
-        payload = {"tool_name": "Bash", "cwd": str(self.work)}
-        refused = review_gate.decide({**payload, "tool_input": {"command": "git push origin trunk"}}, PullRequests(set()))
-        self.assertEqual(refused["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertIsNone(review_gate.decide({**payload, "tool_input": {"command": "git push fresh trunk"}}, PullRequests(set())))
+        for command in ("git push origin trunk", "git push origin HEAD:main", "git switch -q trunk && git push origin HEAD"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIsNone(self.decide("git push fresh HEAD:main"))
+        self.assertIsNone(self.decide(f"git remote add new {self.root / 'empty.git'} && git push -u new main"))
+
+    def test_a_remote_added_in_the_line_with_an_ext_url_is_refused_without_running_it(self):
+        marker = self.root / "ran"
+        allow_ext = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "always"}
+        with mock.patch.dict(os.environ, allow_ext):
+            answer = self.decide(f"git remote add x 'ext::sh -c touch% {marker}' && git push x main")
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertFalse(marker.exists())
+
+    def test_an_exempt_repository_is_recognized_by_its_remote_url(self):
+        self.git("-C", str(self.work), "remote", "add", "legacy", "git@github-legacy:Acme/Legacy.git")
+        self.assertIsNone(self.decide("git push legacy main", {"direct_push_repos": ["acme/legacy"]}))
+        self.assertEqual(self.decide("git push origin trunk", {"direct_push_repos": ["acme/legacy"]})["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(review_gate.repository_slug("https://github.com/o/r.git"), "o/r")
+        self.assertEqual(review_gate.repository_slug("github-x:dsfox-idea/xray-gate-client.git"), "dsfox-idea/xray-gate-client")
 
 
 if __name__ == "__main__":

@@ -27,7 +27,8 @@ def main() -> int:
         print("github MCP: gh is not logged in; run `gh auth login`", file=sys.stderr)
         return 1
     # Code reaches a repository only through a pull request: no direct file writes, no merges from the agent.
-    environment = {**os.environ, "GITHUB_PERSONAL_ACCESS_TOKEN": token, "GITHUB_EXCLUDE_TOOLS": EXCLUDED_TOOLS}
+    excluded = ",".join(filter(None, [os.environ.get("GITHUB_EXCLUDE_TOOLS", "").strip(","), EXCLUDED_TOOLS]))
+    environment = {**os.environ, "GITHUB_PERSONAL_ACCESS_TOKEN": token, "GITHUB_EXCLUDE_TOOLS": excluded}
     command = [sys.argv[1], "stdio"]
     if os.name == "nt":
         return subprocess.run(command, env=environment, check=False).returncode
