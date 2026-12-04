@@ -80,6 +80,11 @@ class ResilienceBase(InstallerBase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.layout = OsLayout(self.home, "linux")
+        # The machine running the tests may have github-mcp-server; a clean one must not be needed.
+        which = mock.patch("ml_setup.toolchain.shutil.which",
+                           lambda name, path=None: "/usr/bin/github-mcp-server" if name == "github-mcp-server" else None)
+        which.start()
+        self.addCleanup(which.stop)
         (self.home / ".claude").mkdir()
         (self.home / ".claude" / "CLAUDE.md").write_text(FOREIGN_RULES, encoding="utf-8")
         (self.home / ".claude" / "settings.json").write_text(json.dumps(FOREIGN_SETTINGS), encoding="utf-8")
@@ -373,6 +378,15 @@ class FourthReviewTest(ResilienceBase):
         self.assertIn("login:codex", prompter.asked)
         self.assertEqual(results["logins"].status, Status.SKIPPED_AFTER_FAILURE)
         self.assertIn("codex login", results["logins"].hint)
+
+
+class GithubReleaseTest(ResilienceBase):
+    def test_a_release_download_without_files_stops_with_a_reason_not_a_crash(self):
+        self.fresh()
+        with mock.patch("ml_setup.toolchain.shutil.which", lambda name, path=None: None):
+            _results, stopped, report = self.run_setup(FaultyRunner(self.home))
+        self.assertEqual(stopped.step.key, "github_mcp")
+        self.assertIn("контрольные суммы", report.text())
 
 
 class ClosedInputTest(unittest.TestCase):

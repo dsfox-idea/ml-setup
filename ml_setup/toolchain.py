@@ -191,7 +191,10 @@ class Toolchain:
             directory = Path(temporary)
             self.runner.run([gh, "release", "download", "--repo", GITHUB_MCP_REPO, "--pattern", asset,
                              "--pattern", "*checksums.txt", "--dir", str(directory)], timeout=DOWNLOAD)
-            checksums = next(directory.glob("*checksums.txt")).read_text(encoding="utf-8")
+            listed = next(directory.glob("*checksums.txt"), None)
+            if listed is None or not (directory / asset).is_file():
+                raise ToolchainError(f"релиз {GITHUB_MCP_REPO} не дал {asset} и контрольные суммы; файл не установлен")
+            checksums = listed.read_text(encoding="utf-8")
             expected = next((line.split()[0] for line in checksums.splitlines() if line.endswith(asset)), None)
             actual = hashlib.sha256((directory / asset).read_bytes()).hexdigest()
             if expected != actual:
