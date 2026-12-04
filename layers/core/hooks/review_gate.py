@@ -160,11 +160,11 @@ class ProtectedBranches:
             return True
         return self.url_has_branches(directory, remote)
 
-    def url_has_branches(self, directory: Path, remote_or_url: str) -> bool:
+    def url_has_branches(self, directory: Path, remote_or_url: str, unreadable_is_empty: bool = False) -> bool:
         if remote_or_url.startswith(self.UNSAFE_URL_PREFIXES):
             return True
-        heads = self._git(directory, ["ls-remote", "--heads", remote_or_url])
-        return heads is None or bool(heads)
+        heads = self._git(directory if directory.is_dir() else Path.home(), ["ls-remote", "--heads", remote_or_url])
+        return not unreadable_is_empty if heads is None else bool(heads)
 
     def exempt_slug(self, slug: str | None) -> bool:
         return bool(slug) and slug.lower() in self.config.direct_push_repos()
@@ -273,7 +273,9 @@ class LineState:
     def _switched_to(self, subcommand: str, rest: list[str], directory: Path) -> str | None:
         """The branch checked out afterwards; UNKNOWN when it cannot be told; None when the branch stays."""
         if "--" in rest:
-            return None  # `git checkout [X] -- paths` restores files
+            if rest[rest.index("--") + 1:]:
+                return None  # `git checkout [X] -- paths` restores files
+            rest = [word for word in rest if word != "--"]  # `git checkout X --` only disambiguates X as a branch
         if "-" in rest:
             return UNKNOWN  # the previously checked-out branch
         for index, word in enumerate(rest):
@@ -334,7 +336,12 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
                 break
         if not hit:
             continue
-        has_branches = protected.url_has_branches(push_directory, added_url) if added_url else protected.remote_has_branches(push_directory, remote)
+        if added_url:
+            # A remote added in this line may not exist yet (`gh repo create` in the same line); only a readable
+            # remote with branches, or an unsafe URL, keeps the first push out.
+            has_branches = protected.url_has_branches(push_directory, added_url, unreadable_is_empty=True)
+        else:
+            has_branches = protected.remote_has_branches(push_directory, remote)
         if has_branches:
             return hit
     return None
@@ -345,7 +352,7 @@ class GhApiCall:
 
     MERGE_PATHS = re.compile(r"pulls/[^/\s]+/merge\b")
     WRITE_PATHS = re.compile(r"(?:^|/)(?:merges|git/refs(?:/|$)|contents/)")
-    MERGE_MUTATIONS = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge)\b")
+    MERGE_MUTATIONS = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b")
     WRITE_MUTATIONS = re.compile(r"\b(?:mergeBranch|createCommitOnBranch|updateRefs?|createRef)\b")
     FIELD_OPTIONS = {"-f", "-F", "--field", "--raw-field", "--input"}
     VALUE_OPTIONS = FIELD_OPTIONS | {"-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template", "-p",
@@ -371,15 +378,33 @@ class GhApiCall:
             index += 1
         self.method = method or ("POST" if self.fields else "GET")
 
-    @staticmethod
-    def _split(word: str) -> tuple[str, str | None]:
-        """`-XPUT`, `-X=PUT`, `--field=a=b`, `-fa=b` -> (option, attached value); a bare option -> (option, None)."""
+    @classmethod
+    def _split(cls, word: str) -> tuple[str, str | None]:
+        """`-XPUT`, `-X=PUT`, `-iXPUT`, `--field=a=b`, `-fa=b` -> (option, attached value); a bare option or a
+        cluster of switches -> (option, None). In a cluster, the first option that takes a value takes the rest."""
         if word.startswith("--"):
             option, equals, value = word.partition("=")
             return option, (value if equals else None)
         if word.startswith("-") and len(word) > 2:
-            return word[:2], word[2:].removeprefix("=")
+            for position, char in enumerate(word[1:], 1):
+                if f"-{char}" in cls.VALUE_OPTIONS:
+                    rest = word[position + 1:].removeprefix("=")
+                    return f"-{char}", (rest if rest else None)
+            return word, None
         return word, None
+
+    def is_graphql(self) -> bool:
+        path = self.path.split("?", 1)[0].rstrip("/")
+        return path in ("graphql", "/graphql") or path.endswith("/graphql")
+
+    @staticmethod
+    def _hidden_query(field: str) -> bool:
+        """A query the hook cannot read: from a file (`@file`, `--input`) or from a shell variable or substitution.
+        GraphQL's own `$variables` inside a written query are text, not hidden."""
+        name, _equals, value = field.partition("=")
+        if field.startswith("@") or value.startswith("@"):
+            return True
+        return name == "query" and value.lstrip().startswith(("$", "`"))
 
     def slug(self) -> str | None:
         match = re.search(r"repos/([^/\s]+/[^/\s]+)/", self.path)
@@ -387,14 +412,13 @@ class GhApiCall:
 
     def action(self) -> str | None:
         """"merge", "write" or None."""
-        if self.path == "graphql":
+        if self.is_graphql():
             body = " ".join(self.words)
             if self.MERGE_MUTATIONS.search(body):
                 return "merge"
             if self.WRITE_MUTATIONS.search(body):
                 return "write"
-            hidden = any(field.split("=", 1)[-1].startswith("@") or unresolved(field) for field in self.fields)
-            return "unresolved" if hidden else None
+            return "unresolved" if any(self._hidden_query(field) for field in self.fields) else None
         if self.method == "GET":
             return None
         if self.MERGE_PATHS.search(self.path):

@@ -66,7 +66,7 @@ class Branches:
     def remote_has_branches(self, directory: Path, remote: str) -> bool:
         return not self.remote_empty
 
-    def url_has_branches(self, directory: Path, url: str) -> bool:
+    def url_has_branches(self, directory: Path, url: str, unreadable_is_empty: bool = False) -> bool:
         return not self.remote_empty
 
     def exempt(self, directory: Path, remote_or_url: str) -> bool:
@@ -103,7 +103,10 @@ class ReviewGateTest(unittest.TestCase):
                                   ("git checkout -t origin/main && git push", Branches()), ("git checkout - && git push", Branches()),
                                   ("git switch - && git push", Branches()),
                                   ("git checkout main && git merge feature && cd frontend && git push", Branches()),
-                                  ("cd sub && git checkout main && cd .. && git push", Branches())):
+                                  ("cd sub && git checkout main && cd .. && git push", Branches()),
+                                  ("git push 2>&1 | tail -5", on_main), ("git push origin 2>&1", on_main),
+                                  ("git push > /tmp/log", on_main), ("git push &>/dev/null", on_main),
+                                  ("git checkout main -- && git merge feature && git push", Branches())):
             with self.subTest(command=command):
                 answer = self.decide(command, self.present, branches=branches)
                 self.assertTrue(self.denied(answer))
@@ -136,7 +139,10 @@ class ReviewGateTest(unittest.TestCase):
                         'gh api -X PUT "repos/o/r/pulls/$PR/merge"',
                         "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
                         "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
-                        "gh api -XPUT repos/o/r/pulls/3/merge", "gh api --method=PUT repos/o/r/pulls/3/merge"):
+                        "gh api -XPUT repos/o/r/pulls/3/merge", "gh api --method=PUT repos/o/r/pulls/3/merge",
+                        "gh api -iXPUT repos/o/r/pulls/3/merge",
+                        "gh api /graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+                        "gh api graphql -f query='mutation { enqueuePullRequest(input: {}) { clientMutationId } }'"):
             with self.subTest(command=command):
                 answer = self.decide(command, self.present)
                 self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "ask")
@@ -165,11 +171,16 @@ class ReviewGateTest(unittest.TestCase):
                         "gh api graphql -f query='mutation { updateRefs(input: {}) { clientMutationId } }'",
                         "gh api repos/o/r/merges --field=base=main --field=head=feature", "gh api -fbase=main -fhead=x repos/o/r/merges",
                         "gh api -X=PUT repos/o/r/contents/a.txt", "gh api graphql -F query=@merge.graphql",
-                        "gh api graphql --input body.json", 'gh api graphql -f query="$QUERY"'):
+                        "gh api graphql --input body.json", 'gh api graphql -f query="$QUERY"', 'gh api graphql -f query="$(cat q.graphql)"',
+                        "gh api https://api.github.com/graphql -f query='mutation { createCommitOnBranch(input: {}) { commit { oid } } }'",
+                        "gh api -iXPUT repos/o/r/contents/a.txt -f message=x"):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(self.decide(command, self.present)))
         for command in ("gh api repos/o/r/contents/a.txt", "gh api repos/o/r/git/refs/heads/main", "gh api -X POST repos/o/r/issues -f title=x",
-                        "gh api graphql -f query='query { viewer { login } }'", "gh api -H 'X-Mode: merges' repos/o/r/pulls"):
+                        "gh api graphql -f query='query { viewer { login } }'", "gh api -H 'X-Mode: merges' repos/o/r/pulls",
+                        "gh api graphql -f query='query($owner: String!) { repositoryOwner(login: $owner) { id } }' -f owner=o",
+                        "gh api graphql --paginate -f query='query($endCursor: String) { viewer { repositories(after: $endCursor) { nodes { name } } } }'",
+                        "gh api -i repos/o/r/pulls"):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, self.present))
         self.assertIsNone(self.decide("gh api -X PUT repos/o/r/contents/a.txt -f message=x", self.present, branches=Branches(exempt={"o/r"})))
@@ -305,6 +316,12 @@ class ProtectedBranchesTest(unittest.TestCase):
                 self.assertEqual(self.decide(command)["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIsNone(self.decide("git push fresh HEAD:main"))
         self.assertIsNone(self.decide(f"git remote add new {self.root / 'empty.git'} && git push -u new main"))
+
+    def test_a_first_push_to_a_remote_created_in_the_same_line_passes(self):
+        missing = self.root / "not-yet.git"
+        self.assertIsNone(self.decide(f"git remote add new {missing} && git push -u new main"))
+        self.assertIsNone(self.decide(f"mkdir p && cd p && git init -q && git remote add origin {missing} && git push -u origin main"))
+        self.assertEqual(self.decide(f"git remote add up {self.root / 'remote.git'} && git push up main")["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_a_remote_added_in_the_line_with_an_ext_url_is_refused_without_running_it(self):
         marker = self.root / "ran"

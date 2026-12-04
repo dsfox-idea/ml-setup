@@ -126,8 +126,21 @@ class ShellCommand:
             return False
         return any(char in ";|\n()" for char in token) or token in ("&", "&&")
 
+    REDIRECTION = re.compile(r"(?:(?<![^\s;&|()])\d+)?(?:&>>|&>|>>|>&|<&|>\||<>|<<<|>|<)[ \t]*"
+                             r"(?:'[^']*'|\"[^\"]*\"|[^\s;&|()<>'\"])+")
+
     def __init__(self, text: str):
-        self.text = self.without_comments(self.HEREDOC.sub(lambda match: match.group(3), text))
+        self.text = self.without_redirections(self.without_comments(self.HEREDOC.sub(lambda match: match.group(3), text)))
+
+    @classmethod
+    def without_redirections(cls, text: str) -> str:
+        """The line without redirections (`2>&1`, `> log`, `&>/dev/null`, `<<< "x"`) outside quotes: their operands
+        are not arguments of the command, and `git push 2>&1` must not read as remote `2`, refspec `1`."""
+        quoted = {index for index, _char, single, double in cls.scan(text) if single or double}
+        cut = [match.span() for match in cls.REDIRECTION.finditer(text) if match.start() not in quoted]
+        for start, end in reversed(cut):
+            text = text[:start] + " " + text[end:]
+        return text
 
     @staticmethod
     def scan(text: str):
