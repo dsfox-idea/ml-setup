@@ -546,16 +546,39 @@ class OwnRulesFourthReviewTest(ResilienceBase):
         self.assertEqual(self.ledger.blocks[str(rules)]["backup"], str(backup))
 
 
+class OwnRulesFifthReviewTest(ResilienceBase):
+    def install_claude(self, continues=False):
+        profile = self.profile(["claude"], workplace=False)
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
+        installer = Installer(self.environment(), FaultyRunner(self.home), AnswersPrompter({}), self.ledger)
+        installer.continues_unfinished_run = continues
+        installer.install(profile, stack)
+        return installer
+
+    def test_the_bak_is_a_byte_copy(self):
+        self.fresh()
+        rules = self.home / ".claude" / "CLAUDE.md"
+        rules.write_bytes(b"line one\r\nline two\r\n")
+        self.install_claude()
+        self.assertEqual((self.home / ".claude" / "CLAUDE.md.bak").read_bytes(), b"line one\r\nline two\r\n")
+
+    def test_a_run_continuing_an_unfinished_one_says_again_where_the_bak_is(self):
+        self.fresh()
+        self.install_claude()
+        self.assertFalse(any(".bak" in warning for warning in self.install_claude().warnings))
+        self.assertTrue(any(".bak" in warning for warning in self.install_claude(continues=True).warnings))
+
+
 class DoctorTest(unittest.TestCase):
     """After the first install that gets through, the wizard opens claude "/doctor" in a terminal, or says to."""
 
     ANSWERS = {"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", "github": "skip", "optional_mcp": []}
 
-    def run_cli(self, home: Path, terminal: bool = False) -> tuple[int, FaultyRunner, str]:
+    def run_cli(self, home: Path, terminal: bool = False, environment=None) -> tuple[int, FaultyRunner, str]:
         from ml_setup import cli
         answers_file = home / "answers.json"
         answers_file.write_text(json.dumps(self.ANSWERS), encoding="utf-8")
-        environment = InstallerBase.environment(mock.Mock(layout=OsLayout(home, "linux")))
+        environment = environment or InstallerBase.environment(mock.Mock(layout=OsLayout(home, "linux")))
         runner = FaultyRunner(home)
         shown = []
         self.sessions = []
@@ -603,6 +626,27 @@ class DoctorTest(unittest.TestCase):
             (config / "ledger.json").write_text(json.dumps(ledger), encoding="utf-8")
             self.run_cli(home, terminal=True)
             self.assertEqual(self.doctor_runs(None), 0)
+
+    def test_only_a_person_at_a_terminal_gets_the_session(self):
+        from ml_setup import cli
+        from ml_setup.prompter import ConsolePrompter
+        command = cli.SetupCommand.__new__(cli.SetupCommand)
+        for prompter, yes, tty, expected in ((ConsolePrompter(), False, True, True), (ConsolePrompter(), True, True, False),
+                                             (ConsolePrompter(), False, False, False), (AnswersPrompter({}), False, True, False)):
+            with self.subTest(prompter=type(prompter).__name__, yes=yes, tty=tty):
+                command.prompter, command.options = prompter, mock.Mock(yes=yes)
+                with mock.patch.object(cli.sys.stdin, "isatty", return_value=tty):
+                    self.assertEqual(command._terminal(), expected)
+
+    def test_without_a_claude_sign_in_the_report_asks_for_doctor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            signed_out = InstallerBase.environment(mock.Mock(layout=OsLayout(home, "linux")))
+            signed_out.claude = dataclasses.replace(signed_out.claude, logged_in=False)
+            with mock.patch("ml_setup.cli.Environment.detect", return_value=signed_out):
+                code, runner, output = self.run_cli(home, terminal=True, environment=signed_out)
+            self.assertEqual(self.doctor_runs(runner), 0)
+            self.assertIn("Запусти Claude Code и набери /doctor", output)
 
     def test_without_a_terminal_the_report_asks_for_doctor(self):
         with tempfile.TemporaryDirectory() as directory:

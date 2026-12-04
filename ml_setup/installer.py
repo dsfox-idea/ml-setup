@@ -72,6 +72,8 @@ class Installer:
         self.question = ReplaceQuestion(prompter)
         self.changes: list[str] = []
         self.warnings: list[str] = []
+        # The last run did not get to its report (stopped, or killed): its notes are repeated.
+        self.continues_unfinished_run = False
 
     @property
     def hook_python(self) -> Path:
@@ -386,11 +388,16 @@ class Installer:
                     # On record before the .bak and the file are written: a run killed in between still knows them.
                     self.ledger.blocks[str(path)] = {**state, "digest": None}
                     self.ledger.save(self.layout.config_dir)
-                    backup.write_text(own, encoding="utf-8")
+                    if current is None:
+                        backup.write_bytes(path.read_bytes())  # the whole file: byte for byte, line endings too
+                    else:
+                        backup.write_text(own, encoding="utf-8")
                 self.changes.append(f"твои правила сохранены: {backup}")
         text = ManagedBlock.alone(rules) if backup else block.merged(rules)
         if not path.is_file() or path.read_text(encoding="utf-8") != text:
             self._write_text(path, text, f"правила обновлены: {path}")
+        if backup is None and recorded is not None and recorded.exists() and self.continues_unfinished_run:
+            backup = recorded  # the run that moved it did not get to its report: say it again
         if backup:
             self.warnings.append(f"Твой прежний {path.name} сохранен в {self._short(str(backup))}: правила сетапа заменили "
                                  f"его. Вернуть: setup uninstall. Вручную: {self._restore_command(backup, path)} "

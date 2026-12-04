@@ -87,7 +87,8 @@ class SetupCommand:
             not self.ledger.last_run and bool(self.ledger.files))
         if completed_before and not self.ledger.completed and not self.runner.dry_run:
             self.ledger.completed = True  # kept from now on, whatever later runs end with
-        if self.previous is not None and self.ledger.last_run.get("status") in ("stopped", "running"):
+        unfinished_before = self.ledger.last_run.get("status") in ("stopped", "running")
+        if self.previous is not None and unfinished_before:
             where = f" на шаге «{self.ledger.last_run['step']}»" if self.ledger.last_run.get("step") else ""
             self.prompter.show(f"Прошлый запуск не дошел до конца{where}: сделанное сохранено, продолжаю. "
                                "Ничего не меняй — Enter.")
@@ -103,11 +104,11 @@ class SetupCommand:
         if not self.runner.dry_run:
             # The answers are kept before anything changes: a run that stops halfway is continued, not asked again.
             profile.save(self.layout.config_dir)
-            if self.ledger.last_run.get("status") not in ("done", "partial"):
-                # A run killed before its end (a closed terminal) leaves this, not an empty last_run.
-                self.ledger.last_run = {"status": "running", "step": ""}
-                self.ledger.save(self.layout.config_dir)
+            # A run killed before its end (a closed terminal) leaves this; the next run says it continues.
+            self.ledger.last_run = {"status": "running", "step": ""}
+            self.ledger.save(self.layout.config_dir)
         installer = Installer(environment, self.runner, self.prompter, self.ledger)
+        installer.continues_unfinished_run = unfinished_before
         stopped = None
         def main_part_done(results) -> None:
             self.prompter.show(Report(results, self.log_path, dry_run=self.runner.dry_run).text(main_part=True))
