@@ -92,7 +92,7 @@ def describe(error: BaseException) -> str:
         lines = [line.strip() for line in error.reason.splitlines() if line.strip()]
         words = error.command.split()
         if len(words) > 2 and words[1] == "-c":  # bash -c "curl ... | sudo bash": the command inside says more
-            inner = " ".join(words[2:])
+            inner = " ".join(words[2:]).removeprefix("set -o pipefail; ")
             program = inner if len(inner) <= 60 else inner[:59] + "…"
         else:
             program = " ".join(Path(word).name if index == 0 else word for index, word in enumerate(words[:3]))

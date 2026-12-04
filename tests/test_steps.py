@@ -176,5 +176,39 @@ class FourthReviewStepsTest(unittest.TestCase):
         self.assertEqual(StepResult.from_changes(["поставлен gh"], "уже стоит").status, Status.DONE)
 
 
+class LinuxFindingsTest(unittest.TestCase):
+    def test_a_failed_piped_installer_shows_curl_and_its_url(self):
+        error = CommandError("x", "bash -c set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash",
+                             "код 6: curl: (6) Could not resolve host: claude.ai")
+        text = describe(error)
+        self.assertIn("Could not resolve host: claude.ai", text)
+        self.assertIn("(curl -fsSL https://claude.ai/install.sh | bash)", text)
+
+    def test_a_piped_installer_fails_when_its_download_fails(self):
+        import shutil
+        from ml_setup.runner import CommandRunner
+        if not shutil.which("bash"):
+            self.skipTest("no bash")
+        from ml_setup.toolchain import CLAUDE_UNIX
+        script = CLAUDE_UNIX[2].replace("curl -fsSL https://claude.ai/install.sh", "false")
+        with self.assertRaises(CommandError):
+            CommandRunner().run(["bash", "-c", script], timeout=20)
+
+    def test_each_dry_run_writes_its_own_log(self):
+        import tempfile
+        from ml_setup.cli import configure_logging
+        from ml_setup.oslayout import OsLayout
+        layout = OsLayout(Path(tempfile.gettempdir()), "linux")
+        first, second = configure_logging(layout, False, True), configure_logging(layout, False, True)
+        self.assertNotEqual(first, second)
+        for path in (first, second):
+            path.unlink(missing_ok=True)
+
+    def test_apple_double_files_of_a_layer_are_skipped(self):
+        from ml_setup.layers import ALWAYS_EXCLUDED
+        import fnmatch
+        self.assertTrue(any(fnmatch.fnmatch("._plan.md", pattern) for pattern in ALWAYS_EXCLUDED))
+
+
 if __name__ == "__main__":
     unittest.main()
