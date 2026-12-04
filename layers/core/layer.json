@@ -32,7 +32,8 @@
       "permissions": {"allow": ["Read", "Glob", "Grep"]},
       "modelSettings": {"claude-opus-5-5": {"effortLevel": "high"}},
       "skillListingBudgetFraction": 0.05,
-      "tui": "fullscreen"
+      "tui": "fullscreen",
+      "attribution": {"commit": "", "pr": "", "sessionUrl": false}
     }
   }
 }

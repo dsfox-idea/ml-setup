@@ -215,6 +215,8 @@ class InstallerTest(InstallerBase):
         self.assertTrue(self.runner.ran("plugin", "install", "bg-watch@ml-setup"))
         self.assertTrue(self.runner.ran("plugin", "install", "plan-pane@ml-setup"))
         self.assertEqual(self.settings()["tui"], "fullscreen")
+        # No Claude trailer in commits and no "Generated with Claude Code" in PRs, by setting rather than by memory.
+        self.assertEqual(self.settings()["attribution"], {"commit": "", "pr": "", "sessionUrl": False})
         self.assertTrue((self.home / ".codex/skills/use-statem/SKILL.md").is_file())
 
         snapshot = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file() and ".config/ml-setup/backups" not in str(path)
