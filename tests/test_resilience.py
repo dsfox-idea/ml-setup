@@ -333,6 +333,30 @@ class SecondReviewTest(ResilienceBase):
         self.assertIn("login:claude", prompter.asked)
 
 
+class ThirdReviewTest(ResilienceBase):
+    def test_a_codex_table_already_in_config_toml_is_found_not_added(self):
+        self.fresh()
+        config = self.home / ".codex" / "config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text('[mcp_servers.context7]\nurl = "https://mcp.context7.com/mcp"\n', encoding="utf-8")
+        runner = FaultyRunner(self.home)
+        original = runner.probe
+
+        def probe(argv, timeout=30):
+            if argv[1:4] == ["mcp", "list", "--json"]:
+                return mock.Mock(returncode=1, stdout="", stderr="busy")
+            return original(argv, timeout)
+
+        runner.probe = probe
+        profile = self.profile(["codex"], workplace=False)
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
+        results = Installer(self.environment(), runner, AnswersPrompter({}), self.ledger).install(profile, stack)
+        mcp = dict((step.key, result) for step, result in results)["mcp"]
+        self.assertNotIn("codex: MCP context7 добавлен", mcp.changes)
+        self.assertIn("context7", self.ledger.mcp_adopted.get("codex", []))
+        self.assertEqual(config.read_text(encoding="utf-8").count("[mcp_servers.context7]"), 1)
+
+
 class ClosedInputTest(unittest.TestCase):
     def test_a_question_without_a_terminal_ends_with_a_message_not_a_traceback(self):
         with tempfile.TemporaryDirectory() as directory:

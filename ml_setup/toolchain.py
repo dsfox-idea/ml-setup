@@ -116,17 +116,18 @@ class Toolchain:
 
     def _install(self, tool: str) -> None:
         if tool == "claude":
+            # The installers ask nothing: they run with the install limit and a "still running" line.
             if self.layout.is_windows:
-                self.runner.run(CLAUDE_WINDOWS, interactive=True, env=windows_powershell_env())
+                self.runner.run(CLAUDE_WINDOWS, env=windows_powershell_env())
             else:
-                self.runner.run(CLAUDE_UNIX, interactive=True)
+                self.runner.run(CLAUDE_UNIX)
             return
         if self.layout.is_macos:
             self._ensure_brew()
             self.runner.run([self.environment.tools.get("brew", "brew"), "install", *BREW_NAMES[tool]])
         elif self.layout.is_windows:
             if tool == "codex":
-                self.runner.run(CODEX_WINDOWS, interactive=True, env=windows_powershell_env())
+                self.runner.run(CODEX_WINDOWS, env=windows_powershell_env())
             else:
                 self._winget(WINGET_IDS[tool])
         else:

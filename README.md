@@ -132,7 +132,9 @@ uv run --no-project --python 3.12 python -m unittest discover -s layers/core/hoo
 
 CI runs both suites on macOS, Linux and Windows runners, and on each of them, for the Claude Code and the
 Codex answers: an install with the network closed off that must stop with a report within 10 minutes, the
-install that continues it, a rerun that must change nothing, `status` and `uninstall`. `tests/test_resilience.py`
+install that continues it, a rerun that must change nothing, `status` and `uninstall`. The network is closed
+off with proxy variables: on Windows the PowerShell installers of the agents ignore them and still download, so
+there the run without network stops later, at the first git or uv download. `tests/test_resilience.py`
 makes every external command of a full install fail, hang or get Ctrl+C in turn and checks that a rerun brings
 the machine to the same state as an install that never failed. Codex, signed-in agents, the GitHub MCP server and the answers to conflicts are covered by the
 scenario tests with a simulated command line, not by a real install.

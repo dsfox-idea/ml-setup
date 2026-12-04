@@ -349,7 +349,9 @@ class RestoreTest(InstallerBase):
         self.assertEqual(self.settings(), FOREIGN_SETTINGS)
 
     def test_a_skipped_github_login_leaves_github_mcp_waiting_and_the_setup_goes_on(self):
-        for failure in (KeyboardInterrupt(), CommandError("gh auth login exited with 1")):
+        # Ctrl+C skips the sign-in; a sign-in that fails is a failed optional step, skipped without a person.
+        for failure, status in ((KeyboardInterrupt(), Status.SKIPPED_BY_CHOICE),
+                                (CommandError("gh auth login exited with 1"), Status.SKIPPED_AFTER_FAILURE)):
             with self.subTest(failure=type(failure).__name__):
                 self.runner.commands.clear()
                 run = self.runner.run
@@ -363,9 +365,10 @@ class RestoreTest(InstallerBase):
                 environment.gh_logged_in = False
                 profile = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", github_mcp=True)
                 stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
-                installer = Installer(environment, self.runner, AnswersPrompter({}), self.ledger)
+                installer = Installer(environment, self.runner, AnswersPrompter({"login": "login"}), self.ledger)
                 with mock.patch.object(self.runner, "run", login_fails):
                     results = dict((step.key, result) for step, result in installer.install(profile, stack))
+                self.assertEqual(results["logins"].status, status)
                 self.assertTrue(profile.github_mcp, "the choice stays: the next run connects it after a login")
                 self.assertEqual(results["github_mcp"].status, Status.SKIPPED_BY_CHOICE)
                 self.assertIn("gh auth login", results["github_mcp"].hint)

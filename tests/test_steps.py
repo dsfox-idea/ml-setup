@@ -160,5 +160,13 @@ class SecondReviewStepsTest(unittest.TestCase):
                 StepRunner(AnswersPrompter(answers), ask=False).run_all(steps(Flaky(100)))
 
 
+class ThirdReviewStepsTest(unittest.TestCase):
+    def test_ctrl_c_keeps_what_the_step_did_before_it(self):
+        step = Step("mcp", "MCP", Flaky(1, KeyboardInterrupt()), progress=lambda: ["claude: MCP context7 добавлен"], kind="mcp")
+        with self.assertRaises(SetupStopped) as caught:
+            StepRunner(ScriptedPrompter(), ask=True).run_all([step])
+        self.assertEqual(caught.exception.results[0][1].changes, ["claude: MCP context7 добавлен"])
+
+
 if __name__ == "__main__":
     unittest.main()

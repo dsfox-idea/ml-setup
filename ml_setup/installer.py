@@ -299,11 +299,9 @@ class Installer:
         return StepResult(status, "  ".join(outcomes), hint="войди позже: " + ", ".join(later) if later else "")
 
     def _login(self, tool: str, title: str) -> None:
-        """A failed login, or one cancelled with Ctrl+C, is skipped: the rest of the setup does not need it."""
+        """A sign-in cancelled with Ctrl+C is skipped; one that failed fails the step (retry, skip or stop)."""
         try:
             self.toolchain.login(tool)
-        except ToolchainError as error:
-            log.warning("login %s: %s", tool, error)
         except KeyboardInterrupt:
             log.warning("login %s: cancelled", tool)
             self.prompter.show(f"\n{title}: вход пропущен, продолжаю.")

@@ -1,7 +1,9 @@
 """End-to-end run on a clean CI machine: an install without network that must stop with a report, the install
 that continues it, an idempotent second run, status, uninstall.
 
-    python tests/ci_e2e.py [ANSWERS]     # default tests/ci-answers.json (Claude Code); ci-answers-codex.json: Codex only
+    python tests/ci_e2e.py offline [ANSWERS]  # a clean runner without network: the setup stops with a report
+    python tests/ci_e2e.py [ANSWERS]          # the install that continues it, a rerun, status, uninstall
+    ANSWERS: default tests/ci-answers.json (Claude Code); ci-answers-codex.json: Codex only
 
 Runs the real wizard (real agent installers, MCP and plugin commands) with the answers file.
 Meant for disposable CI runners only: it changes the home directory of the user running it.
@@ -102,9 +104,15 @@ def check_removed() -> None:
 def main() -> int:
     if os.environ.get("CI") != "true":
         raise SystemExit("ci_e2e.py changes the home directory; it runs on CI runners only")
-    answers = Path(sys.argv[1]) if len(sys.argv) > 1 else REPOSITORY / "tests" / "ci-answers.json"
+    arguments = sys.argv[1:]
+    offline = bool(arguments) and arguments[0] == "offline"
+    arguments = arguments[1:] if offline else arguments
+    answers = Path(arguments[0]) if arguments else REPOSITORY / "tests" / "ci-answers.json"
     agents = json.loads(answers.read_text(encoding="utf-8"))["agents"]
-    install_without_network(answers)
+    if offline:
+        install_without_network(answers)
+        print(f"ci_e2e offline ({', '.join(agents)}): ok")
+        return 0
     first = wizard("install", "--answers", str(answers), "--yes", "--verbose")
     assert "✔ Сетап установлен" in first, "no success verdict after the continued install"
     check_installed(agents)

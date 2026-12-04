@@ -28,7 +28,9 @@ jobs:
         run: uv run --no-project --python 3.12 python -m unittest discover -s tests -v
       - name: Hook tests
         run: uv run --no-project --python 3.12 python -m unittest discover -s layers/core/hooks -v
-      - name: Install, rerun, status and uninstall on a clean runner
+      - name: Install without network stops with a report
+        run: uv run --no-project --python 3.12 python tests/ci_e2e.py offline tests/${{ matrix.answers }}
+      - name: Install (continues the stopped one), rerun, status and uninstall
         run: uv run --no-project --python 3.12 python tests/ci_e2e.py tests/${{ matrix.answers }}
       - name: Wizard log
         if: always()

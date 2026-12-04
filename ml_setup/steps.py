@@ -115,7 +115,8 @@ class StepRunner:
                 result = self._run(step)
             except KeyboardInterrupt:
                 log.info("step %s interrupted", step.key)
-                results.append((step, StepResult(Status.FAILED, "прерван (Ctrl+C)", hint=step.hint)))
+                done = step.progress() if step.progress else []
+                results.append((step, StepResult(Status.FAILED, "прерван (Ctrl+C)", done, hint=step.hint)))
                 results += [(rest, StepResult(Status.NOT_RUN)) for rest in steps[index + 1:]]
                 raise SetupStopped(step, results, interrupted=True) from None
             results.append((step, result))

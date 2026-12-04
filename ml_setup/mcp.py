@@ -129,7 +129,13 @@ class McpInstaller:
                 self._remove(server.name)
                 if server.name in adopted:
                     adopted.remove(server.name)
-            self._add(server)
+            if not self._add(server):
+                # Already in config.toml although the CLI did not list it: found, not added by the setup.
+                if server.name not in owned and server.name not in adopted:
+                    adopted.append(server.name)
+                if server.name not in kept:
+                    kept.append(server.name)
+                continue
             if server.name not in kept:
                 kept.append(server.name)
             self.changes.append(f"{self.agent}: MCP {server.name} {'обновлен' if current else 'добавлен'}")
@@ -143,7 +149,8 @@ class McpInstaller:
         self.ledger.mcp.pop(self.agent, None)
         self.ledger.mcp_adopted.pop(self.agent, None)
 
-    def _add(self, server: McpServer) -> None:
+    def _add(self, server: McpServer) -> bool:
+        """Adds the server; False when it turned out to be there already."""
         cli = self._cli()
         if self.agent == "claude":
             if server.url:
@@ -151,20 +158,20 @@ class McpInstaller:
             else:
                 argv = [cli, "mcp", "add", "--scope", "user", server.name, "--", *server.command]
         elif server.url:
-            self._add_codex_url(server)
-            return
+            return self._add_codex_url(server)
         else:
             argv = [cli, "mcp", "add", server.name, "--", *server.command]
         self.runner.run(argv, timeout=QUICK)
+        return True
 
-    def _add_codex_url(self, server: McpServer) -> None:
+    def _add_codex_url(self, server: McpServer) -> bool:
         """`codex mcp add --url` starts a browser OAuth login when the server offers one (context7 does) and waits
         for it, with its output hidden by the setup. The setup writes the same table itself; logging in stays
         optional (`codex mcp login NAME`)."""
         path = self.environment.layout.codex_dir / "config.toml"
         if self.runner.dry_run:
             self.runner.planned.append(f"add [mcp_servers.{server.name}] to {path}")
-            return
+            return True
         text = path.read_text(encoding="utf-8") if path.is_file() else ""
         try:
             tables = tomllib.loads(text).get("mcp_servers", {})
@@ -172,13 +179,14 @@ class McpInstaller:
             raise ValueError(f"{path} не разбирается как TOML ({error}): исправь его или убери и запусти setup снова") from error
         if isinstance(tables, dict) and isinstance(tables.get(server.name), dict) and tables[server.name].get("url") == server.url:
             log.info("codex: [mcp_servers.%s] is already in %s", server.name, path)
-            return
+            return False
         if text and not text.endswith("\n"):
             text += "\n"
         text += f"\n[mcp_servers.{server.name}]\nurl = {json.dumps(server.url)}\n"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         log.info("codex: wrote [mcp_servers.%s] to %s", server.name, path)
+        return True
 
     def _remove(self, name: str) -> None:
         cli = self._cli()
