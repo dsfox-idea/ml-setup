@@ -109,6 +109,26 @@ class ReviewGateTest(unittest.TestCase):
         self.assertTrue(self.denied(answer))
         self.assertLess(time.monotonic() - started, 1.5)
 
+    def test_slow_recognition_of_an_ordinary_push_is_not_denied(self):
+        def slow(command, cwd, pull_requests=None):
+            time.sleep(0.4)  # gh answering slowly for a push without a PR
+            return None
+
+        stdout = io.StringIO()
+        with mock.patch.object(review_gate, "DEADLINE", 0.2), mock.patch.object(review_gate, "gated_directory", slow), \
+                mock.patch.object(sys, "stdin", io.StringIO('{"tool_name": "Bash", "tool_input": {"command": "git push"}}')), \
+                contextlib.redirect_stdout(stdout):
+            review_gate.main()
+        self.assertEqual(stdout.getvalue(), "")
+
+    def test_slow_evidence_of_a_recognised_publication_is_denied_in_time(self):
+        slow = mock.Mock(**{"verdict.side_effect": lambda: time.sleep(2)})
+        started = time.monotonic()
+        with mock.patch.object(review_gate, "DEADLINE", 0.2):
+            answer = self.decide("gh pr create", slow)
+        self.assertTrue(self.denied(answer))
+        self.assertLess(time.monotonic() - started, 1.5)
+
     def test_a_crash_before_a_publication_is_recognised_lets_the_command_through(self):
         stdout, stderr = io.StringIO(), io.StringIO()
         with mock.patch.object(review_gate, "gated_directory", side_effect=ValueError("parser bug")), \

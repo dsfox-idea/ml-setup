@@ -18,6 +18,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -127,7 +128,30 @@ def command_of(tool_input: dict) -> str:
     return shlex.join(command) if isinstance(command, list) else str(command)
 
 
-def decide(payload: dict, pull_requests=OpenPullRequest) -> dict | None:
+def within(seconds: float, work):
+    """(True, work()) when work finishes in `seconds`, else (False, None). Its exceptions are raised here."""
+    outcome: dict = {}
+
+    def run_work() -> None:
+        try:
+            outcome["value"] = work()
+        except BaseException as error:  # noqa: BLE001 - handed to the caller
+            outcome["error"] = error
+
+    worker = threading.Thread(target=run_work, daemon=True)
+    worker.start()
+    worker.join(max(seconds, 0))
+    if worker.is_alive():
+        return False, None
+    if "error" in outcome:
+        raise outcome["error"]
+    return True, outcome.get("value")
+
+
+def decide(payload: dict, pull_requests=OpenPullRequest, started: float | None = None) -> dict | None:
+    """Recognising the command is not bounded here: a slow `gh` before it is known to publish lets the hook time out,
+    which lets the command through. The evidence of a recognised publication is checked by DEADLINE from `started`."""
+    started = time.monotonic() if started is None else started
     if payload.get("tool_name") not in ("Bash", "exec_command"):
         return None
     tool_input = payload.get("tool_input") or {}
@@ -136,9 +160,11 @@ def decide(payload: dict, pull_requests=OpenPullRequest) -> dict | None:
     if directory is None:
         return None
     try:
-        verdict = Evidence(Repository(directory)).verdict()
+        finished, verdict = within(DEADLINE - (time.monotonic() - started), lambda: Evidence(Repository(directory)).verdict())
     except Exception as error:  # noqa: BLE001 - a publication whose evidence was not checked does not go out
         return deny(f"Публикация PR заблокирована: доказательства не проверены ({type(error).__name__}: {error})")
+    if not finished:
+        return deny(f"Публикация PR заблокирована: доказательства не проверены за {DEADLINE} с. Повтори команду.")
     if verdict.passed:
         return None
     reason = "Публикация PR заблокирована, не хватает доказательств:\n- " + "\n- ".join(verdict.problems)
@@ -148,29 +174,17 @@ def decide(payload: dict, pull_requests=OpenPullRequest) -> dict | None:
 
 
 def decide_in_time(payload: dict, deadline: float = DEADLINE, judge=None) -> dict | None:
-    """judge(payload) (this gate's decide() by default) that blocks the command when it does not finish in time.
-    Its exceptions are raised here."""
-    outcome: dict = {}
-
-    def work() -> None:
-        try:
-            outcome["decision"] = (judge or decide)(payload)
-        except BaseException as error:  # noqa: BLE001 - handed to the caller
-            outcome["error"] = error
-
-    worker = threading.Thread(target=work, daemon=True)
-    worker.start()
-    worker.join(deadline)
-    if worker.is_alive():
+    """judge(payload) (this gate's decide() by default) that blocks the command when it does not finish in time:
+    for a gate whose recognition is only parsing. Its exceptions are raised here."""
+    finished, decision = within(deadline, lambda: (judge or decide)(payload))
+    if not finished:
         return deny(f"Команда остановлена: гейт публикации не проверил ее за {deadline:.0f} с. Повтори команду.")
-    if "error" in outcome:
-        raise outcome["error"]
-    return outcome.get("decision")
+    return decision
 
 
 def main() -> None:
     try:
-        decision = decide_in_time(json.loads(sys.stdin.read(1_000_000) or "{}"))
+        decision = decide(json.loads(sys.stdin.read(1_000_000) or "{}"))
     except Exception as error:  # noqa: BLE001 - a crash before a publication is recognised lets the command through
         print(f"review_gate failed open: {type(error).__name__}: {error}", file=sys.stderr)
         return

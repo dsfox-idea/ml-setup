@@ -286,6 +286,9 @@ class SecondReviewOfProofTest(unittest.TestCase):
         filtered = [finding(command="python3 -m unittest tests.test_x 2>&1 | grep FAILED", observed="FAILED")]
         ProofCheck(rerun("FAILED (failures=1)")).confirm(filtered)
         self.assertTrue(filtered[0]["confirmed"])
+        alternatives = [finding(command='python3 -m unittest 2>&1 | grep -E "Ran|FAILED"', observed="FAILED")]
+        ProofCheck(rerun("Ran 3 tests\nFAILED (failures=1)")).confirm(alternatives)
+        self.assertTrue(alternatives[0]["confirmed"])
         echoed = [finding(command="echo FAILED | grep FAILED", observed="FAILED")]
         ProofCheck(rerun("FAILED")).confirm(echoed)
         self.assertFalse(echoed[0]["confirmed"])

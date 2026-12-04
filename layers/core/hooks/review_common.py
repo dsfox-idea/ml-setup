@@ -918,8 +918,20 @@ class ProofCheck:
 
     @classmethod
     def _producer(cls, command: str) -> str:
-        """The command without the filters it pipes into: `... | grep FAILED` names what it looks for."""
-        parts = re.split(r"(?<!\|)\|(?!\|)", command)
+        """The command without the filters it pipes into: `... | grep FAILED` names what it looks for. A `|` inside
+        quotes (`grep -E "Ran|FAILED"`) or of `||` does not split it."""
+        parts, current, quote = [], "", ""
+        for index, char in enumerate(command):
+            if quote:
+                quote = "" if char == quote else quote
+            elif char in "'\"":
+                quote = char
+            elif char == "|" and "|" not in (command[index - 1:index], command[index + 1:index + 2]):
+                parts.append(current)
+                current = ""
+                continue
+            current += char
+        parts.append(current)
         return "|".join(part for part in parts if (part.split() or [""])[0].lower() not in cls.FILTERS)
 
     def confirm(self, findings: list[dict]) -> None:
