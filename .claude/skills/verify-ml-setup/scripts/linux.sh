@@ -11,6 +11,7 @@ set -u
 REPO=$(cd "$(dirname "$0")/../../../.." && pwd)
 VM=${VERIFY_LIMA_VM:?set VERIFY_LIMA_VM to the Lima VM to use (limactl list)}
 SCENARIO=${1:?scenario: unit, offline, install or all}
+case "$SCENARIO" in unit|offline|install|all) ;; *) echo "unknown scenario $SCENARIO: unit, offline, install or all" >&2; exit 2 ;; esac
 ANSWERS=${2:-tests/ci-answers-codex.json}
 EVIDENCE=/tmp/verify-ml-setup/$(date +%Y%m%d-%H%M%S)-linux
 USER_NAME="mlverify$(date +%H%M%S)"

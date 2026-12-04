@@ -9,6 +9,7 @@
 set -u
 REPO=$(cd "$(dirname "$0")/../../../.." && pwd)
 SCENARIO=${1:?scenario: unit or dry-run}
+case "$SCENARIO" in unit|dry-run) ;; *) echo "unknown scenario $SCENARIO: unit or dry-run" >&2; exit 2 ;; esac
 ANSWERS=${2:-tests/ci-answers.json}
 EVIDENCE=/tmp/verify-ml-setup/$(date +%Y%m%d-%H%M%S)-macos
 mkdir -p "$EVIDENCE"
@@ -26,7 +27,8 @@ if [ "$SCENARIO" = dry-run ]; then
   # uv keeps its cache and Pythons where they are, so the run does not download them again.
   UV_CACHE_DIR="${UV_CACHE_DIR:-$HOME/.cache/uv}" UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-$HOME/.local/share/uv/python}" \
     HOME="$TEMP_HOME" XDG_CONFIG_HOME="$TEMP_HOME/.config" CODEX_HOME="$TEMP_HOME/.codex" \
-    sh "$REPO/setup.sh" --dry-run --answers "$REPO/$ANSWERS" --yes > "$EVIDENCE/dry-run.log" 2>&1 || status=1
+    bash -c "cd '$REPO' && uv run --no-project --python 3.12 python -m ml_setup --dry-run --answers '$REPO/$ANSWERS' --yes" \
+    > "$EVIDENCE/dry-run.log" 2>&1 || status=1
   # A dry run changes nothing: the throwaway home keeps no setup files.
   find "$TEMP_HOME" -name CLAUDE.md -o -name AGENTS.md -o -name ledger.json > "$EVIDENCE/dry-run-files.txt"
   [ -s "$EVIDENCE/dry-run-files.txt" ] && { echo "dry run wrote setup files" >> "$EVIDENCE/summary.txt"; status=1; }

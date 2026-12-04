@@ -303,7 +303,7 @@ class EvidenceCommands:
         if not patches.parts:
             raise EvidenceError(f"no code changes between {base} and HEAD")
         known = self.store.review_by_digest(patches.digest())
-        if known:
+        if known and not known.get("proof_problem"):
             known.update(head=head, base=base)
             self.store.put_review(known)
             log(f"review {head[:10]} reuses digest={known['digest'][:12]}")
@@ -329,6 +329,8 @@ class EvidenceCommands:
             "reviewer": reviewer.label, "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
             "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
             "warnings": list(reviewer.warnings),
+            # A rerun that failed proved nothing: the next `review` of the same diff runs again.
+            "proof_problem": any("перепроверка не прошла" in warning for warning in reviewer.warnings),
             "disputes": {}, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }
         path = self.store.put_review(receipt)
