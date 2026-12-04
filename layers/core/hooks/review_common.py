@@ -99,7 +99,7 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
                 except ProcessLookupError:
                     pass
             else:
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False)
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False, timeout=30)
             try:
                 process.communicate(timeout=5)
             except subprocess.TimeoutExpired:
