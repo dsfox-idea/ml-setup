@@ -392,7 +392,8 @@ class RestoreTest(InstallerBase):
         self.ledger = Ledger()
         self.install(self.profile(["codex"], workplace=False))
         self.uninstall()
-        self.assertEqual((self.home / ".codex/AGENTS.md").read_text(), inner + "\nmy notes\n")
+        # The person's notes after the hand-installed rules sent the whole file to .bak; it comes back as it was.
+        self.assertEqual((self.home / ".codex/AGENTS.md").read_text(), inner + "\n\nmy notes\n")
 
     def test_deleted_rules_block_is_asked_about(self):
         self.install(self.profile(["claude"], workplace=False))

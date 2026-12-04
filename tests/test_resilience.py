@@ -8,6 +8,7 @@ import dataclasses
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -447,6 +448,55 @@ class OwnRulesMigrationTest(OwnRulesTest):
         self.assertFalse((self.home / ".claude" / "CLAUDE.md.bak.2").exists())
 
 
+class OwnRulesSecondReviewTest(ResilienceBase):
+    def install_claude(self, answers=None):
+        profile = self.profile(["claude"], workplace=False)
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
+        installer = Installer(self.environment(), FaultyRunner(self.home), AnswersPrompter(answers or {}), self.ledger)
+        installer.install(profile, stack)
+        return installer
+
+    def uninstall(self):
+        installer = Installer(self.environment(), FaultyRunner(self.home), AnswersPrompter({}), self.ledger)
+        installer.uninstall()
+        return installer
+
+    def test_the_restore_hint_is_a_command_that_works_when_pasted(self):
+        self.fresh()
+        installer = self.install_claude()
+        hint = next(warning for warning in installer.warnings if ".bak" in warning)
+        command = hint.rsplit(" или ", 1)[1]
+        self.assertNotIn('"~', command)
+        source, target = shlex.split(command)[1:]
+        self.assertEqual(Path(source), self.home / ".claude" / "CLAUDE.md.bak")
+        self.assertEqual(Path(target), self.home / ".claude" / "CLAUDE.md")
+
+    def test_uninstall_gives_the_file_back_when_it_was_deleted(self):
+        self.fresh()
+        self.install_claude()
+        (self.home / ".claude" / "CLAUDE.md").unlink()
+        self.uninstall()
+        self.assertEqual((self.home / ".claude" / "CLAUDE.md").read_text(encoding="utf-8"), FOREIGN_RULES)
+
+    def test_a_bak_moved_back_by_hand_is_taken_again_on_the_next_run(self):
+        self.fresh()
+        self.install_claude()
+        rules, backup = self.home / ".claude" / "CLAUDE.md", self.home / ".claude" / "CLAUDE.md.bak"
+        backup.replace(rules)
+        self.install_claude()
+        self.assertEqual(backup.read_text(encoding="utf-8"), FOREIGN_RULES)
+        self.assertNotIn("Their rules", rules.read_text(encoding="utf-8"))
+
+    def test_an_edited_block_of_an_older_install_is_asked_about_before_moving_to_bak(self):
+        self.fresh()
+        rules = self.home / ".claude" / "CLAUDE.md"
+        rules.write_text(f"{BLOCK_START}\nmy edit of the setup rules\n{BLOCK_END}\n" + FOREIGN_RULES, encoding="utf-8")
+        self.ledger.blocks[str(rules)] = {"created": False, "wrapped": None, "digest": "0" * 64}
+        self.install_claude({"conflict": "keep"})
+        self.assertIn("my edit of the setup rules", rules.read_text(encoding="utf-8"))
+        self.assertFalse((self.home / ".claude" / "CLAUDE.md.bak").exists())
+
+
 class DoctorTest(unittest.TestCase):
     """After the first install that gets through, the wizard opens claude "/doctor" in a terminal, or says to."""
 
@@ -459,11 +509,21 @@ class DoctorTest(unittest.TestCase):
         environment = InstallerBase.environment(mock.Mock(layout=OsLayout(home, "linux")))
         runner = FaultyRunner(home)
         shown = []
+        self.sessions = []
+        sessions = self.sessions
+
+        class Session:
+            def __init__(self, argv, **kwargs):
+                sessions.append(list(argv))
+
+            def wait(self):
+                return 0
         with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(home / ".config"), "CODEX_HOME": str(home / ".codex")}), \
                 mock.patch.object(cli.OsLayout, "current", return_value=OsLayout(home, "linux")), \
                 mock.patch.object(cli.Environment, "detect", return_value=environment), \
                 mock.patch.object(cli, "CommandRunner", lambda dry_run=False: runner), \
                 mock.patch.object(cli.SetupCommand, "_terminal", lambda self: terminal), \
+                mock.patch.object(cli.subprocess, "Popen", Session), \
                 mock.patch("ml_setup.toolchain.shutil.which",
                            lambda name, path=None: "/usr/bin/github-mcp-server" if name == "github-mcp-server" else None), \
                 mock.patch("builtins.print", lambda *args, **kwargs: shown.append(" ".join(map(str, args)))):
@@ -471,7 +531,7 @@ class DoctorTest(unittest.TestCase):
         return code, runner, "\n".join(shown)
 
     def doctor_runs(self, runner: FaultyRunner) -> int:
-        return sum(1 for command in runner.commands if command[1:] == ["/doctor"])
+        return sum(1 for argv in self.sessions if argv[1:] == ["/doctor"])
 
     def test_the_first_install_opens_doctor_in_a_terminal_and_a_rerun_does_not(self):
         with tempfile.TemporaryDirectory() as directory:

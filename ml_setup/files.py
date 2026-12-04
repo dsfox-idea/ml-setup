@@ -151,11 +151,6 @@ class ManagedBlock:
             return None
         return text[span[0] + len(BLOCK_START): span[1] - len(BLOCK_END)].strip()
 
-    def needs_consent(self, rules: str) -> bool:
-        """The file has the person's own text and no block of ours yet: adding one could duplicate their rules."""
-        text = self._text()
-        return bool(text.strip()) and self._span(text) is None and not text.startswith(rules.strip())
-
     def wraps_existing(self, rules: str) -> bool:
         """Rules installed by hand before this wizard existed: they get wrapped instead of copied."""
         text = self._text()

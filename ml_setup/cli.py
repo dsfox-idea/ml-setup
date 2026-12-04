@@ -13,6 +13,8 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import signal
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -83,9 +85,10 @@ class SetupCommand:
         # install made by an older wizard (no last_run yet, files on record) is not a first one.
         completed_before = self.ledger.last_run.get("status") in ("done", "partial") or (
             not self.ledger.last_run and bool(self.ledger.files))
-        if self.previous is not None and self.ledger.last_run.get("status") == "stopped":
-            self.prompter.show(f"Прошлый запуск остановился на шаге «{self.ledger.last_run.get('step')}»: "
-                               "сделанное сохранено, продолжаю. Ничего не меняй — Enter.")
+        if self.previous is not None and self.ledger.last_run.get("status") in ("stopped", "running"):
+            where = f" на шаге «{self.ledger.last_run['step']}»" if self.ledger.last_run.get("step") else ""
+            self.prompter.show(f"Прошлый запуск не дошел до конца{where}: сделанное сохранено, продолжаю. "
+                               "Ничего не меняй — Enter.")
         wizard = Wizard(environment, self.prompter, McpCatalog(), self.previous)
         sections = wizard.sections()
         profile = wizard.build(sections, [Path(path) for path in self.options.layer])
@@ -98,6 +101,10 @@ class SetupCommand:
         if not self.runner.dry_run:
             # The answers are kept before anything changes: a run that stops halfway is continued, not asked again.
             profile.save(self.layout.config_dir)
+            if self.ledger.last_run.get("status") not in ("done", "partial"):
+                # A run killed before its end (a closed terminal) leaves this, not an empty last_run.
+                self.ledger.last_run = {"status": "running", "step": ""}
+                self.ledger.save(self.layout.config_dir)
         installer = Installer(environment, self.runner, self.prompter, self.ledger)
         stopped = None
         def main_part_done(results) -> None:
@@ -136,11 +143,20 @@ class SetupCommand:
     def _open_doctor(self, environment: Environment) -> None:
         """After the first install: a Claude Code session in this terminal that starts with /doctor."""
         self.prompter.show("\nОткрываю Claude Code с /doctor. Выход из сессии — /exit или Ctrl+D.")
+        argv = [environment.tools["claude"], "/doctor"]
+        log.info("run: %s (interactive)", " ".join(argv))
         try:
-            self.runner.run([environment.tools["claude"], "/doctor"], cwd=self.layout.home, interactive=True)
-        except (CommandError, KeyboardInterrupt) as error:
+            session = subprocess.Popen(argv, cwd=self.layout.home)
+        except OSError as error:
             log.info("doctor session: %s", error)
-            self.prompter.show("Сессия /doctor закрыта; запустить снова: claude /doctor")
+            self.prompter.show("Claude Code не запустился; запусти сам: claude /doctor")
+            return
+        # Ctrl+C in the session belongs to Claude Code (it stops a reply there); the wizard only waits.
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            session.wait()
+        finally:
+            signal.signal(signal.SIGINT, previous)
 
     def _ask_on_failure(self) -> bool:
         """A person at the terminal decides what happens on a failure; an answers file or --yes takes the default."""
