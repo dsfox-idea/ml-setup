@@ -17,7 +17,7 @@ sys.path.insert(0, str(HOOKS))
 import review_gate  # noqa: E402
 from review_common import CodexReviewer  # noqa: E402
 
-# Seconds a gate needs beyond its main budget: reading the diff, creating and removing the review copy.
+# Seconds a gate needs beyond its main budget, which already counts the diff and the review copy: their removal.
 MARGIN = {"review_gate.py": 5, "codex_publish_gate.py": 60}
 
 
