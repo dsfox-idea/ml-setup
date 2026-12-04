@@ -226,6 +226,34 @@ class ReviewFindingsOfProofTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 reviewer.review_and_prove("req", "diff", Path("/tmp"), None, time.monotonic() + reviewer.PROOF_TIME + 30)
 
+    def test_a_folder_the_change_deletes_gives_its_parent_in_the_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            git("init", "-q", cwd=repo)
+            (repo / "pkg" / "old").mkdir(parents=True)
+            (repo / "pkg" / "keep.py").write_text("x = 1\n")
+            (repo / "pkg" / "old" / "gone.py").write_text("y = 2\n")
+            git("add", "-A", cwd=repo)
+            git("commit", "-qm", "base", cwd=repo)
+            git("rm", "-q", "pkg/old/gone.py", cwd=repo)
+            git("commit", "-qm", "drop old", cwd=repo)
+            (repo / "pkg" / "old").mkdir(exist_ok=True)  # ignored leftovers keep the folder on disk
+            sandbox = ReviewSandbox(repo, repo / "pkg" / "old", GitAdapter())
+            with sandbox as cwd:
+                self.assertTrue(cwd.is_dir())
+                self.assertEqual(cwd.name, "pkg")
+
+    def test_a_slow_cleanup_of_the_copy_does_not_fail_the_review(self):
+        sandbox = ReviewSandbox(Path("/tmp"), Path("/tmp"), GitAdapter())
+        with tempfile.TemporaryDirectory() as directory:
+            sandbox.worktree = Path(directory) / "copy"
+            sandbox.worktree.mkdir()
+            slow = mock.Mock(side_effect=subprocess.TimeoutExpired(["git"], 1))
+            with mock.patch.object(review_common, "run", slow):
+                sandbox.__exit__(None, None, None)
+            self.assertFalse(sandbox.worktree.exists())
+        self.assertLessEqual(sum(call.args[2] for call in slow.call_args_list), ReviewSandbox.CLEANUP)
+
     def test_working_in_place_the_reviewer_writes_into_a_scratch_folder_outside(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory).resolve()
@@ -367,15 +395,13 @@ class GateOfProofTest(unittest.TestCase):
             self.sandbox.assert_not_called()
             self.assertIn("коммита PR нет", self.reviewer.review_and_prove.call_args.kwargs["no_runs"])
 
-    def test_a_review_without_runs_is_not_remembered(self):
+    def test_a_review_without_the_pr_commit_is_done_again_after_a_fetch(self):
         def review(reviewer):
             reviewer.warnings.append("находки не подтверждались запуском: коммита PR нет в этом клоне (git fetch)")
             return {"summary": "s", "findings": [finding(command="python3 r.py", observed="boom", confirmed=False)]}
 
-        with tempfile.TemporaryDirectory() as directory:
-            self.gate(Path(directory), review, pr="5", revision=None)
-            marks = Path(directory) / "marks"
-            self.assertFalse(marks.exists() and any(marks.iterdir()), "after a fetch the same diff is reviewed with runs")
+        _decisions, runs = self.twice(review, pr="5", revision=None)
+        self.assertEqual(runs, 2)
 
     def test_the_commit_of_a_pr_is_used_only_when_this_clone_has_it(self):
         import codex_publish_gate
@@ -411,17 +437,44 @@ class GateOfProofTest(unittest.TestCase):
         self.assertEqual(decision, "deny")
         self.assertIn("изменил рабочую копию", message)
 
-    def test_a_failed_rerun_is_not_remembered_for_the_next_attempt(self):
-        def review(reviewer):
-            reviewer.proof_problem = "перепроверка не прошла (TimeoutExpired), находки не подтверждены"
-            reviewer.warnings.append(reviewer.proof_problem)
-            return {"summary": "s", "findings": [finding(confirmed=False)]}
+    def twice(self, review, **options) -> tuple[list, int]:
+        """Two publications of the same diff: the decisions and how many times the reviewer ran."""
+        runs = []
+
+        def counted(reviewer):
+            runs.append(1)
+            return review(reviewer)
 
         with tempfile.TemporaryDirectory() as directory:
-            decision, _message = self.gate(Path(directory), review)
-            marks = Path(directory) / "marks"
-            self.assertNotEqual(decision, "deny")
-            self.assertFalse(marks.exists() and any(marks.iterdir()), "a failed rerun must not be cached")
+            decisions = [self.gate(Path(directory), counted, **options)[0] for _ in range(2)]
+        return decisions, len(runs)
+
+    def test_a_failed_rerun_is_reviewed_again_next_time(self):
+        def review(reviewer):
+            reviewer.warnings.append("перепроверка не прошла (TimeoutExpired), находки с доказательством P0–P1 блокируют")
+            return {"summary": "s", "findings": [finding(confirmed=False)]}
+
+        decisions, runs = self.twice(review)
+        self.assertNotIn("deny", decisions)
+        self.assertEqual(runs, 2)
+
+    def test_a_blocking_verdict_with_a_failed_rerun_does_not_lock_the_pr(self):
+        def review(reviewer):
+            reviewer.warnings.append("перепроверка не прошла (TimeoutExpired), находки с доказательством P0–P1 блокируют")
+            return {"summary": "s", "findings": [finding(command="pytest", observed="FAILED", confirmed=False,
+                                                         proof_unchecked=True)]}
+
+        decisions, runs = self.twice(review)
+        self.assertEqual(decisions, ["deny", "warn"])
+        self.assertEqual(runs, 1)
+
+    def test_without_a_sandbox_the_verdict_is_remembered(self):
+        def review(reviewer):
+            reviewer.warnings.append("находки не подтверждались запуском: песочницы Codex на Windows нет")
+            return {"summary": "s", "findings": [finding(confirmed=False)]}
+
+        decisions, runs = self.twice(review)
+        self.assertEqual(runs, 1)
 
     def test_a_clean_rerun_is_remembered(self):
         def review(reviewer):

@@ -15,10 +15,11 @@ HOOKS = Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"
 sys.path.insert(0, str(HOOKS))
 
 import review_gate  # noqa: E402
-from review_common import CodexReviewer  # noqa: E402
+from review_common import CodexReviewer, ReviewSandbox  # noqa: E402
 
-# Seconds a gate needs beyond its main budget, which already counts the diff and the review copy: their removal.
-MARGIN = {"review_gate.py": 5, "codex_publish_gate.py": 60}
+# Seconds a gate needs beyond its main budget, which already counts the diff and the review copy: removing the copy
+# (ReviewSandbox.CLEANUP) and writing the report.
+MARGIN = {"review_gate.py": 5, "codex_publish_gate.py": ReviewSandbox.CLEANUP + 30}
 
 
 class HookBudgetTest(unittest.TestCase):

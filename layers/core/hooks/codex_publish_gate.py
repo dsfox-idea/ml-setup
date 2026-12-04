@@ -82,12 +82,14 @@ class PublishGate:
         mark = MARKS / f"{patches.digest()}.json"
         if mark.is_file():
             previous = json.loads(mark.read_text(encoding="utf-8"))
-            if not previous["blocking"]:
+            if previous["blocking"]:
+                return "warn", (
+                    "Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. "
+                    f"Отчет: {previous['report']}"
+                )
+            if not previous.get("retry"):
                 return "allow", ""
-            return "warn", (
-                "Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. "
-                f"Отчет: {previous['report']}"
-            )
+            # A verdict without blocking findings that a new review could change (it can run them now): review again.
         started = time.time()
         workdir = patches.workdir(self.publication.repo)
         reviewer = CodexReviewer(workdir)
@@ -112,10 +114,11 @@ class PublishGate:
         blocking = [item for item in findings if blocks(item)]
         unconfirmed = [item for item in findings if item.get("priority") in BLOCKING and not blocks(item)]
         report = self._report(patches, verdict, time.time() - started, reviewer.label)
-        if settled(reviewer.warnings):
-            # A rerun that failed (a timeout, a crash) proved nothing either way: the next attempt reviews again.
-            MARKS.mkdir(parents=True, exist_ok=True)
-            mark.write_text(json.dumps({"blocking": bool(blocking), "report": str(report)}), encoding="utf-8")
+        # Remembered always, so a second publication of a diff with blocking findings passes with a warning; `retry`
+        # (a failed rerun, a missing PR commit) makes a verdict without them be reviewed again.
+        MARKS.mkdir(parents=True, exist_ok=True)
+        mark.write_text(json.dumps({"blocking": bool(blocking), "report": str(report),
+                                    "retry": not settled(reviewer.warnings)}), encoding="utf-8")
         listing = "\n".join(
             f"- {item['priority']} {item['file']}:{item['line']} — {item['title']} "
             f"[{proof_label(item)}]. {item['body']}" for item in findings

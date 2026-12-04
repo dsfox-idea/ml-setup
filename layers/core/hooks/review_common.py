@@ -37,13 +37,14 @@ def blocks(item: dict) -> bool:
     return item.get("priority") in BLOCKING and (bool(item.get("confirmed", True)) or bool(item.get("proof_unchecked")))
 
 
-UNPROVED = ("находки не подтверждались запуском", "перепроверка не прошла")
+# Why findings were not run that the next attempt can change: a rerun that failed, a PR commit not fetched yet.
+# A machine without a sandbox is not among them: it will not run findings next time either.
+TRANSIENT = ("перепроверка не прошла", "коммита PR нет")
 
 
 def settled(warnings: list[str]) -> bool:
-    """A verdict may be remembered for the same diff only when its findings were run: a review without runs (no
-    sandbox, the PR's commit missing) or with a failed rerun is done again next time."""
-    return not any(warning.startswith(UNPROVED) for warning in warnings)
+    """Whether the next review of the same diff would see the same: False when it could run what this one could not."""
+    return not any(marker in warning for warning in warnings for marker in TRANSIENT)
 
 
 def proof_label(item: dict) -> str:
@@ -951,6 +952,8 @@ class ReviewSandbox:
     even when the review fails; a repository that cannot be copied (an arc working copy) is used in place with its
     status compared before and after, and a reviewer that changed it voids the review."""
 
+    CLEANUP = 90  # seconds after the review: removing the copy, or the status check of a working copy used in place
+
     def __init__(self, root: Path, workdir: Path, adapter: "VcsAdapter", revision: str = "HEAD"):
         self.root, self.workdir, self.adapter, self.revision = root, workdir, adapter, revision
         self.worktree: Path | None = None
@@ -967,31 +970,44 @@ class ReviewSandbox:
                 shutil.rmtree(self.worktree, ignore_errors=True)
                 raise RuntimeError(f"git worktree add: {result.stderr.strip()[:300]}")
             top = Path(run(["git", "rev-parse", "--show-toplevel"], self.root, 60).stdout.strip() or self.root)
-            # The worktree mirrors the repository from its top: the same relative folder, or the top itself.
+            # The worktree mirrors the repository from its top: the same relative folder, or the top itself. A folder
+            # the change deletes (its ignored leftovers keep it on disk) is not in the copy: its nearest parent is.
             inside = self.workdir.resolve().is_relative_to(top.resolve())
-            return self.worktree / self.workdir.resolve().relative_to(top.resolve()) if inside else self.worktree
+            folder = self.worktree / self.workdir.resolve().relative_to(top.resolve()) if inside else self.worktree
+            while not folder.is_dir() and folder != self.worktree:
+                folder = folder.parent
+            return folder
         self.before = self._snapshot()
         self.scratch = Path(tempfile.mkdtemp(prefix="review-scratch-"))
         return self.workdir
 
     def __exit__(self, kind, error, trace) -> None:
         if self.worktree is not None:
-            run(["git", "worktree", "remove", "--force", str(self.worktree)], self.root, 300)
+            try:
+                run(["git", "worktree", "remove", "--force", str(self.worktree)], self.root, self.CLEANUP * 2 // 3)
+            except subprocess.TimeoutExpired:
+                pass  # the folder goes below; a later prune forgets the worktree
             shutil.rmtree(self.worktree, ignore_errors=True)
-            run(["git", "worktree", "prune"], self.root, 120)
+            try:
+                run(["git", "worktree", "prune"], self.root, self.CLEANUP // 3)
+            except subprocess.TimeoutExpired:
+                pass
             return
         if self.scratch is not None:
             shutil.rmtree(self.scratch, ignore_errors=True)
         if kind is None:
-            after = self._snapshot()
+            try:
+                after = self._snapshot(self.CLEANUP)
+            except subprocess.TimeoutExpired as timeout:
+                raise RuntimeError(f"status рабочей копии после ревью не уложился в {self.CLEANUP} с, ревью не засчитано") from timeout
             if after != self.before:
                 raise RuntimeError("ревьюер изменил рабочую копию, ревью не засчитано; проверь status и верни файлы:\n"
                                    + after[-1500:])
 
-    def _snapshot(self) -> str:
+    def _snapshot(self, timeout: int = 900) -> str:
         """The status plus the content of every file it lists: a further edit to a file that was already modified
         before the review keeps the status line the same but changes the content."""
-        status = self._status()
+        status = self._status(timeout)
         digests = []
         for line in status.splitlines():
             name = line[3:].strip() if len(line) > 3 else ""
@@ -1001,8 +1017,8 @@ class ReviewSandbox:
                 digests.append(f"{name} {hashlib.sha256(path.read_bytes()).hexdigest()}")
         return status + "\n" + "\n".join(digests)
 
-    def _status(self) -> str:
-        result = run(self.adapter.status_command(True), self.root, 900)
+    def _status(self, timeout: int = 900) -> str:
+        result = run(self.adapter.status_command(True), self.root, timeout)
         if result.returncode != 0:
             raise RuntimeError(f"{' '.join(self.adapter.status_command(True))}: {result.stderr.strip()[:300]}")
         return result.stdout
