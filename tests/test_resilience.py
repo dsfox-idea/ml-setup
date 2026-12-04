@@ -519,6 +519,33 @@ class OwnRulesThirdReviewTest(ResilienceBase):
         self.assertNotIn("O'Brien", command.replace("O''Brien", ""))
 
 
+class OwnRulesFourthReviewTest(ResilienceBase):
+    def install_claude(self, prompter=None):
+        profile = self.profile(["claude"], workplace=False)
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
+        Installer(self.environment(), FaultyRunner(self.home), prompter or AnswersPrompter({}), self.ledger).install(profile, stack)
+
+    def test_a_move_to_bak_cut_short_is_finished_without_a_question(self):
+        self.fresh()
+        rules, backup = self.home / ".claude" / "CLAUDE.md", self.home / ".claude" / "CLAUDE.md.bak"
+        backup.write_text(FOREIGN_RULES, encoding="utf-8")
+        self.ledger.blocks[str(rules)] = {"created": False, "wrapped": None, "backup": str(backup), "digest": None}
+        prompter = RecordingAnswers({})
+        self.install_claude(prompter)
+        self.assertNotIn("conflict:rules:claude", prompter.asked)
+        self.assertFalse((self.home / ".claude" / "CLAUDE.md.bak.2").exists())
+        self.assertTrue(rules.read_text(encoding="utf-8").startswith(BLOCK_START))
+        self.assertEqual(self.ledger.blocks[str(rules)]["backup"], str(backup))
+
+    def test_keeping_a_removed_block_out_keeps_the_bak_on_record(self):
+        self.fresh()
+        self.install_claude()
+        rules, backup = self.home / ".claude" / "CLAUDE.md", self.home / ".claude" / "CLAUDE.md.bak"
+        rules.write_text("my own rules now\n", encoding="utf-8")
+        self.install_claude(AnswersPrompter({"conflict": "keep"}))
+        self.assertEqual(self.ledger.blocks[str(rules)]["backup"], str(backup))
+
+
 class DoctorTest(unittest.TestCase):
     """After the first install that gets through, the wizard opens claude "/doctor" in a terminal, or says to."""
 

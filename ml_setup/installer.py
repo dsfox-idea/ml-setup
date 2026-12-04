@@ -351,22 +351,30 @@ class Installer:
             if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} (ты его правил)", current, rules.strip()):
                 self.changes.append(f"блок правил оставлен с твоими правками: {path}")
                 return
-        if state is not None and current is None and path.is_file():
+        recorded = Path(state["backup"]) if state and state.get("backup") else None
+        # A move to .bak that a killed run did not finish: the .bak is written and on record, the file not yet.
+        unfinished = (state is not None and recorded is not None and recorded.exists() and current is None
+                      and state.get("digest") is None)
+        if state is not None and current is None and path.is_file() and not unfinished:
             # The person removed the setup's block from a file the setup shares with them: asked, as before.
             if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} удален тобой; вернуть его", "", rules.strip()):
                 self.changes.append(f"блок правил не возвращен: {path}")
                 if not self.runner.dry_run:
-                    self.ledger.blocks[str(path)] = {**state, "backup": None}
+                    keep = str(recorded) if recorded is not None and recorded.exists() else None
+                    self.ledger.blocks[str(path)] = {**state, "backup": keep}
                 return
-            # Agreed: the file is taken as on a first install (the person's text to .bak, the setup's rules in it).
-            state = {key: value for key, value in state.items() if key != "backup"}
+            # Agreed: the file is taken as on a first install (the person's text to .bak, the setup's rules in it),
+            # unless the setup's .bak of it is still there.
+            if recorded is None or not recorded.exists():
+                state = {key: value for key, value in state.items() if key != "backup"}
         backup = None
-        recorded = Path(state["backup"]) if state and state.get("backup") else None
-        if state is None or "backup" not in state or (recorded is not None and not recorded.exists()):
+        if unfinished:
+            backup = recorded
+        elif state is None or "backup" not in state or (recorded is not None and not recorded.exists() and current is None):
             # The person's own text goes to .bak once, and the file becomes the setup's rules: two sets of
             # instructions in one file contradict each other. Also on a machine where an older setup put its block on
             # top of the person's rules, when the ledger was lost, and when the person moved the .bak back by hand.
-            own = self._own_text(block, rules)
+            own = self._own_text(block, rules, (state or {}).get("wrapped") or "")
             backup = self._free_backup_name(path) if own else None
             if state is None:
                 state = {"created": not path.exists(), "wrapped": rules.strip() if block.wraps_existing(rules) else None}
@@ -398,15 +406,18 @@ class Installer:
         return f"mv {shlex.quote(str(backup))} {shlex.quote(str(path))}"
 
     @staticmethod
-    def _own_text(block: ManagedBlock, rules: str) -> str:
-        """What goes to .bak: the person's text outside the setup's block; the whole file when it has no block yet
-        (hand-installed setup rules count only when the person added nothing after them). "" when there is none."""
+    def _own_text(block: ManagedBlock, rules: str, wrapped: str = "") -> str:
+        """What goes to .bak: the person's text outside the setup's block (with the hand-installed rules an older
+        install had wrapped, in their place); the whole file when it has no block yet (hand-installed setup rules
+        count only when the person added nothing after them). "" when there is nothing of the person's."""
         if not block.path.is_file():
             return ""
         whole = block.path.read_text(encoding="utf-8")
         outside = block.without_block()
         if outside is not None:
-            return outside if outside.strip() else ""
+            if not outside.strip():
+                return ""
+            return block.without_block(wrapped) if wrapped else outside
         if block.wraps_existing(rules):
             return whole if whole[len(rules.strip()):].strip() else ""
         return whole if whole.strip() else ""
