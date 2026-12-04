@@ -107,6 +107,12 @@ class ResilienceBase(InstallerBase):
             stopped, results = stop, stop.results
         return results, stopped, Report(results, self.home / "setup.log", stopped, warnings=installer.warnings)
 
+    def tilde(self, text: str) -> str:
+        """The home folder as ~ in every spelling a file may hold: native, with / (hook commands), JSON-escaped."""
+        for spelling in sorted({str(self.home).replace("\\", "\\\\"), str(self.home), self.home.as_posix()}, key=len, reverse=True):
+            text = text.replace(spelling, "~")
+        return text
+
     def state(self, runner: FakeRunner) -> dict:
         """What the setup leaves on the machine, with the home folder written as ~."""
         files = {}
@@ -120,15 +126,15 @@ class ResilienceBase(InstallerBase):
                         text = json.dumps(normalized(json.loads(text)), sort_keys=True)
                     except ValueError:
                         pass
-                files[relative] = text.replace(str(self.home), "~")
+                files[relative] = self.tilde(text)
         for name, recorded in self.ledger.files.items():
             # The ledger must describe the files as they are, or the next run takes the setup's file for the person's.
             self.assertEqual(digest(Path(name).read_bytes()), recorded, f"stale ledger entry for {name}")
         ledger = normalized(dataclasses.asdict(self.ledger))
         ledger.pop("last_run", None)
         # Digests depend on the home path inside the files; the files themselves are compared above.
-        text = re.sub(r'"[0-9a-f]{40,64}"', '"<digest>"', json.dumps(ledger, sort_keys=True).replace(str(self.home), "~"))
-        return {"files": files, "ledger": text, "codex": {name: value.replace(str(self.home), "~") for name, value in sorted(runner.codex_servers.items())},
+        text = re.sub(r'"[0-9a-f]{40,64}"', '"<digest>"', self.tilde(json.dumps(ledger, sort_keys=True)))
+        return {"files": files, "ledger": text, "codex": {name: self.tilde(value) for name, value in sorted(runner.codex_servers.items())},
                 "marketplaces": sorted(runner.marketplaces)}
 
 
@@ -387,6 +393,75 @@ class GithubReleaseTest(ResilienceBase):
             _results, stopped, report = self.run_setup(FaultyRunner(self.home))
         self.assertEqual(stopped.step.key, "github_mcp")
         self.assertIn("контрольные суммы", report.text())
+
+
+class OwnRulesTest(ResilienceBase):
+    def install_claude(self, runner=None):
+        profile = self.profile(["claude"], workplace=False)
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
+        installer = Installer(self.environment(), runner or FaultyRunner(self.home), AnswersPrompter({}), self.ledger)
+        installer.install(profile, stack)
+        return installer
+
+    def test_an_older_bak_is_kept_and_the_report_says_how_to_restore(self):
+        self.fresh()
+        (self.home / ".claude" / "CLAUDE.md.bak").write_text("an older backup", encoding="utf-8")
+        installer = self.install_claude()
+        self.assertEqual((self.home / ".claude" / "CLAUDE.md.bak").read_text(encoding="utf-8"), "an older backup")
+        self.assertEqual((self.home / ".claude" / "CLAUDE.md.bak.2").read_text(encoding="utf-8"), FOREIGN_RULES)
+        self.assertTrue(any("CLAUDE.md.bak.2" in warning and "uninstall" in warning for warning in installer.warnings))
+
+    def test_text_added_after_the_setup_is_not_overwritten_by_the_bak_on_uninstall(self):
+        self.fresh()
+        self.install_claude()
+        rules = self.home / ".claude" / "CLAUDE.md"
+        rules.write_text(rules.read_text(encoding="utf-8") + "\nmy new note\n", encoding="utf-8")
+        installer = Installer(self.environment(), FaultyRunner(self.home), AnswersPrompter({}), self.ledger)
+        installer.uninstall()
+        self.assertIn("my new note", rules.read_text(encoding="utf-8"))
+        self.assertTrue((self.home / ".claude" / "CLAUDE.md.bak").is_file())
+        self.assertTrue(any("CLAUDE.md.bak" in warning for warning in installer.warnings))
+
+
+class DoctorMarkTest(unittest.TestCase):
+    """The wizard leaves the /doctor mark after a first install with Claude Code only."""
+
+    def run_cli(self, home: Path, answers: dict) -> int:
+        from ml_setup import cli
+        answers_file = home / "answers.json"
+        answers_file.write_text(json.dumps(answers), encoding="utf-8")
+        environment = InstallerBase.environment(mock.Mock(layout=OsLayout(home, "linux")))
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(home / ".config"), "CODEX_HOME": str(home / ".codex")}), \
+                mock.patch.object(cli.OsLayout, "current", return_value=OsLayout(home, "linux")), \
+                mock.patch.object(cli.Environment, "detect", return_value=environment), \
+                mock.patch.object(cli, "CommandRunner", lambda dry_run=False: FaultyRunner(home)), \
+                mock.patch("ml_setup.toolchain.shutil.which", lambda name, path=None: "/usr/bin/github-mcp-server" if name == "github-mcp-server" else None), \
+                mock.patch("sys.stdout"):
+            return cli.main(["install", "--answers", str(answers_file), "--yes"])
+
+    def test_first_install_leaves_the_mark_and_a_rerun_does_not(self):
+        answers = {"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", "github": "skip",
+                   "optional_mcp": []}
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            mark = home / ".config" / "ml-setup" / "doctor-pending"
+            self.assertEqual(self.run_cli(home, answers), EXIT_DONE)
+            self.assertTrue(mark.is_file())
+            mark.unlink()
+            self.assertEqual(self.run_cli(home, answers), EXIT_DONE)
+            self.assertFalse(mark.exists())
+
+    def test_an_install_that_continues_a_stopped_one_leaves_the_mark(self):
+        answers = {"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", "github": "skip",
+                   "optional_mcp": []}
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            config = home / ".config" / "ml-setup"
+            config.mkdir(parents=True)
+            (config / "ledger.json").write_text(json.dumps({"last_run": {"status": "stopped", "step": "MCP"}}), encoding="utf-8")
+            (config / "profile.json").write_text(json.dumps({**answers, "agents": ["claude"]}), encoding="utf-8")
+            self.assertEqual(self.run_cli(home, answers), EXIT_DONE)
+            self.assertTrue((config / "doctor-pending").is_file())
 
 
 class ClosedInputTest(unittest.TestCase):

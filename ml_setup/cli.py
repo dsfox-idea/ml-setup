@@ -37,6 +37,8 @@ CORE_LAYER = REPOSITORY / "layers" / "core"
 
 
 LOG_PATH: Path | None = None
+# Read by layers/core/hooks/first_start_doctor.py: the first interactive Claude Code session runs /doctor.
+DOCTOR_MARK = "doctor-pending"
 
 
 def configure_logging(layout: OsLayout, verbose: bool, dry_run: bool) -> Path:
@@ -79,6 +81,8 @@ class SetupCommand:
 
     def install(self) -> int:
         environment = Environment.detect(self.layout, self.runner)
+        # The first install that gets through, also when it continues a stopped one: /doctor follows it.
+        completed_before = self.ledger.last_run.get("status") in ("done", "partial")
         if self.previous is not None and self.ledger.last_run.get("status") == "stopped":
             self.prompter.show(f"Прошлый запуск остановился на шаге «{self.ledger.last_run.get('step')}»: "
                                "сделанное сохранено, продолжаю. Ничего не меняй — Enter.")
@@ -112,6 +116,12 @@ class SetupCommand:
             status = {EXIT_DONE: "done", EXIT_PARTIAL: "partial"}.get(report.exit_code, "stopped")
             self.ledger.last_run = {"status": status, "step": stopped.step.title if stopped else ""}
             self.ledger.save(self.layout.config_dir)
+        if (not completed_before and profile.uses("claude") and not self.runner.dry_run
+                and report.exit_code in (EXIT_DONE, EXIT_PARTIAL)):
+            (self.layout.config_dir / DOCTOR_MARK).write_text("", encoding="utf-8")
+            installer.warnings.append("Первый запуск Claude Code начнется с /doctor: разовая проверка установки и чистка "
+                                      "лишнего (неиспользуемые MCP, плагины, скиллы, дубли в инструкциях)")
+            report = Report(results, self.log_path, stopped, self.runner.dry_run, self.runner.planned, installer.warnings)
         report.log_changes()
         self.prompter.show(report.text())
         return report.exit_code
@@ -145,6 +155,7 @@ class SetupCommand:
         finally:
             self.ledger.save(self.layout.config_dir)
         (self.layout.config_dir / Profile.FILE).unlink(missing_ok=True)
+        (self.layout.config_dir / DOCTOR_MARK).unlink(missing_ok=True)
         self.report("Сетап убран.", installer.changes, installer.warnings)
         return 0
 

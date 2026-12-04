@@ -161,6 +161,11 @@ class ManagedBlock:
         text = self._text()
         return self._span(text) is None and bool(rules.strip()) and text.startswith(rules.strip())
 
+    @staticmethod
+    def alone(rules: str) -> str:
+        """A file holding only the setup's block."""
+        return f"{BLOCK_START}\n{rules.strip()}\n{BLOCK_END}\n"
+
     def merged(self, rules: str) -> str:
         block = f"{BLOCK_START}\n{rules.strip()}\n{BLOCK_END}\n"
         text = self._text()

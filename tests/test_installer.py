@@ -194,7 +194,8 @@ class InstallerTest(InstallerBase):
 
         claude_rules = self.read(".claude/CLAUDE.md")
         self.assertTrue(claude_rules.startswith(BLOCK_START))
-        self.assertIn("Their rules", claude_rules)
+        self.assertNotIn("Their rules", claude_rules, "the person's own file goes to .bak, not under the setup's rules")
+        self.assertEqual(self.read(".claude/CLAUDE.md.bak"), FOREIGN_RULES)
         self.assertIn("ann", claude_rules)
         self.assertIn(BLOCK_START, self.read(".codex/AGENTS.md"))
         self.assertIn("PUB-4.", self.read(".claude/phases/publish.md"))
@@ -237,6 +238,7 @@ class InstallerTest(InstallerBase):
 
         self.uninstall()
         self.assertEqual(self.read(".claude/CLAUDE.md"), FOREIGN_RULES)
+        self.assertFalse((self.home / ".claude/CLAUDE.md.bak").exists())
         self.assertEqual(self.settings(), FOREIGN_SETTINGS)
         self.assertFalse((self.home / ".claude/phases/plan.md").exists())
         self.assertEqual(json.loads(self.read(".claude.json"))["mcpServers"], {})
@@ -249,14 +251,14 @@ class InstallerTest(InstallerBase):
                                               "hooks": [{"type": "command", "command": f"/usr/bin/python3 -I -S {script}"}]}]}}
         (self.home / ".claude/settings.json").write_text(json.dumps(manual), encoding="utf-8")
         stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
-        answers = AnswersPrompter({"rules_conflict": "skip"})
+        answers = AnswersPrompter({})
         installer = Installer(self.environment(), self.runner, answers, self.ledger)
         installer.install(self.profile(["claude"], workplace=False), stack)
         commands = self.hook_commands(self.settings())
         self.assertEqual(sum(script in command for command in commands), 4)
         self.assertFalse(any(command.startswith("/usr/bin/python3") for command in commands))
         self.assertFalse(self.runner.ran("plugin", "install", "bg-watch@ml-setup"))
-        self.assertEqual(self.read(".claude/CLAUDE.md"), FOREIGN_RULES)
+        self.assertEqual(self.read(".claude/CLAUDE.md.bak"), FOREIGN_RULES)
 
     def test_hand_edited_setup_file_is_asked_about_and_kept(self):
         self.install(self.profile(["claude"], workplace=False))

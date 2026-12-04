@@ -335,19 +335,14 @@ class Installer:
     def _put_block(self, agent: str, path: Path, rules: str) -> None:
         block = ManagedBlock(path)
         state = self.ledger.blocks.get(str(path))
+        backup = None
         if state is None:
             if block.needs_consent(rules):
-                choice = self.prompter.choose(
-                    f"rules_conflict:{agent}",
-                    f"В {path} уже есть твои инструкции. Правила сетапа добавятся отдельным блоком в начало; "
-                    "если твои правила повторяют сетап, получится дубль.",
-                    [("prepend", "Добавить блок сетапа в начало, мое оставить ниже"), ("skip", "Не трогать этот файл")],
-                    "prepend",
-                )
-                if choice == "skip":
-                    self.changes.append(f"правила не добавлены, файл оставлен как есть: {path}")
-                    return
-            state = {"created": not path.exists(), "wrapped": rules.strip() if block.wraps_existing(rules) else None}
+                # The person's own instructions go to .bak next to the file, and the file becomes the setup's rules:
+                # two sets of rules in one file contradict each other. The report says how to get the old one back.
+                backup = self._rules_backup(path)
+            state = {"created": not path.exists(), "wrapped": rules.strip() if block.wraps_existing(rules) else None,
+                     "backup": str(backup) if backup else None}
         else:
             current = block.content()
             if current is None and path.is_file():
@@ -359,15 +354,43 @@ class Installer:
                 if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} (ты его правил)", current, rules.strip()):
                     self.changes.append(f"блок правил оставлен с твоими правками: {path}")
                     return
-        text = block.merged(rules)
+        text = ManagedBlock.alone(rules) if backup else block.merged(rules)
         if not path.is_file() or path.read_text(encoding="utf-8") != text:
             self._write_text(path, text, f"правила обновлены: {path}")
+        if backup:
+            restore = f"move {backup} {path}" if self.layout.is_windows else f"mv {backup} {path}"
+            self.warnings.append(f"Твой прежний {path.name} сохранен в {self._short(str(backup))}: правила сетапа заменили "
+                                 f"его. Вернуть: setup uninstall или {self._short(restore)}")
         if not self.runner.dry_run:
             self.ledger.blocks[str(path)] = {**state, "digest": digest(rules.strip().encode())}
 
+    def _rules_backup(self, path: Path) -> Path:
+        """`CLAUDE.md.bak` next to the file (`.bak.2`, ... when a different .bak is already there)."""
+        data = path.read_bytes()
+        candidate, number = path.with_name(path.name + ".bak"), 1
+        while candidate.exists() and candidate.read_bytes() != data:
+            number += 1
+            candidate = path.with_name(f"{path.name}.bak.{number}")
+        if not self.runner.dry_run:
+            candidate.write_bytes(data)
+        self.changes.append(f"твои правила сохранены: {candidate}")
+        return candidate
+
     def _take_block(self, path: Path, change: str) -> None:
         state = self.ledger.blocks.get(str(path), {})
+        backup = Path(state["backup"]) if state.get("backup") else None
         remaining = ManagedBlock(path).without_block(state.get("wrapped") or "")
+        if backup is not None and backup.is_file() and remaining is not None and not remaining.strip():
+            # The file holds only the setup's rules: the person's own file comes back from .bak.
+            self.changes.append(f"твой прежний {path.name} возвращен из {backup}")
+            if not self.runner.dry_run:
+                path.write_bytes(backup.read_bytes())
+                backup.unlink()
+                self.ledger.blocks.pop(str(path), None)
+            return
+        if backup is not None and backup.is_file():
+            self.warnings.append(f"В {path} после сетапа появился другой текст, поэтому прежний файл не возвращен "
+                                 f"поверх него: он лежит в {backup}")
         if remaining is not None:
             if state.get("created") and not remaining.strip():
                 self.changes.append(f"удален файл, созданный сетапом: {path}")
