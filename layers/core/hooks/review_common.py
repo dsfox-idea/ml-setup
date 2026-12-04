@@ -616,7 +616,7 @@ class CodexReviewer:
     The model is `review_model` of the person's Codex configuration; without it, Codex uses its `model`."""
 
     EFFORT = "medium"
-    TIMEOUT = 840
+    TIMEOUT = 780  # inside the 900 s gate hook, with room for the diff, the worktree and the cleanup
 
     def __init__(self, workdir: Path, prompt: ReviewPrompt | None = None, model: str | None = None):
         self.workdir = workdir
@@ -702,6 +702,7 @@ class CodexReviewer:
             ProofCheck.unconfirmed(answer["findings"])
             return answer
         deadline = time.monotonic() + self.TIMEOUT
+        self.writable = scratch
         answer = self._exec(self.prompt.render(description, patch, runs=True, scratch=scratch), SCHEMA,
                             "workspace-write", cwd, timeout=self.TIMEOUT - self.PROOF_TIME)
         remaining = deadline - time.monotonic()
@@ -728,7 +729,8 @@ class CodexReviewer:
                 shutil.which("codex") or "codex", "exec", *(["-m", self.model] if self.model else []),
                 "-c", f'model_reasoning_effort="{effort or self.EFFORT}"',
                 "-s", sandbox, "--skip-git-repo-check", "--ephemeral", "--color", "never",
-                "-C", str(cwd), "--output-schema", str(schema), "-o", str(answer), "-",
+                "-C", str(cwd), *(["--add-dir", str(self.writable)] if getattr(self, "writable", None) else []),
+                "--output-schema", str(schema), "-o", str(answer), "-",
             ]
             environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
             result = run_tree(command, prompt, timeout or self.TIMEOUT, environment)
@@ -745,9 +747,10 @@ class HeadlessClaude:
     `tools` is the read-only allowlist; an empty string removes all built-in tools.
     """
 
-    def __init__(self, model: str, effort: str, tools: str, cwd: Path, timeout: int = 1800, settings: dict | None = None):
+    def __init__(self, model: str, effort: str, tools: str, cwd: Path, timeout: int = 1800, settings: dict | None = None,
+                 writable: Path | None = None):
         self.model, self.effort, self.tools, self.cwd, self.timeout = model, effort, tools, cwd, timeout
-        self.settings = settings
+        self.settings, self.writable = settings, writable
 
     def ask(self, prompt: str, schema: str) -> tuple[dict, float | None]:
         command = [
@@ -755,7 +758,8 @@ class HeadlessClaude:
             "--permission-mode", "dontAsk", "--permission-prompts", "none",
             "--output-format", "json", "--json-schema", schema, "--no-session-persistence",
         ] + (["--allowedTools", self.tools] if self.tools else ["--tools", ""]) + (
-            ["--settings", json.dumps(self.settings, separators=(",", ":"))] if self.settings else [])
+            ["--settings", json.dumps(self.settings, separators=(",", ":"))] if self.settings else []) + (
+            ["--add-dir", str(self.writable)] if self.writable else [])
         environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
         result = run_tree(command, prompt, self.timeout, environment, self.cwd)
         if result.returncode != 0:
@@ -796,10 +800,10 @@ class ClaudeReviewer:
                 self.prompt.render(description, patch), schema)
             ProofCheck.unconfirmed(structured.get("findings", []))
             return self._checked(structured)
-        claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob,Bash", cwd, settings=CLAUDE_SANDBOX)
+        claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob,Bash", cwd, settings=CLAUDE_SANDBOX, writable=scratch)
         structured, self.cost_usd = claude.ask(self.prompt.render(description, patch, runs=True, scratch=scratch), schema)
         structured = self._checked(structured)
-        verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=900, settings=CLAUDE_SANDBOX)
+        verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=900, settings=CLAUDE_SANDBOX, writable=scratch)
         check = ProofCheck(lambda prompt, answer_schema: verifier.ask(prompt, json.dumps(answer_schema))[0])
         check.confirm(structured["findings"])
         if check.problem:
@@ -893,7 +897,10 @@ class ProofCheck:
         for number, item in enumerate(pending, 1):
             result = results.get(number) or {}
             output = str(result.get("output", ""))
-            item["confirmed"] = bool(result) and self._flat(item["proof"]["observed"]) in self._flat(output)
+            observed = self._flat(item["proof"]["observed"])
+            # A command that prints the quoted text itself (echo, printf) proves nothing about the code.
+            prints_itself = observed in self._flat(item["proof"]["command"])
+            item["confirmed"] = bool(result) and not prints_itself and observed in self._flat(output)
             item["proof_check"] = {"exit_code": result.get("exit_code"), "output_tail": output[-1500:]}
 
 
@@ -921,7 +928,7 @@ class ReviewSandbox:
             # The worktree mirrors the repository from its top: the same relative folder, or the top itself.
             inside = self.workdir.resolve().is_relative_to(top.resolve())
             return self.worktree / self.workdir.resolve().relative_to(top.resolve()) if inside else self.worktree
-        self.before = self._status()
+        self.before = self._snapshot()
         self.scratch = Path(tempfile.mkdtemp(prefix="review-scratch-"))
         return self.workdir
 
@@ -934,10 +941,23 @@ class ReviewSandbox:
         if self.scratch is not None:
             shutil.rmtree(self.scratch, ignore_errors=True)
         if kind is None:
-            after = self._status()
+            after = self._snapshot()
             if after != self.before:
                 raise RuntimeError("ревьюер изменил рабочую копию, ревью не засчитано; проверь status и верни файлы:\n"
                                    + after[-1500:])
+
+    def _snapshot(self) -> str:
+        """The status plus the content of every file it lists: a further edit to a file that was already modified
+        before the review keeps the status line the same but changes the content."""
+        status = self._status()
+        digests = []
+        for line in status.splitlines():
+            name = line[3:].strip() if len(line) > 3 else ""
+            name = name.split(" -> ")[-1].strip('"')
+            path = self.root / name
+            if name and path.is_file():
+                digests.append(f"{name} {hashlib.sha256(path.read_bytes()).hexdigest()}")
+        return status + "\n" + "\n".join(digests)
 
     def _status(self) -> str:
         result = run(self.adapter.status_command(True), self.root, 900)

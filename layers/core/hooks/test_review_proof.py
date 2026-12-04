@@ -223,5 +223,36 @@ class ReviewFindingsOfProofTest(unittest.TestCase):
         self.assertIn("первые 4000", review_common.PROOF_PROMPT)
 
 
+class SecondReviewOfProofTest(unittest.TestCase):
+    def test_a_command_that_prints_the_quoted_text_itself_confirms_nothing(self):
+        findings = [finding(command='echo "AssertionError: 2 != 3"', observed="AssertionError: 2 != 3")]
+        ProofCheck(lambda prompt, schema: {"results": [{"index": 1, "exit_code": 0, "output": "AssertionError: 2 != 3"}]}).confirm(findings)
+        self.assertFalse(findings[0]["confirmed"])
+
+    def test_a_further_edit_to_an_already_modified_file_voids_the_review(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            edited = repo / "a.py"
+            edited.write_text("modified before the review\n")
+
+            class InPlace(VcsAdapter):
+                names = ("inplace",)
+
+                def status_command(self, untracked):
+                    return [sys.executable, "-c", "print(' M a.py')"]
+
+            with self.assertRaisesRegex(RuntimeError, "изменил рабочую копию"):
+                with ReviewSandbox(repo, repo, InPlace()):
+                    edited.write_text("changed again by the reviewer\n")
+
+    def test_the_scratch_folder_is_writable_for_both_reviewers(self):
+        claude = review_common.HeadlessClaude("m", "low", "Bash", Path("/tmp"), writable=Path("/tmp/scratch"))
+        with mock.patch.object(review_common, "run_tree", side_effect=RuntimeError("stop")) as run_tree:
+            with self.assertRaises(RuntimeError):
+                claude.ask("p", "{}")
+        command = run_tree.call_args.args[0]
+        self.assertEqual(command[command.index("--add-dir") + 1], "/tmp/scratch")
+
+
 if __name__ == "__main__":
     unittest.main()
