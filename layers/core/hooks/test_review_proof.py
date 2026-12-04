@@ -167,5 +167,61 @@ class SandboxSupportTest(unittest.TestCase):
         self.assertTrue(answer["findings"][0]["confirmed"])
 
 
+class ReviewFindingsOfProofTest(unittest.TestCase):
+    def test_the_codex_rerun_gets_the_rest_of_the_hook_budget_with_low_effort(self):
+        calls = []
+
+        def fake_exec(self, prompt, schema, sandbox, cwd, timeout=None, effort=None):
+            calls.append((sandbox, timeout, effort))
+            if "Выполни по очереди" in prompt:
+                return {"results": [{"index": 1, "exit_code": 1, "output": "boom"}]}
+            return {"summary": "s", "findings": [finding(command="python3 r.py", observed="boom")]}
+
+        with mock.patch.object(review_common.SandboxSupport, "codex", return_value=None), \
+                mock.patch.object(review_common.CodexReviewer, "_exec", fake_exec), \
+                mock.patch.object(review_common.CodexReviewer, "configured_models", return_value={}):
+            reviewer = review_common.CodexReviewer(Path("/tmp"))
+            answer = reviewer.review_and_prove("req", "diff", Path("/tmp"))
+        review, rerun = calls
+        self.assertEqual(review, ("workspace-write", reviewer.TIMEOUT - reviewer.PROOF_TIME, None))
+        self.assertEqual((rerun[0], rerun[2]), ("workspace-write", "low"))
+        self.assertLessEqual(rerun[1], reviewer.TIMEOUT)
+        self.assertLess(reviewer.TIMEOUT, 900, "the gate hook is stopped at 900 s and then lets the PR through")
+        self.assertTrue(answer["findings"][0]["confirmed"])
+
+    def test_a_rerun_that_fails_leaves_the_findings_unconfirmed_with_a_reason(self):
+        def rerun(prompt, schema):
+            raise subprocess.TimeoutExpired(["codex"], 10)
+
+        findings = [finding(command="make test", observed="FAIL")]
+        check = ProofCheck(rerun)
+        check.confirm(findings)
+        self.assertFalse(findings[0]["confirmed"])
+        self.assertIn("перепроверка не прошла", check.problem)
+
+    def test_working_in_place_the_reviewer_writes_into_a_scratch_folder_outside(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+
+            class InPlace(VcsAdapter):
+                names = ("inplace",)
+
+                def status_command(self, untracked):
+                    return [sys.executable, "-c", "print('clean')"]
+
+            sandbox = ReviewSandbox(repo, repo, InPlace())
+            with sandbox as cwd:
+                scratch = sandbox.scratch
+                self.assertTrue(scratch.is_dir())
+                self.assertFalse(scratch.resolve().is_relative_to(repo))
+                prompt = review_common.ReviewPrompt.inline().render("d", "p", runs=True, scratch=scratch)
+                self.assertIn(str(scratch), prompt)
+                self.assertIn("не создавай", prompt)
+            self.assertFalse(scratch.exists())
+
+    def test_the_rerun_returns_the_head_of_a_long_output_too(self):
+        self.assertIn("первые 4000", review_common.PROOF_PROMPT)
+
+
 if __name__ == "__main__":
     unittest.main()

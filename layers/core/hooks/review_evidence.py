@@ -315,9 +315,10 @@ class EvidenceCommands:
         started = time.time()
         try:
             # A copy to run reproductions in: a git worktree at HEAD, or the working copy checked for changes after.
-            with ReviewSandbox(self.repository.root, workdir, self.repository.adapter) as cwd:
+            sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter)
+            with sandbox as cwd:
                 answer = reviewer.review_and_prove(requirements.read_text(encoding="utf-8", errors="replace"),
-                                                   patches.text(), cwd)
+                                                   patches.text(), cwd, sandbox.scratch)
         except RuntimeError as error:
             if "изменил рабочую копию" in str(error):
                 raise EvidenceError(str(error)) from error
@@ -340,7 +341,7 @@ class EvidenceCommands:
             mark = f"✔ подтверждена: {proof.get('command', '')}" if item.get("confirmed") else "не подтверждена запуском"
             print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']} [{mark}]\n   {item['body']}")
         print(f"receipt {path}")
-        return 1 if any(item["priority"] in BLOCKING for item in receipt["findings"]) else 0
+        return 1 if any(blocks(item) for item in receipt["findings"]) else 0
 
     def dispute(self, number: int, reason: str) -> int:
         if not reason.strip():

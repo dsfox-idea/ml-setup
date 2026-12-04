@@ -68,8 +68,9 @@ class PublishGate:
         workdir = patches.workdir(self.publication.repo)
         reviewer = CodexReviewer(workdir)
         # A copy to run reproductions in (git worktree at HEAD, or the working copy checked for changes after).
-        with ReviewSandbox(self.publication.repo, workdir, VcsRegistry.for_name(self.publication.vcs)) as cwd:
-            verdict = reviewer.review_and_prove(source.description(), patches.text(), cwd)
+        sandbox = ReviewSandbox(self.publication.repo, workdir, VcsRegistry.for_name(self.publication.vcs))
+        with sandbox as cwd:
+            verdict = reviewer.review_and_prove(source.description(), patches.text(), cwd, sandbox.scratch)
         findings = verdict.get("findings", [])
         blocking = [item for item in findings if blocks(item)]
         unconfirmed = [item for item in findings if item.get("priority") in BLOCKING and not blocks(item)]

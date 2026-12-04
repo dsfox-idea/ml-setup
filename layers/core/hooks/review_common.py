@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -577,9 +578,9 @@ class ReviewPrompt:
         return cls("Проверь каждый класс ошибок из чек-листа (каждый пункт уже находил реальные дефекты):\n" + text.strip())
 
     RUNS = (
-        "Ты работаешь в копии репозитория с изменением: можно читать файлы, запускать тесты и писать свои скрипты "
-        "воспроизведения в этом каталоге. Исходники проекта не исправляй. Сети нет. Не запускай рекурсивный поиск от "
-        "корня большого монорепозитория: читай файлы из диффа и соседние каталоги.\n\n"
+        "Ты работаешь в {where}: можно читать файлы, запускать тесты и писать свои скрипты воспроизведения {files}. "
+        "Исходники проекта не исправляй. Сети нет. Не запускай рекурсивный поиск от корня большого монорепозитория: "
+        "читай файлы из диффа и соседние каталоги.\n\n"
         "Каждую находку подтверди запуском. В proof: command — одна строка для shell из текущего каталога, которая "
         "показывает дефект (тест, скрипт воспроизведения, вызов); observed — дословный кусок ее вывода, который "
         "показывает дефект; expected — что должно было получиться. Команду потом выполнят заново и сверят вывод с "
@@ -592,8 +593,16 @@ class ReviewPrompt:
         "каждой находки оставь command, observed и expected пустыми строками."
     )
 
-    def render(self, description: str, patch: str, runs: bool = False) -> str:
-        return self.TEMPLATE.format(checklist=self.checklist, tools=self.RUNS if runs else self.READS,
+    def render(self, description: str, patch: str, runs: bool = False, scratch: Path | None = None) -> str:
+        if scratch is None:
+            tools = self.RUNS.format(where="временной копии репозитория с изменением (ее удалят после ревью)",
+                                     files="в этом каталоге")
+        else:
+            tools = self.RUNS.format(
+                where="рабочей копии репозитория с изменением",
+                files=f"только в каталоге {scratch}: в рабочей копии не создавай и не меняй ни одного файла, иначе ревью "
+                      "не засчитают; тесты запускай так, чтобы они не писали в рабочую копию")
+        return self.TEMPLATE.format(checklist=self.checklist, tools=tools if runs else self.READS,
                                     description=description[:8000], patch=patch)
 
 
@@ -680,7 +689,11 @@ class CodexReviewer:
         """Read-only: the findings stay unconfirmed."""
         return self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", self.workdir)
 
-    def review_and_prove(self, description: str, patch: str, cwd: Path) -> dict:
+    # The publish gate runs as a hook with a 900 s limit, and a hook past its limit lets the command through: the
+    # review and the rerun of its proofs share TIMEOUT, the review leaving PROOF_TIME for the rerun.
+    PROOF_TIME = 180
+
+    def review_and_prove(self, description: str, patch: str, cwd: Path, scratch: Path | None = None) -> dict:
         """In `cwd` (a ReviewSandbox) Codex may run its reproductions; each one is then run again (ProofCheck)."""
         reason = SandboxSupport.codex()
         if reason:
@@ -688,28 +701,37 @@ class CodexReviewer:
             answer = self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", cwd)
             ProofCheck.unconfirmed(answer["findings"])
             return answer
-        answer = self._exec(self.prompt.render(description, patch, runs=True), SCHEMA, "workspace-write", cwd)
-        ProofCheck(lambda prompt, schema: self._exec_schema(prompt, schema, "workspace-write", cwd)).confirm(answer["findings"])
+        deadline = time.monotonic() + self.TIMEOUT
+        answer = self._exec(self.prompt.render(description, patch, runs=True, scratch=scratch), SCHEMA,
+                            "workspace-write", cwd, timeout=self.TIMEOUT - self.PROOF_TIME)
+        remaining = deadline - time.monotonic()
+        check = ProofCheck(lambda prompt, schema: self._exec_schema(prompt, schema, "workspace-write", cwd,
+                                                                    timeout=remaining, effort="low"))
+        check.confirm(answer["findings"])
+        if check.problem:
+            self.warnings.append(check.problem)
         return answer
 
-    def _exec_schema(self, prompt: str, schema: dict, sandbox: str, cwd: Path) -> dict:
+    def _exec_schema(self, prompt: str, schema: dict, sandbox: str, cwd: Path, timeout: float | None = None,
+                     effort: str | None = None) -> dict:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "schema.json"
             path.write_text(json.dumps(schema), encoding="utf-8")
-            return self._exec(prompt, path, sandbox, cwd)
+            return self._exec(prompt, path, sandbox, cwd, timeout, effort)
 
-    def _exec(self, prompt: str, schema: Path, sandbox: str, cwd: Path) -> dict:
+    def _exec(self, prompt: str, schema: Path, sandbox: str, cwd: Path, timeout: float | None = None,
+              effort: str | None = None) -> dict:
         with tempfile.TemporaryDirectory() as temp:
             answer = Path(temp) / "answer.json"
             command = [
                 # The full path: on Windows an npm install leaves codex.cmd, which CreateProcess does not find as "codex".
                 shutil.which("codex") or "codex", "exec", *(["-m", self.model] if self.model else []),
-                "-c", f'model_reasoning_effort="{self.EFFORT}"',
+                "-c", f'model_reasoning_effort="{effort or self.EFFORT}"',
                 "-s", sandbox, "--skip-git-repo-check", "--ephemeral", "--color", "never",
                 "-C", str(cwd), "--output-schema", str(schema), "-o", str(answer), "-",
             ]
-            environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1"}
-            result = run_tree(command, prompt, self.TIMEOUT, environment)
+            environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+            result = run_tree(command, prompt, timeout or self.TIMEOUT, environment)
             if result.returncode != 0 or not answer.exists():
                 raise RuntimeError(f"codex exit {result.returncode}: {result.stderr[-800:]}")
             return json.loads(answer.read_text(encoding="utf-8"))
@@ -734,7 +756,7 @@ class HeadlessClaude:
             "--output-format", "json", "--json-schema", schema, "--no-session-persistence",
         ] + (["--allowedTools", self.tools] if self.tools else ["--tools", ""]) + (
             ["--settings", json.dumps(self.settings, separators=(",", ":"))] if self.settings else [])
-        environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1"}
+        environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
         result = run_tree(command, prompt, self.timeout, environment, self.cwd)
         if result.returncode != 0:
             raise RuntimeError(f"claude exit {result.returncode}: {(result.stderr or result.stdout)[-800:]}")
@@ -763,7 +785,7 @@ class ClaudeReviewer:
     def label(self) -> str:
         return f"Claude ({self.model}, {self.effort})"
 
-    def review_and_prove(self, description: str, patch: str, cwd: Path) -> dict:
+    def review_and_prove(self, description: str, patch: str, cwd: Path, scratch: Path | None = None) -> dict:
         """In `cwd` (a ReviewSandbox) the reviewer may run its reproductions under the Claude Code sandbox (writes
         only in `cwd` and the temp folder, no network); each one is then run again (ProofCheck)."""
         schema = json.dumps(json.loads(SCHEMA.read_text(encoding="utf-8")), separators=(",", ":"))
@@ -775,10 +797,13 @@ class ClaudeReviewer:
             ProofCheck.unconfirmed(structured.get("findings", []))
             return self._checked(structured)
         claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob,Bash", cwd, settings=CLAUDE_SANDBOX)
-        structured, self.cost_usd = claude.ask(self.prompt.render(description, patch, runs=True), schema)
+        structured, self.cost_usd = claude.ask(self.prompt.render(description, patch, runs=True, scratch=scratch), schema)
         structured = self._checked(structured)
         verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=900, settings=CLAUDE_SANDBOX)
-        ProofCheck(lambda prompt, answer_schema: verifier.ask(prompt, json.dumps(answer_schema))[0]).confirm(structured["findings"])
+        check = ProofCheck(lambda prompt, answer_schema: verifier.ask(prompt, json.dumps(answer_schema))[0])
+        check.confirm(structured["findings"])
+        if check.problem:
+            self.warnings.append(check.problem)
         return structured
 
     @staticmethod
@@ -811,7 +836,7 @@ PROOF_SCHEMA = {
         "properties": {"index": {"type": "integer"}, "exit_code": {"type": "integer"}, "output": {"type": "string"}},
     }}},
 }
-PROOF_PROMPT = """Выполни по очереди каждую команду ниже, дословно, в текущем каталоге, инструментом для shell. Ничего не исправляй, не добавляй и не пропускай. Верни JSON: для каждой команды index (номер из списка), exit_code и output — последние 4000 символов ее stdout и stderr, дословно.
+PROOF_PROMPT = """Выполни по очереди каждую команду ниже, дословно, в текущем каталоге, инструментом для shell. Ничего не исправляй, не добавляй и не пропускай. Верни JSON: для каждой команды index (номер из списка), exit_code и output — ее stdout и stderr дословно: весь вывод, если он короче 12000 символов, иначе первые 4000 и последние 8000 символов.
 
 {commands}
 """
@@ -841,6 +866,7 @@ class ProofCheck:
 
     def __init__(self, rerun):
         self.rerun = rerun  # (prompt, schema dict) -> {"results": [...]}
+        self.problem = ""
 
     @staticmethod
     def unconfirmed(findings: list[dict]) -> None:
@@ -858,7 +884,11 @@ class ProofCheck:
         if not pending:
             return
         commands = "\n".join(f"{number}. {item['proof']['command'].strip()}" for number, item in enumerate(pending, 1))
-        answer = self.rerun(PROOF_PROMPT.format(commands=commands), PROOF_SCHEMA)
+        try:
+            answer = self.rerun(PROOF_PROMPT.format(commands=commands), PROOF_SCHEMA)
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
+            self.problem = f"перепроверка не прошла ({type(error).__name__}), находки не подтверждены"
+            return
         results = {result.get("index"): result for result in answer.get("results", []) if isinstance(result, dict)}
         for number, item in enumerate(pending, 1):
             result = results.get(number) or {}
@@ -876,6 +906,9 @@ class ReviewSandbox:
         self.root, self.workdir, self.adapter = root, workdir, adapter
         self.worktree: Path | None = None
         self.before: str | None = None
+        # Where the reviewer puts its own files when it works in place: outside the working copy, so they do not
+        # change its status (the sandboxes allow writes in the temp folder).
+        self.scratch: Path | None = None
 
     def __enter__(self) -> Path:
         if isinstance(self.adapter, GitAdapter):
@@ -889,6 +922,7 @@ class ReviewSandbox:
             inside = self.workdir.resolve().is_relative_to(top.resolve())
             return self.worktree / self.workdir.resolve().relative_to(top.resolve()) if inside else self.worktree
         self.before = self._status()
+        self.scratch = Path(tempfile.mkdtemp(prefix="review-scratch-"))
         return self.workdir
 
     def __exit__(self, kind, error, trace) -> None:
@@ -897,6 +931,8 @@ class ReviewSandbox:
             shutil.rmtree(self.worktree, ignore_errors=True)
             run(["git", "worktree", "prune"], self.root, 120)
             return
+        if self.scratch is not None:
+            shutil.rmtree(self.scratch, ignore_errors=True)
         if kind is None:
             after = self._status()
             if after != self.before:
