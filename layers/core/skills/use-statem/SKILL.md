@@ -53,24 +53,8 @@ runbook.
 
 ## Auto Loop Hook
 
-When the host supports a Stop hook, users may opt into auto-loop behavior with
-`integrations/hooks/statem_stop_hook.py`. The hook runs when the agent is about
-to hand control back to the user. If a statem run is active, the current node is
-not a terminal/handoff node, and there are outgoing transitions, it returns a
-continuation prompt that tells the agent to inspect `statem cur` and keep
-working from the current node.
-
-Registration examples live in:
-
-- `examples/hooks/README.md`
-- `examples/hooks/codex-stop-autoloop.hooks.json`
-- `examples/hooks/claude-stop-autoloop.settings.json`
-
-Merge the matching snippet into the host hook configuration and use an absolute
-script path if the hook is registered outside the statem repository.
-
-Treat this as host-level glue. It must not advance state, run `/clear`, or hide
-the graph. The agent should still transition only with `statem goto`.
+The setup registers the Stop hook (`statem_stop.py`): while a run is active and its node is not terminal, it sends
+the agent back to `statem cur`. Do not register another one. Transition only with `statem goto`.
 
 ## Spec Guidance
 
