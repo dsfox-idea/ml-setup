@@ -168,5 +168,13 @@ class ThirdReviewStepsTest(unittest.TestCase):
         self.assertEqual(caught.exception.results[0][1].changes, ["claude: MCP context7 добавлен"])
 
 
+class FourthReviewStepsTest(unittest.TestCase):
+    def test_an_installed_program_is_a_change_and_a_kept_one_is_not(self):
+        from ml_setup.steps import is_change
+        self.assertTrue(is_change("поставлен gh"))
+        self.assertFalse(is_change("claude: MCP x оставлен твой"))
+        self.assertEqual(StepResult.from_changes(["поставлен gh"], "уже стоит").status, Status.DONE)
+
+
 if __name__ == "__main__":
     unittest.main()

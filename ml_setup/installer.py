@@ -22,7 +22,7 @@ from .runner import DOWNLOAD, CommandRunner
 from .settings import HookEntry, HookTable, JsonDocument, SettingKeys
 from .skills import ExternalSkills
 from .statem import PYTHON_VERSION, StatemInstaller
-from .steps import SetupStopped, Status, Step, StepResult, StepRunner
+from .steps import SetupStopped, Status, Step, StepResult, StepRunner, is_change
 from .toolchain import Toolchain, ToolchainError
 
 log = logging.getLogger("ml_setup")
@@ -118,16 +118,17 @@ class Installer:
             steps.append(self._step("gh", "GitHub CLI", self._step_gh, optional=True, kind="programs",
                               hint="поставь GitHub CLI (https://cli.github.com) и запусти setup снова"))
         steps += [
-            self._step("hook_python", "Python для хуков", self._step_hook_python),
+            self._step("hook_python", "Python для хуков", self._step_hook_python, kind="programs"),
             self._step("files", "Файлы, хуки и скиллы", lambda: self._step_files(profile, stack)),
             self._step("rules", "Правила", lambda: self._step_rules(profile, stack)),
             self._step("settings", "Настройки агентов", lambda: self._step_settings(profile, stack),
                  hint="исправь или убери файл из сообщения и запусти setup снова"),
-            self._step("statem", "StateM", self._step_statem),
+            self._step("statem", "StateM", self._step_statem, kind="programs"),
             self._step("mcp", "MCP-серверы", lambda: self._step_mcp(profile), kind="mcp"),
             self._step("plugins", "Плагины Claude", lambda: self._step_plugins(profile), optional=profile.uses("claude"),
                        kind="plugins"),
-            self._step("logins", "Входы", lambda: self._step_logins(profile), optional=True, kind="logins"),
+            self._step("logins", "Входы", lambda: self._step_logins(profile), optional=True, kind="logins",
+                       hint="войди позже: " + ", ".join(LOGIN_HINTS[tool] for tool in self._pending_logins(profile))),
             self._step("github_mcp", "GitHub MCP", lambda: self._step_github_mcp(profile), kind="mcp"),
         ]
         return steps
@@ -208,7 +209,8 @@ class Installer:
         self._file_count = 0
         changes = self._changes_during(write)
         return self._result(changes, f"{self._file_count} на месте, без изменений",
-                            f"изменено {len(changes)}, без изменений {max(self._file_count - len(changes), 0)}")
+                            f"изменено {sum(map(is_change, changes))}, без изменений "
+                            f"{max(self._file_count - sum(map(is_change, changes)), 0)}")
 
     def _step_rules(self, profile: Profile, stack: LayerStack) -> StepResult:
         rules = {agent: stack.rules_text(self._renderer, agent) for agent in ("claude", "codex")}
@@ -280,7 +282,9 @@ class Installer:
         pending = self._pending_logins(profile)
         if not pending:
             return StepResult(Status.UNCHANGED, "все входы уже выполнены")
-        outcomes, later = [], []
+        # Every sign-in is offered in turn; one that fails does not cancel the others. The failures then fail the
+        # step (retry, skip or stop), and a retry offers only the sign-ins still missing.
+        outcomes, later, failures = [], [], []
         for tool in pending:
             title = LOGIN_TITLES[tool]
             try:
@@ -291,10 +295,14 @@ class Installer:
             except KeyboardInterrupt:
                 log.info("login %s: skipped with Ctrl+C at the question", tool)
                 self.prompter.show(f"\n{title}: вход пропущен.")
+            except ToolchainError as error:
+                failures.append(f"{tool}: {error}")
             done = self._logged_in(tool)
             outcomes.append(f"{tool} {'✔' if done else '↷'}")
             if not done:
                 later.append(LOGIN_HINTS[tool])
+        if failures:
+            raise ToolchainError("; ".join(failures))
         status = Status.DONE if not later else Status.SKIPPED_BY_CHOICE
         return StepResult(status, "  ".join(outcomes), hint="войди позже: " + ", ".join(later) if later else "")
 

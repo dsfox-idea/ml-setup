@@ -357,6 +357,24 @@ class ThirdReviewTest(ResilienceBase):
         self.assertEqual(config.read_text(encoding="utf-8").count("[mcp_servers.context7]"), 1)
 
 
+class FourthReviewTest(ResilienceBase):
+    def test_a_failed_sign_in_does_not_cancel_the_next_one(self):
+        self.fresh()
+        environment = self.environment()
+        environment.claude = dataclasses.replace(environment.claude, logged_in=False)
+        environment.codex = dataclasses.replace(environment.codex, logged_in=False)
+        runner = FaultyRunner(self.home)
+        runner.fail_on = ("auth", "login")
+        prompter = RecordingAnswers({"login": "login"})
+        profile = self.profile(["claude", "codex"], workplace=False)
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
+        results = dict((step.key, result) for step, result in
+                       Installer(environment, runner, prompter, self.ledger).install(profile, stack))
+        self.assertIn("login:codex", prompter.asked)
+        self.assertEqual(results["logins"].status, Status.SKIPPED_AFTER_FAILURE)
+        self.assertIn("codex login", results["logins"].hint)
+
+
 class ClosedInputTest(unittest.TestCase):
     def test_a_question_without_a_terminal_ends_with_a_message_not_a_traceback(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -8,6 +8,7 @@ the setup. Whatever the outcome, the steps done so far stay done and on record, 
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -23,12 +24,13 @@ log = logging.getLogger("ml_setup")
 # file the setup cannot read or write, a settings file that does not parse. Anything else is a bug of the setup.
 STEP_FAILURES = (CommandError, ToolchainError, OSError, ValueError)
 MAX_ATTEMPTS = 5
-# Entries a step records without changing anything: the person's own thing found and left as it is.
-NOT_CHANGES = ("оставлен", "не возвращен", "не добавлен")
+# Entries a step records without changing anything: the person's own thing found and left as it is. Whole
+# words: "поставлен" (installed) contains "оставлен".
+NOT_CHANGES = re.compile(r"\b(оставлен|не возвращен|не добавлен)\b")
 
 
 def is_change(entry: str) -> bool:
-    return not any(word in entry for word in NOT_CHANGES)
+    return NOT_CHANGES.search(entry) is None
 
 
 class Status(Enum):
