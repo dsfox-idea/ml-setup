@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import shlex
 import shutil
@@ -387,10 +388,13 @@ class Installer:
                     # On record before the .bak and the file are written: a run killed in between still knows them.
                     self.ledger.blocks[str(path)] = {**state, "digest": None}
                     self.ledger.save(self.layout.config_dir)
+                    # Whole or not at all: a .bak cut short would be taken for a finished move on the next run.
+                    partial = backup.with_name(backup.name + ".part")
                     if current is None:
-                        backup.write_bytes(path.read_bytes())  # the whole file: byte for byte, line endings too
+                        partial.write_bytes(path.read_bytes())  # the whole file: byte for byte, line endings too
                     else:
-                        backup.write_text(own, encoding="utf-8")
+                        partial.write_text(own, encoding="utf-8")
+                    os.replace(partial, backup)
                 self.changes.append(f"твои правила сохранены: {backup}")
         text = ManagedBlock.alone(rules) if backup else block.merged(rules)
         if not path.is_file() or path.read_text(encoding="utf-8") != text:
