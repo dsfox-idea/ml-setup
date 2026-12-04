@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import signal
 import subprocess
 import sys
@@ -44,7 +45,10 @@ LOG_PATH: Path | None = None
 def configure_logging(layout: OsLayout, verbose: bool, dry_run: bool) -> Path:
     """setup.log in the configuration folder; a --dry-run logs to a temporary file and leaves the machine as it is."""
     if dry_run:
-        path = Path(tempfile.gettempdir()) / "ml-setup-dry-run.log"
+        # A file of this run: a shared name in /tmp may belong to another user of the machine.
+        handle, name = tempfile.mkstemp(prefix="ml-setup-dry-run-", suffix=".log")
+        os.close(handle)
+        path = Path(name)
     else:
         layout.config_dir.mkdir(parents=True, exist_ok=True)
         path = layout.config_dir / "setup.log"

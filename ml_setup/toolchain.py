@@ -19,7 +19,7 @@ from .runner import DOWNLOAD, CommandError, CommandRunner
 
 log = logging.getLogger("ml_setup")
 
-CLAUDE_UNIX = ["bash", "-c", "curl -fsSL https://claude.ai/install.sh | bash"]
+CLAUDE_UNIX = ["bash", "-c", "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash"]
 CLAUDE_WINDOWS = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"]
 CODEX_WINDOWS = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://chatgpt.com/codex/install.ps1 | iex"]
 
@@ -28,13 +28,13 @@ def windows_powershell_env() -> dict[str, str]:
     """Windows PowerShell started from a PowerShell 7 session inherits its PSModulePath and then cannot load its own
     modules (Get-FileHash is missing and the official installers stop); without the variable it rebuilds the default."""
     return {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
-BREW_INSTALL = ["/bin/bash", "-c", "curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh | /bin/bash"]
+BREW_INSTALL = ["/bin/bash", "-c", "set -o pipefail; curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh | /bin/bash"]
 WINGET_IDS = {"git": "Git.Git", "node": "OpenJS.NodeJS.LTS", "gh": "GitHub.cli"}
 BREW_NAMES = {"git": ["git"], "node": ["node"], "gh": ["gh"], "codex": ["--cask", "codex"], "github-mcp-server": ["github-mcp-server"]}
 APT_NAMES = {"git": "git", "node": "nodejs npm", "gh": "gh"}
 GITHUB_MCP_REPO = "github/github-mcp-server"
 NODE_MINIMUM = (20, 19)
-NODESOURCE = ["bash", "-c", "curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -"]
+NODESOURCE = ["bash", "-c", "set -o pipefail; curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -"]
 
 
 class ToolchainError(RuntimeError):
