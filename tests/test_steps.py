@@ -152,5 +152,13 @@ class ReviewFindingsTest(unittest.TestCase):
         self.assertEqual(first.calls, 2)
 
 
+class SecondReviewStepsTest(unittest.TestCase):
+    def test_an_answer_the_question_does_not_offer_falls_back_instead_of_crashing(self):
+        from ml_setup.prompter import AnswersPrompter
+        for answers in ({"failure:first": "retry"}, {"failure": "skip"}):
+            with self.subTest(answers=answers), self.assertRaises(SetupStopped):
+                StepRunner(AnswersPrompter(answers), ask=False).run_all(steps(Flaky(100)))
+
+
 if __name__ == "__main__":
     unittest.main()

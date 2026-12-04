@@ -22,7 +22,7 @@ from .runner import DOWNLOAD, CommandRunner
 from .settings import HookEntry, HookTable, JsonDocument, SettingKeys
 from .skills import ExternalSkills
 from .statem import PYTHON_VERSION, StatemInstaller
-from .steps import Status, Step, StepResult, StepRunner
+from .steps import SetupStopped, Status, Step, StepResult, StepRunner
 from .toolchain import Toolchain, ToolchainError
 
 log = logging.getLogger("ml_setup")
@@ -30,6 +30,8 @@ log = logging.getLogger("ml_setup")
 AGENT_TITLES = {"claude": "Claude Code", "codex": "Codex"}
 LOGIN_HINTS = {"claude": "claude auth login", "codex": "codex login", "gh": "gh auth login"}
 LOGIN_TITLES = {**AGENT_TITLES, "gh": "GitHub CLI"}
+# Run after the report of the main part: the sign-ins, and the GitHub MCP server that needs the GitHub one.
+LATE_STEPS = ("logins", "github_mcp")
 
 
 MCP_CHANGE = re.compile(r"^(\w+): MCP (\S+) (.+)$")
@@ -123,17 +125,37 @@ class Installer:
                  hint="исправь или убери файл из сообщения и запусти setup снова"),
             self._step("statem", "StateM", self._step_statem),
             self._step("mcp", "MCP-серверы", lambda: self._step_mcp(profile), kind="mcp"),
-            self._step("plugins", "Плагины Claude", lambda: self._step_plugins(profile), optional=True, kind="plugins"),
+            self._step("plugins", "Плагины Claude", lambda: self._step_plugins(profile), optional=profile.uses("claude"),
+                       kind="plugins"),
             self._step("logins", "Входы", lambda: self._step_logins(profile), optional=True, kind="logins"),
             self._step("github_mcp", "GitHub MCP", lambda: self._step_github_mcp(profile), kind="mcp"),
         ]
         return steps
 
-    def install(self, profile: Profile, stack: LayerStack, ask: bool = False) -> list[tuple[Step, StepResult]]:
+    def install(self, profile: Profile, stack: LayerStack, ask: bool = False,
+                between=None) -> list[tuple[Step, StepResult]]:
         """Runs every step; raises SetupStopped when one fails and is not skipped. `ask`: a person answers failure
-        questions; without one an optional step that fails is skipped and a required one stops the setup."""
+        questions; without one an optional step that fails is skipped, a required one stops the setup, and no
+        sign-in starts unasked. `between(results)` runs after the main part, before the sign-ins (the report of
+        the main part)."""
         self._renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
-        return StepRunner(self.prompter, ask, set(profile.skipped_steps)).run_all(self.steps(profile, stack))
+        self._ask = ask
+        steps = self.steps(profile, stack)
+        main = [step for step in steps if step.key not in LATE_STEPS]
+        late = [step for step in steps if step.key in LATE_STEPS]
+        runner = StepRunner(self.prompter, ask, set(profile.skipped_steps))
+        try:
+            results = runner.run_all(main)
+        except SetupStopped as stop:
+            stop.results += [(step, StepResult(Status.NOT_RUN)) for step in late]
+            raise
+        if between is not None and "logins" not in profile.skipped_steps and self._pending_logins(profile):
+            between(results)
+        try:
+            return results + runner.run_all(late)
+        except SetupStopped as stop:
+            stop.results = results + stop.results
+            raise
 
     def _installing(self, action) -> list[str]:
         """Runs `action`; every program that appeared meanwhile is a change, also when `action` fails later."""
@@ -147,7 +169,11 @@ class Installer:
     def _step_programs(self, profile: Profile) -> StepResult:
         def ensure() -> None:
             self.toolchain.ensure("git")
+            node_before = self.toolchain.node_version()
             node_warning = self.toolchain.ensure_node()
+            node_after = self.toolchain.node_version()
+            if node_before is not None and node_after is not None and node_after != node_before:
+                self.changes.append(f"Node.js обновлен до {node_after[0]}.{node_after[1]}")
             if node_warning and node_warning not in self.warnings:
                 self.warnings.append(node_warning)
             for agent in profile.agents:
@@ -156,7 +182,7 @@ class Installer:
                 raise ToolchainError("uv не найден: запускай визард через setup.sh / setup.ps1, они его ставят")
 
         changes = self._installing(ensure)
-        return self._result(changes, "все уже стояли", "поставлено: " + ", ".join(change.split()[-1] for change in changes) if changes else "")
+        return self._result(changes, "все уже стояли")
 
     def _step_gh(self) -> StepResult:
         return self._result(self._installing(lambda: self.toolchain.ensure("gh")), "уже стоит")
@@ -200,7 +226,14 @@ class Installer:
 
     def _step_statem(self) -> StepResult:
         statem = StatemInstaller(self.layout, self.runner, self.ledger, self._tool("uv"), self._tool("git"))
-        return self._result(self._changes_during(lambda: statem.apply(self.writer)), "уже стоит")
+
+        def apply() -> None:
+            try:
+                statem.apply(self.writer)
+            finally:
+                self.changes += statem.changes
+
+        return self._result(self._changes_during(apply), "уже стоит")
 
     def _github_names(self) -> set[str]:
         return {entry["name"] for entry in McpCatalog().entries if entry["choice"] == "github"}
@@ -237,10 +270,14 @@ class Installer:
             self.warnings += [warning for warning in plugins.warnings if warning not in self.warnings]
         return self._result(self._progress(), "уже стоят")
 
-    def _step_logins(self, profile: Profile) -> StepResult:
+    def _pending_logins(self, profile: Profile) -> list[str]:
         pending = [agent for agent in profile.agents if not self._logged_in(agent)]
         if profile.github_mcp and self.environment.has("gh") and not self._logged_in("gh"):
             pending.append("gh")
+        return pending
+
+    def _step_logins(self, profile: Profile) -> StepResult:
+        pending = self._pending_logins(profile)
         if not pending:
             return StepResult(Status.UNCHANGED, "все входы уже выполнены")
         outcomes, later = [], []
@@ -248,7 +285,8 @@ class Installer:
             title = LOGIN_TITLES[tool]
             try:
                 if self.prompter.choose(f"login:{tool}", f"{title}: вход не выполнен. Войти сейчас? Откроется браузер; "
-                                        "Ctrl+C — пропустить вход", [("login", "Войти сейчас"), ("later", "Позже")], "login") == "login":
+                                        "Ctrl+C — пропустить вход", [("login", "Войти сейчас"), ("later", "Позже")],
+                                        "login" if self._ask else "later") == "login":
                     self._login(tool, title)
             except KeyboardInterrupt:
                 log.info("login %s: skipped with Ctrl+C at the question", tool)

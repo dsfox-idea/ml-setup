@@ -74,8 +74,13 @@ class Report:
                 found.append(result.hint)
         return found
 
-    def text(self) -> str:
+    def text(self, main_part: bool = False) -> str:
+        """The whole report; `main_part`: a short one for the part before the sign-ins, which then follow."""
         width = max((len(step.title) for step, _result in self.results), default=0)
+        if main_part:
+            passed = self._count(Status.DONE, Status.UNCHANGED)
+            return (f"\nОсновная часть готова: {passed} из {len(self.results)} шагов. {self.changed()}\n"
+                    "Дальше — входы в аккаунты; полный итог — после них.")
         lines = [self.verdict(), ""]
         for step, result in self.results:
             summary = result.summary or ("не запускался" if result.status is Status.NOT_RUN else "")

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -79,25 +81,44 @@ class CommandRunner:
         """No terminal input: a program that would ask a question fails instead of waiting unseen. Every
         `heartbeat` seconds a line says the command still runs; past `timeout` it is killed."""
         started = time.monotonic()
+        # Its own process group: a command past its limit, or one left by Ctrl+C, is stopped with its children
+        # (git-remote-https under git, curl under brew, node under cmd /c), so a retry does not run beside it.
+        group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
         process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, text=True, errors="replace")
+                                   stderr=subprocess.STDOUT, text=True, errors="replace", **group)
         with process:
-            while True:
-                elapsed = time.monotonic() - started
-                try:
-                    output, _ = process.communicate(timeout=max(0.01, min(self.heartbeat, timeout - elapsed)))
-                    return process.returncode, output or ""
-                except subprocess.TimeoutExpired:
+            try:
+                while True:
                     elapsed = time.monotonic() - started
-                    if elapsed >= timeout:
-                        process.kill()
-                        try:
-                            process.communicate(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            log.warning("%s: output pipe still open after kill", shown)
-                        reason = f"не ответила за {int(timeout)} с, остановлена"
-                        raise CommandError(f"{shown}: {reason}", shown, reason) from None
-                    print(f"  еще идет: {shorten(shown)}, {int(elapsed)} с", file=sys.stderr, flush=True)
+                    try:
+                        output, _ = process.communicate(timeout=max(0.01, min(self.heartbeat, timeout - elapsed)))
+                        return process.returncode, output or ""
+                    except subprocess.TimeoutExpired:
+                        elapsed = time.monotonic() - started
+                        if elapsed >= timeout:
+                            stop_tree(process, shown)
+                            reason = f"не ответила за {int(timeout)} с, остановлена"
+                            raise CommandError(f"{shown}: {reason}", shown, reason) from None
+                        print(f"  еще идет: {shorten(shown)}, {int(elapsed)} с", file=sys.stderr, flush=True)
+            except KeyboardInterrupt:
+                stop_tree(process, shown)
+                raise
+
+
+def stop_tree(process: subprocess.Popen, shown: str) -> None:
+    """Kills the command and every process it started (its process group; the process tree on Windows)."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False)
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    process.kill()
+    try:
+        process.communicate(timeout=5)
+    except subprocess.TimeoutExpired:
+        log.warning("%s: output pipe still open after kill", shown)
 
 
 def shorten(command: str, limit: int = 80) -> str:

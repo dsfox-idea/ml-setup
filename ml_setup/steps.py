@@ -52,7 +52,7 @@ class StepResult:
         """Done with `summary` (or the changes themselves) when something changed, `unchanged` otherwise; notes
         (the person's own thing left as it is) are shown but do not make a step done."""
         if not any(is_change(change) for change in changes):
-            return cls(Status.UNCHANGED, summary or unchanged, list(changes), hint)
+            return cls(Status.UNCHANGED, (summary if changes else "") or unchanged, list(changes), hint)
         return cls(Status.DONE, summary or "; ".join(changes), list(changes), hint)
 
 
@@ -160,6 +160,12 @@ class StepRunner:
         if not self.ask and not (answer_for and answer_for(f"failure:{step.key}") is not None):
             self.prompter.show(f"  ✖ {step.title}: {reason}")
             return fallback
-        choice = self.prompter.choose(f"failure:{step.key}", f"Шаг «{step.title}» не удался: {reason}\nЧто делать?",
-                                      options, "retry" if attempt < MAX_ATTEMPTS else fallback)
+        try:
+            choice = self.prompter.choose(f"failure:{step.key}", f"Шаг «{step.title}» не удался: {reason}\nЧто делать?",
+                                          options, "retry" if attempt < MAX_ATTEMPTS else fallback)
+        except ValueError as error:
+            # An answers file with an answer this question does not offer (retry after the last attempt, skip
+            # for a required step): the default for a run without a person.
+            log.info("failure answer for %s not usable: %s", step.key, error)
+            return fallback
         return choice if choice in {value for value, _label in options} else fallback

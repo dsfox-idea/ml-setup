@@ -283,6 +283,56 @@ class PartialStepTest(ResilienceBase):
         self.assertEqual(config.read_text(encoding="utf-8"), broken)
 
 
+class SecondReviewTest(ResilienceBase):
+    def stack(self, profile):
+        return LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(Path(path)) for path in profile.layers]])
+
+    def results(self, profile, environment=None, prompter=None, runner=None, **options):
+        runner = runner or FaultyRunner(self.home)
+        installer = Installer(environment or self.environment(), runner, prompter or AnswersPrompter({}), self.ledger)
+        return {step.key: result for step, result in installer.install(profile, self.stack(profile), **options)}, runner
+
+    def test_without_a_person_no_sign_in_starts_unasked(self):
+        self.fresh()
+        environment = self.environment()
+        environment.claude = dataclasses.replace(environment.claude, logged_in=False)
+        results, runner = self.results(self.profile(["claude"], workplace=False), environment)
+        self.assertEqual(results["logins"].status, Status.SKIPPED_BY_CHOICE)
+        self.assertFalse(runner.ran("auth", "login"))
+
+    def test_a_second_run_says_unchanged_and_the_first_one_names_statem(self):
+        self.fresh()
+        profile = self.profile(["claude"], workplace=False)
+        first, runner = self.results(profile)
+        self.assertTrue(any("StateM скачан" in change for change in first["statem"].changes), first["statem"])
+        second, _runner = self.results(profile, runner=runner)
+        self.assertEqual((second["hook_python"].status, second["hook_python"].summary), (Status.UNCHANGED, "уже есть"))
+
+    def test_plugins_are_removed_after_claude_is_dropped_even_when_the_step_was_unticked(self):
+        self.fresh()
+        profile = self.profile(["claude", "codex"], workplace=False)
+        _first, runner = self.results(profile)
+        self.assertTrue(self.ledger.plugins)
+        profile = self.profile(["codex"], workplace=False)
+        profile.skipped_steps = ["plugins"]
+        results, runner = self.results(profile, runner=runner)
+        self.assertNotEqual(results["plugins"].status, Status.SKIPPED_BY_CHOICE)
+        self.assertEqual(self.ledger.plugins, [])
+
+    def test_the_main_part_is_reported_before_the_sign_ins(self):
+        self.fresh()
+        environment = self.environment()
+        environment.claude = dataclasses.replace(environment.claude, logged_in=False)
+        prompter = RecordingAnswers({"login:claude": "later"})
+        seen = []
+        self.results(self.profile(["claude"], workplace=False), environment, prompter,
+                     between=lambda results: seen.append(([step.key for step, _ in results], list(prompter.asked))))
+        keys, asked_before = seen[0]
+        self.assertNotIn("logins", keys)
+        self.assertNotIn("login:claude", asked_before)
+        self.assertIn("login:claude", prompter.asked)
+
+
 class ClosedInputTest(unittest.TestCase):
     def test_a_question_without_a_terminal_ends_with_a_message_not_a_traceback(self):
         with tempfile.TemporaryDirectory() as directory:

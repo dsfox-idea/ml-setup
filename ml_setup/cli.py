@@ -96,8 +96,11 @@ class SetupCommand:
             profile.save(self.layout.config_dir)
         installer = Installer(environment, self.runner, self.prompter, self.ledger)
         stopped = None
+        def main_part_done(results) -> None:
+            self.prompter.show(Report(results, self.log_path, dry_run=self.runner.dry_run).text(main_part=True))
+
         try:
-            results = installer.install(profile, stack, ask=self._ask_on_failure())
+            results = installer.install(profile, stack, ask=self._ask_on_failure(), between=main_part_done)
         except SetupStopped as stop:
             stopped, results = stop, stop.results
         finally:

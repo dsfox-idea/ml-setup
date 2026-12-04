@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -57,6 +58,30 @@ class CommandRunnerTest(unittest.TestCase):
     def test_a_failing_command_says_its_exit_code_and_output(self):
         with self.assertRaisesRegex(CommandError, "завершилась с кодом 3: boom"):
             CommandRunner().run(self.python("import sys; print('boom'); sys.exit(3)"), timeout=20)
+
+
+class ProcessTreeTest(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "process groups are POSIX; Windows uses taskkill /T")
+    def test_a_command_past_its_limit_is_stopped_with_its_children(self):
+        with tempfile.TemporaryDirectory() as directory:
+            pid_file = Path(directory) / "child.pid"
+            code = ("import subprocess, sys, time; "
+                    "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)']); "
+                    f"open({str(pid_file)!r}, 'w').write(str(child.pid)); time.sleep(60)")
+            with self.assertRaises(CommandError):
+                CommandRunner(heartbeat=0.2).run([sys.executable, "-I", "-c", code], timeout=2)
+            child = int(pid_file.read_text())
+            for _attempt in range(50):
+                try:
+                    os.kill(child, 0)
+                except ProcessLookupError:
+                    break
+                except PermissionError:
+                    break
+                time.sleep(0.1)
+            else:
+                os.kill(child, 9)
+                self.fail("the child of a stopped command is still running")
 
 
 class AgentLoginTest(unittest.TestCase):
