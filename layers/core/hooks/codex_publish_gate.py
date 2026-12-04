@@ -7,7 +7,8 @@ are not checked here.
 Codex (review_model of the person's Codex configuration, else its model; medium effort, read-only sandbox) gets the PR diff without documents and
 the PR description as the requirement. Findings P0-P1 deny the command once per diff; publishing
 the same diff again is allowed with a warning, so a disputed finding does not lock the PR. P2-P3
-are shown as a warning. A verdict is remembered per diff and not repeated.
+are shown as a warning. A verdict is remembered per diff and not repeated. A crash before the command is
+recognised as a publication lets it through with a warning; a failure after that denies it.
 
 Manual mode for PRs published in a web UI:
     codex_publish_gate.py --gh-pr N --repo DIR
@@ -128,11 +129,15 @@ def hook() -> int:
         publication = Publication.parse((payload.get("tool_input") or {}).get("command", ""), Path(payload.get("cwd") or os.getcwd()))
         if publication is None:
             return 0
-        decision, message = PublishGate(publication).check()
-    except Exception as error:  # the gate must not stop work because of its own failure
+    except Exception as error:  # a crash before a publication is recognised must not stop ordinary work
         log(f"gate error: {error!r}")
         print(json.dumps({"systemMessage": f"Codex-ревью перед публикацией не выполнено: {str(error)[:300]}"}, ensure_ascii=False))
         return 0
+    try:
+        decision, message = PublishGate(publication).check()
+    except Exception as error:  # a publication that was not reviewed does not go out
+        log(f"gate error: {error!r}")
+        decision, message = "deny", f"Публикация PR остановлена: Codex-ревью не выполнено ({type(error).__name__}: {str(error)[:300]})"
     if decision == "deny":
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                  "permissionDecisionReason": message},

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import subprocess
 import sys
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -93,10 +96,27 @@ class ReviewGateTest(unittest.TestCase):
         self.assertIsNotNone(review_gate.gated_directory("git push origin HEAD", Path("/tmp/repo"), on_pr_branch))
 
     def test_evidence_that_cannot_be_checked_blocks(self):
-        for error in (EvidenceError("no HEAD"), subprocess.TimeoutExpired(["git"], 30), OSError("gone")):
+        for error in (EvidenceError("no HEAD"), subprocess.TimeoutExpired(["git"], 30), OSError("gone"),
+                      KeyError("digest"), TypeError("a gate bug")):
             broken = mock.Mock(**{"verdict.side_effect": error})
             with self.subTest(error=type(error).__name__):
                 self.assertTrue(self.denied(self.decide("gh pr create", broken)))
+
+    def test_a_check_past_the_deadline_blocks_instead_of_timing_the_hook_out(self):
+        with mock.patch.object(review_gate, "decide", side_effect=lambda payload: time.sleep(2)):
+            started = time.monotonic()
+            answer = review_gate.decide_in_time({"tool_name": "Bash"}, deadline=0.2)
+        self.assertTrue(self.denied(answer))
+        self.assertLess(time.monotonic() - started, 1.5)
+
+    def test_a_crash_before_a_publication_is_recognised_lets_the_command_through(self):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(review_gate, "gated_directory", side_effect=ValueError("parser bug")), \
+                mock.patch.object(sys, "stdin", io.StringIO('{"tool_name": "Bash", "tool_input": {"command": "ls"}}')), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            review_gate.main()
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("parser bug", stderr.getvalue())
 
     def test_drafts_pushes_without_a_pr_and_mentions_pass(self):
         for command in ("gh pr create --draft", "gh pr create -d", "gh pr view", "git push", "git push --dry-run",

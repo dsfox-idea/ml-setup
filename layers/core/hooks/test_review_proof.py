@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import os
 import subprocess
 import sys
@@ -252,6 +255,36 @@ class SecondReviewOfProofTest(unittest.TestCase):
                 claude.ask("p", "{}")
         command = run_tree.call_args.args[0]
         self.assertEqual(command[command.index("--add-dir") + 1], "/tmp/scratch")
+
+
+class CodexHookFailureTest(unittest.TestCase):
+    """A failure of the Codex gate itself: before a publication is recognised it lets the command through,
+    after that it denies."""
+
+    def hook(self, parse=None, check=None) -> dict:
+        import codex_publish_gate
+
+        stdout = io.StringIO()
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr create"}, "cwd": "/tmp"})
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(codex_publish_gate, "LOG", Path(directory) / "gate.log"), \
+                mock.patch.object(codex_publish_gate, "STATE_DIR", Path(directory)), \
+                mock.patch.object(codex_publish_gate.Publication, "parse", **parse), \
+                mock.patch.object(codex_publish_gate, "PublishGate", **(check or {})), \
+                mock.patch.object(sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(stdout):
+            self.assertEqual(codex_publish_gate.hook(), 0)
+        return json.loads(stdout.getvalue() or "{}")
+
+    def test_a_crash_while_recognising_the_command_lets_it_through_with_a_warning(self):
+        answer = self.hook(parse={"side_effect": ValueError("parser bug")})
+        self.assertNotIn("hookSpecificOutput", answer)
+        self.assertIn("parser bug", answer["systemMessage"])
+
+    def test_a_crash_of_the_review_denies_the_publication(self):
+        failing = mock.Mock(**{"return_value.check.side_effect": RuntimeError("codex: not logged in")})
+        answer = self.hook(parse={"return_value": mock.Mock()}, check={"new": failing})
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("not logged in", answer["hookSpecificOutput"]["permissionDecisionReason"])
 
 
 class GateOfProofTest(unittest.TestCase):
