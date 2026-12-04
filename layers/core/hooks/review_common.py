@@ -930,7 +930,13 @@ class ProofCheck:
                 continue
             current += char
         parts.append(current)
-        return " ".join(part for part in parts if (part.split() or [""])[0].lower() in cls.ECHOES)
+        return " ".join(part for part in parts if cls._program(part) in cls.ECHOES)
+
+    @staticmethod
+    def _program(part: str) -> str:
+        """The program a part runs: `(echo`, `{ echo`, `/bin/echo` and `command echo` all run echo."""
+        words = [word for word in part.replace("(", " ").replace("{", " ").split() if word not in ("command", "builtin")]
+        return Path(words[0]).name.lower() if words else ""
 
     def confirm(self, findings: list[dict]) -> None:
         self.unconfirmed(findings)

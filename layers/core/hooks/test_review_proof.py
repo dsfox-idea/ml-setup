@@ -297,9 +297,11 @@ class SecondReviewOfProofTest(unittest.TestCase):
         findings = [finding(command="python3 -c \"from m import f; print(f({'confirmed': True}))\"", observed="True")]
         ProofCheck(lambda prompt, schema: {"results": [{"index": 1, "exit_code": 0, "output": "True"}]}).confirm(findings)
         self.assertTrue(findings[0]["confirmed"])
-        chained = [finding(command="python3 r.py; echo True", observed="True")]
-        ProofCheck(lambda prompt, schema: {"results": [{"index": 1, "exit_code": 0, "output": "True"}]}).confirm(chained)
-        self.assertFalse(chained[0]["confirmed"])
+        for command in ("python3 r.py; echo True", "/bin/echo True", "(echo True)", "{ echo True; }", "command echo True"):
+            with self.subTest(command=command):
+                chained = [finding(command=command, observed="True")]
+                ProofCheck(lambda prompt, schema: {"results": [{"index": 1, "exit_code": 0, "output": "True"}]}).confirm(chained)
+                self.assertFalse(chained[0]["confirmed"])
 
     def test_a_failure_while_making_the_copy_removes_it(self):
         with tempfile.TemporaryDirectory() as directory:
