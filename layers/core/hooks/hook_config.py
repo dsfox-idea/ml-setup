@@ -69,6 +69,15 @@ class HookConfig:
             return {}
         return {key: item for key, item in value.items() if isinstance(key, str) and isinstance(item, str)}
 
+    def review_model(self) -> str | None:
+        """The Claude model of the independent reviewer; set it to a model other than the one that writes the code."""
+        value = self.data.get("review_model")
+        return value if isinstance(value, str) and value.strip() else None
+
+    def review_effort(self) -> str | None:
+        value = self.data.get("review_effort")
+        return value if isinstance(value, str) and value.strip() else None
+
     def root_commands(self) -> list[list[str]]:
         """Commands that print a working-copy root, tried after `git rev-parse --show-toplevel`."""
         value = self.data.get("root_commands")

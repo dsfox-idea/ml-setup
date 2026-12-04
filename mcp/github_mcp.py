@@ -11,6 +11,9 @@ import subprocess
 import sys
 
 
+EXCLUDED_TOOLS = "push_files,create_or_update_file,delete_file,merge_pull_request"
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print("usage: github_mcp.py <github-mcp-server>", file=sys.stderr)
@@ -23,7 +26,8 @@ def main() -> int:
     if not token:
         print("github MCP: gh is not logged in; run `gh auth login`", file=sys.stderr)
         return 1
-    environment = {**os.environ, "GITHUB_PERSONAL_ACCESS_TOKEN": token}
+    # Code reaches a repository only through a pull request: no direct file writes, no merges from the agent.
+    environment = {**os.environ, "GITHUB_PERSONAL_ACCESS_TOKEN": token, "GITHUB_EXCLUDE_TOOLS": EXCLUDED_TOOLS}
     command = [sys.argv[1], "stdio"]
     if os.name == "nt":
         return subprocess.run(command, env=environment, check=False).returncode

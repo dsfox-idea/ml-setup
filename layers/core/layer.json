@@ -29,7 +29,7 @@
   ],
   "settings": {
     "claude": {
-      "permissions": {"allow": ["Read", "Glob", "Grep"]},
+      "permissions": {"allow": ["Read", "Glob", "Grep"], "ask": ["Bash(gh pr merge *)"]},
       "modelSettings": {"claude-opus-5-5": {"effortLevel": "high"}},
       "skillListingBudgetFraction": 0.05,
       "tui": "fullscreen"

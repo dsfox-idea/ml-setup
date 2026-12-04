@@ -705,8 +705,9 @@ class ClaudeReviewer:
     def __init__(self, workdir: Path, prompt: ReviewPrompt | None = None, model: str | None = None, effort: str | None = None):
         self.workdir = workdir
         self.prompt = prompt or ReviewPrompt.from_checklist()
-        self.model = model or self.MODEL
-        self.effort = effort or self.EFFORT
+        config = HookConfig()
+        self.model = model or config.review_model() or self.MODEL
+        self.effort = effort or config.review_effort() or self.EFFORT
         self.cost_usd: float | None = None
 
     @property

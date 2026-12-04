@@ -33,11 +33,47 @@ class PullRequests:
         return self.key(directory, branch) in self.open_in
 
 
+class Branches:
+    """A repository on `current` whose remote names `default` as its default branch."""
+
+    def __init__(self, current="feature", default="main", remote_empty=False):
+        self.current_branch, self.default, self.remote_empty = current, default, remote_empty
+
+    def current(self, directory: Path) -> str | None:
+        return self.current_branch
+
+    def names(self, directory: Path, remote: str) -> set[str]:
+        return review_gate.ProtectedBranches.NAMES | {self.default}
+
+    def remote_has_branches(self, directory: Path, remote: str) -> bool:
+        return not self.remote_empty
+
+
 class ReviewGateTest(unittest.TestCase):
-    def decide(self, command, evidence, open_in=(), tool="Bash", key="command") -> dict | None:
+    def decide(self, command, evidence, open_in=(), tool="Bash", key="command", branches=None) -> dict | None:
         payload = {"tool_name": tool, "tool_input": {key: command}, "cwd": "/tmp/repo"}
         with mock.patch.object(review_gate, "Repository"), mock.patch.object(review_gate, "Evidence", return_value=evidence):
-            return review_gate.decide(payload, PullRequests({Path(path) for path in open_in}))
+            return review_gate.decide(payload, PullRequests({Path(path) for path in open_in}), branches or Branches())
+
+    def test_a_push_to_a_protected_branch_is_denied_even_with_evidence(self):
+        on_main = Branches(current="main")
+        for command, branches in (("git push", on_main), ("git push origin HEAD", on_main), ("git push -u origin main", Branches()),
+                                  ("git push origin feature:master", Branches()), ("git push origin HEAD:trunk", Branches(default="trunk")),
+                                  ("git push --all", Branches()), ("git commit -m x && git push", on_main),
+                                  ("git -C ../other push origin main", Branches()), ("git push --follow-tags", on_main)):
+            with self.subTest(command=command):
+                answer = self.decide(command, self.present, branches=branches)
+                self.assertTrue(self.denied(answer))
+                self.assertIn("только через PR", answer["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_pushes_that_do_not_send_code_to_a_protected_branch_pass(self):
+        on_main = Branches(current="main")
+        for command, branches in (("git push -u origin feature", on_main), ("git push", Branches()), ("git push --tags", on_main),
+                                  ("git push origin v1.2", Branches()), ("git push --dry-run", on_main),
+                                  ("git push origin --delete old", on_main), ("git push -u origin main", Branches(remote_empty=True)),
+                                  ("git status && gh pr merge 3", on_main), ("git commit -m 'git push origin main'", on_main)):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, self.present, branches=branches))
 
     @staticmethod
     def denied(answer: dict | None) -> bool:

@@ -3,7 +3,9 @@
 Gated: `gh pr create` (not --draft), `gh pr ready`, and `git push` from a branch with an open non-draft PR.
 Evidence comes from review_evidence.py, which runs the tests and an independent review itself: a passing test
 run on HEAD and a review of the diff without undisputed P0-P1 (Claude reviews when Claude Code is installed,
-otherwise Codex). The agent cannot write either. Pushes without a PR (a personal project's main) are not gated.
+otherwise Codex). The agent cannot write either. A push to main, master or the remote's default branch is
+denied: code reaches it only through a PR (an empty remote may take its first branch). Other pushes without a
+PR are not gated.
 
 Evidence that cannot be checked blocks the command. Fail-open only when the gate itself crashes: it must not
 stop work because of its own bug; a warning is returned then.
@@ -97,6 +99,68 @@ def git_subcommand(words: list[str], directory: Path) -> tuple[str | None, Path]
     return (words[index] if index < len(words) else None), directory
 
 
+class ProtectedBranches:
+    """Branches that take code only through a pull request: main, master and the remote's default branch."""
+
+    NAMES = {"main", "master"}
+
+    @staticmethod
+    def _git(directory: Path, arguments: list[str]) -> str | None:
+        try:
+            result = run(["git", *arguments], directory, 20)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    def current(self, directory: Path) -> str | None:
+        return self._git(directory, ["rev-parse", "--abbrev-ref", "HEAD"])
+
+    def names(self, directory: Path, remote: str) -> set[str]:
+        default = self._git(directory, ["symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD"])
+        return self.NAMES | ({default.split("/", 1)[-1]} if default else set())
+
+    def remote_has_branches(self, directory: Path, remote: str) -> bool:
+        """An empty remote takes its first branch by a direct push; unknown counts as not empty."""
+        heads = self._git(directory, ["ls-remote", "--heads", remote])
+        return heads is None or bool(heads)
+
+
+def pushed_remote(arguments: list[str]) -> str:
+    index = 0
+    while index < len(arguments):
+        word = arguments[index]
+        if word in PUSH_OPTIONS_WITH_VALUE:
+            index += 2
+            continue
+        if not word.startswith("-"):
+            return word
+        index += 1
+    return "origin"
+
+
+def protected_push(command: str, cwd: Path, protected=None) -> str | None:
+    """The protected branch the first matching `git push` of the line sends code to, or None."""
+    protected = protected or ProtectedBranches()
+    for words, directory in ShellCommand(command).launched(cwd, {"git"}):
+        subcommand, directory = git_subcommand(words, directory)
+        if subcommand != "push":
+            continue
+        arguments = words[words.index("push") + 1:]
+        remote = pushed_remote(arguments)
+        names = protected.names(directory, remote)
+        if set(arguments) & {"--all", "--mirror", "--branches"}:
+            targets = set(names)
+        else:
+            branches = pushed_branches(arguments) or []
+            if branches == [None] and "--tags" in arguments:
+                continue  # `git push --tags` alone sends tags, not the checked-out branch
+            targets = {branch if branch is not None else protected.current(directory) for branch in branches}
+        hit = sorted(target for target in targets if target in names)
+        if hit and protected.remote_has_branches(directory, remote):
+            return hit[0]
+    return None
+
+
 def gated_directory(command: str, cwd: Path, pull_requests=OpenPullRequest) -> Path | None:
     """The directory of the first command of the line that publishes code to reviewers, or None."""
     for words, directory in ShellCommand(command).launched(cwd, {"git", "gh"}):
@@ -124,11 +188,15 @@ def command_of(tool_input: dict) -> str:
     return shlex.join(command) if isinstance(command, list) else str(command)
 
 
-def decide(payload: dict, pull_requests=OpenPullRequest) -> dict | None:
+def decide(payload: dict, pull_requests=OpenPullRequest, protected=None) -> dict | None:
     if payload.get("tool_name") not in ("Bash", "exec_command"):
         return None
     tool_input = payload.get("tool_input") or {}
     cwd = Path(str(tool_input.get("workdir") or payload.get("cwd") or os.getcwd()))
+    branch = protected_push(command_of(tool_input), cwd, protected)
+    if branch:
+        return deny(f"Push в {branch} заблокирован: код попадает в {branch} только через PR. "
+                    "Закоммить в рабочую ветку, запушь ее и открой PR (`gh pr create`).")
     directory = gated_directory(command_of(tool_input), cwd, pull_requests)
     if directory is None:
         return None
