@@ -18,7 +18,7 @@ from .oslayout import OsLayout
 
 TEMPLATE = re.compile(r"\{\{(\w+)\}\}")
 TEMPLATED_SUFFIXES = {".md"}
-ALWAYS_EXCLUDED = ("__pycache__", "*.pyc", "test_*", ".DS_Store")
+ALWAYS_EXCLUDED = ("__pycache__", "*.pyc", "test_*", ".DS_Store", "._*")  # ._*: AppleDouble files of a Mac archive
 
 
 class LayerError(ValueError):
