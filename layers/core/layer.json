@@ -5,129 +5,32 @@
     "corporate_publish_note": "",
     "corporate_push_note": ""
   },
-  "rules": {
-    "claude": "rules/core.md",
-    "codex": "rules/codex.md"
-  },
+  "rules": {"claude": "rules/core.md", "codex": "rules/codex.md"},
   "files": [
-    {
-      "from": "phases",
-      "to": "claude:phases"
-    },
-    {
-      "from": "hooks",
-      "to": "claude:hooks"
-    },
-    {
-      "from": "hooks",
-      "to": "codex:hooks",
-      "requires_agents": [
-        "codex"
-      ]
-    },
-    {
-      "from": "statem/dev-task.yaml",
-      "to": "claude:statem/dev-task.yaml"
-    },
-    {
-      "from": "statem/project_state.py",
-      "to": "claude:statem/project_state.py"
-    },
-    {
-      "from": "statem/statem_cli.py",
-      "to": "claude:statem/statem_cli.py"
-    },
-    {
-      "from": "skills/use-statem",
-      "to": "claude:skills/use-statem"
-    },
-    {
-      "from": "skills/use-statem",
-      "to": "codex:skills/use-statem",
-      "requires_agents": [
-        "codex"
-      ]
-    },
-    {
-      "from": "agents",
-      "to": "claude:agents"
-    }
+    {"from": "phases", "to": "claude:phases"},
+    {"from": "hooks", "to": "claude:hooks"},
+    {"from": "hooks", "to": "codex:hooks", "requires_agents": ["codex"]},
+    {"from": "statem/dev-task.yaml", "to": "claude:statem/dev-task.yaml"},
+    {"from": "statem/project_state.py", "to": "claude:statem/project_state.py"},
+    {"from": "statem/statem_cli.py", "to": "claude:statem/statem_cli.py"},
+    {"from": "skills/use-statem", "to": "claude:skills/use-statem"},
+    {"from": "skills/use-statem", "to": "codex:skills/use-statem", "requires_agents": ["codex"]},
+    {"from": "agents", "to": "claude:agents"}
   ],
   "hooks": [
-    {
-      "agent": "claude",
-      "event": "UserPromptSubmit",
-      "matcher": "",
-      "script": "phase_context.py",
-      "timeout": 10
-    },
-    {
-      "agent": "claude",
-      "event": "PostToolUse",
-      "matcher": "ExitPlanMode",
-      "script": "phase_context.py",
-      "timeout": 10
-    },
-    {
-      "agent": "claude",
-      "event": "SessionStart",
-      "matcher": "startup|compact",
-      "script": "phase_context.py",
-      "timeout": 10
-    },
-    {
-      "agent": "claude",
-      "event": "PreToolUse",
-      "matcher": "Edit|Write|NotebookEdit|Bash|Read|Grep|Glob|Skill",
-      "script": "phase_context.py",
-      "timeout": 10
-    },
-    {
-      "agent": "claude",
-      "event": "PreToolUse",
-      "matcher": "Bash",
-      "script": "codex_publish_gate.py",
-      "timeout": 900,
-      "requires_agents": [
-        "codex"
-      ]
-    },
-    {
-      "agent": "claude",
-      "event": "PreToolUse",
-      "matcher": "Bash",
-      "script": "review_gate.py",
-      "timeout": 60
-    },
-    {
-      "agent": "codex",
-      "event": "PreToolUse",
-      "matcher": "Bash",
-      "script": "review_gate.py",
-      "timeout": 60
-    },
-    {
-      "agent": "claude",
-      "event": "Stop",
-      "matcher": "",
-      "script": "statem_stop.py",
-      "timeout": 30
-    }
+    {"agent": "claude", "event": "UserPromptSubmit", "matcher": "", "script": "phase_context.py", "timeout": 10},
+    {"agent": "claude", "event": "PostToolUse", "matcher": "ExitPlanMode", "script": "phase_context.py", "timeout": 10},
+    {"agent": "claude", "event": "SessionStart", "matcher": "startup|compact", "script": "phase_context.py", "timeout": 10},
+    {"agent": "claude", "event": "PreToolUse", "matcher": "Edit|Write|NotebookEdit|Bash|Read|Grep|Glob|Skill", "script": "phase_context.py", "timeout": 10},
+    {"agent": "claude", "event": "PreToolUse", "matcher": "Bash", "script": "codex_publish_gate.py", "timeout": 900, "requires_agents": ["codex"]},
+    {"agent": "claude", "event": "PreToolUse", "matcher": "Bash", "script": "review_gate.py", "timeout": 60},
+    {"agent": "codex", "event": "PreToolUse", "matcher": "Bash", "script": "review_gate.py", "timeout": 60},
+    {"agent": "claude", "event": "Stop", "matcher": "", "script": "statem_stop.py", "timeout": 30}
   ],
   "settings": {
     "claude": {
-      "permissions": {
-        "allow": [
-          "Read",
-          "Glob",
-          "Grep"
-        ]
-      },
-      "modelSettings": {
-        "claude-opus-5-5": {
-          "effortLevel": "high"
-        }
-      },
+      "permissions": {"allow": ["Read", "Glob", "Grep"]},
+      "modelSettings": {"claude-opus-5-5": {"effortLevel": "high"}},
       "skillListingBudgetFraction": 0.05,
       "tui": "fullscreen"
     }

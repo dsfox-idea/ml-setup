@@ -355,8 +355,7 @@ class Installer:
                 return
         recorded = Path(state["backup"]) if state and state.get("backup") else None
         # A move to .bak that a killed run did not finish: the .bak is written and on record, the file not yet.
-        unfinished = (state is not None and recorded is not None and recorded.exists() and current is None
-                      and state.get("digest") is None)
+        unfinished = state is not None and recorded is not None and recorded.exists() and state.get("digest") is None
         if state is not None and current is None and path.is_file() and not unfinished:
             # The person removed the setup's block from a file the setup shares with them: asked, as before.
             if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} удален тобой; вернуть его", "", rules.strip()):
@@ -399,9 +398,13 @@ class Installer:
         if backup is None and recorded is not None and recorded.exists() and self.continues_unfinished_run:
             backup = recorded  # the run that moved it did not get to its report: say it again
         if backup:
-            self.warnings.append(f"Твой прежний {path.name} сохранен в {self._short(str(backup))}: правила сетапа заменили "
-                                 f"его. Вернуть: setup uninstall. Вручную: {self._restore_command(backup, path)} "
-                                 "(тогда следующий запуск setup снова заменит файл)")
+            if self.runner.dry_run:
+                self.warnings.append(f"Твой {path.name} будет сохранен в {self._short(str(backup))}, а файл получит правила "
+                                     "сетапа; вернуть его можно будет через setup uninstall")
+            else:
+                self.warnings.append(f"Твой прежний {path.name} сохранен в {self._short(str(backup))}: правила сетапа заменили "
+                                     f"его. Вернуть: setup uninstall. Вручную: {self._restore_command(backup, path)} "
+                                     "(тогда следующий запуск setup снова заменит файл)")
         if not self.runner.dry_run:
             self.ledger.blocks[str(path)] = {**state, "digest": digest(rules.strip().encode())}
 
