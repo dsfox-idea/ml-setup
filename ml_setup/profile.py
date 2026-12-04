@@ -70,8 +70,8 @@ class Profile:
         else:
             identity = f"All Git operations use the name {self.name} and the email {self.personal_email}."
         about = {
-            "male": "# D. О пользователе\n\n41. Пользователь — мужчина. В русском обращайся к нему в мужском роде («ты прав», «ты сделал»).\n\n",
-            "female": "# D. О пользователе\n\n41. Пользователь — женщина. В русском обращайся к ней в женском роде («ты права», «ты сделала»).\n\n",
+            "male": "# D. О пользователе\n\n42. Пользователь — мужчина. В русском обращайся к нему в мужском роде («ты прав», «ты сделал»).\n\n",
+            "female": "# D. О пользователе\n\n42. Пользователь — женщина. В русском обращайся к ней в женском роде («ты права», «ты сделала»).\n\n",
             "neutral": "",
         }[self.address_form]
         return {"git_identity_rule": identity, "about_user_section": about, "name": self.name,
