@@ -92,6 +92,10 @@ class AnswersPrompter(Prompter):
         general = key.split(":", 1)[0]
         return self.answers.get(general)
 
+    def answer_for(self, key: str):
+        """The file's answer to the question `key` (or to its kind, `failure` for `failure:mcp`), None if none."""
+        return self._lookup(key)
+
     def choose(self, key: str, question: str, options: list[Option], default: str) -> str:
         value = self._lookup(key)
         allowed = [option for option, _label in options]

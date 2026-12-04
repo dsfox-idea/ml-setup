@@ -132,5 +132,25 @@ class ReportTest(unittest.TestCase):
         self.assertIn("Изменено: 2 файла, 1 MCP", Report(results, Path("setup.log")).text())
 
 
+class ReviewFindingsTest(unittest.TestCase):
+    def test_a_command_failure_shows_the_reason_before_the_command(self):
+        error = CommandError("full message", f"/usr/bin/git clone https://example.org/x {Path.home()}/y",
+                             "код 128: fatal: could not resolve host")
+        self.assertEqual(describe(error), "код 128: fatal: could not resolve host (git clone https://example.org/x)")
+
+    def test_a_note_alone_leaves_the_step_unchanged_and_is_not_counted(self):
+        result = StepResult.from_changes(["блок правил оставлен с твоими правками: ~/.claude/CLAUDE.md"], "уже актуальны")
+        self.assertEqual(result.status, Status.UNCHANGED)
+        report = Report([(Step("rules", "Правила", Flaky(0)), result)], Path("setup.log"))
+        self.assertIn("Изменено: ничего", report.text())
+
+    def test_an_answers_file_can_answer_a_failure_question(self):
+        from ml_setup.prompter import AnswersPrompter
+        first = Flaky(1)
+        results = StepRunner(AnswersPrompter({"failure:first": "retry"}), ask=False).run_all(steps(first))
+        self.assertEqual(results[0][1].status, Status.DONE)
+        self.assertEqual(first.calls, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

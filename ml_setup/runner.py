@@ -20,7 +20,11 @@ INSTALL = 900
 
 
 class CommandError(RuntimeError):
-    pass
+    """A command that failed: the full message for the log, the reason and the command line for the report."""
+
+    def __init__(self, message: str, command: str = "", reason: str = ""):
+        super().__init__(message)
+        self.command, self.reason = command, reason
 
 
 @dataclass
@@ -61,12 +65,13 @@ class CommandRunner:
             else:
                 returncode, output = self._quiet(argv, cwd, env, timeout, shown)
         except (OSError, subprocess.SubprocessError) as error:
-            raise CommandError(f"{shown}: {error}") from error
+            raise CommandError(f"{shown}: {error}", shown, str(error)) from error
         if not secret_output:
             log.debug("output of %s:\n%s", shown, output[-4000:])
         if returncode != 0:
             tail = "(вывод скрыт)" if secret_output else output.strip()[-800:]
-            raise CommandError(f"{shown} завершилась с кодом {returncode}: {tail}")
+            raise CommandError(f"{shown} завершилась с кодом {returncode}: {tail}", shown,
+                               f"код {returncode}: {tail}" if tail else f"код {returncode}")
         return output
 
     def _quiet(self, argv: list[str], cwd: Path | None, env: dict[str, str] | None, timeout: float,
@@ -90,7 +95,8 @@ class CommandRunner:
                             process.communicate(timeout=5)
                         except subprocess.TimeoutExpired:
                             log.warning("%s: output pipe still open after kill", shown)
-                        raise CommandError(f"{shown}: не ответила за {int(timeout)} с, остановлена") from None
+                        reason = f"не ответила за {int(timeout)} с, остановлена"
+                        raise CommandError(f"{shown}: {reason}", shown, reason) from None
                     print(f"  еще идет: {shorten(shown)}, {int(elapsed)} с", file=sys.stderr, flush=True)
 
 

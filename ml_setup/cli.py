@@ -36,6 +36,9 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 CORE_LAYER = REPOSITORY / "layers" / "core"
 
 
+LOG_PATH: Path | None = None
+
+
 def configure_logging(layout: OsLayout, verbose: bool, dry_run: bool) -> Path:
     """setup.log in the configuration folder; a --dry-run logs to a temporary file and leaves the machine as it is."""
     if dry_run:
@@ -43,6 +46,8 @@ def configure_logging(layout: OsLayout, verbose: bool, dry_run: bool) -> Path:
     else:
         layout.config_dir.mkdir(parents=True, exist_ok=True)
         path = layout.config_dir / "setup.log"
+    global LOG_PATH
+    LOG_PATH = path
     handler = logging.FileHandler(path, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     console = logging.StreamHandler(sys.stderr)
@@ -176,6 +181,7 @@ def main(arguments: list[str] | None = None) -> int:
         return EXIT_STOPPED
     except Exception as error:  # noqa: BLE001 - a bug of the setup must still end with a readable message
         log.debug("setup crashed", exc_info=True)  # the traceback goes to the log file only
-        print(f"Внутренняя ошибка сетапа: {type(error).__name__}: {error}. Сделанное сохранено; лог: "
-              f"{OsLayout.current().config_dir / 'setup.log'}", file=sys.stderr)
+        saved = "" if options.dry_run else " Сделанное сохранено."
+        print(f"Внутренняя ошибка сетапа: {type(error).__name__}: {error}.{saved} Лог: {LOG_PATH or 'нет'}",
+              file=sys.stderr)
         return EXIT_STOPPED

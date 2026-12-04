@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from typing import Callable
 
 from .prompter import Prompter
@@ -22,6 +23,12 @@ log = logging.getLogger("ml_setup")
 # file the setup cannot read or write, a settings file that does not parse. Anything else is a bug of the setup.
 STEP_FAILURES = (CommandError, ToolchainError, OSError, ValueError)
 MAX_ATTEMPTS = 5
+# Entries a step records without changing anything: the person's own thing found and left as it is.
+NOT_CHANGES = ("оставлен", "не возвращен", "не добавлен")
+
+
+def is_change(entry: str) -> bool:
+    return not any(word in entry for word in NOT_CHANGES)
 
 
 class Status(Enum):
@@ -42,9 +49,10 @@ class StepResult:
 
     @classmethod
     def from_changes(cls, changes: list[str], unchanged: str, summary: str = "", hint: str = "") -> "StepResult":
-        """Done with `summary` (or the changes themselves) when something changed, `unchanged` otherwise."""
-        if not changes:
-            return cls(Status.UNCHANGED, unchanged, hint=hint)
+        """Done with `summary` (or the changes themselves) when something changed, `unchanged` otherwise; notes
+        (the person's own thing left as it is) are shown but do not make a step done."""
+        if not any(is_change(change) for change in changes):
+            return cls(Status.UNCHANGED, summary or unchanged, list(changes), hint)
         return cls(Status.DONE, summary or "; ".join(changes), list(changes), hint)
 
 
@@ -58,6 +66,10 @@ class Step:
     hint: str = "проверь сеть и запусти setup снова: сделанное сохранится, сетап продолжит"
     # What the report counts this step's changes as: files, MCP servers, plugins.
     kind: str = "files"
+    # Marks the start of the step, once before its first attempt; `progress` then gives every change made since,
+    # so a failed or retried step still reports what it did.
+    begin: Callable[[], None] | None = None
+    progress: Callable[[], list[str]] | None = None
 
     def run(self) -> StepResult:
         return self.action()
@@ -72,12 +84,18 @@ class SetupStopped(Exception):
 
 
 def describe(error: BaseException) -> str:
-    """One readable line for the report: the command and the end of its output, or the OS error and its path."""
-    if isinstance(error, OSError):
-        where = f": {error.filename}" if error.filename else ""
-        return f"{error.strerror or error}{where}"
-    lines = [line.strip() for line in str(error).splitlines() if line.strip()]
-    text = " / ".join(lines[:1] + lines[1:][-2:])
+    """One readable line for the report: the reason first (the end of a command's output, the OS error and its
+    path), then the command; the home folder as ~."""
+    if isinstance(error, CommandError) and error.reason:
+        lines = [line.strip() for line in error.reason.splitlines() if line.strip()]
+        program = " ".join(Path(word).name if index == 0 else word for index, word in enumerate(error.command.split()[:3]))
+        text = f"{' / '.join(lines[-3:])} ({program})"
+    elif isinstance(error, OSError):
+        text = f"{error.strerror or error}" + (f": {error.filename}" if error.filename else "")
+    else:
+        lines = [line.strip() for line in str(error).splitlines() if line.strip()]
+        text = " / ".join(lines[:1] + lines[1:][-2:])
+    text = text.replace(str(Path.home()), "~")
     return text if len(text) <= 300 else text[:299] + "…"
 
 
@@ -107,6 +125,14 @@ class StepRunner:
         return results
 
     def _run(self, step: Step) -> StepResult:
+        if step.begin:
+            step.begin()
+        result = self._attempts(step)
+        if step.progress and result.status in (Status.FAILED, Status.SKIPPED_AFTER_FAILURE):
+            result.changes = step.progress()
+        return result
+
+    def _attempts(self, step: Step) -> StepResult:
         attempt = 0
         while True:
             attempt += 1
@@ -130,7 +156,8 @@ class StepRunner:
         if step.optional:
             options.append(("skip", "Пропустить этот шаг (он необязательный)"))
         options.append(("stop", "Остановить сетап (сделанное сохранится, повторный запуск продолжит)"))
-        if not self.ask:
+        answer_for = getattr(self.prompter, "answer_for", None)
+        if not self.ask and not (answer_for and answer_for(f"failure:{step.key}") is not None):
             self.prompter.show(f"  ✖ {step.title}: {reason}")
             return fallback
         choice = self.prompter.choose(f"failure:{step.key}", f"Шаг «{step.title}» не удался: {reason}\nЧто делать?",

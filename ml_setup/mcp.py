@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -165,6 +166,13 @@ class McpInstaller:
             self.runner.planned.append(f"add [mcp_servers.{server.name}] to {path}")
             return
         text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        try:
+            tables = tomllib.loads(text).get("mcp_servers", {})
+        except tomllib.TOMLDecodeError as error:
+            raise ValueError(f"{path} не разбирается как TOML ({error}): исправь его или убери и запусти setup снова") from error
+        if isinstance(tables, dict) and isinstance(tables.get(server.name), dict) and tables[server.name].get("url") == server.url:
+            log.info("codex: [mcp_servers.%s] is already in %s", server.name, path)
+            return
         if text and not text.endswith("\n"):
             text += "\n"
         text += f"\n[mcp_servers.{server.name}]\nurl = {json.dumps(server.url)}\n"

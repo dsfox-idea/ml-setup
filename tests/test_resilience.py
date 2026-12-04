@@ -219,6 +219,70 @@ class BrokenMachineTest(ResilienceBase):
         self.assertIn("login:claude", prompter.asked)
 
 
+class InterruptedLoginQuestion(AnswersPrompter):
+    def choose(self, key, question, options, default):
+        if key == "login:claude":
+            raise KeyboardInterrupt
+        return super().choose(key, question, options, default)
+
+
+class PartialStepTest(ResilienceBase):
+    def stack(self, profile):
+        return LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(Path(path)) for path in profile.layers]])
+
+    def test_a_step_that_fails_halfway_reports_what_it_did(self):
+        self.fresh()
+        runner = FaultyRunner(self.home)
+        runner.fail_on = ("mcp", "add", "playwright")
+        _results, stopped, report = self.run_setup(runner)
+        self.assertEqual(stopped.step.key, "mcp")
+        mcp = dict((step.key, result) for step, result in stopped.results)["mcp"]
+        self.assertIn("claude: MCP context7 добавлен", mcp.changes)
+        self.assertIn("MCP", report.changed())
+
+    def test_a_retried_step_keeps_the_changes_of_its_failed_attempt(self):
+        self.fresh()
+        runner = FaultyRunner(self.home)
+        runner.fail_on = ("mcp", "add", "playwright")
+        profile = self.full_profile()
+        prompter = AnswersPrompter({"failure:mcp": "retry"})
+        results = Installer(self.environment(), runner, prompter, self.ledger).install(profile, self.stack(profile))
+        mcp = dict((step.key, result) for step, result in results)["mcp"]
+        self.assertEqual(mcp.status, Status.DONE)
+        self.assertIn("claude: MCP context7 добавлен", mcp.changes)
+
+    def test_ctrl_c_on_a_sign_in_question_skips_only_that_sign_in(self):
+        self.fresh()
+        environment = self.environment()
+        environment.claude = dataclasses.replace(environment.claude, logged_in=False)
+        profile = self.profile(["claude"], workplace=False)
+        results = Installer(environment, FaultyRunner(self.home), InterruptedLoginQuestion({}), self.ledger).install(profile, self.stack(profile))
+        statuses = {step.key: result.status for step, result in results}
+        self.assertEqual(statuses["logins"], Status.SKIPPED_BY_CHOICE)
+        self.assertNotEqual(statuses["github_mcp"], Status.NOT_RUN)
+
+    def test_a_codex_config_that_does_not_parse_is_left_as_it_was(self):
+        self.fresh()
+        config = self.home / ".codex" / "config.toml"
+        config.parent.mkdir(parents=True)
+        broken = "[mcp_servers.x\nurl = 1\n"
+        config.write_text(broken, encoding="utf-8")
+        runner = FaultyRunner(self.home)
+        original = runner.probe
+
+        def probe(argv, timeout=30):
+            if argv[1:4] == ["mcp", "list", "--json"]:
+                return mock.Mock(returncode=1, stdout="", stderr="config.toml: invalid")
+            return original(argv, timeout)
+
+        runner.probe = probe
+        _results, stopped, report = self.run_setup(runner)
+        self.assertEqual(stopped.step.key, "mcp")
+        self.assertIn("config.toml", report.text())
+        self.assertIn("TOML", report.text())
+        self.assertEqual(config.read_text(encoding="utf-8"), broken)
+
+
 class ClosedInputTest(unittest.TestCase):
     def test_a_question_without_a_terminal_ends_with_a_message_not_a_traceback(self):
         with tempfile.TemporaryDirectory() as directory:

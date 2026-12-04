@@ -80,11 +80,21 @@ class Installer:
 
     # ---- install -------------------------------------------------------------------------------------------------
 
+    def _mark(self) -> None:
+        """The start of a step: its changes are what the change lists gain from here on."""
+        self._started = (len(self.changes), len(self.writer.changes))
+
+    def _progress(self) -> list[str]:
+        own, written = getattr(self, "_started", (0, 0))
+        return [self._short(change) for change in self.changes[own:] + self.writer.changes[written:]]
+
     def _changes_during(self, action) -> list[str]:
-        """What `action` added to the setup's change lists (its own and the file writer's)."""
-        own, written = len(self.changes), len(self.writer.changes)
+        """Runs `action`; the changes of the step so far, earlier failed attempts included."""
         action()
-        return self.changes[own:] + self.writer.changes[written:]
+        return self._progress()
+
+    def _step(self, key: str, title: str, action, **options) -> Step:
+        return Step(key, title, action, begin=self._mark, progress=self._progress, **options)
 
     def _short(self, text: str) -> str:
         return text.replace(str(self.layout.home), "~")
@@ -100,22 +110,22 @@ class Installer:
 
     def steps(self, profile: Profile, stack: LayerStack) -> list[Step]:
         """The setup in order. Programs first: the rest calls them; logins last: nothing before them needs one."""
-        steps = [Step("programs", "Программы", lambda: self._step_programs(profile), kind="programs",
+        steps = [self._step("programs", "Программы", lambda: self._step_programs(profile), kind="programs",
                       hint="поставь недостающую программу сам (или открой новый терминал) и запусти setup снова")]
         if profile.github_mcp:
-            steps.append(Step("gh", "GitHub CLI", self._step_gh, optional=True, kind="programs",
+            steps.append(self._step("gh", "GitHub CLI", self._step_gh, optional=True, kind="programs",
                               hint="поставь GitHub CLI (https://cli.github.com) и запусти setup снова"))
         steps += [
-            Step("hook_python", "Python для хуков", self._step_hook_python),
-            Step("files", "Файлы, хуки и скиллы", lambda: self._step_files(profile, stack)),
-            Step("rules", "Правила", lambda: self._step_rules(profile, stack)),
-            Step("settings", "Настройки агентов", lambda: self._step_settings(profile, stack),
+            self._step("hook_python", "Python для хуков", self._step_hook_python),
+            self._step("files", "Файлы, хуки и скиллы", lambda: self._step_files(profile, stack)),
+            self._step("rules", "Правила", lambda: self._step_rules(profile, stack)),
+            self._step("settings", "Настройки агентов", lambda: self._step_settings(profile, stack),
                  hint="исправь или убери файл из сообщения и запусти setup снова"),
-            Step("statem", "StateM", self._step_statem),
-            Step("mcp", "MCP-серверы", lambda: self._step_mcp(profile), kind="mcp"),
-            Step("plugins", "Плагины Claude", lambda: self._step_plugins(profile), optional=True, kind="plugins"),
-            Step("logins", "Входы", lambda: self._step_logins(profile), optional=True, kind="logins"),
-            Step("github_mcp", "GitHub MCP", lambda: self._step_github_mcp(profile), kind="mcp"),
+            self._step("statem", "StateM", self._step_statem),
+            self._step("mcp", "MCP-серверы", lambda: self._step_mcp(profile), kind="mcp"),
+            self._step("plugins", "Плагины Claude", lambda: self._step_plugins(profile), optional=True, kind="plugins"),
+            self._step("logins", "Входы", lambda: self._step_logins(profile), optional=True, kind="logins"),
+            self._step("github_mcp", "GitHub MCP", lambda: self._step_github_mcp(profile), kind="mcp"),
         ]
         return steps
 
@@ -125,24 +135,31 @@ class Installer:
         self._renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
         return StepRunner(self.prompter, ask, set(profile.skipped_steps)).run_all(self.steps(profile, stack))
 
-    def _step_programs(self, profile: Profile) -> StepResult:
+    def _installing(self, action) -> list[str]:
+        """Runs `action`; every program that appeared meanwhile is a change, also when `action` fails later."""
         before = set(self.environment.tools)
-        self.toolchain.ensure("git")
-        node_warning = self.toolchain.ensure_node()
-        if node_warning and node_warning not in self.warnings:
-            self.warnings.append(node_warning)
-        for agent in profile.agents:
-            self.toolchain.ensure(agent)
-        if not self.environment.has("uv") and not self.runner.dry_run:
-            raise ToolchainError("uv не найден: запускай визард через setup.sh / setup.ps1, они его ставят")
-        added = sorted(set(self.environment.tools) - before)
-        return self._result([f"поставлен {tool}" for tool in added], "все уже стояли",
-                            "поставлено: " + ", ".join(added) if added else "")
+        try:
+            action()
+        finally:
+            self.changes += [f"поставлен {tool}" for tool in sorted(set(self.environment.tools) - before)]
+        return self._progress()
+
+    def _step_programs(self, profile: Profile) -> StepResult:
+        def ensure() -> None:
+            self.toolchain.ensure("git")
+            node_warning = self.toolchain.ensure_node()
+            if node_warning and node_warning not in self.warnings:
+                self.warnings.append(node_warning)
+            for agent in profile.agents:
+                self.toolchain.ensure(agent)
+            if not self.environment.has("uv") and not self.runner.dry_run:
+                raise ToolchainError("uv не найден: запускай визард через setup.sh / setup.ps1, они его ставят")
+
+        changes = self._installing(ensure)
+        return self._result(changes, "все уже стояли", "поставлено: " + ", ".join(change.split()[-1] for change in changes) if changes else "")
 
     def _step_gh(self) -> StepResult:
-        had = self.environment.has("gh")
-        self.toolchain.ensure("gh")
-        return self._result([] if had else ["поставлен gh"], "уже стоит")
+        return self._result(self._installing(lambda: self.toolchain.ensure("gh")), "уже стоит")
 
     def _step_hook_python(self) -> StepResult:
         return self._result(self._changes_during(self._hook_venv), "уже есть", "создан")
@@ -191,34 +208,34 @@ class Installer:
     def _step_mcp(self, profile: Profile) -> StepResult:
         # GitHub MCP is its own step after the logins; here it is only kept, never removed.
         github = self._github_names()
-        changes = self._apply_mcp(profile, github=False, keep=github if profile.github_mcp else set(),
-                                  without=github)
+        changes = self._changes_during(lambda: self._apply_mcp(profile, github=False, without=github,
+                                                               keep=github if profile.github_mcp else set()))
         return self._result(changes, "уже подключены", mcp_summary(changes))
 
     def _step_github_mcp(self, profile: Profile) -> StepResult:
         github = self._github_names()
         if not profile.github_mcp:
-            changes = self._apply_mcp(profile, github=False, only=github)
+            changes = self._changes_during(lambda: self._apply_mcp(profile, github=False, only=github))
             return self._result(changes, "не выбран", mcp_summary(changes))
-        if not self.environment.has("gh"):
+        if not self.environment.has("gh") and not self.runner.dry_run:
             return StepResult(Status.SKIPPED_BY_CHOICE, "нет GitHub CLI",
                               hint="поставь GitHub CLI (https://cli.github.com) и запусти setup снова: GitHub MCP подключится")
         if not self.environment.gh_logged_in and not self.runner.dry_run:
             return StepResult(Status.SKIPPED_BY_CHOICE, "ждет входа в GitHub",
                               hint=f"войди в GitHub ({LOGIN_HINTS['gh']}) и запусти setup снова: GitHub MCP подключится")
-        changes = self._apply_mcp(profile, github=True, only=github)
+        changes = self._changes_during(lambda: self._apply_mcp(profile, github=True, only=github))
         return self._result(changes, "уже подключен", mcp_summary(changes))
 
     def _step_plugins(self, profile: Profile) -> StepResult:
         plugins = PluginInstaller(self.environment, self.runner, self.ledger)
-        if profile.uses("claude"):
-            plugins.apply()
-        elif (self.ledger.plugins or self.ledger.marketplaces) and self.environment.has("claude"):
-            plugins.remove_all()
-        else:
+        if not profile.uses("claude") and not ((self.ledger.plugins or self.ledger.marketplaces) and self.environment.has("claude")):
             return StepResult(Status.UNCHANGED, "Claude Code не выбран")
-        self.warnings += [warning for warning in plugins.warnings if warning not in self.warnings]
-        return self._result(plugins.changes, "уже стоят")
+        try:
+            plugins.apply() if profile.uses("claude") else plugins.remove_all()
+        finally:
+            self.changes += plugins.changes
+            self.warnings += [warning for warning in plugins.warnings if warning not in self.warnings]
+        return self._result(self._progress(), "уже стоят")
 
     def _step_logins(self, profile: Profile) -> StepResult:
         pending = [agent for agent in profile.agents if not self._logged_in(agent)]
@@ -229,9 +246,13 @@ class Installer:
         outcomes, later = [], []
         for tool in pending:
             title = LOGIN_TITLES[tool]
-            if self.prompter.choose(f"login:{tool}", f"{title}: вход не выполнен. Войти сейчас? Откроется браузер; "
-                                    "Ctrl+C — пропустить вход", [("login", "Войти сейчас"), ("later", "Позже")], "login") == "login":
-                self._login(tool, title)
+            try:
+                if self.prompter.choose(f"login:{tool}", f"{title}: вход не выполнен. Войти сейчас? Откроется браузер; "
+                                        "Ctrl+C — пропустить вход", [("login", "Войти сейчас"), ("later", "Позже")], "login") == "login":
+                    self._login(tool, title)
+            except KeyboardInterrupt:
+                log.info("login %s: skipped with Ctrl+C at the question", tool)
+                self.prompter.show(f"\n{title}: вход пропущен.")
             done = self._logged_in(tool)
             outcomes.append(f"{tool} {'✔' if done else '↷'}")
             if not done:
@@ -391,7 +412,7 @@ class Installer:
     # ---- MCP -----------------------------------------------------------------------------------------------------
 
     def _apply_mcp(self, profile: Profile, github: bool, keep: set[str] = frozenset(), only: set[str] | None = None,
-                   without: set[str] = frozenset()) -> list[str]:
+                   without: set[str] = frozenset()) -> None:
         """Brings the setup's servers in line. `only`: look after these names and keep the rest of the setup's
         servers as they are; `without`: leave these out of the list; `keep`: never remove these here."""
         github_binary = self.toolchain.github_mcp_server(self.ledger) if github else None
@@ -401,7 +422,6 @@ class Installer:
             keep = {server.name for server in servers if server.name not in only}
             servers = [server for server in servers if server.name in only]
         servers = [server for server in servers if server.name not in without]
-        changes: list[str] = []
         for agent in ("claude", "codex"):
             installer = McpInstaller(agent, self.environment, self.runner, self.ledger, self.prompter)
             try:
@@ -410,8 +430,8 @@ class Installer:
                 elif self.ledger.mcp.get(agent) and self.environment.has(agent):
                     installer.remove_all()
             finally:
-                changes += installer.changes
-        return changes
+                # Recorded as they happen: a server added before a later failure is still in the report.
+                self.changes += installer.changes
 
     # ---- uninstall -----------------------------------------------------------------------------------------------
 

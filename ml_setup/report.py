@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
-from .steps import SetupStopped, Status, Step, StepResult
+from .steps import SetupStopped, Status, Step, StepResult, is_change
 
 log = logging.getLogger("ml_setup")
 
@@ -61,8 +61,7 @@ class Report:
         counts = {kind: 0 for kind in KINDS}
         for step, result in self.results:
             if step.kind in counts:
-                # "оставлен твой" / "оставлен он": the setup found the person's own and left it, nothing changed.
-                counts[step.kind] += sum(1 for change in result.changes if "оставлен" not in change)
+                counts[step.kind] += sum(1 for change in result.changes if is_change(change))
         parts = [f"{count} {plural(count, KINDS[kind])}" for kind, count in counts.items() if count]
         if self.dry_run:
             return "Изменится: " + (", ".join(parts) if parts else "ничего, все уже настроено")
@@ -80,7 +79,7 @@ class Report:
         lines = [self.verdict(), ""]
         for step, result in self.results:
             summary = result.summary or ("не запускался" if result.status is Status.NOT_RUN else "")
-            if len(summary) > SUMMARY_WIDTH:
+            if len(summary) > SUMMARY_WIDTH and result.status not in (Status.FAILED, Status.SKIPPED_AFTER_FAILURE):
                 summary = summary[:SUMMARY_WIDTH - 1].rstrip() + "…"
             lines.append(f"  {ICONS[result.status]} {step.title:<{width}}  {summary}".rstrip())
         lines += ["", self.changed()]
@@ -98,3 +97,5 @@ class Report:
         for step, result in self.results:
             for change in result.changes:
                 log.info("change [%s]: %s", step.key, change)
+            if result.status in (Status.FAILED, Status.SKIPPED_AFTER_FAILURE):
+                log.info("failed [%s]: %s", step.key, result.summary)
