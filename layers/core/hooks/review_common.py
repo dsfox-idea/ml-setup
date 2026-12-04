@@ -130,14 +130,26 @@ class ShellCommand:
                              r"(?:'[^']*'|\"[^\"]*\"|[^\s;&|()<>'\"])+")
 
     def __init__(self, text: str):
-        self.text = self.without_redirections(self.without_comments(self.HEREDOC.sub(lambda match: match.group(3), text)))
+        joined = self.without_line_continuations(text)
+        self.text = self.without_redirections(self.without_comments(self.HEREDOC.sub(lambda match: match.group(3), joined)))
+
+    @classmethod
+    def without_line_continuations(cls, text: str) -> str:
+        """`\\` + newline outside single quotes joins two lines into one command, as the shell does."""
+        cut = [index for index, char, single, _double in cls.scan(text)
+               if char == "\\" and not single and text[index + 1:index + 2] == "\n"]
+        for index in reversed(cut):
+            text = text[:index] + text[index + 2:]
+        return text
 
     @classmethod
     def without_redirections(cls, text: str) -> str:
         """The line without redirections (`2>&1`, `> log`, `&>/dev/null`, `<<< "x"`) outside quotes: their operands
         are not arguments of the command, and `git push 2>&1` must not read as remote `2`, refspec `1`."""
         quoted = {index for index, _char, single, double in cls.scan(text) if single or double}
-        cut = [match.span() for match in cls.REDIRECTION.finditer(text) if match.start() not in quoted]
+        # An operand with a command substitution keeps it: the command inside still runs and must be seen.
+        cut = [match.span() for match in cls.REDIRECTION.finditer(text)
+               if match.start() not in quoted and "$(" not in match.group() and "`" not in match.group()]
         for start, end in reversed(cut):
             text = text[:start] + " " + text[end:]
         return text

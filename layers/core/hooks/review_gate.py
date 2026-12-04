@@ -160,11 +160,20 @@ class ProtectedBranches:
             return True
         return self.url_has_branches(directory, remote)
 
-    def url_has_branches(self, directory: Path, remote_or_url: str, unreadable_is_empty: bool = False) -> bool:
-        if remote_or_url.startswith(self.UNSAFE_URL_PREFIXES):
+    MISSING_REPOSITORY = re.compile(r"repository not found|does not appear to be a git repository|does not exist", re.IGNORECASE)
+
+    def url_has_branches(self, directory: Path, remote_or_url: str, missing_is_empty: bool = False) -> bool:
+        """Whether the remote has branches. A remote whose answer cannot be read counts as having them; with
+        `missing_is_empty`, an explicit "repository not found" counts as empty (made later in the same line)."""
+        if remote_or_url.startswith(self.UNSAFE_URL_PREFIXES) or unresolved(remote_or_url):
             return True
-        heads = self._git(directory if directory.is_dir() else Path.home(), ["ls-remote", "--heads", remote_or_url])
-        return not unreadable_is_empty if heads is None else bool(heads)
+        try:
+            result = run(["git", "ls-remote", "--heads", remote_or_url], directory if directory.is_dir() else Path.home(), 20)
+        except (OSError, subprocess.SubprocessError):
+            return True
+        if result.returncode == 0:
+            return bool(result.stdout.strip())
+        return not (missing_is_empty and self.MISSING_REPOSITORY.search(result.stderr or ""))
 
     def exempt_slug(self, slug: str | None) -> bool:
         return bool(slug) and slug.lower() in self.config.direct_push_repos()
@@ -322,7 +331,7 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
         added_url = state.added_url(push_directory, remote)
         if protected.exempt(push_directory, added_url or remote):
             continue
-        names = protected.NAMES if added_url else protected.names(push_directory, remote)
+        names = protected.names(push_directory, remote)
         hit = None
         for target in targets:
             if target is None:
@@ -339,7 +348,7 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
         if added_url:
             # A remote added in this line may not exist yet (`gh repo create` in the same line); only a readable
             # remote with branches, or an unsafe URL, keeps the first push out.
-            has_branches = protected.url_has_branches(push_directory, added_url, unreadable_is_empty=True)
+            has_branches = protected.url_has_branches(push_directory, added_url, missing_is_empty=True)
         else:
             has_branches = protected.remote_has_branches(push_directory, remote)
         if has_branches:
@@ -402,13 +411,14 @@ class GhApiCall:
         """A query the hook cannot read: from a file (`@file`, `--input`) or from a shell variable or substitution.
         GraphQL's own `$variables` inside a written query are text, not hidden."""
         name, _equals, value = field.partition("=")
-        if field.startswith("@") or value.startswith("@"):
+        if field.startswith("@") or (name == "query" and value.startswith("@")):
             return True
         return name == "query" and value.lstrip().startswith(("$", "`"))
 
     def slug(self) -> str | None:
+        """`owner/name` from the path; None for gh's `{owner}/{repo}` placeholders, which mean the current repository."""
         match = re.search(r"repos/([^/\s]+/[^/\s]+)/", self.path)
-        return match.group(1) if match else None
+        return match.group(1) if match and "{" not in match.group(1) else None
 
     def action(self) -> str | None:
         """"merge", "write" or None."""
@@ -423,24 +433,27 @@ class GhApiCall:
             return None
         if self.MERGE_PATHS.search(self.path):
             return "merge"
-        return "write" if self.WRITE_PATHS.search(self.path) else None
+        if self.WRITE_PATHS.search(self.path):
+            return "write"
+        return "unresolved" if unresolved(self.path) else None
 
 
-def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None]]:
-    """("merge" | "write", repository slug or None) for every gh call of the line that merges or writes."""
-    found: list[tuple[str, str | None]] = []
-    for words, _directory in ShellCommand(command).launched(cwd, {"gh"}):
+def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, Path]]:
+    """(action, repository slug or None for the current repository, directory) for every gh call of the line that
+    merges, writes or hides what it does."""
+    found: list[tuple[str, str | None, Path]] = []
+    for words, directory in ShellCommand(command).launched(cwd, {"gh"}):
         if words[1:2] == ["pr"]:
             rest, index = words[2:], 0
             while index < len(rest) and rest[index].startswith("-"):
                 index += 2 if rest[index] in ("-R", "--repo") else 1
             if rest[index:index + 1] == ["merge"]:
-                found.append(("merge", None))
+                found.append(("merge", None, directory))
         elif words[1:2] == ["api"]:
             call = GhApiCall(words)
             action = call.action()
             if action:
-                found.append((action, call.slug()))
+                found.append((action, call.slug(), directory))
     return found
 
 
@@ -495,10 +508,14 @@ def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: 
         return deny(f"Push в {branch} заблокирован: код попадает в основную ветку только через PR. "
                     "Закоммить в рабочую ветку, запушь ее и открой PR (`gh pr create`).")
     actions = gh_actions(command, cwd)
-    if any(action == "unresolved" for action, _slug in actions):
-        return deny("`gh api graphql` с запросом из файла, stdin или переменной заблокирован: гейт не видит, что он "
-                    "меняет. Передай текст запроса прямо в аргументе `-f query='...'`.")
-    if any(action == "write" and not protected.exempt_slug(slug) for action, slug in actions):
+    if any(action == "unresolved" for action, _slug, _directory in actions):
+        return deny("`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он "
+                    "меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`).")
+
+    def exempt(slug: str | None, directory: Path) -> bool:
+        return protected.exempt_slug(slug) if slug else protected.exempt(directory, "origin")
+
+    if any(action == "write" and not exempt(slug, directory) for action, slug, directory in actions):
         return deny("Запись кода или веток через `gh api` заблокирована: код попадает в репозиторий через push "
                     "рабочей ветки и PR.")
     directory = gated_directory(command, cwd, pull_requests)
@@ -512,7 +529,7 @@ def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: 
             if verdict.warnings:
                 reason += "\nПредупреждения:\n- " + "\n- ".join(verdict.warnings)
             return deny(reason)
-    if any(action == "merge" for action, _slug in actions):
+    if any(action == "merge" for action, _slug, _directory in actions):
         reason = "Мерж PR — только по просьбе человека."
         agent = agent or ("codex" if payload.get("tool_name") == "exec_command" else running_agent())
         if agent == "claude":

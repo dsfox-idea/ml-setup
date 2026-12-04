@@ -66,7 +66,7 @@ class Branches:
     def remote_has_branches(self, directory: Path, remote: str) -> bool:
         return not self.remote_empty
 
-    def url_has_branches(self, directory: Path, url: str, unreadable_is_empty: bool = False) -> bool:
+    def url_has_branches(self, directory: Path, url: str, missing_is_empty: bool = False) -> bool:
         return not self.remote_empty
 
     def exempt(self, directory: Path, remote_or_url: str) -> bool:
@@ -106,7 +106,8 @@ class ReviewGateTest(unittest.TestCase):
                                   ("cd sub && git checkout main && cd .. && git push", Branches()),
                                   ("git push 2>&1 | tail -5", on_main), ("git push origin 2>&1", on_main),
                                   ("git push > /tmp/log", on_main), ("git push &>/dev/null", on_main),
-                                  ("git checkout main -- && git merge feature && git push", Branches())):
+                                  ("git checkout main -- && git merge feature && git push", Branches()),
+                                  ("git push \\\n  origin HEAD:main", Branches()), ('grep -q x <<< "$(git push origin main 2>&1)"', Branches())):
             with self.subTest(command=command):
                 answer = self.decide(command, self.present, branches=branches)
                 self.assertTrue(self.denied(answer))
@@ -142,11 +143,13 @@ class ReviewGateTest(unittest.TestCase):
                         "gh api -XPUT repos/o/r/pulls/3/merge", "gh api --method=PUT repos/o/r/pulls/3/merge",
                         "gh api -iXPUT repos/o/r/pulls/3/merge",
                         "gh api /graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
-                        "gh api graphql -f query='mutation { enqueuePullRequest(input: {}) { clientMutationId } }'"):
+                        "gh api graphql -f query='mutation { enqueuePullRequest(input: {}) { clientMutationId } }'",
+                        "gh api \\\n  --method PUT \\\n  /repos/o/r/pulls/3/merge"):
             with self.subTest(command=command):
                 answer = self.decide(command, self.present)
                 self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "ask")
-                self.assertTrue(self.denied(self.decide(shlex.split(command), self.present, tool="exec_command", key="cmd")))
+                if "\n" not in command:
+                    self.assertTrue(self.denied(self.decide(shlex.split(command), self.present, tool="exec_command", key="cmd")))
                 self.assertTrue(self.denied(self.decide(command, self.present, agent="codex")))
         exempt = self.decide("gh pr merge 3", self.present, branches=Branches(exempt={"origin", "o/r"}))
         self.assertEqual(exempt["hookSpecificOutput"]["permissionDecision"], "ask")
@@ -173,17 +176,22 @@ class ReviewGateTest(unittest.TestCase):
                         "gh api -X=PUT repos/o/r/contents/a.txt", "gh api graphql -F query=@merge.graphql",
                         "gh api graphql --input body.json", 'gh api graphql -f query="$QUERY"', 'gh api graphql -f query="$(cat q.graphql)"',
                         "gh api https://api.github.com/graphql -f query='mutation { createCommitOnBranch(input: {}) { commit { oid } } }'",
-                        "gh api -iXPUT repos/o/r/contents/a.txt -f message=x"):
+                        "gh api -iXPUT repos/o/r/contents/a.txt -f message=x", 'gh api -X PUT "$URL"',
+                        'gh api -X PUT "$(gh pr view 3 --json url -q .url)/merge"'):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(self.decide(command, self.present)))
         for command in ("gh api repos/o/r/contents/a.txt", "gh api repos/o/r/git/refs/heads/main", "gh api -X POST repos/o/r/issues -f title=x",
                         "gh api graphql -f query='query { viewer { login } }'", "gh api -H 'X-Mode: merges' repos/o/r/pulls",
                         "gh api graphql -f query='query($owner: String!) { repositoryOwner(login: $owner) { id } }' -f owner=o",
                         "gh api graphql --paginate -f query='query($endCursor: String) { viewer { repositories(after: $endCursor) { nodes { name } } } }'",
-                        "gh api -i repos/o/r/pulls"):
+                        "gh api -i repos/o/r/pulls", 'gh api "$URL"',
+                        "gh api graphql -f query='mutation($b: String!) { addComment(input: {subjectId: \"x\", body: $b}) { clientMutationId } }' -F b=@body.md"):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, self.present))
         self.assertIsNone(self.decide("gh api -X PUT repos/o/r/contents/a.txt -f message=x", self.present, branches=Branches(exempt={"o/r"})))
+        self.assertIsNone(self.decide("gh api -X PUT repos/{owner}/{repo}/contents/a.txt -f message=x", self.present,
+                                      branches=Branches(exempt={"origin"})))
+        self.assertTrue(self.denied(self.decide("gh api -X PUT repos/{owner}/{repo}/contents/a.txt -f message=x", self.present)))
 
     def test_an_exempt_repository_publishes_without_evidence(self):
         self.assertIsNone(self.decide("gh pr create --fill", self.missing, branches=Branches(exempt={"origin"})))
@@ -316,6 +324,14 @@ class ProtectedBranchesTest(unittest.TestCase):
                 self.assertEqual(self.decide(command)["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIsNone(self.decide("git push fresh HEAD:main"))
         self.assertIsNone(self.decide(f"git remote add new {self.root / 'empty.git'} && git push -u new main"))
+
+    def test_set_url_keeps_the_default_branch_and_an_unreadable_url_is_not_empty(self):
+        self.git("-C", str(self.work), "switch", "-q", "-c", "feature")
+        remote = self.root / "remote.git"
+        self.assertEqual(self.decide(f"git remote set-url origin {remote} && git push origin trunk")["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(self.decide('git remote set-url origin "$URL" && git push origin main')["hookSpecificOutput"]["permissionDecision"], "deny")
+        with mock.patch.object(review_gate, "run", side_effect=subprocess.TimeoutExpired(["git"], 20)):
+            self.assertTrue(review_gate.ProtectedBranches().url_has_branches(self.work, str(remote), missing_is_empty=True))
 
     def test_a_first_push_to_a_remote_created_in_the_same_line_passes(self):
         missing = self.root / "not-yet.git"
