@@ -147,13 +147,14 @@ def decide(payload: dict, pull_requests=OpenPullRequest) -> dict | None:
     return deny(reason)
 
 
-def decide_in_time(payload: dict, deadline: float = DEADLINE) -> dict | None:
-    """decide() that blocks the command when it does not finish in time. Its exceptions are raised here."""
+def decide_in_time(payload: dict, deadline: float = DEADLINE, judge=None) -> dict | None:
+    """judge(payload) (this gate's decide() by default) that blocks the command when it does not finish in time.
+    Its exceptions are raised here."""
     outcome: dict = {}
 
     def work() -> None:
         try:
-            outcome["decision"] = decide(payload)
+            outcome["decision"] = (judge or decide)(payload)
         except BaseException as error:  # noqa: BLE001 - handed to the caller
             outcome["error"] = error
 
@@ -161,8 +162,7 @@ def decide_in_time(payload: dict, deadline: float = DEADLINE) -> dict | None:
     worker.start()
     worker.join(deadline)
     if worker.is_alive():
-        return deny(f"Команда остановлена: гейт публикации не проверил ее за {deadline:.0f} с (медленный git или gh). "
-                    "Повтори команду.")
+        return deny(f"Команда остановлена: гейт публикации не проверил ее за {deadline:.0f} с. Повтори команду.")
     if "error" in outcome:
         raise outcome["error"]
     return outcome.get("decision")
