@@ -32,7 +32,7 @@ import shutil  # noqa: E402
 
 from review_common import (  # noqa: E402
     BLOCKING, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewPrompt,
-    ReviewSandbox, VcsRegistry, blocks, run,
+    ReviewSandbox, VcsRegistry, blocks, proof_label, run,
 )
 
 RECEIPTS = Path.home() / ".claude" / "review-gate" / "receipts"
@@ -232,7 +232,7 @@ class Evidence:
         open_blocking = [index for index, item in enumerate(findings, 1) if blocks(item) and str(index) not in disputes]
         unconfirmed = [index for index, item in enumerate(findings, 1) if item["priority"] in BLOCKING and not blocks(item)]
         verdict.summary.append(
-            f"ревью {receipt['reviewer']}: {len(findings)} находок, P0–P1 подтверждено запуском: "
+            f"ревью {receipt['reviewer']}: {len(findings)} находок, P0–P1 блокируют: "
             f"{sum(blocks(item) for item in findings)}, не подтверждено: {len(unconfirmed)}, оспорено: {len(disputes)}"
         )
         for index in unconfirmed:
@@ -340,7 +340,7 @@ class EvidenceCommands:
             print(f"! {warning}")
         for index, item in enumerate(receipt["findings"], 1):
             proof = item.get("proof") or {}
-            mark = f"✔ подтверждена: {proof.get('command', '')}" if item.get("confirmed") else "не подтверждена запуском"
+            mark = f"✔ подтверждена: {proof.get('command', '')}" if item.get("confirmed") else proof_label(item)
             print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']} [{mark}]\n   {item['body']}")
         print(f"receipt {path}")
         return 1 if any(blocks(item) for item in receipt["findings"]) else 0

@@ -31,9 +31,18 @@ BLOCKING = {"P0", "P1"}
 
 
 def blocks(item: dict) -> bool:
-    """A P0-P1 finding stops a publication only when a run confirmed it. Receipts written before findings were
-    confirmed by runs have no `confirmed` key and still block."""
-    return item.get("priority") in BLOCKING and bool(item.get("confirmed", True))
+    """A P0-P1 finding stops a publication only when a run confirmed it, or when it came with a proof that could not
+    be run again (a failed rerun does not refute it). Receipts written before findings were confirmed by runs have
+    no `confirmed` key and still block."""
+    return item.get("priority") in BLOCKING and (bool(item.get("confirmed", True)) or bool(item.get("proof_unchecked")))
+
+
+def proof_label(item: dict) -> str:
+    if item.get("confirmed"):
+        return "подтверждена запуском"
+    if item.get("proof_unchecked"):
+        return "перепроверка не прошла"
+    return "не подтверждена"
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 HEADER = re.compile(r'^diff --git (?:"a/.+?"|a/\S+) (?:"b/(?P<quoted>.+?)"|b/(?P<plain>\S+))\s*$')
 
@@ -694,18 +703,22 @@ class CodexReviewer:
     # review and the rerun of its proofs share TIMEOUT, the review leaving PROOF_TIME for the rerun.
     PROOF_TIME = 180
 
-    def review_and_prove(self, description: str, patch: str, cwd: Path, scratch: Path | None = None) -> dict:
-        """In `cwd` (a ReviewSandbox) Codex may run its reproductions; each one is then run again (ProofCheck)."""
-        reason = SandboxSupport.codex()
+    def review_and_prove(self, description: str, patch: str, cwd: Path, scratch: Path | None = None,
+                         deadline: float | None = None, no_runs: str = "") -> dict:
+        """In `cwd` (a ReviewSandbox) Codex may run its reproductions; each one is then run again (ProofCheck).
+        `deadline` (time.monotonic()) bounds the review and the rerun: the gate passes its own start plus TIMEOUT, so
+        the time it spent on the diff and the copy counts. `no_runs` says why reproductions are not possible."""
+        deadline = deadline or time.monotonic() + self.TIMEOUT
+        reason = no_runs or SandboxSupport.codex()
         if reason:
             self.warnings.append(f"находки не подтверждались запуском: {reason}")
-            answer = self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", cwd)
+            answer = self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", cwd,
+                                timeout=self._left(deadline, 0))
             ProofCheck.unconfirmed(answer["findings"])
             return answer
-        deadline = time.monotonic() + self.TIMEOUT
         self.writable = scratch
         answer = self._exec(self.prompt.render(description, patch, runs=True, scratch=scratch), SCHEMA,
-                            "workspace-write", cwd, timeout=self.TIMEOUT - self.PROOF_TIME)
+                            "workspace-write", cwd, timeout=self._left(deadline, self.PROOF_TIME))
         remaining = deadline - time.monotonic()
         check = ProofCheck(lambda prompt, schema: self._exec_schema(prompt, schema, "workspace-write", cwd,
                                                                     timeout=remaining, effort="low"))
@@ -714,6 +727,14 @@ class CodexReviewer:
             self.warnings.append(check.problem)
             self.proof_problem = check.problem
         return answer
+
+    @staticmethod
+    def _left(deadline: float, reserve: float) -> float:
+        """Seconds the review may take before `deadline`, keeping `reserve` for the rerun."""
+        left = deadline - reserve - time.monotonic()
+        if left < 60:
+            raise RuntimeError(f"на ревью Codex не осталось времени ({left:.0f} с до предела хука)")
+        return left
 
     def _exec_schema(self, prompt: str, schema: dict, sandbox: str, cwd: Path, timeout: float | None = None,
                      effort: str | None = None) -> dict:
@@ -893,7 +914,9 @@ class ProofCheck:
         try:
             answer = self.rerun(PROOF_PROMPT.format(commands=commands), PROOF_SCHEMA)
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
-            self.problem = f"перепроверка не прошла ({type(error).__name__}), находки не подтверждены"
+            self.problem = f"перепроверка не прошла ({type(error).__name__}), находки с доказательством P0–P1 блокируют"
+            for item in pending:
+                item["proof_unchecked"] = True
             return
         results = {result.get("index"): result for result in answer.get("results", []) if isinstance(result, dict)}
         for number, item in enumerate(pending, 1):
@@ -911,8 +934,8 @@ class ReviewSandbox:
     even when the review fails; a repository that cannot be copied (an arc working copy) is used in place with its
     status compared before and after, and a reviewer that changed it voids the review."""
 
-    def __init__(self, root: Path, workdir: Path, adapter: "VcsAdapter"):
-        self.root, self.workdir, self.adapter = root, workdir, adapter
+    def __init__(self, root: Path, workdir: Path, adapter: "VcsAdapter", revision: str = "HEAD"):
+        self.root, self.workdir, self.adapter, self.revision = root, workdir, adapter, revision
         self.worktree: Path | None = None
         self.before: str | None = None
         # Where the reviewer puts its own files when it works in place: outside the working copy, so they do not
@@ -922,7 +945,7 @@ class ReviewSandbox:
     def __enter__(self) -> Path:
         if isinstance(self.adapter, GitAdapter):
             self.worktree = Path(tempfile.mkdtemp(prefix="review-worktree-"))
-            result = run(["git", "worktree", "add", "--detach", "--quiet", str(self.worktree), "HEAD"], self.root, 300)
+            result = run(["git", "worktree", "add", "--detach", "--quiet", str(self.worktree), self.revision], self.root, 300)
             if result.returncode != 0:
                 shutil.rmtree(self.worktree, ignore_errors=True)
                 raise RuntimeError(f"git worktree add: {result.stderr.strip()[:300]}")

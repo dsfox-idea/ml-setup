@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -29,7 +30,8 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from review_common import (  # noqa: E402
-    BLOCKING, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewSandbox, VcsRegistry, blocks, run,
+    BLOCKING, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewSandbox, VcsRegistry, blocks, proof_label,
+    run,
 )
 
 HOME = Path.home()
@@ -49,6 +51,25 @@ class PublishGate:
 
     def __init__(self, publication: Publication):
         self.publication = publication
+        # The hook's time runs from here: the diff and the review copy count against CodexReviewer.TIMEOUT.
+        self.deadline = time.monotonic() + CodexReviewer.TIMEOUT
+
+    def revision(self) -> str | None:
+        """The commit the published code is at, for the review copy; None when this clone does not have it."""
+        publication = self.publication
+        if publication.head:
+            return publication.head
+        if publication.vcs != "gh" or not publication.pr:
+            return "HEAD"
+        try:
+            result = run(["gh", "pr", "view", publication.pr, "--json", "headRefOid", "-q", ".headRefOid"], publication.repo, 60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        commit = result.stdout.strip()
+        if result.returncode != 0 or not commit:
+            return None
+        present = run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], publication.repo, 30).returncode == 0
+        return commit if present else None
 
     def check(self) -> tuple[str, str]:
         """Returns (decision, message): decision is allow, warn or deny."""
@@ -68,11 +89,18 @@ class PublishGate:
         started = time.time()
         workdir = patches.workdir(self.publication.repo)
         reviewer = CodexReviewer(workdir)
-        # A copy to run reproductions in (git worktree at HEAD, or the working copy checked for changes after).
-        sandbox = ReviewSandbox(self.publication.repo, workdir, VcsRegistry.for_name(self.publication.vcs))
+        revision = self.revision()
         try:
-            with sandbox as cwd:
-                verdict = reviewer.review_and_prove(source.description(), patches.text(), cwd, sandbox.scratch)
+            if revision is None:
+                # The PR's commit is not in this clone: a copy at HEAD would hold other code, so nothing is run.
+                verdict = reviewer.review_and_prove(source.description(), patches.text(), workdir, None, self.deadline,
+                                                    no_runs="коммита PR нет в этом клоне (git fetch)")
+            else:
+                # A copy to run reproductions in (git worktree at the PR's commit, or the working copy checked after).
+                sandbox = ReviewSandbox(self.publication.repo, workdir, VcsRegistry.for_name(self.publication.vcs), revision)
+                with sandbox as cwd:
+                    verdict = reviewer.review_and_prove(source.description(), patches.text(), cwd, sandbox.scratch,
+                                                        self.deadline)
         except RuntimeError as error:
             if "изменил рабочую копию" in str(error):
                 # A voided review is not a failure of the gate: the publication waits, like one with findings.
@@ -88,10 +116,10 @@ class PublishGate:
             mark.write_text(json.dumps({"blocking": bool(blocking), "report": str(report)}), encoding="utf-8")
         listing = "\n".join(
             f"- {item['priority']} {item['file']}:{item['line']} — {item['title']} "
-            f"[{'подтверждена запуском' if item.get('confirmed') else 'не подтверждена'}]. {item['body']}" for item in findings
+            f"[{proof_label(item)}]. {item['body']}" for item in findings
         )
         notes = "".join(f"\n! {warning}" for warning in reviewer.warnings)
-        summary = (f"{reviewer.label}: {len(findings)} находок, P0–P1 подтверждено запуском: {len(blocking)}, "
+        summary = (f"{reviewer.label}: {len(findings)} находок, P0–P1 блокируют: {len(blocking)}, "
                    f"не подтверждено: {len(unconfirmed)}. Отчет: {report}{notes}")
         if blocking:
             return "deny", (
@@ -115,7 +143,7 @@ class PublishGate:
             proof = item.get("proof") or {}
             check = item.get("proof_check") or {}
             evidence = (f"\n  Подтверждена запуском: `{proof.get('command', '')}` (код {check.get('exit_code')})"
-                        if item.get("confirmed") else "\n  Не подтверждена запуском.")
+                        if item.get("confirmed") else f"\n  {proof_label(item).capitalize()}.")
             lines.append(f"- **{item['priority']}** `{item['file']}:{item['line']}` {item['title']}\n  {item['body']}{evidence}")
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return path

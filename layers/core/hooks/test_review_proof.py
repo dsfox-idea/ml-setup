@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -186,7 +187,8 @@ class ReviewFindingsOfProofTest(unittest.TestCase):
             reviewer = review_common.CodexReviewer(Path("/tmp"))
             answer = reviewer.review_and_prove("req", "diff", Path("/tmp"))
         review, rerun = calls
-        self.assertEqual(review, ("workspace-write", reviewer.TIMEOUT - reviewer.PROOF_TIME, None))
+        self.assertEqual(review[::2], ("workspace-write", None))
+        self.assertAlmostEqual(review[1], reviewer.TIMEOUT - reviewer.PROOF_TIME, delta=1)
         self.assertEqual((rerun[0], rerun[2]), ("workspace-write", "low"))
         self.assertLessEqual(rerun[1], reviewer.TIMEOUT)
         self.assertLess(reviewer.TIMEOUT, 900, "the gate hook is stopped at 900 s and then lets the PR through")
@@ -201,6 +203,28 @@ class ReviewFindingsOfProofTest(unittest.TestCase):
         check.confirm(findings)
         self.assertFalse(findings[0]["confirmed"])
         self.assertIn("перепроверка не прошла", check.problem)
+        # A failed rerun does not refute a finding that came with a proof: it keeps blocking.
+        self.assertTrue(blocks(findings[0]))
+        unproved = [finding()]
+        ProofCheck(rerun).confirm(unproved)
+        self.assertFalse(blocks(unproved[0]))
+
+    def test_the_time_the_gate_spent_before_the_review_counts(self):
+        calls = []
+
+        def fake_exec(self, prompt, schema, sandbox, cwd, timeout=None, effort=None):
+            calls.append(timeout)
+            return {"summary": "s", "findings": []}
+
+        with mock.patch.object(review_common.SandboxSupport, "codex", return_value=None), \
+                mock.patch.object(review_common.CodexReviewer, "_exec", fake_exec), \
+                mock.patch.object(review_common.CodexReviewer, "configured_models", return_value={}):
+            reviewer = review_common.CodexReviewer(Path("/tmp"))
+            started = time.monotonic() - 300  # the diff and the copy took 300 s
+            reviewer.review_and_prove("req", "diff", Path("/tmp"), None, started + reviewer.TIMEOUT)
+            self.assertAlmostEqual(calls[0], reviewer.TIMEOUT - reviewer.PROOF_TIME - 300, delta=1)
+            with self.assertRaises(RuntimeError):
+                reviewer.review_and_prove("req", "diff", Path("/tmp"), None, time.monotonic() + reviewer.PROOF_TIME + 30)
 
     def test_working_in_place_the_reviewer_writes_into_a_scratch_folder_outside(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -290,24 +314,65 @@ class CodexHookFailureTest(unittest.TestCase):
 class GateOfProofTest(unittest.TestCase):
     """The publish gate with the reviewer and the sandbox stubbed: what it decides and what it remembers."""
 
-    def gate(self, directory: Path, review):
+    def gate(self, directory: Path, review, pr=None, revision="HEAD"):
         import codex_publish_gate
         from review_common import Publication
 
-        publication = Publication("gh", "create", directory, None, "main", None)
+        publication = Publication("gh", "create", directory, pr, "main", None)
         source = mock.Mock(**{"patch.return_value": "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n",
                               "description.return_value": "req"})
         reviewer = mock.Mock(label="Codex", warnings=[], proof_problem="")
-        reviewer.review_and_prove.side_effect = lambda *args: review(reviewer)
+        reviewer.review_and_prove.side_effect = lambda *args, **options: review(reviewer)
+        self.reviewer = reviewer
         with mock.patch.object(codex_publish_gate, "STATE_DIR", directory), \
                 mock.patch.object(codex_publish_gate, "MARKS", directory / "marks"), \
                 mock.patch.object(codex_publish_gate, "PullRequestSource", return_value=source), \
                 mock.patch.object(codex_publish_gate, "CodexReviewer", return_value=reviewer), \
                 mock.patch.object(codex_publish_gate, "VcsRegistry"), \
+                mock.patch.object(codex_publish_gate.PublishGate, "revision", return_value=revision), \
                 mock.patch.object(codex_publish_gate, "ReviewSandbox") as sandbox:
             sandbox.return_value.__enter__.return_value = directory
             sandbox.return_value.scratch = None
+            self.sandbox = sandbox
             return codex_publish_gate.PublishGate(publication).check()
+
+    def test_a_failed_rerun_of_a_proved_p1_denies_the_publication(self):
+        def review(reviewer):
+            reviewer.proof_problem = "перепроверка не прошла (TimeoutExpired)"
+            return {"summary": "s", "findings": [finding(command="python3 r.py", observed="boom", confirmed=False,
+                                                         proof_unchecked=True)]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            decision, message = self.gate(Path(directory), review)
+        self.assertEqual(decision, "deny")
+        self.assertIn("перепроверка не прошла", message)
+
+    def test_the_review_copy_is_at_the_commit_of_the_pr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []}, pr="5", revision="abc123")
+            self.assertEqual(self.sandbox.call_args.args[3], "abc123")
+        with tempfile.TemporaryDirectory() as directory:
+            self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []}, pr="5", revision=None)
+            self.sandbox.assert_not_called()
+            self.assertIn("коммита PR нет", self.reviewer.review_and_prove.call_args.kwargs["no_runs"])
+
+    def test_the_commit_of_a_pr_is_used_only_when_this_clone_has_it(self):
+        import codex_publish_gate
+        from review_common import Publication
+
+        def answers(head_ok, present):
+            def fake(args, cwd, timeout=300):
+                if args[:3] == ["gh", "pr", "view"]:
+                    return subprocess.CompletedProcess(args, 0 if head_ok else 1, "abc123\n" if head_ok else "", "")
+                return subprocess.CompletedProcess(args, 0 if present else 128, "", "")
+            return fake
+
+        publication = Publication("gh", "ready", Path("/tmp"), "5", None, None)
+        for head_ok, present, expected in ((True, True, "abc123"), (True, False, None), (False, True, None)):
+            with self.subTest(head_ok=head_ok, present=present), mock.patch.object(codex_publish_gate, "run", answers(head_ok, present)):
+                self.assertEqual(codex_publish_gate.PublishGate(publication).revision(), expected)
+        local = Publication("gh", "create", Path("/tmp"), None, "main", None)
+        self.assertEqual(codex_publish_gate.PublishGate(local).revision(), "HEAD")
 
     def test_a_review_voided_by_a_changed_working_copy_denies_the_publication(self):
         def review(reviewer):
