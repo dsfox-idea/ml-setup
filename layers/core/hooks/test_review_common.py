@@ -364,7 +364,9 @@ class ReviewerTest(unittest.TestCase):
             reviewer = review_common.ClaudeReviewer(Path("/tmp"))
             self.assertEqual((reviewer.model, reviewer.effort), ("claude-fable-5-2", "max"))
             self.assertEqual(review_common.ClaudeReviewer(Path("/tmp"), model="other").model, "other")
-        for data in ({}, {"review_model": "", "review_effort": 5}):
+        configured = real_config({"review_model": " claude-fable-5-2 ", "review_effort": " high "})
+        self.assertEqual((configured.review_model(), configured.review_effort()), ("claude-fable-5-2", "high"))
+        for data in ({}, {"review_model": "", "review_effort": 5}, {"review_model": "  ", "review_effort": "hihg"}):
             with self.subTest(data=data), mock.patch.object(review_common, "HookConfig", lambda: real_config(data)):
                 reviewer = review_common.ClaudeReviewer(Path("/tmp"))
                 self.assertEqual((reviewer.model, reviewer.effort), (review_common.ClaudeReviewer.MODEL, review_common.ClaudeReviewer.EFFORT))
