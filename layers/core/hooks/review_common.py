@@ -646,7 +646,6 @@ class CodexReviewer:
         self.shown_model = self.model or configured.get("model") or "Codex default model"
         self.cost_usd: float | None = None
         self.warnings: list[str] = []
-        self.proof_problem = ""
 
     @staticmethod
     def configured_models(path: Path | None = None) -> dict[str, str]:
@@ -735,7 +734,6 @@ class CodexReviewer:
         check.confirm(answer["findings"])
         if check.problem:
             self.warnings.append(check.problem)
-            self.proof_problem = check.problem
         return answer
 
     @staticmethod
@@ -914,25 +912,25 @@ class ProofCheck:
     def _flat(text: str) -> str:
         return " ".join(text.split())
 
-    FILTERS = {"grep", "egrep", "fgrep", "rg", "findstr", "select-string"}
+    ECHOES = {"echo", "printf", "write-output", "write-host"}
 
     @classmethod
-    def _producer(cls, command: str) -> str:
-        """The command without the filters it pipes into: `... | grep FAILED` names what it looks for. A `|` inside
-        quotes (`grep -E "Ran|FAILED"`) or of `||` does not split it."""
+    def _echoed(cls, command: str) -> str:
+        """What the command prints by itself: the arguments of its echo-like parts. Parts are split on `|`, `;` and
+        `&` outside quotes, so `grep -E "Ran|FAILED"` stays one part."""
         parts, current, quote = [], "", ""
-        for index, char in enumerate(command):
+        for char in command:
             if quote:
                 quote = "" if char == quote else quote
             elif char in "'\"":
                 quote = char
-            elif char == "|" and "|" not in (command[index - 1:index], command[index + 1:index + 2]):
+            elif char in "|;&":
                 parts.append(current)
                 current = ""
                 continue
             current += char
         parts.append(current)
-        return "|".join(part for part in parts if (part.split() or [""])[0].lower() not in cls.FILTERS)
+        return " ".join(part for part in parts if (part.split() or [""])[0].lower() in cls.ECHOES)
 
     def confirm(self, findings: list[dict]) -> None:
         self.unconfirmed(findings)
@@ -954,7 +952,7 @@ class ProofCheck:
             output = str(result.get("output", ""))
             observed = self._flat(item["proof"]["observed"])
             # A command that prints the quoted text itself (echo, printf) proves nothing about the code.
-            prints_itself = observed in self._flat(self._producer(item["proof"]["command"]))
+            prints_itself = observed in self._flat(self._echoed(item["proof"]["command"]))
             item["confirmed"] = bool(result) and not prints_itself and observed in self._flat(output)
             item["proof_check"] = {"exit_code": result.get("exit_code"), "output_tail": output[-1500:]}
 
@@ -977,21 +975,28 @@ class ReviewSandbox:
     def __enter__(self) -> Path:
         if isinstance(self.adapter, GitAdapter):
             self.worktree = Path(tempfile.mkdtemp(prefix="review-worktree-"))
-            result = run(["git", "worktree", "add", "--detach", "--quiet", str(self.worktree), self.revision], self.root, 300)
-            if result.returncode != 0:
-                shutil.rmtree(self.worktree, ignore_errors=True)
-                raise RuntimeError(f"git worktree add: {result.stderr.strip()[:300]}")
-            top = Path(run(["git", "rev-parse", "--show-toplevel"], self.root, 60).stdout.strip() or self.root)
-            # The worktree mirrors the repository from its top: the same relative folder, or the top itself. A folder
-            # the change deletes (its ignored leftovers keep it on disk) is not in the copy: its nearest parent is.
-            inside = self.workdir.resolve().is_relative_to(top.resolve())
-            folder = self.worktree / self.workdir.resolve().relative_to(top.resolve()) if inside else self.worktree
-            while not folder.is_dir() and folder != self.worktree:
-                folder = folder.parent
-            return folder
+            try:
+                return self._enter_worktree()
+            except BaseException:
+                self.__exit__(None, None, None)  # with does not call it when entering fails
+                raise
         self.before = self._snapshot()
         self.scratch = Path(tempfile.mkdtemp(prefix="review-scratch-"))
         return self.workdir
+
+    def _enter_worktree(self) -> Path:
+        result = run(["git", "worktree", "add", "--detach", "--quiet", str(self.worktree), self.revision], self.root, 300)
+        if result.returncode != 0:
+            shutil.rmtree(self.worktree, ignore_errors=True)
+            raise RuntimeError(f"git worktree add: {result.stderr.strip()[:300]}")
+        top = Path(run(["git", "rev-parse", "--show-toplevel"], self.root, 60).stdout.strip() or self.root)
+        # The worktree mirrors the repository from its top: the same relative folder, or the top itself. A folder
+        # the change deletes (its ignored leftovers keep it on disk) is not in the copy: its nearest parent is.
+        inside = self.workdir.resolve().is_relative_to(top.resolve())
+        folder = self.worktree / self.workdir.resolve().relative_to(top.resolve()) if inside else self.worktree
+        while not folder.is_dir() and folder != self.worktree:
+            folder = folder.parent
+        return folder
 
     def __exit__(self, kind, error, trace) -> None:
         if self.worktree is not None:

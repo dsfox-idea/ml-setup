@@ -14,6 +14,7 @@ from pathlib import Path
 HOOKS = Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"
 sys.path.insert(0, str(HOOKS))
 
+import codex_publish_gate  # noqa: E402
 import review_gate  # noqa: E402
 from review_common import CodexReviewer, ReviewSandbox  # noqa: E402
 
@@ -36,6 +37,12 @@ class HookBudgetTest(unittest.TestCase):
                 for timeout in timeouts:
                     self.assertGreaterEqual(timeout, budget + MARGIN[script],
                                             f"{script}: hook timeout {timeout} s leaves no room for its {budget} s budget")
+
+
+    def test_the_codex_gate_denies_by_itself_before_its_hook_is_dropped(self):
+        for timeout in self.registered("codex_publish_gate.py"):
+            self.assertGreaterEqual(timeout, codex_publish_gate.HOOK_LIMIT + 10)
+        self.assertGreaterEqual(codex_publish_gate.HOOK_LIMIT, CodexReviewer.TIMEOUT + ReviewSandbox.CLEANUP)
 
 
 if __name__ == "__main__":

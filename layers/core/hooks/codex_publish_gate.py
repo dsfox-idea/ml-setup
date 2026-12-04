@@ -24,6 +24,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -40,10 +41,34 @@ MARKS = STATE_DIR / "publish"
 LOG = STATE_DIR / "gate.log"
 
 
+# The hook is registered with 900 s (tests/test_hook_budgets.py); past it the agent runs the command unchecked.
+HOOK_LIMIT = 880
+
+
 def log(message: str) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    with LOG.open("a", encoding="utf-8") as handle:
-        handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + message + "\n")
+    """Best effort: a full disk must not turn a denial into an exception, which lets the command through."""
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a", encoding="utf-8") as handle:
+            handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + message + "\n")
+    except OSError:
+        pass
+
+
+def emit(decision: str, message: str) -> None:
+    if decision == "deny":
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                 "permissionDecisionReason": message},
+                          "systemMessage": message.splitlines()[1] if "\n" in message else message}, ensure_ascii=False),
+              flush=True)
+    elif message:
+        print(json.dumps({"systemMessage": message}, ensure_ascii=False), flush=True)
+
+
+def overrun() -> None:
+    """Every step has a limit, but their sum can pass the hook's: deny before the agent drops the hook."""
+    emit("deny", f"Публикация PR остановлена: Codex-ревью не уложилось в {HOOK_LIMIT} с. Повтори команду.")
+    os._exit(0)
 
 
 class PublishGate:
@@ -166,17 +191,17 @@ def hook() -> int:
         log(f"gate error: {error!r}")
         print(json.dumps({"systemMessage": f"Codex-ревью перед публикацией не выполнено: {str(error)[:300]}"}, ensure_ascii=False))
         return 0
+    watchdog = threading.Timer(HOOK_LIMIT, overrun)
+    watchdog.daemon = True
+    watchdog.start()
     try:
         decision, message = PublishGate(publication).check()
     except Exception as error:  # a publication that was not reviewed does not go out
-        log(f"gate error: {error!r}")
         decision, message = "deny", f"Публикация PR остановлена: Codex-ревью не выполнено ({type(error).__name__}: {str(error)[:300]})"
-    if decision == "deny":
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                 "permissionDecisionReason": message},
-                          "systemMessage": message.splitlines()[1] if "\n" in message else message}, ensure_ascii=False))
-    elif message:
-        print(json.dumps({"systemMessage": message}, ensure_ascii=False))
+        log(f"gate error: {error!r}")
+    finally:
+        watchdog.cancel()
+    emit(decision, message)
     return 0
 
 

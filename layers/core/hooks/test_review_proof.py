@@ -293,6 +293,35 @@ class SecondReviewOfProofTest(unittest.TestCase):
         ProofCheck(rerun("FAILED")).confirm(echoed)
         self.assertFalse(echoed[0]["confirmed"])
 
+    def test_a_script_whose_arguments_contain_the_quoted_text_still_confirms(self):
+        findings = [finding(command="python3 -c \"from m import f; print(f({'confirmed': True}))\"", observed="True")]
+        ProofCheck(lambda prompt, schema: {"results": [{"index": 1, "exit_code": 0, "output": "True"}]}).confirm(findings)
+        self.assertTrue(findings[0]["confirmed"])
+        chained = [finding(command="python3 r.py; echo True", observed="True")]
+        ProofCheck(lambda prompt, schema: {"results": [{"index": 1, "exit_code": 0, "output": "True"}]}).confirm(chained)
+        self.assertFalse(chained[0]["confirmed"])
+
+    def test_a_failure_while_making_the_copy_removes_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            git("init", "-q", cwd=repo)
+            (repo / "a.py").write_text("x = 1\n")
+            git("add", "-A", cwd=repo)
+            git("commit", "-qm", "base", cwd=repo)
+            sandbox = ReviewSandbox(repo, repo, GitAdapter())
+            real_run = review_common.run
+
+            def failing_top(args, cwd, timeout=300):
+                if args[:2] == ["git", "rev-parse"]:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                return real_run(args, cwd, timeout)
+
+            with mock.patch.object(review_common, "run", failing_top), self.assertRaises(subprocess.TimeoutExpired):
+                with sandbox:
+                    pass
+            self.assertFalse(sandbox.worktree.exists())
+            self.assertEqual(len(git("worktree", "list", cwd=repo).splitlines()), 1)
+
     def test_a_command_that_prints_the_quoted_text_itself_confirms_nothing(self):
         findings = [finding(command='echo "AssertionError: 2 != 3"', observed="AssertionError: 2 != 3")]
         ProofCheck(lambda prompt, schema: {"results": [{"index": 1, "exit_code": 0, "output": "AssertionError: 2 != 3"}]}).confirm(findings)
@@ -327,14 +356,14 @@ class CodexHookFailureTest(unittest.TestCase):
     """A failure of the Codex gate itself: before a publication is recognised it lets the command through,
     after that it denies."""
 
-    def hook(self, parse=None, check=None) -> dict:
+    def hook(self, parse=None, check=None, log=None) -> dict:
         import codex_publish_gate
 
         stdout = io.StringIO()
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr create"}, "cwd": "/tmp"})
         with tempfile.TemporaryDirectory() as directory, \
-                mock.patch.object(codex_publish_gate, "LOG", Path(directory) / "gate.log"), \
-                mock.patch.object(codex_publish_gate, "STATE_DIR", Path(directory)), \
+                mock.patch.object(codex_publish_gate, "LOG", log or Path(directory) / "gate.log"), \
+                mock.patch.object(codex_publish_gate, "STATE_DIR", log.parent if log else Path(directory)), \
                 mock.patch.object(codex_publish_gate.Publication, "parse", **parse), \
                 mock.patch.object(codex_publish_gate, "PublishGate", **(check or {})), \
                 mock.patch.object(sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(stdout):
@@ -345,6 +374,26 @@ class CodexHookFailureTest(unittest.TestCase):
         answer = self.hook(parse={"side_effect": ValueError("parser bug")})
         self.assertNotIn("hookSpecificOutput", answer)
         self.assertIn("parser bug", answer["systemMessage"])
+
+    def test_a_failing_log_does_not_turn_a_denial_into_a_pass(self):
+        import codex_publish_gate
+
+        failing = mock.Mock(**{"return_value.check.side_effect": OSError("disk full")})
+        with tempfile.TemporaryDirectory() as directory:
+            blocked = Path(directory) / "file"
+            blocked.write_text("")  # a file where the log folder should be: writing the log fails
+            answer = self.hook(parse={"return_value": mock.Mock()}, check={"new": failing}, log=blocked / "state" / "gate.log")
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_gate_past_its_hook_limit_denies_before_the_hook_is_dropped(self):
+        import codex_publish_gate
+
+        slow = mock.Mock(**{"return_value.check.side_effect": lambda: time.sleep(2) or ("allow", "")})
+        with mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.2), \
+                mock.patch.object(codex_publish_gate.os, "_exit") as leave:
+            answer = self.hook(parse={"return_value": mock.Mock()}, check={"new": slow})
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
+        leave.assert_called_once_with(0)
 
     def test_a_crash_of_the_review_denies_the_publication(self):
         failing = mock.Mock(**{"return_value.check.side_effect": RuntimeError("codex: not logged in")})
@@ -363,7 +412,7 @@ class GateOfProofTest(unittest.TestCase):
         publication = Publication("gh", "create", directory, pr, "main", None)
         source = mock.Mock(**{"patch.return_value": "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n",
                               "description.return_value": "req"})
-        reviewer = mock.Mock(label="Codex", warnings=[], proof_problem="")
+        reviewer = mock.Mock(label="Codex", warnings=[])
         reviewer.review_and_prove.side_effect = lambda *args, **options: review(reviewer)
         self.reviewer = reviewer
         with mock.patch.object(codex_publish_gate, "STATE_DIR", directory), \
@@ -380,7 +429,7 @@ class GateOfProofTest(unittest.TestCase):
 
     def test_a_failed_rerun_of_a_proved_p1_denies_the_publication(self):
         def review(reviewer):
-            reviewer.proof_problem = "перепроверка не прошла (TimeoutExpired)"
+            reviewer.warnings.append("перепроверка не прошла (TimeoutExpired)")
             return {"summary": "s", "findings": [finding(command="python3 r.py", observed="boom", confirmed=False,
                                                          proof_unchecked=True)]}
 
