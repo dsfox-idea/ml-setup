@@ -90,7 +90,12 @@ def describe(error: BaseException) -> str:
     path), then the command; the home folder as ~."""
     if isinstance(error, CommandError) and error.reason:
         lines = [line.strip() for line in error.reason.splitlines() if line.strip()]
-        program = " ".join(Path(word).name if index == 0 else word for index, word in enumerate(error.command.split()[:3]))
+        words = error.command.split()
+        if len(words) > 2 and words[1] == "-c":  # bash -c "curl ... | sudo bash": the command inside says more
+            inner = " ".join(words[2:])
+            program = inner if len(inner) <= 60 else inner[:59] + "…"
+        else:
+            program = " ".join(Path(word).name if index == 0 else word for index, word in enumerate(words[:3]))
         text = f"{' / '.join(lines[-3:])} ({program})"
     elif isinstance(error, OSError):
         text = f"{error.strerror or error}" + (f": {error.filename}" if error.filename else "")
