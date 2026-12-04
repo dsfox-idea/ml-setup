@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .detect import Environment
 from .ledger import Ledger
-from .runner import CommandError, CommandRunner
+from .runner import QUICK, CommandError, CommandRunner
 
 log = logging.getLogger("ml_setup")
 REPOSITORY = Path(__file__).resolve().parent.parent
@@ -60,7 +60,7 @@ class PluginInstaller:
 
     def _try(self, argv: list[str], what: str) -> bool:
         try:
-            self.runner.run(argv)
+            self.runner.run(argv, timeout=QUICK)
             return True
         except CommandError as error:
             log.warning("%s failed: %s", what, error)
@@ -70,7 +70,7 @@ class PluginInstaller:
     def apply(self) -> None:
         desired = self.desired()
         if MARKETPLACE not in self._known_marketplaces():
-            self.runner.run([self._claude(), "plugin", "marketplace", "add", str(MARKETPLACE_DIR)])
+            self.runner.run([self._claude(), "plugin", "marketplace", "add", str(MARKETPLACE_DIR)], timeout=QUICK)
             self.changes.append(f"маркетплейс плагинов {MARKETPLACE} подключен")
             if MARKETPLACE not in self.ledger.marketplaces:
                 self.ledger.marketplaces.append(MARKETPLACE)

@@ -1,0 +1,100 @@
+"""The report at the end of a run: a verdict, every step with its outcome, what changed, what to do by hand."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from .steps import SetupStopped, Status, Step, StepResult
+
+log = logging.getLogger("ml_setup")
+
+ICONS = {
+    Status.DONE: "✔", Status.UNCHANGED: "✔", Status.SKIPPED_BY_CHOICE: "↷", Status.SKIPPED_AFTER_FAILURE: "↷",
+    Status.FAILED: "✖", Status.NOT_RUN: "·",
+}
+KINDS = {"programs": ("программа", "программы", "программ"), "files": ("файл", "файла", "файлов"),
+         "mcp": ("MCP", "MCP", "MCP"), "plugins": ("плагин", "плагина", "плагинов")}
+
+SUMMARY_WIDTH = 100
+EXIT_DONE, EXIT_DECLINED, EXIT_STOPPED, EXIT_PARTIAL, EXIT_INTERRUPTED = 0, 1, 2, 3, 130
+
+
+def plural(count: int, forms: tuple[str, str, str]) -> str:
+    if count % 10 == 1 and count % 100 != 11:
+        return forms[0]
+    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
+        return forms[1]
+    return forms[2]
+
+
+class Report:
+    def __init__(self, results: list[tuple[Step, StepResult]], log_path: Path, stopped: SetupStopped | None = None,
+                 dry_run: bool = False, planned: list[str] | None = None, warnings: list[str] | None = None):
+        self.results, self.log_path, self.stopped = results, log_path, stopped
+        self.dry_run, self.planned, self.warnings = dry_run, planned or [], warnings or []
+
+    def _count(self, *statuses: Status) -> int:
+        return sum(1 for _step, result in self.results if result.status in statuses)
+
+    @property
+    def exit_code(self) -> int:
+        if self.stopped is not None:
+            return EXIT_INTERRUPTED if self.stopped.interrupted else EXIT_STOPPED
+        return EXIT_PARTIAL if self._count(Status.SKIPPED_AFTER_FAILURE) else EXIT_DONE
+
+    def verdict(self) -> str:
+        total = len(self.results)
+        passed = self._count(Status.DONE, Status.UNCHANGED)
+        if self.dry_run:
+            return "План (--dry-run, ничего не изменено):"
+        if self.stopped is not None:
+            how = "прерван" if self.stopped.interrupted else "остановлен"
+            return f"✖ Сетап {how} на шаге «{self.stopped.step.title}»: сделанное сохранено, повторный запуск продолжит"
+        failed = [step.title for step, result in self.results if result.status is Status.SKIPPED_AFTER_FAILURE]
+        if failed:
+            return f"⚠ Сетап установлен частично: {passed} из {total} шагов; не удалось: {', '.join(failed)}"
+        skipped = self._count(Status.SKIPPED_BY_CHOICE)
+        return f"✔ Сетап установлен: {passed} из {total} шагов" + (f", пропущено: {skipped}" if skipped else "")
+
+    def changed(self) -> str:
+        counts = {kind: 0 for kind in KINDS}
+        for step, result in self.results:
+            if step.kind in counts:
+                # "оставлен твой" / "оставлен он": the setup found the person's own and left it, nothing changed.
+                counts[step.kind] += sum(1 for change in result.changes if "оставлен" not in change)
+        parts = [f"{count} {plural(count, KINDS[kind])}" for kind, count in counts.items() if count]
+        if self.dry_run:
+            return "Изменится: " + (", ".join(parts) if parts else "ничего, все уже настроено")
+        return "Изменено: " + (", ".join(parts) + " (список — в логе)" if parts else "ничего, все уже было настроено")
+
+    def hints(self) -> list[str]:
+        found: list[str] = []
+        for _step, result in self.results:
+            if result.hint and result.status not in (Status.DONE, Status.UNCHANGED) and result.hint not in found:
+                found.append(result.hint)
+        return found
+
+    def text(self) -> str:
+        width = max((len(step.title) for step, _result in self.results), default=0)
+        lines = [self.verdict(), ""]
+        for step, result in self.results:
+            summary = result.summary or ("не запускался" if result.status is Status.NOT_RUN else "")
+            if len(summary) > SUMMARY_WIDTH:
+                summary = summary[:SUMMARY_WIDTH - 1].rstrip() + "…"
+            lines.append(f"  {ICONS[result.status]} {step.title:<{width}}  {summary}".rstrip())
+        lines += ["", self.changed()]
+        hints = self.hints()
+        if hints:
+            lines += ["Сделай вручную:", *[f"  - {hint}" for hint in hints]]
+        if self.warnings:
+            lines += ["Обрати внимание:", *[f"  ! {warning}" for warning in self.warnings]]
+        if self.dry_run and self.planned:
+            lines += ["Команды, которые выполнит сетап:", *[f"  $ {command}" for command in self.planned]]
+        lines.append(f"Лог: {self.log_path}")
+        return "\n".join(lines)
+
+    def log_changes(self) -> None:
+        for step, result in self.results:
+            for change in result.changes:
+                log.info("change [%s]: %s", step.key, change)

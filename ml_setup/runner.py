@@ -5,10 +5,18 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 log = logging.getLogger("ml_setup")
+
+
+# How long a command may run before the setup calls it hung: quick CLI calls, downloads, program installs.
+QUICK = 120
+DOWNLOAD = 300
+INSTALL = 900
 
 
 class CommandError(RuntimeError):
@@ -21,6 +29,7 @@ class CommandRunner:
 
     dry_run: bool = False
     planned: list[str] = field(default_factory=list)
+    heartbeat: float = 30.0
 
     @staticmethod
     def which(name: str) -> str | None:
@@ -36,9 +45,10 @@ class CommandRunner:
             log.debug("probe %s failed: %s", argv, error)
             return None
 
-    def run(self, argv: list[str], *, cwd: Path | None = None, interactive: bool = False, timeout: int = 1800,
+    def run(self, argv: list[str], *, cwd: Path | None = None, interactive: bool = False, timeout: float = INSTALL,
             secret_output: bool = False, env: dict[str, str] | None = None) -> str:
-        """A command that changes the machine. `interactive` hands the terminal to it (logins, installers)."""
+        """A command that changes the machine. `interactive` hands the terminal to it (logins, installers with a
+        password prompt) and has no time limit: the person sees it and can stop it with Ctrl+C."""
         shown = " ".join(argv)
         if self.dry_run:
             self.planned.append(shown)
@@ -47,17 +57,42 @@ class CommandRunner:
         log.info("run: %s", shown)
         try:
             if interactive:
-                result = subprocess.run(argv, cwd=cwd, timeout=timeout, check=False, env=env)
-                output = ""
+                returncode, output = subprocess.run(argv, cwd=cwd, check=False, env=env).returncode, ""
             else:
-                result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout,
-                                        check=False, env=env)
-                output = result.stdout + result.stderr
+                returncode, output = self._quiet(argv, cwd, env, timeout, shown)
         except (OSError, subprocess.SubprocessError) as error:
             raise CommandError(f"{shown}: {error}") from error
         if not secret_output:
             log.debug("output of %s:\n%s", shown, output[-4000:])
-        if result.returncode != 0:
-            tail = "(output hidden)" if secret_output else output.strip()[-800:]
-            raise CommandError(f"{shown} exited with {result.returncode}: {tail}")
+        if returncode != 0:
+            tail = "(вывод скрыт)" if secret_output else output.strip()[-800:]
+            raise CommandError(f"{shown} завершилась с кодом {returncode}: {tail}")
         return output
+
+    def _quiet(self, argv: list[str], cwd: Path | None, env: dict[str, str] | None, timeout: float,
+               shown: str) -> tuple[int, str]:
+        """No terminal input: a program that would ask a question fails instead of waiting unseen. Every
+        `heartbeat` seconds a line says the command still runs; past `timeout` it is killed."""
+        started = time.monotonic()
+        process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, errors="replace")
+        with process:
+            while True:
+                elapsed = time.monotonic() - started
+                try:
+                    output, _ = process.communicate(timeout=max(0.01, min(self.heartbeat, timeout - elapsed)))
+                    return process.returncode, output or ""
+                except subprocess.TimeoutExpired:
+                    elapsed = time.monotonic() - started
+                    if elapsed >= timeout:
+                        process.kill()
+                        try:
+                            process.communicate(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            log.warning("%s: output pipe still open after kill", shown)
+                        raise CommandError(f"{shown}: не ответила за {int(timeout)} с, остановлена") from None
+                    print(f"  еще идет: {shorten(shown)}, {int(elapsed)} с", file=sys.stderr, flush=True)
+
+
+def shorten(command: str, limit: int = 80) -> str:
+    return command if len(command) <= limit else command[:limit - 1] + "…"

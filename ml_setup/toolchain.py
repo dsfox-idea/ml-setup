@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .detect import Environment, extend_path
 from .prompter import Prompter
-from .runner import CommandError, CommandRunner
+from .runner import DOWNLOAD, CommandError, CommandRunner
 
 log = logging.getLogger("ml_setup")
 
@@ -189,7 +189,7 @@ class Toolchain:
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             self.runner.run([gh, "release", "download", "--repo", GITHUB_MCP_REPO, "--pattern", asset,
-                             "--pattern", "*checksums.txt", "--dir", str(directory)])
+                             "--pattern", "*checksums.txt", "--dir", str(directory)], timeout=DOWNLOAD)
             checksums = next(directory.glob("*checksums.txt")).read_text(encoding="utf-8")
             expected = next((line.split()[0] for line in checksums.splitlines() if line.endswith(asset)), None)
             actual = hashlib.sha256((directory / asset).read_bytes()).hexdigest()

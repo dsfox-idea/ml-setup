@@ -24,8 +24,10 @@ from .ledger import Ledger
 from .mcp import McpCatalog
 from .oslayout import OsLayout
 from .profile import Profile
+from .report import EXIT_DECLINED, EXIT_DONE, EXIT_INTERRUPTED, EXIT_PARTIAL, EXIT_STOPPED, Report
 from .prompter import AnswersPrompter, ConsolePrompter, Prompter
 from .runner import CommandError, CommandRunner
+from .steps import SetupStopped
 from .toolchain import ToolchainError
 from .wizard import Wizard
 
@@ -72,6 +74,9 @@ class SetupCommand:
 
     def install(self) -> int:
         environment = Environment.detect(self.layout, self.runner)
+        if self.previous is not None and self.ledger.last_run.get("status") == "stopped":
+            self.prompter.show(f"Прошлый запуск остановился на шаге «{self.ledger.last_run.get('step')}»: "
+                               "сделанное сохранено, продолжаю. Ничего не меняй — Enter.")
         wizard = Wizard(environment, self.prompter, McpCatalog(), self.previous)
         sections = wizard.sections()
         profile = wizard.build(sections, [Path(path) for path in self.options.layer])
@@ -80,21 +85,32 @@ class SetupCommand:
         self.prompter.show(wizard.summary(profile))
         if not self.options.yes and not self.options.dry_run and not self.prompter.confirm("apply", "Применить?", True):
             self.prompter.show("Ничего не изменено.")
-            return 1
+            return EXIT_DECLINED
+        if not self.runner.dry_run:
+            # The answers are kept before anything changes: a run that stops halfway is continued, not asked again.
+            profile.save(self.layout.config_dir)
         installer = Installer(environment, self.runner, self.prompter, self.ledger)
+        stopped = None
         try:
-            installer.install(profile, stack)
+            results = installer.install(profile, stack, ask=self._ask_on_failure())
+        except SetupStopped as stop:
+            stopped, results = stop, stop.results
         finally:
             # What was written must be on record even when a later step fails, or a rerun takes it for the person's.
             if not self.runner.dry_run:
                 self.ledger.save(self.layout.config_dir)
-        if self.runner.dry_run:
-            self.report("План (--dry-run, ничего не изменено):", installer.changes + [f"команда: {line}" for line in self.runner.planned], installer.warnings)
-            return 0
-        profile.save(self.layout.config_dir)
-        self.report("Готово.", installer.changes or ["все уже было настроено"], installer.warnings)
-        self.prompter.show("Повторный запуск setup покажет текущий сетап и спросит, что поменять. Лог: " + str(self.log_path))
-        return 0
+        report = Report(results, self.log_path, stopped, self.runner.dry_run, self.runner.planned, installer.warnings)
+        if not self.runner.dry_run:
+            status = {EXIT_DONE: "done", EXIT_PARTIAL: "partial"}.get(report.exit_code, "stopped")
+            self.ledger.last_run = {"status": status, "step": stopped.step.title if stopped else ""}
+            self.ledger.save(self.layout.config_dir)
+        report.log_changes()
+        self.prompter.show(report.text())
+        return report.exit_code
+
+    def _ask_on_failure(self) -> bool:
+        """A person at the terminal decides what happens on a failure; an answers file or --yes takes the default."""
+        return isinstance(self.prompter, ConsolePrompter) and not self.options.yes
 
     def status(self) -> int:
         if self.previous is None:
@@ -150,7 +166,16 @@ def main(arguments: list[str] | None = None) -> int:
     except (LayerError, ToolchainError, CommandError, ValueError, RuntimeError) as error:
         log.error("setup stopped: %s", error)
         print(f"Остановлено: {error}", file=sys.stderr)
-        return 2
-    except (KeyboardInterrupt, EOFError):
+        return EXIT_STOPPED
+    except KeyboardInterrupt:
         print("\nПрервано; уже сделанное останется, повторный запуск продолжит.", file=sys.stderr)
-        return 130
+        return EXIT_INTERRUPTED
+    except EOFError:
+        print("\nОстановлено: вопрос без ответа, ввод закрыт. Запусти setup в терминале или с --answers ФАЙЛ.",
+              file=sys.stderr)
+        return EXIT_STOPPED
+    except Exception as error:  # noqa: BLE001 - a bug of the setup must still end with a readable message
+        log.debug("setup crashed", exc_info=True)  # the traceback goes to the log file only
+        print(f"Внутренняя ошибка сетапа: {type(error).__name__}: {error}. Сделанное сохранено; лог: "
+              f"{OsLayout.current().config_dir / 'setup.log'}", file=sys.stderr)
+        return EXIT_STOPPED

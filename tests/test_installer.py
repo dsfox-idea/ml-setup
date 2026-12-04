@@ -29,6 +29,7 @@ from ml_setup.oslayout import OsLayout  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
 from ml_setup.runner import CommandError, CommandRunner  # noqa: E402
+from ml_setup.steps import SetupStopped, Status  # noqa: E402
 
 WORKPLACE = REPOSITORY / "tests" / "fixtures" / "workplace-layer"
 FOREIGN_RULES = "<!-- other:start -->\nTheir rules\n<!-- other:end -->\n"
@@ -285,7 +286,7 @@ class RestoreTest(InstallerBase):
     def test_settings_survive_a_run_that_failed_midway(self):
         (self.home / ".claude/settings.json").write_text(json.dumps({"permissions": {"defaultMode": "acceptEdits"}}), encoding="utf-8")
         self.runner.fail_on = ("mcp", "add", "excalidraw")
-        with self.assertRaises(CommandError):
+        with self.assertRaises(SetupStopped):
             self.install(self.profile(["claude"], workplace=False))
         self.ledger = Ledger.load(self.layout.config_dir) if (self.layout.config_dir / "ledger.json").exists() else self.ledger
         self.install(self.profile(["claude"], workplace=False))
@@ -347,7 +348,7 @@ class RestoreTest(InstallerBase):
         self.assertEqual(self.runner.codex_servers, {})
         self.assertEqual(self.settings(), FOREIGN_SETTINGS)
 
-    def test_a_skipped_github_login_skips_github_mcp_and_the_setup_goes_on(self):
+    def test_a_skipped_github_login_leaves_github_mcp_waiting_and_the_setup_goes_on(self):
         for failure in (KeyboardInterrupt(), CommandError("gh auth login exited with 1")):
             with self.subTest(failure=type(failure).__name__):
                 self.runner.commands.clear()
@@ -364,9 +365,10 @@ class RestoreTest(InstallerBase):
                 stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
                 installer = Installer(environment, self.runner, AnswersPrompter({}), self.ledger)
                 with mock.patch.object(self.runner, "run", login_fails):
-                    installer.install(profile, stack)
-                self.assertFalse(profile.github_mcp)
-                self.assertTrue(any("GitHub MCP пропущен" in warning for warning in installer.warnings))
+                    results = dict((step.key, result) for step, result in installer.install(profile, stack))
+                self.assertTrue(profile.github_mcp, "the choice stays: the next run connects it after a login")
+                self.assertEqual(results["github_mcp"].status, Status.SKIPPED_BY_CHOICE)
+                self.assertIn("gh auth login", results["github_mcp"].hint)
                 self.assertNotIn("github", json.loads(self.read(".claude.json"))["mcpServers"])
                 self.assertFalse(self.runner.ran("release", "download"))
                 self.assertIn(BLOCK_START, self.read(".claude/CLAUDE.md"))
@@ -457,7 +459,7 @@ class PartialRunTest(InstallerBase):
 
     def test_servers_added_before_a_failure_are_not_taken_for_the_persons(self):
         self.runner.fail_on = ("mcp", "add", "excalidraw")
-        with self.assertRaises(CommandError):
+        with self.assertRaises(SetupStopped):
             self.install(self.profile(["claude"], workplace=False))
         self.install(self.profile(["claude"], workplace=False))
         self.assertEqual(self.ledger.mcp_adopted.get("claude", []), [])

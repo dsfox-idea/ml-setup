@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .ledger import Ledger
 from .oslayout import OsLayout
-from .runner import CommandRunner
+from .runner import DOWNLOAD, CommandRunner
 
 log = logging.getLogger("ml_setup")
 CATALOG = Path(__file__).resolve().parent.parent / "skills" / "catalog.json"
@@ -42,12 +42,12 @@ class ExternalSkills:
         if not (source / ".git").is_dir():
             if not self.runner.dry_run:
                 source.parent.mkdir(parents=True, exist_ok=True)
-            self.runner.run([self.git, "clone", "--quiet", entry["repo"], str(source)])
+            self.runner.run([self.git, "clone", "--quiet", entry["repo"], str(source)], timeout=DOWNLOAD)
             if not self.runner.dry_run:
                 self.ledger.created(source)
         current = self.runner.probe([self.git, "-C", str(source), "rev-parse", "HEAD"])
         if not current or current.stdout.strip() != entry["commit"]:
-            self.runner.run([self.git, "-C", str(source), "fetch", "--quiet", "origin"])
-            self.runner.run([self.git, "-C", str(source), "checkout", "--quiet", entry["commit"]])
+            self.runner.run([self.git, "-C", str(source), "fetch", "--quiet", "origin"], timeout=DOWNLOAD)
+            self.runner.run([self.git, "-C", str(source), "checkout", "--quiet", entry["commit"]], timeout=DOWNLOAD)
         log.info("skill %s at %s", entry["name"], entry["commit"])
         return source

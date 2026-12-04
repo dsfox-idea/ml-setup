@@ -11,7 +11,7 @@ from pathlib import Path
 from .detect import Environment
 from .ledger import Ledger
 from .prompter import Prompter
-from .runner import CommandRunner
+from .runner import QUICK, CommandRunner
 
 log = logging.getLogger("ml_setup")
 REPOSITORY = Path(__file__).resolve().parent.parent
@@ -95,18 +95,19 @@ class McpInstaller:
                 names[item["name"]] = url or command
         return names
 
-    def apply(self, desired: list[McpServer]) -> None:
+    def apply(self, desired: list[McpServer], keep: set[str] = frozenset()) -> None:
+        """`keep`: servers of the setup another step looks after; they are not removed here."""
         owned = set(self.ledger.mcp.get(self.agent, []))
         adopted = self.ledger.mcp_adopted.setdefault(self.agent, [])
         existing = self.existing()
         wanted = {server.name for server in desired}
-        for name in sorted(owned - wanted):
+        for name in sorted(owned - wanted - set(keep)):
             if name in existing and name not in adopted:
                 self._remove(name)
                 self.changes.append(f"{self.agent}: MCP {name} удален")
-        adopted[:] = [name for name in adopted if name in wanted]
+        adopted[:] = [name for name in adopted if name in wanted or name in keep]
         # Recorded as each command succeeds: a failed run must not leave added servers looking like the person's.
-        kept = self.ledger.mcp[self.agent] = [name for name in owned if name in wanted]
+        kept = self.ledger.mcp[self.agent] = [name for name in owned if name in wanted or name in keep]
         for server in desired:
             current = existing.get(server.name)
             if current == server.signature():
@@ -153,7 +154,7 @@ class McpInstaller:
             return
         else:
             argv = [cli, "mcp", "add", server.name, "--", *server.command]
-        self.runner.run(argv)
+        self.runner.run(argv, timeout=QUICK)
 
     def _add_codex_url(self, server: McpServer) -> None:
         """`codex mcp add --url` starts a browser OAuth login when the server offers one (context7 does) and waits
@@ -174,4 +175,4 @@ class McpInstaller:
     def _remove(self, name: str) -> None:
         cli = self._cli()
         argv = [cli, "mcp", "remove", "--scope", "user", name] if self.agent == "claude" else [cli, "mcp", "remove", name]
-        self.runner.run(argv)
+        self.runner.run(argv, timeout=QUICK)

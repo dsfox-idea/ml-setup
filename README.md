@@ -45,12 +45,46 @@ update the checkout with `git pull --ff-only` and start the wizard.
 The wizard:
 
 1. Finds Claude Code and Codex and whether you are signed in. Both signed in: both are set up without a
-   question. Otherwise it asks which agents you use and offers to sign in.
+   question. Otherwise it asks which agents you use.
 2. Asks your name and emails (used in the git identity rule) and how the agent should address you in Russian.
-3. Asks which optional MCP servers you want and offers `gh auth login` for the GitHub server. Choose
-   "Без GitHub MCP" or press Ctrl+C during the login to go on without it; run the setup again later to add it.
+3. Asks which optional MCP servers you want and whether to connect the GitHub server.
 4. Asks the permission mode: `auto` (recommended) or the usual confirmations.
-5. Shows the summary and applies it after your confirmation.
+5. Asks which optional steps to run: Claude Code plugins, the sign-ins, the GitHub CLI install. All are on by
+   default; an unticked one is skipped on this and later runs until you tick it again.
+6. Shows the summary and applies it after your confirmation, step by step, with a line before each step.
+
+Sign-ins (Claude Code, Codex, GitHub CLI) come last, after everything else is in place: each one asks first,
+and Ctrl+C during a browser sign-in skips it. The GitHub MCP server is connected after the GitHub sign-in; without
+it the report says what to run.
+
+### When a step fails
+
+Commands the setup runs on its own get no terminal input (a program that would ask a question fails instead of
+waiting unseen), print `еще идет: …` every 30 seconds, and are stopped after a limit: 2 minutes for MCP and
+plugin commands, 5 for downloads, 15 for program installs. A failed or stopped command fails its step, and the
+setup asks what to do: retry, skip (optional steps only) or stop. Without a terminal (`--answers`, `--yes`) an
+optional step that fails is skipped and a required one stops the setup. What was done stays done and on record;
+the next run continues without asking the same questions again.
+
+### The report
+
+```
+✔ Сетап установлен: 10 из 11 шагов, пропущено: 1
+
+  ✔ Программы             все уже стояли
+  ✔ Файлы, хуки и скиллы  изменено 23, без изменений 6
+  ✔ MCP-серверы           claude: +context7 +playwright; codex: +context7
+  ↷ Плагины Claude        пропущен тобой
+  ✔ Входы                 claude ✔  codex ✔
+  …
+
+Изменено: 29 файлов, 3 MCP (список — в логе)
+Лог: ~/.config/ml-setup/setup.log
+```
+
+`⚠ Сетап установлен частично` means an optional step failed and was skipped; `✖ Сетап остановлен на шаге «…»`
+means a required one stopped the setup. Either way the report lists what to do by hand. Exit codes: 0 done,
+1 not applied (you declined), 2 stopped, 3 done with a failed optional step, 130 interrupted with Ctrl+C.
 
 A file that already exists and differs from the setup's version, or a rules block you edited, is never
 overwritten silently: you choose to replace it (the old one goes to a backup), keep yours, or see the difference
@@ -96,7 +130,9 @@ uv run --no-project --python 3.12 python -m unittest discover -s tests
 uv run --no-project --python 3.12 python -m unittest discover -s layers/core/hooks
 ```
 
-CI runs both suites on macOS, Linux and Windows runners, and on each of them a real install of the Claude Code
-path (Claude Code installed but not signed in, GitHub MCP skipped), a rerun that must change nothing, `status`
-and `uninstall`. Codex, signed-in agents, the GitHub MCP server and the answers to conflicts are covered by the
+CI runs both suites on macOS, Linux and Windows runners, and on each of them, for the Claude Code and the
+Codex answers: an install with the network closed off that must stop with a report within 10 minutes, the
+install that continues it, a rerun that must change nothing, `status` and `uninstall`. `tests/test_resilience.py`
+makes every external command of a full install fail, hang or get Ctrl+C in turn and checks that a rerun brings
+the machine to the same state as an install that never failed. Codex, signed-in agents, the GitHub MCP server and the answers to conflicts are covered by the
 scenario tests with a simulated command line, not by a real install.

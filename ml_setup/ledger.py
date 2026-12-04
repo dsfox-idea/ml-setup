@@ -33,6 +33,8 @@ class Ledger:
     plugins_adopted: list[str] = field(default_factory=list)
     marketplaces: list[str] = field(default_factory=list)
     created_paths: list[str] = field(default_factory=list)
+    # How the last install ended: {"status": "done" | "partial" | "stopped", "step": title}.
+    last_run: dict = field(default_factory=dict)
 
     FILE = "ledger.json"
 

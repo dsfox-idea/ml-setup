@@ -22,7 +22,7 @@ from ml_setup.mcp import McpCatalog  # noqa: E402
 from ml_setup.oslayout import OsLayout  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
-from ml_setup.runner import CommandRunner  # noqa: E402
+from ml_setup.runner import CommandError, CommandRunner  # noqa: E402
 from ml_setup.skills import ExternalSkills  # noqa: E402
 from ml_setup.settings import HookEntry, HookTable, JsonDocument, SettingKeys  # noqa: E402
 from ml_setup.wizard import Wizard  # noqa: E402
@@ -35,6 +35,28 @@ class TempDirTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
+
+
+class CommandRunnerTest(unittest.TestCase):
+    """Commands the setup runs on its own: no hidden waiting for input, a sign of life, a time limit."""
+
+    def python(self, code: str) -> list[str]:
+        return [sys.executable, "-I", "-c", code]
+
+    def test_a_command_waiting_for_input_gets_end_of_input_at_once(self):
+        output = CommandRunner().run(self.python("import sys; print(repr(sys.stdin.read()))"), timeout=20)
+        self.assertEqual(output.strip(), "''")
+
+    def test_a_hung_command_is_reported_while_it_runs_and_killed_at_the_limit(self):
+        runner = CommandRunner(heartbeat=0.2)
+        with mock.patch("sys.stderr") as stderr, self.assertRaisesRegex(CommandError, "не ответила за 1 с"):
+            runner.run(self.python("import time; time.sleep(30)"), timeout=1)
+        lines = "".join(call.args[0] for call in stderr.write.call_args_list)
+        self.assertIn("еще идет:", lines)
+
+    def test_a_failing_command_says_its_exit_code_and_output(self):
+        with self.assertRaisesRegex(CommandError, "завершилась с кодом 3: boom"):
+            CommandRunner().run(self.python("import sys; print('boom'); sys.exit(3)"), timeout=20)
 
 
 class AgentLoginTest(unittest.TestCase):
@@ -318,6 +340,17 @@ class WizardTest(unittest.TestCase):
         self.assertEqual((profile.name, profile.personal_email), ("Ann", "a@example.org"))
         self.assertEqual(profile.optional_mcp, ["excalidraw"])
         self.assertFalse(profile.github_mcp)
+
+    def test_unticked_optional_steps_are_kept_and_only_the_relevant_ones_are_offered(self):
+        environment = self.environment(AgentLogin(True, False), AgentLogin(True, True), gh=False)
+        wizard = self.wizard(environment, {"agents": ["codex"], "github": "skip", "optional_steps": []})
+        profile = wizard.build(wizard.sections(), [])
+        self.assertEqual(profile.skipped_steps, ["logins"], "plugins need Claude, gh needs GitHub MCP")
+        later = self.wizard(environment, {"change": []}, previous=profile)
+        self.assertEqual(later.build(later.sections(), []).skipped_steps, ["logins"])
+        full = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", github_mcp=True)
+        chosen = self.wizard(environment, {"optional_steps": ["plugins"]}).optional_steps(full)
+        self.assertEqual(chosen, ["logins", "gh"])
 
     def test_changing_agents_on_a_later_run_asks_even_when_both_are_signed_in(self):
         previous = Profile(agents=["claude", "codex"], name="Ann", personal_email="a@example.org")

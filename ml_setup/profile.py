@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 AGENTS = ("claude", "codex")
+SKIPPABLE_STEPS = ("plugins", "logins", "gh")
 ADDRESS_FORMS = ("male", "female", "neutral")
 PERMISSION_MODES = ("auto", "default")
 
@@ -23,6 +24,8 @@ class Profile:
     permission_mode: str = "auto"
     layers: list[str] = field(default_factory=list)
     layer_answers: dict[str, dict[str, str]] = field(default_factory=dict)
+    # Optional steps the person chose to skip: plugins, logins, gh.
+    skipped_steps: list[str] = field(default_factory=list)
 
     FILE = "profile.json"
 
@@ -38,6 +41,8 @@ class Profile:
             raise ValueError("name and personal_email are required")
         if self.work_email and "@" not in self.work_email:
             raise ValueError("work_email must be an address or empty")
+        if not set(self.skipped_steps) <= set(SKIPPABLE_STEPS):
+            raise ValueError(f"skipped_steps must be a subset of {SKIPPABLE_STEPS}")
 
     def uses(self, agent: str) -> bool:
         return agent in self.agents

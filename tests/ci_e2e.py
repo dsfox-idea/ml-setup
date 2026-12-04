@@ -1,4 +1,5 @@
-"""End-to-end run on a clean CI machine: install, an idempotent second run, status, uninstall.
+"""End-to-end run on a clean CI machine: an install without network that must stop with a report, the install
+that continues it, an idempotent second run, status, uninstall.
 
     python tests/ci_e2e.py [ANSWERS]     # default tests/ci-answers.json (Claude Code); ci-answers-codex.json: Codex only
 
@@ -12,6 +13,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -19,20 +21,31 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 HOME = Path.home()
 CODEX = Path(os.environ.get("CODEX_HOME") or HOME / ".codex")
 MARKER = "<!-- ml-setup:start -->"
+# Every download goes to a closed local port: git, uv, npm, curl and gh fail at once instead of reaching the net.
+OFFLINE = {name: "http://127.0.0.1:9" for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy")}
+OFFLINE_LIMIT = 600
 
 
-def wizard(*arguments: str) -> str:
+def wizard(*arguments: str, expect: tuple[int, ...] = (0,), extra_env: dict[str, str] | None = None) -> str:
+    environment = {**os.environ, "PYTHONUTF8": "1", **(extra_env or {})}
     result = subprocess.run([sys.executable, "-m", "ml_setup", *arguments], cwd=REPOSITORY, capture_output=True,
-                            text=True, encoding="utf-8", errors="replace", env={**os.environ, "PYTHONUTF8": "1"}, check=False)
+                            text=True, encoding="utf-8", errors="replace", env=environment, check=False)
     output = result.stdout + result.stderr
     print(f"$ ml_setup {' '.join(arguments)} -> {result.returncode}\n{output}")
-    if result.returncode != 0:
-        raise SystemExit(f"wizard {arguments} failed")
+    if result.returncode not in expect:
+        raise SystemExit(f"wizard {arguments} ended with {result.returncode}, expected {expect}")
+    assert "Traceback" not in output, "a traceback reached the screen"
     return output
 
 
-def changed_lines(output: str) -> list[str]:
-    return [line for line in output.splitlines() if line.strip().startswith(("- создан", "- обновлен", "- удален"))]
+def install_without_network(answers: Path) -> None:
+    """A clean machine without network: the setup must stop at a step with a report and a hint, quickly."""
+    started = time.monotonic()
+    output = wizard("install", "--answers", str(answers), "--yes", expect=(2, 3), extra_env=OFFLINE)
+    elapsed = time.monotonic() - started
+    assert elapsed < OFFLINE_LIMIT, f"the setup without network took {elapsed:.0f} s"
+    assert "✖ Сетап остановлен на шаге" in output or "⚠ Сетап установлен частично" in output, "no verdict"
+    assert "Сделай вручную:" in output, "no hint what to do"
 
 
 def text(path: Path) -> str:
@@ -91,10 +104,12 @@ def main() -> int:
         raise SystemExit("ci_e2e.py changes the home directory; it runs on CI runners only")
     answers = Path(sys.argv[1]) if len(sys.argv) > 1 else REPOSITORY / "tests" / "ci-answers.json"
     agents = json.loads(answers.read_text(encoding="utf-8"))["agents"]
-    wizard("install", "--answers", str(answers), "--yes", "--verbose")
+    install_without_network(answers)
+    first = wizard("install", "--answers", str(answers), "--yes", "--verbose")
+    assert "✔ Сетап установлен" in first, "no success verdict after the continued install"
     check_installed(agents)
     second = wizard("install", "--answers", str(answers), "--yes")
-    assert changed_lines(second) == [], f"second run changed files: {changed_lines(second)}"
+    assert "Изменено: ничего, все уже было настроено" in second, "the second run changed something"
     status = wizard("status")
     assert "Сетап вручную не менялся." in status, "status reports hand edits right after an install"
     wizard("uninstall", "--yes")

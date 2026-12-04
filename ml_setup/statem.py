@@ -7,7 +7,7 @@ import logging
 from .files import FileWriter
 from .ledger import Ledger
 from .oslayout import OsLayout
-from .runner import CommandRunner
+from .runner import DOWNLOAD, CommandRunner
 
 log = logging.getLogger("ml_setup")
 REPOSITORY_URL = "https://github.com/henryqin1997/statem"
@@ -25,23 +25,23 @@ class StatemInstaller:
         if not (source / ".git").is_dir():
             if not dry_run:
                 source.parent.mkdir(parents=True, exist_ok=True)
-            self.runner.run([self.git, "clone", "--quiet", REPOSITORY_URL, str(source)])
+            self.runner.run([self.git, "clone", "--quiet", REPOSITORY_URL, str(source)], timeout=DOWNLOAD)
             if not dry_run:
                 self.ledger.created(source)
         current = self.runner.probe([self.git, "-C", str(source), "rev-parse", "HEAD"])
         changed = not current or current.stdout.strip() != PINNED_COMMIT
         if changed:
-            self.runner.run([self.git, "-C", str(source), "fetch", "--quiet", "origin"])
-            self.runner.run([self.git, "-C", str(source), "checkout", "--quiet", PINNED_COMMIT])
+            self.runner.run([self.git, "-C", str(source), "fetch", "--quiet", "origin"], timeout=DOWNLOAD)
+            self.runner.run([self.git, "-C", str(source), "checkout", "--quiet", PINNED_COMMIT], timeout=DOWNLOAD)
         python = self.layout.venv_python(self.layout.statem_venv)
         if not python.exists():
-            self.runner.run([self.uv, "venv", "--quiet", "--python", PYTHON_VERSION, str(self.layout.statem_venv)])
+            self.runner.run([self.uv, "venv", "--quiet", "--python", PYTHON_VERSION, str(self.layout.statem_venv)], timeout=DOWNLOAD)
             changed = True
             if not dry_run:
                 self.ledger.created(self.layout.statem_venv)
         importable = self.runner.probe([str(python), "-c", "import statem"]) if python.exists() else None
         if changed or not importable or importable.returncode != 0:
-            self.runner.run([self.uv, "pip", "install", "--quiet", "--python", str(python), str(source)])
+            self.runner.run([self.uv, "pip", "install", "--quiet", "--python", str(python), str(source)], timeout=DOWNLOAD)
         cli = self.layout.claude_dir / "statem" / "statem_cli.py"
         if self.layout.is_windows:
             writer.write(self.layout.bin_dir / "statem.cmd", f'@"{python}" "{cli}" %*\r\n'.encode())

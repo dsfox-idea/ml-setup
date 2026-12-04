@@ -1,0 +1,236 @@
+"""The setup under failure: every external command fails or hangs in turn, Ctrl+C lands on every command, the
+machine has broken or unwritable files. Each time the setup must end with a report instead of a crash, keep what
+it did on record, and a rerun must bring the machine to the same state as a run that never failed."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from test_installer import FOREIGN_RULES, FOREIGN_SETTINGS, REPOSITORY, FakeRunner, InstallerBase  # noqa: E402
+
+from ml_setup.installer import Installer  # noqa: E402
+from ml_setup.layers import Layer, LayerStack  # noqa: E402
+from ml_setup.ledger import Ledger, digest  # noqa: E402
+from ml_setup.oslayout import OsLayout  # noqa: E402
+from ml_setup.prompter import AnswersPrompter  # noqa: E402
+from ml_setup.report import EXIT_DONE, EXIT_INTERRUPTED, EXIT_PARTIAL, EXIT_STOPPED, Report  # noqa: E402
+from ml_setup.runner import CommandError  # noqa: E402
+from ml_setup.steps import SetupStopped, Status  # noqa: E402
+
+FAULTS = {
+    "fails": lambda argv: CommandError(f"{' '.join(argv)} завершилась с кодом 1: simulated failure"),
+    "hangs": lambda argv: CommandError(f"{' '.join(argv)}: не ответила за 120 с, остановлена"),
+    "ctrl+c": lambda argv: KeyboardInterrupt(),
+}
+
+
+def normalized(value):
+    """Lists in a stable order: the order servers or plugins were recorded in does not matter."""
+    if isinstance(value, dict):
+        return {key: normalized(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return sorted((normalized(item) for item in value), key=lambda item: json.dumps(item, sort_keys=True))
+    return value
+
+
+class FaultyRunner(FakeRunner):
+    """The fake machine of the installer tests, with a fault on the n-th command the setup runs."""
+
+    def __init__(self, home: Path, fault_at: int | None = None, fault: str = "fails"):
+        super().__init__(home)
+        self.fault_at, self.fault, self.count = fault_at, fault, 0
+
+    def run(self, argv, **kwargs) -> str:
+        self.count += 1
+        if self.count == self.fault_at:
+            self.commands.append(list(argv))
+            raise FAULTS[self.fault](argv)
+        return super().run(argv, **kwargs)
+
+
+class RecordingAnswers(AnswersPrompter):
+    def __init__(self, answers: dict):
+        super().__init__(answers)
+        self.asked: list[str] = []
+
+    def choose(self, key, question, options, default):
+        self.asked.append(key)
+        return super().choose(key, question, options, default)
+
+
+class ResilienceBase(InstallerBase):
+    def fresh(self) -> None:
+        """A new clean machine inside the same test."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.home = Path(directory.name).resolve()
+        patcher = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / ".config"), "CODEX_HOME": str(self.home / ".codex")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.layout = OsLayout(self.home, "linux")
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude" / "CLAUDE.md").write_text(FOREIGN_RULES, encoding="utf-8")
+        (self.home / ".claude" / "settings.json").write_text(json.dumps(FOREIGN_SETTINGS), encoding="utf-8")
+        self.ledger = Ledger()
+
+    def full_profile(self):
+        profile = self.profile(["claude", "codex"], workplace=True)
+        profile.github_mcp = True
+        return profile
+
+    def run_setup(self, runner: FakeRunner, prompter=None):
+        """One run the way the command line does it: the results, the stop if any, and the report."""
+        profile = self.full_profile()
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(Path(path)) for path in profile.layers]])
+        installer = Installer(self.environment(), runner, prompter or AnswersPrompter({}), self.ledger)
+        stopped = None
+        try:
+            results = installer.install(profile, stack)
+        except SetupStopped as stop:
+            stopped, results = stop, stop.results
+        return results, stopped, Report(results, self.home / "setup.log", stopped, warnings=installer.warnings)
+
+    def state(self, runner: FakeRunner) -> dict:
+        """What the setup leaves on the machine, with the home folder written as ~."""
+        files = {}
+        for path in sorted(self.home.rglob("*")):
+            relative = path.relative_to(self.home).as_posix()
+            if path.is_file() and "/backups/" not in f"/{relative}" and not relative.endswith("setup.log"):
+                text = path.read_bytes().decode("utf-8", "replace")
+                if path.suffix == ".json":
+                    # Key order of a JSON file does not change what it means.
+                    try:
+                        text = json.dumps(normalized(json.loads(text)), sort_keys=True)
+                    except ValueError:
+                        pass
+                files[relative] = text.replace(str(self.home), "~")
+        for name, recorded in self.ledger.files.items():
+            # The ledger must describe the files as they are, or the next run takes the setup's file for the person's.
+            self.assertEqual(digest(Path(name).read_bytes()), recorded, f"stale ledger entry for {name}")
+        ledger = normalized(dataclasses.asdict(self.ledger))
+        ledger.pop("last_run", None)
+        # Digests depend on the home path inside the files; the files themselves are compared above.
+        text = re.sub(r'"[0-9a-f]{40,64}"', '"<digest>"', json.dumps(ledger, sort_keys=True).replace(str(self.home), "~"))
+        return {"files": files, "ledger": text, "codex": {name: value.replace(str(self.home), "~") for name, value in sorted(runner.codex_servers.items())},
+                "marketplaces": sorted(runner.marketplaces)}
+
+
+class EveryCommandFailsTest(ResilienceBase):
+    def test_each_command_failing_hanging_or_interrupted_ends_in_a_report_and_a_rerun_repairs(self):
+        self.fresh()
+        reference = FaultyRunner(self.home)
+        _results, stopped, report = self.run_setup(reference)
+        self.assertIsNone(stopped)
+        self.assertEqual(report.exit_code, EXIT_DONE, report.text())
+        expected = self.state(reference)
+        total = reference.count
+        self.assertGreater(total, 10, "the setup should run a fair number of commands")
+
+        for fault in FAULTS:
+            for index in range(1, total + 1):
+                with self.subTest(fault=fault, command=index):
+                    self.fresh()
+                    runner = FaultyRunner(self.home, index, fault)
+                    first = RecordingAnswers({})
+                    results, stopped, report = self.run_setup(runner, first)
+                    failed_command = " ".join(runner.commands[index - 1]) if len(runner.commands) >= index else "(none)"
+                    text = report.text()
+                    self.assertNotIn("Traceback", text)
+                    if stopped is not None:
+                        self.assertEqual(report.exit_code, EXIT_INTERRUPTED if fault == "ctrl+c" else EXIT_STOPPED, text)
+                        self.assertIn(f"на шаге «{stopped.step.title}»", text)
+                        after = [result.status for step, result in results][[step for step, _ in results].index(stopped.step) + 1:]
+                        self.assertTrue(all(status is Status.NOT_RUN for status in after), text)
+                    else:
+                        # An optional step was skipped, or the step took the failure itself (a plugin it could not
+                        # install becomes a warning).
+                        self.assertIn(report.exit_code, (EXIT_DONE, EXIT_PARTIAL), text)
+
+                    rerun = RecordingAnswers({})
+                    runner.fault_at = None
+                    _results, again, report = self.run_setup(runner, rerun)
+                    self.assertIsNone(again, f"rerun after a fault on {failed_command} stopped:\n{report.text()}")
+                    self.assertEqual(report.exit_code, EXIT_DONE, report.text())
+                    self.assertEqual(self.state(runner), expected, f"rerun after a fault on {failed_command}")
+                    again_asked = sorted(set(rerun.asked) & set(first.asked) - {key for key in first.asked if key.startswith("login")})
+                    self.assertEqual(again_asked, [], f"rerun after a fault on {failed_command} asked again")
+
+
+class BrokenMachineTest(ResilienceBase):
+    def test_a_settings_file_that_does_not_parse_stops_with_its_name_and_stays_as_it_was(self):
+        self.fresh()
+        broken = "{ not json"
+        (self.home / ".claude" / "settings.json").write_text(broken, encoding="utf-8")
+        _results, stopped, report = self.run_setup(FaultyRunner(self.home))
+        self.assertIsNotNone(stopped)
+        self.assertEqual(stopped.step.key, "settings")
+        self.assertIn("settings.json", report.text())
+        self.assertEqual((self.home / ".claude" / "settings.json").read_text(encoding="utf-8"), broken)
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "permissions do not bind here")
+    def test_a_folder_the_setup_cannot_write_stops_with_the_path(self):
+        self.fresh()
+        claude = self.home / ".claude"
+        claude.chmod(0o500)
+        self.addCleanup(claude.chmod, 0o700)
+        _results, stopped, report = self.run_setup(FaultyRunner(self.home))
+        self.assertIsNotNone(stopped)
+        self.assertIn("Permission denied", report.text())
+        self.assertIn(".claude", report.text())
+
+    def test_unticked_optional_steps_run_no_commands(self):
+        self.fresh()
+        runner = FaultyRunner(self.home)
+        profile = self.full_profile()
+        profile.skipped_steps = ["plugins", "logins", "gh"]
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(Path(path)) for path in profile.layers]])
+        results = Installer(self.environment(), runner, AnswersPrompter({}), self.ledger).install(profile, stack)
+        statuses = {step.key: result.status for step, result in results}
+        self.assertEqual(statuses["plugins"], Status.SKIPPED_BY_CHOICE)
+        self.assertEqual(statuses["logins"], Status.SKIPPED_BY_CHOICE)
+        self.assertFalse(runner.ran("plugin"))
+        self.assertEqual(Report(results, Path("setup.log")).exit_code, EXIT_DONE)
+
+    def test_logins_come_last_and_a_later_one_leaves_a_hint(self):
+        self.fresh()
+        runner = FaultyRunner(self.home)
+        environment = self.environment()
+        environment.claude = dataclasses.replace(environment.claude, logged_in=False)
+        profile = self.profile(["claude"], workplace=False)
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
+        prompter = RecordingAnswers({"login:claude": "later"})
+        results = Installer(environment, runner, prompter, self.ledger).install(profile, stack)
+        logins = dict((step.key, result) for step, result in results)["logins"]
+        self.assertEqual(logins.status, Status.SKIPPED_BY_CHOICE)
+        self.assertIn("claude auth login", logins.hint)
+        self.assertEqual([step.key for step, _ in results][-2:], ["logins", "github_mcp"])
+        self.assertIn("login:claude", prompter.asked)
+
+
+class ClosedInputTest(unittest.TestCase):
+    def test_a_question_without_a_terminal_ends_with_a_message_not_a_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            environment = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
+                           "APPDATA": str(home / "AppData"), "CODEX_HOME": str(home / ".codex"), "PYTHONUTF8": "1"}
+            result = subprocess.run([sys.executable, "-m", "ml_setup", "--dry-run"], cwd=REPOSITORY, env=environment,
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, EXIT_STOPPED, result.stdout + result.stderr)
+        self.assertIn("ввод закрыт", result.stderr)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9,18 +9,22 @@ from pathlib import Path
 from .detect import AgentLogin, Environment
 from .layers import TEMPLATE, Layer
 from .mcp import McpCatalog
-from .profile import AGENTS, Profile
+from .profile import AGENTS, SKIPPABLE_STEPS, Profile
 from .prompter import Prompter
 
 log = logging.getLogger("ml_setup")
 
 AGENT_TITLES = {"claude": "Claude Code", "codex": "Codex"}
 AGENT_NEEDS = {"claude": "подписка Claude Pro/Max/Team или API-ключ", "codex": "подписка ChatGPT или API-ключ"}
+STEP_LABELS = {"plugins": "Плагины Claude Code (bg-watch, plan-pane, LSP)",
+               "logins": "Входы в аккаунты (в конце сетапа, через браузер)",
+               "gh": "Установка GitHub CLI (без нее GitHub MCP не подключится)"}
 SECTIONS = [
     ("agents", "Агенты (Claude Code / Codex)"),
     ("personal", "Имя, почты, обращение"),
     ("mcp", "MCP-серверы"),
     ("permissions", "Режим подтверждений"),
+    ("steps", "Необязательные шаги (плагины, входы, GitHub CLI)"),
     ("layers", "Дополнительные слои"),
 ]
 
@@ -46,6 +50,7 @@ class Wizard:
             f"  дополнительные MCP: {', '.join(profile.optional_mcp) or 'нет'}; GitHub MCP: {'да' if profile.github_mcp else 'нет'}",
             f"  режим подтверждений: {profile.permission_mode}",
             f"  слои: {', '.join(profile.layers) or 'только ядро'}",
+            f"  пропускаются: {', '.join(STEP_LABELS[key] for key in profile.skipped_steps) or 'ничего'}",
         ])
 
     def _login(self, agent: str) -> AgentLogin:
@@ -66,6 +71,8 @@ class Wizard:
                 [("auto", "auto (рекомендуется)"), ("default", "Спрашивать подтверждение как обычно")],
                 profile.permission_mode or "auto",
             )
+        if "steps" in sections:
+            profile.skipped_steps = self.optional_steps(profile)
         if "layers" in sections and profile.layers:
             keep = self.prompter.choose_many("layers", "Какие подключенные слои оставить?",
                                              [(path, path) for path in profile.layers], list(profile.layers))
@@ -76,6 +83,16 @@ class Wizard:
                 profile.layers.append(resolved)
         profile.validate()
         return profile
+
+    def optional_steps(self, profile: Profile) -> list[str]:
+        """The optional steps to skip: the person unticks them; the choice stays for later runs."""
+        offered = [key for key in SKIPPABLE_STEPS
+                   if (key != "plugins" or profile.uses("claude")) and (key != "gh" or profile.github_mcp)]
+        chosen = self.prompter.choose_many(
+            "optional_steps",
+            "Какие необязательные шаги выполнить? Снятые будут пропущены, поменять можно при следующем запуске.",
+            [(key, STEP_LABELS[key]) for key in offered], [key for key in offered if key not in profile.skipped_steps])
+        return [key for key in offered if key not in chosen]
 
     def agents(self, always_ask: bool = False) -> list[str]:
         """Both agents signed in on a first run: both, without a question. Otherwise, or when the person chose to
@@ -118,8 +135,8 @@ class Wizard:
             profile.github_mcp = True
             return
         choice = self.prompter.choose(
-            "github", "GitHub MCP нужен вход в GitHub CLI (gh). Как поступим?",
-            [("login", "Войти в GitHub сейчас (откроется браузер)"), ("skip", "Без GitHub MCP")],
+            "github", "Подключить GitHub MCP? Ему нужен вход в GitHub CLI (gh): сетап предложит войти в конце.",
+            [("login", "Подключить, войти в GitHub в конце сетапа"), ("skip", "Без GitHub MCP")],
             "login" if profile.github_mcp else "skip",
         )
         profile.github_mcp = choice == "login"
