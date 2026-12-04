@@ -27,7 +27,9 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from review_common import BLOCKING, CodexReviewer, PatchSet, Publication, PullRequestSource  # noqa: E402
+from review_common import (  # noqa: E402
+    BLOCKING, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewSandbox, VcsRegistry, blocks, run,
+)
 
 HOME = Path.home()
 STATE_DIR = HOME / ".claude" / "codex-review"
@@ -63,17 +65,24 @@ class PublishGate:
                 f"Отчет: {previous['report']}"
             )
         started = time.time()
-        reviewer = CodexReviewer(patches.workdir(self.publication.repo))
-        verdict = reviewer.review(source.description(), patches.text())
+        workdir = patches.workdir(self.publication.repo)
+        reviewer = CodexReviewer(workdir)
+        # A copy to run reproductions in (git worktree at HEAD, or the working copy checked for changes after).
+        with ReviewSandbox(self.publication.repo, workdir, VcsRegistry.for_name(self.publication.vcs)) as cwd:
+            verdict = reviewer.review_and_prove(source.description(), patches.text(), cwd)
         findings = verdict.get("findings", [])
-        blocking = [item for item in findings if item.get("priority") in BLOCKING]
+        blocking = [item for item in findings if blocks(item)]
+        unconfirmed = [item for item in findings if item.get("priority") in BLOCKING and not blocks(item)]
         report = self._report(patches, verdict, time.time() - started, reviewer.label)
         MARKS.mkdir(parents=True, exist_ok=True)
         mark.write_text(json.dumps({"blocking": bool(blocking), "report": str(report)}), encoding="utf-8")
         listing = "\n".join(
-            f"- {item['priority']} {item['file']}:{item['line']} — {item['title']}. {item['body']}" for item in findings
+            f"- {item['priority']} {item['file']}:{item['line']} — {item['title']} "
+            f"[{'подтверждена запуском' if item.get('confirmed') else 'не подтверждена'}]. {item['body']}" for item in findings
         )
-        summary = f"{reviewer.label}: {len(findings)} находок, из них P0–P1: {len(blocking)}. Отчет: {report}"
+        notes = "".join(f"\n! {warning}" for warning in reviewer.warnings)
+        summary = (f"{reviewer.label}: {len(findings)} находок, P0–P1 подтверждено запуском: {len(blocking)}, "
+                   f"не подтверждено: {len(unconfirmed)}. Отчет: {report}{notes}")
         if blocking:
             return "deny", (
                 "Публикация PR остановлена: независимое ревью Codex нашло P0–P1. Исправь (с тестом, где это "
@@ -93,7 +102,11 @@ class PublishGate:
                  f"PR: {self.publication.pr or '(current branch)'}", "Files: " + ", ".join(patches.files), "",
                  verdict.get("summary", ""), ""]
         for item in verdict.get("findings", []):
-            lines.append(f"- **{item['priority']}** `{item['file']}:{item['line']}` {item['title']}\n  {item['body']}")
+            proof = item.get("proof") or {}
+            check = item.get("proof_check") or {}
+            evidence = (f"\n  Подтверждена запуском: `{proof.get('command', '')}` (код {check.get('exit_code')})"
+                        if item.get("confirmed") else "\n  Не подтверждена запуском.")
+            lines.append(f"- **{item['priority']}** `{item['file']}:{item['line']}` {item['title']}\n  {item['body']}{evidence}")
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return path
 

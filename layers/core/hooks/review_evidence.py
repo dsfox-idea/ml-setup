@@ -32,7 +32,7 @@ import shutil  # noqa: E402
 
 from review_common import (  # noqa: E402
     BLOCKING, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewPrompt,
-    VcsRegistry, run,
+    ReviewSandbox, VcsRegistry, blocks, run,
 )
 
 RECEIPTS = Path.home() / ".claude" / "review-gate" / "receipts"
@@ -229,11 +229,18 @@ class Evidence:
             verdict.warnings.append(f"дифф длиннее {MAX_PATCH_CHARS} символов: ревьюер видел только его начало ({len(receipt['files'])} файлов в диффе)")
         findings = receipt["findings"]
         disputes = receipt.get("disputes", {})
-        open_blocking = [index for index, item in enumerate(findings, 1) if item["priority"] in BLOCKING and str(index) not in disputes]
+        open_blocking = [index for index, item in enumerate(findings, 1) if blocks(item) and str(index) not in disputes]
+        unconfirmed = [index for index, item in enumerate(findings, 1) if item["priority"] in BLOCKING and not blocks(item)]
         verdict.summary.append(
-            f"ревью {receipt['reviewer']}: {len(findings)} находок, P0–P1: "
-            f"{sum(item['priority'] in BLOCKING for item in findings)}, оспорено: {len(disputes)}"
+            f"ревью {receipt['reviewer']}: {len(findings)} находок, P0–P1 подтверждено запуском: "
+            f"{sum(blocks(item) for item in findings)}, не подтверждено: {len(unconfirmed)}, оспорено: {len(disputes)}"
         )
+        for index in unconfirmed:
+            item = findings[index - 1]
+            verdict.warnings.append(f"не подтверждена запуском, публикацию не останавливает: #{index} {item['priority']} "
+                                    f"{item['file']}:{item['line']} — {item['title']}")
+        for warning in receipt.get("warnings", []):
+            verdict.warnings.append(warning)
         for index in open_blocking:
             item = findings[index - 1]
             verdict.problems.append(
@@ -301,23 +308,37 @@ class EvidenceCommands:
             self.store.put_review(known)
             log(f"review {head[:10]} reuses digest={known['digest'][:12]}")
             print(f"the same diff was reviewed for {known['finished']}; the receipt now covers HEAD {head[:10]}")
-            return 1 if any(item["priority"] in BLOCKING and str(index) not in known.get("disputes", {})
+            return 1 if any(blocks(item) and str(index) not in known.get("disputes", {})
                             for index, item in enumerate(known["findings"], 1)) else 0
-        reviewer = ReviewerChoice.make(patches.workdir(self.repository.root))
+        workdir = patches.workdir(self.repository.root)
+        reviewer = ReviewerChoice.make(workdir)
         started = time.time()
-        answer = reviewer.review(requirements.read_text(encoding="utf-8", errors="replace"), patches.text())
+        try:
+            # A copy to run reproductions in: a git worktree at HEAD, or the working copy checked for changes after.
+            with ReviewSandbox(self.repository.root, workdir, self.repository.adapter) as cwd:
+                answer = reviewer.review_and_prove(requirements.read_text(encoding="utf-8", errors="replace"),
+                                                   patches.text(), cwd)
+        except RuntimeError as error:
+            if "изменил рабочую копию" in str(error):
+                raise EvidenceError(str(error)) from error
+            raise
         receipt = {
             "kind": "review", "head": head, "base": base, "digest": patches.digest(), "files": patches.files,
             "truncated": patches.truncated,
             "reviewer": reviewer.label, "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
             "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
+            "warnings": list(reviewer.warnings),
             "disputes": {}, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }
         path = self.store.put_review(receipt)
         log(f"review {head[:10]} digest={receipt['digest'][:12]} findings={len(receipt['findings'])} cost={reviewer.cost_usd}")
         print(f"{reviewer.label}: {receipt['summary']}")
+        for warning in receipt["warnings"]:
+            print(f"! {warning}")
         for index, item in enumerate(receipt["findings"], 1):
-            print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']}\n   {item['body']}")
+            proof = item.get("proof") or {}
+            mark = f"✔ подтверждена: {proof.get('command', '')}" if item.get("confirmed") else "не подтверждена запуском"
+            print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']} [{mark}]\n   {item['body']}")
         print(f"receipt {path}")
         return 1 if any(item["priority"] in BLOCKING for item in receipt["findings"]) else 0
 

@@ -1,0 +1,171 @@
+"""Findings confirmed by a run: what blocks, how a proof is checked, where reproductions run."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import review_common  # noqa: E402
+import review_evidence  # noqa: E402
+from review_common import GitAdapter, ProofCheck, ReviewSandbox, VcsAdapter, blocks  # noqa: E402
+
+
+def finding(priority="P1", command="", observed="", **extra) -> dict:
+    return {"priority": priority, "file": "a.py", "line": 1, "title": "t", "body": "b",
+            "proof": {"command": command, "observed": observed, "expected": ""}, **extra}
+
+
+def git(*argv: str, cwd: Path) -> str:
+    return subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.org", *argv], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout
+
+
+class BlocksTest(unittest.TestCase):
+    def test_only_a_confirmed_p0_p1_blocks_and_old_receipts_still_do(self):
+        self.assertTrue(blocks(finding(confirmed=True)))
+        self.assertFalse(blocks(finding(confirmed=False)))
+        self.assertFalse(blocks(finding("P2", confirmed=True)))
+        self.assertTrue(blocks({"priority": "P0"}), "a receipt from before confirmation keeps blocking")
+
+
+class ProofCheckTest(unittest.TestCase):
+    def test_a_finding_is_confirmed_only_when_the_rerun_prints_what_was_quoted(self):
+        calls = []
+
+        def rerun(prompt, schema):
+            calls.append(prompt)
+            return {"results": [{"index": 1, "exit_code": 1, "output": "Traceback ...\nAssertionError:   2  !=  3\n"},
+                                {"index": 2, "exit_code": 0, "output": "all good"}]}
+
+        findings = [finding(command="python3 repro.py", observed="AssertionError: 2 != 3"),
+                    finding(command="python3 other.py", observed="KeyError"),
+                    finding(command="", observed="")]
+        ProofCheck(rerun).confirm(findings)
+        self.assertEqual([item["confirmed"] for item in findings], [True, False, False])
+        self.assertEqual(len(calls), 1)
+        self.assertIn("1. python3 repro.py", calls[0])
+        self.assertNotIn("3. ", calls[0], "a finding without a proof is not rerun")
+        self.assertEqual(findings[0]["proof_check"]["exit_code"], 1)
+
+    def test_nothing_to_rerun_asks_nobody(self):
+        findings = [finding()]
+        ProofCheck(lambda prompt, schema: self.fail("no rerun expected")).confirm(findings)
+        self.assertFalse(findings[0]["confirmed"])
+
+    def test_a_missing_rerun_result_leaves_the_finding_unconfirmed(self):
+        findings = [finding(command="make test", observed="FAIL")]
+        ProofCheck(lambda prompt, schema: {"results": []}).confirm(findings)
+        self.assertFalse(findings[0]["confirmed"])
+
+
+class ReviewSandboxTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.repo = Path(directory.name).resolve() / "repo"
+        (self.repo / "pkg").mkdir(parents=True)
+        git("init", "--quiet", cwd=self.repo)
+        (self.repo / "pkg" / "a.py").write_text("committed\n")
+        git("add", ".", cwd=self.repo)
+        git("commit", "--quiet", "-m", "one", cwd=self.repo)
+        (self.repo / "pkg" / "a.py").write_text("uncommitted edit\n")
+
+    def worktrees(self) -> int:
+        return git("worktree", "list", cwd=self.repo).count("\n")
+
+    def test_a_git_review_runs_in_a_worktree_at_head_that_goes_away(self):
+        with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
+            self.assertNotEqual(cwd, self.repo / "pkg")
+            self.assertEqual((cwd / "a.py").read_text(), "committed\n")
+            (cwd / "repro.py").write_text("print('x')\n")
+            self.assertEqual(self.worktrees(), 2)
+        self.assertFalse(cwd.exists())
+        self.assertEqual(self.worktrees(), 1)
+        self.assertEqual((self.repo / "pkg" / "a.py").read_text(), "uncommitted edit\n")
+
+    def test_the_worktree_goes_away_also_when_the_review_fails(self):
+        with self.assertRaises(RuntimeError):
+            with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
+                raise RuntimeError("reviewer crashed")
+        self.assertFalse(cwd.exists())
+        self.assertEqual(self.worktrees(), 1)
+
+    def test_a_reviewer_that_changes_a_working_copy_in_place_voids_the_review(self):
+        status = self.repo / "status.txt"
+        status.write_text("clean\n")
+
+        class InPlace(VcsAdapter):
+            names = ("inplace",)
+
+            def status_command(self, untracked):
+                return [sys.executable, "-c", f"print(open({str(status)!r}).read())"]
+
+        with ReviewSandbox(self.repo, self.repo, InPlace()) as cwd:
+            self.assertEqual(cwd, self.repo)
+        with self.assertRaisesRegex(RuntimeError, "изменил рабочую копию"):
+            with ReviewSandbox(self.repo, self.repo, InPlace()):
+                status.write_text("M some/file\n")
+
+
+class EvidenceVerdictTest(unittest.TestCase):
+    def verdict(self, findings: list[dict]) -> review_evidence.Verdict:
+        repository = mock.Mock(root=Path("/r"), default_base=lambda: "main")
+        store = mock.Mock(review_pointer=lambda head: {"digest": "d", "base": "main"},
+                          review_by_digest=lambda digest: {"reviewer": "R", "findings": findings, "disputes": {}, "files": []})
+        evidence = review_evidence.Evidence(repository, store)
+        verdict = review_evidence.Verdict([], [], [])
+        evidence._judge_review("h" * 40, verdict)
+        return verdict
+
+    def test_an_unconfirmed_p1_is_shown_but_does_not_stop_the_publication(self):
+        verdict = self.verdict([finding(confirmed=False)])
+        self.assertTrue(verdict.passed)
+        self.assertTrue(any("не подтверждена запуском" in warning for warning in verdict.warnings))
+
+    def test_a_confirmed_p1_stops_it(self):
+        self.assertFalse(self.verdict([finding(confirmed=True)]).passed)
+
+
+class SandboxSupportTest(unittest.TestCase):
+    def test_without_a_sandbox_the_review_reads_only_and_says_why(self):
+        calls = []
+
+        def ask(self, prompt, schema):
+            calls.append((self.tools, self.settings))
+            return {"summary": "s", "findings": [finding(command="x", observed="y")]}, None
+
+        with mock.patch.object(review_common.SandboxSupport, "claude", return_value="no bubblewrap"), \
+                mock.patch.object(review_common.HeadlessClaude, "ask", ask):
+            reviewer = review_common.ClaudeReviewer(Path("/tmp"))
+            answer = reviewer.review_and_prove("req", "diff", Path("/tmp"))
+        self.assertEqual(calls, [("Read,Grep,Glob", None)])
+        self.assertFalse(answer["findings"][0]["confirmed"])
+        self.assertTrue(any("no bubblewrap" in warning for warning in reviewer.warnings))
+
+    def test_with_a_sandbox_the_reviewer_and_the_rerun_get_bash_inside_it(self):
+        calls = []
+
+        def ask(self, prompt, schema):
+            calls.append((self.model, self.tools, self.settings))
+            if "Выполни по очереди" in prompt:
+                return {"results": [{"index": 1, "exit_code": 1, "output": "boom"}]}, None
+            return {"summary": "s", "findings": [finding(command="python3 r.py", observed="boom")]}, None
+
+        with mock.patch.object(review_common.SandboxSupport, "claude", return_value=None), \
+                mock.patch.object(review_common.HeadlessClaude, "ask", ask):
+            answer = review_common.ClaudeReviewer(Path("/tmp")).review_and_prove("req", "diff", Path("/tmp"))
+        self.assertEqual([call[1] for call in calls], ["Read,Grep,Glob,Bash", "Bash"])
+        self.assertTrue(all(call[2] == review_common.CLAUDE_SANDBOX for call in calls))
+        self.assertEqual(calls[1][0], review_common.PROOF_MODEL)
+        self.assertTrue(answer["findings"][0]["confirmed"])
+
+
+if __name__ == "__main__":
+    unittest.main()

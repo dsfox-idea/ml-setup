@@ -13,6 +13,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import hashlib
 from dataclasses import dataclass
@@ -26,6 +27,12 @@ CHECKLIST = HOOKS / "review_checklist.md"
 MAX_PATCH_CHARS = 400_000
 DOC_SUFFIXES = {".md", ".markdown", ".rst", ".adoc"}
 BLOCKING = {"P0", "P1"}
+
+
+def blocks(item: dict) -> bool:
+    """A P0-P1 finding stops a publication only when a run confirmed it. Receipts written before findings were
+    confirmed by runs have no `confirmed` key and still block."""
+    return item.get("priority") in BLOCKING and bool(item.get("confirmed", True))
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 HEADER = re.compile(r'^diff --git (?:"a/.+?"|a/\S+) (?:"b/(?P<quoted>.+?)"|b/(?P<plain>\S+))\s*$')
 
@@ -538,9 +545,9 @@ class ReviewPrompt:
 
 {checklist}
 
-Можно читать файлы рабочей копии, чтобы проверить контекст. Ничего не изменяй. Не запускай рекурсивный поиск от корня большого монорепозитория: читай файлы из диффа и соседние каталоги.
+{tools}
 
-Ответ — JSON по схеме: summary (1–3 предложения по-русски) и findings (priority, file, line, title, body по-русски; body — один абзац с условием, при котором дефект проявляется).
+Ответ — JSON по схеме: summary (1–3 предложения по-русски) и findings (priority, file, line, title, body по-русски; body — один абзац с условием, при котором дефект проявляется; proof).
 
 Описание PR:
 {description}
@@ -569,8 +576,25 @@ class ReviewPrompt:
         text = path.read_text(encoding="utf-8")
         return cls("Проверь каждый класс ошибок из чек-листа (каждый пункт уже находил реальные дефекты):\n" + text.strip())
 
-    def render(self, description: str, patch: str) -> str:
-        return self.TEMPLATE.format(checklist=self.checklist, description=description[:8000], patch=patch)
+    RUNS = (
+        "Ты работаешь в копии репозитория с изменением: можно читать файлы, запускать тесты и писать свои скрипты "
+        "воспроизведения в этом каталоге. Исходники проекта не исправляй. Сети нет. Не запускай рекурсивный поиск от "
+        "корня большого монорепозитория: читай файлы из диффа и соседние каталоги.\n\n"
+        "Каждую находку подтверди запуском. В proof: command — одна строка для shell из текущего каталога, которая "
+        "показывает дефект (тест, скрипт воспроизведения, вызов); observed — дословный кусок ее вывода, который "
+        "показывает дефект; expected — что должно было получиться. Команду потом выполнят заново и сверят вывод с "
+        "observed. Не смог воспроизвести — оставь command, observed и expected пустыми строками: находку покажут как "
+        "неподтвержденную, публикацию она не остановит."
+    )
+    READS = (
+        "Можно читать файлы рабочей копии, чтобы проверить контекст. Ничего не изменяй и не запускай. Не запускай "
+        "рекурсивный поиск от корня большого монорепозитория: читай файлы из диффа и соседние каталоги. В proof у "
+        "каждой находки оставь command, observed и expected пустыми строками."
+    )
+
+    def render(self, description: str, patch: str, runs: bool = False) -> str:
+        return self.TEMPLATE.format(checklist=self.checklist, tools=self.RUNS if runs else self.READS,
+                                    description=description[:8000], patch=patch)
 
 
 def codex_config() -> Path:
@@ -593,6 +617,7 @@ class CodexReviewer:
         # Without -m Codex runs its `model`: the label names it, or its built-in default when none is set.
         self.shown_model = self.model or configured.get("model") or "Codex default model"
         self.cost_usd: float | None = None
+        self.warnings: list[str] = []
 
     @staticmethod
     def configured_models(path: Path | None = None) -> dict[str, str]:
@@ -652,17 +677,39 @@ class CodexReviewer:
         return f"Codex ({self.shown_model}, {self.EFFORT})"
 
     def review(self, description: str, patch: str) -> dict:
+        """Read-only: the findings stay unconfirmed."""
+        return self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", self.workdir)
+
+    def review_and_prove(self, description: str, patch: str, cwd: Path) -> dict:
+        """In `cwd` (a ReviewSandbox) Codex may run its reproductions; each one is then run again (ProofCheck)."""
+        reason = SandboxSupport.codex()
+        if reason:
+            self.warnings.append(f"находки не подтверждались запуском: {reason}")
+            answer = self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", cwd)
+            ProofCheck.unconfirmed(answer["findings"])
+            return answer
+        answer = self._exec(self.prompt.render(description, patch, runs=True), SCHEMA, "workspace-write", cwd)
+        ProofCheck(lambda prompt, schema: self._exec_schema(prompt, schema, "workspace-write", cwd)).confirm(answer["findings"])
+        return answer
+
+    def _exec_schema(self, prompt: str, schema: dict, sandbox: str, cwd: Path) -> dict:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "schema.json"
+            path.write_text(json.dumps(schema), encoding="utf-8")
+            return self._exec(prompt, path, sandbox, cwd)
+
+    def _exec(self, prompt: str, schema: Path, sandbox: str, cwd: Path) -> dict:
         with tempfile.TemporaryDirectory() as temp:
             answer = Path(temp) / "answer.json"
             command = [
                 # The full path: on Windows an npm install leaves codex.cmd, which CreateProcess does not find as "codex".
                 shutil.which("codex") or "codex", "exec", *(["-m", self.model] if self.model else []),
                 "-c", f'model_reasoning_effort="{self.EFFORT}"',
-                "-s", "read-only", "--skip-git-repo-check", "--ephemeral", "--color", "never",
-                "-C", str(self.workdir), "--output-schema", str(SCHEMA), "-o", str(answer), "-",
+                "-s", sandbox, "--skip-git-repo-check", "--ephemeral", "--color", "never",
+                "-C", str(cwd), "--output-schema", str(schema), "-o", str(answer), "-",
             ]
             environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1"}
-            result = run_tree(command, self.prompt.render(description, patch), self.TIMEOUT, environment)
+            result = run_tree(command, prompt, self.TIMEOUT, environment)
             if result.returncode != 0 or not answer.exists():
                 raise RuntimeError(f"codex exit {result.returncode}: {result.stderr[-800:]}")
             return json.loads(answer.read_text(encoding="utf-8"))
@@ -676,15 +723,17 @@ class HeadlessClaude:
     `tools` is the read-only allowlist; an empty string removes all built-in tools.
     """
 
-    def __init__(self, model: str, effort: str, tools: str, cwd: Path, timeout: int = 1800):
+    def __init__(self, model: str, effort: str, tools: str, cwd: Path, timeout: int = 1800, settings: dict | None = None):
         self.model, self.effort, self.tools, self.cwd, self.timeout = model, effort, tools, cwd, timeout
+        self.settings = settings
 
     def ask(self, prompt: str, schema: str) -> tuple[dict, float | None]:
         command = [
             shutil.which("claude") or "claude", "-p", "--model", self.model, "--effort", self.effort,
             "--permission-mode", "dontAsk", "--permission-prompts", "none",
             "--output-format", "json", "--json-schema", schema, "--no-session-persistence",
-        ] + (["--allowedTools", self.tools] if self.tools else ["--tools", ""])
+        ] + (["--allowedTools", self.tools] if self.tools else ["--tools", ""]) + (
+            ["--settings", json.dumps(self.settings, separators=(",", ":"))] if self.settings else [])
         environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1"}
         result = run_tree(command, prompt, self.timeout, environment, self.cwd)
         if result.returncode != 0:
@@ -708,10 +757,35 @@ class ClaudeReviewer:
         self.model = model or self.MODEL
         self.effort = effort or self.EFFORT
         self.cost_usd: float | None = None
+        self.warnings: list[str] = []
 
     @property
     def label(self) -> str:
         return f"Claude ({self.model}, {self.effort})"
+
+    def review_and_prove(self, description: str, patch: str, cwd: Path) -> dict:
+        """In `cwd` (a ReviewSandbox) the reviewer may run its reproductions under the Claude Code sandbox (writes
+        only in `cwd` and the temp folder, no network); each one is then run again (ProofCheck)."""
+        schema = json.dumps(json.loads(SCHEMA.read_text(encoding="utf-8")), separators=(",", ":"))
+        reason = SandboxSupport.claude()
+        if reason:
+            self.warnings.append(f"находки не подтверждались запуском: {reason}")
+            structured, self.cost_usd = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob", cwd).ask(
+                self.prompt.render(description, patch), schema)
+            ProofCheck.unconfirmed(structured.get("findings", []))
+            return self._checked(structured)
+        claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob,Bash", cwd, settings=CLAUDE_SANDBOX)
+        structured, self.cost_usd = claude.ask(self.prompt.render(description, patch, runs=True), schema)
+        structured = self._checked(structured)
+        verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=900, settings=CLAUDE_SANDBOX)
+        ProofCheck(lambda prompt, answer_schema: verifier.ask(prompt, json.dumps(answer_schema))[0]).confirm(structured["findings"])
+        return structured
+
+    @staticmethod
+    def _checked(structured: dict) -> dict:
+        if "findings" not in structured:
+            raise RuntimeError("claude returned a review without findings")
+        return structured
 
     def review(self, description: str, patch: str) -> dict:
         claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob", self.workdir)
@@ -721,3 +795,116 @@ class ClaudeReviewer:
         if "findings" not in structured:
             raise RuntimeError("claude returned a review without findings")
         return structured
+
+
+# ---- findings confirmed by a run --------------------------------------------------------------------------------------
+
+# The Claude Code sandbox for the reviewer's commands: writes only in its folder and the temp folder, no network, no
+# unsandboxed fallback; a machine where it cannot start fails the run instead of running unsandboxed.
+CLAUDE_SANDBOX = {"sandbox": {"enabled": True, "allowUnsandboxedCommands": False, "failIfUnavailable": True,
+                              "network": {"allowedDomains": []}}}
+PROOF_MODEL = "claude-haiku-5-5"
+PROOF_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["results"],
+    "properties": {"results": {"type": "array", "items": {
+        "type": "object", "additionalProperties": False, "required": ["index", "exit_code", "output"],
+        "properties": {"index": {"type": "integer"}, "exit_code": {"type": "integer"}, "output": {"type": "string"}},
+    }}},
+}
+PROOF_PROMPT = """Выполни по очереди каждую команду ниже, дословно, в текущем каталоге, инструментом для shell. Ничего не исправляй, не добавляй и не пропускай. Верни JSON: для каждой команды index (номер из списка), exit_code и output — последние 4000 символов ее stdout и stderr, дословно.
+
+{commands}
+"""
+
+
+class SandboxSupport:
+    """Whether a reviewer can run commands in a sandbox here; None when it can, else the reason."""
+
+    @staticmethod
+    def claude() -> str | None:
+        if os.name == "nt":
+            return "на Windows у Claude Code нет песочницы для команд"
+        if sys.platform.startswith("linux") and not (shutil.which("bwrap") and shutil.which("socat")):
+            return "для песочницы Claude Code на Linux нужны bubblewrap и socat: sudo apt-get install bubblewrap socat"
+        return None
+
+    @staticmethod
+    def codex() -> str | None:
+        if os.name == "nt":
+            return "песочница Codex на Windows не проверена"
+        return None
+
+
+class ProofCheck:
+    """Runs each finding's reproduction again in the same sandbox: a finding is confirmed only when the rerun prints
+    what the reviewer quoted as `observed`. The reviewer's word alone confirms nothing."""
+
+    def __init__(self, rerun):
+        self.rerun = rerun  # (prompt, schema dict) -> {"results": [...]}
+
+    @staticmethod
+    def unconfirmed(findings: list[dict]) -> None:
+        for item in findings:
+            item["confirmed"] = False
+
+    @staticmethod
+    def _flat(text: str) -> str:
+        return " ".join(text.split())
+
+    def confirm(self, findings: list[dict]) -> None:
+        self.unconfirmed(findings)
+        pending = [item for item in findings
+                   if (item.get("proof") or {}).get("command", "").strip() and (item.get("proof") or {}).get("observed", "").strip()]
+        if not pending:
+            return
+        commands = "\n".join(f"{number}. {item['proof']['command'].strip()}" for number, item in enumerate(pending, 1))
+        answer = self.rerun(PROOF_PROMPT.format(commands=commands), PROOF_SCHEMA)
+        results = {result.get("index"): result for result in answer.get("results", []) if isinstance(result, dict)}
+        for number, item in enumerate(pending, 1):
+            result = results.get(number) or {}
+            output = str(result.get("output", ""))
+            item["confirmed"] = bool(result) and self._flat(item["proof"]["observed"]) in self._flat(output)
+            item["proof_check"] = {"exit_code": result.get("exit_code"), "output_tail": output[-1500:]}
+
+
+class ReviewSandbox:
+    """Where a reviewer runs its reproductions. A git repository gets a throwaway worktree at HEAD, removed afterwards
+    even when the review fails; a repository that cannot be copied (an arc working copy) is used in place with its
+    status compared before and after, and a reviewer that changed it voids the review."""
+
+    def __init__(self, root: Path, workdir: Path, adapter: "VcsAdapter"):
+        self.root, self.workdir, self.adapter = root, workdir, adapter
+        self.worktree: Path | None = None
+        self.before: str | None = None
+
+    def __enter__(self) -> Path:
+        if isinstance(self.adapter, GitAdapter):
+            self.worktree = Path(tempfile.mkdtemp(prefix="review-worktree-"))
+            result = run(["git", "worktree", "add", "--detach", "--quiet", str(self.worktree), "HEAD"], self.root, 300)
+            if result.returncode != 0:
+                shutil.rmtree(self.worktree, ignore_errors=True)
+                raise RuntimeError(f"git worktree add: {result.stderr.strip()[:300]}")
+            top = Path(run(["git", "rev-parse", "--show-toplevel"], self.root, 60).stdout.strip() or self.root)
+            # The worktree mirrors the repository from its top: the same relative folder, or the top itself.
+            inside = self.workdir.resolve().is_relative_to(top.resolve())
+            return self.worktree / self.workdir.resolve().relative_to(top.resolve()) if inside else self.worktree
+        self.before = self._status()
+        return self.workdir
+
+    def __exit__(self, kind, error, trace) -> None:
+        if self.worktree is not None:
+            run(["git", "worktree", "remove", "--force", str(self.worktree)], self.root, 300)
+            shutil.rmtree(self.worktree, ignore_errors=True)
+            run(["git", "worktree", "prune"], self.root, 120)
+            return
+        if kind is None:
+            after = self._status()
+            if after != self.before:
+                raise RuntimeError("ревьюер изменил рабочую копию, ревью не засчитано; проверь status и верни файлы:\n"
+                                   + after[-1500:])
+
+    def _status(self) -> str:
+        result = run(self.adapter.status_command(True), self.root, 900)
+        if result.returncode != 0:
+            raise RuntimeError(f"{' '.join(self.adapter.status_command(True))}: {result.stderr.strip()[:300]}")
+        return result.stdout
