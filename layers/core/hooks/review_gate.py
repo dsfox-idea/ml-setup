@@ -126,6 +126,25 @@ class ProtectedBranches:
         branch = self._git(directory, ["rev-parse", "--abbrev-ref", "HEAD"])
         return branch if branch and branch != "HEAD" else None
 
+    def root(self, directory: Path) -> str:
+        """One key per working copy: the top level, or the normalized path outside a repository."""
+        return self._git(directory, ["rev-parse", "--show-toplevel"]) or os.path.normpath(str(directory))
+
+    def branch_exists(self, directory: Path, name: str) -> bool:
+        """A local branch, or a remote-tracking one that `git checkout <name>` turns into a local branch."""
+        if self._git(directory, ["show-ref", "--verify", "--quiet", f"refs/heads/{name}"]) is not None:
+            return True
+        return bool(self._git(directory, ["for-each-ref", "--format=%(refname)", f"refs/remotes/*/{name}"]))
+
+    def push_remote(self, directory: Path, branch: str | None) -> str:
+        """The remote a `git push` without one goes to, by git's own order of settings."""
+        keys = ([f"branch.{branch}.pushRemote"] if branch else []) + ["remote.pushDefault"] + ([f"branch.{branch}.remote"] if branch else [])
+        for key in keys:
+            value = self._git(directory, ["config", "--get", key])
+            if value and value != ".":
+                return value
+        return "origin"
+
     def names(self, directory: Path, remote: str) -> set[str]:
         default = self._git(directory, ["symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD"])
         return self.NAMES | ({default.split("/", 1)[-1]} if default else set())
@@ -171,7 +190,8 @@ def unresolved(word: str) -> bool:
     return any(mark in word for mark in ("$", "`")) or word in ("(", ")")
 
 
-def pushed_remote(arguments: list[str]) -> str:
+def pushed_remote(arguments: list[str]) -> str | None:
+    """The remote named on the command line, or None when git chooses it from its settings."""
     index = 0
     while index < len(arguments):
         word = arguments[index]
@@ -181,7 +201,7 @@ def pushed_remote(arguments: list[str]) -> str:
         if not word.startswith("-"):
             return word
         index += 1
-    return "origin"
+    return None
 
 
 def push_targets(arguments: list[str]) -> list[str | None]:
@@ -224,53 +244,69 @@ def matches_branch(pattern: str, name: str) -> bool:
 
 
 class LineState:
-    """What earlier commands of the same line change before a push runs: the checked-out branch and new remotes."""
+    """What earlier commands of the same line change before a push runs: the checked-out branch and new remotes,
+    kept per working copy so a `cd` into a subdirectory between them does not lose them."""
 
-    def __init__(self):
-        self.branches: dict[Path, str] = {}
-        self.remotes: dict[tuple[Path, str], str] = {}
+    def __init__(self, protected):
+        self.protected = protected
+        self.branches: dict[str, str] = {}
+        self.remotes: dict[tuple[str, str], str] = {}
 
     def follow(self, words: list[str], directory: Path) -> None:
         subcommand, directory = git_subcommand(words, directory)
         if subcommand is None:
             return
         rest = words[words.index(subcommand) + 1:]
+        key = self.protected.root(directory)
         if subcommand in ("checkout", "switch"):
-            branch = self._switched_to(subcommand, rest)
+            branch = self._switched_to(subcommand, rest, directory)
             if branch is not None:
-                self.branches[directory] = UNKNOWN if unresolved(branch) else branch
+                self.branches[key] = UNKNOWN if unresolved(branch) else branch
         elif subcommand == "branch" and rest[:1] in (["-m"], ["-M"], ["--move"]):
             names = [word for word in rest[1:] if not word.startswith("-")]
-            self.branches[directory] = names[0] if len(names) == 1 and not unresolved(names[0]) else UNKNOWN
+            self.branches[key] = names[0] if len(names) == 1 and not unresolved(names[0]) else UNKNOWN
         elif subcommand == "remote" and rest[:1] in (["add"], ["set-url"]):
             names = [word for word in rest[1:] if not word.startswith("-")]
             if len(names) >= 2:
-                self.remotes[(directory, names[0])] = names[1]
+                self.remotes[(key, names[0])] = names[1]
 
-    @staticmethod
-    def _switched_to(subcommand: str, rest: list[str]) -> str | None:
+    def _switched_to(self, subcommand: str, rest: list[str], directory: Path) -> str | None:
+        """The branch checked out afterwards; UNKNOWN when it cannot be told; None when the branch stays."""
         if "--" in rest:
             return None  # `git checkout [X] -- paths` restores files
+        if "-" in rest:
+            return UNKNOWN  # the previously checked-out branch
         for index, word in enumerate(rest):
             if word in ("-b", "-B", "-c", "-C", "--orphan"):
                 return rest[index + 1] if index + 1 < len(rest) else UNKNOWN
-            if word in ("--detach", "-d") and subcommand == "switch":
+            if word == "--detach" or (word == "-d" and subcommand == "switch"):
                 return UNKNOWN
+            if word in ("-t", "--track"):
+                tracked = next((other for other in rest[index + 1:] if not other.startswith("-")), None)
+                return tracked.split("/", 1)[-1] if tracked else UNKNOWN
         names = [word for word in rest if not word.startswith("-")]
-        return names[0] if names else None
+        if not names:
+            return None
+        if unresolved(names[0]):
+            return UNKNOWN
+        # A path (`git checkout README.md`) or a commit leaves no branch checked out under a new name.
+        return names[0] if self.protected.branch_exists(directory, names[0]) else None
 
-    def current(self, directory: Path, protected) -> str | None:
-        branch = self.branches.get(directory)
+    def current(self, directory: Path) -> str | None:
+        branch = self.branches.get(self.protected.root(directory))
         if branch is None:
-            return protected.current(directory)
+            return self.protected.current(directory)
         return None if branch == UNKNOWN else branch
+
+    def added_url(self, directory: Path, remote: str) -> str | None:
+        return self.remotes.get((self.protected.root(directory), remote))
 
 
 def protected_push(command: str, cwd: Path, protected=None) -> str | None:
     """What protected branch the first matching `git push` of the line writes to, or None. A push to a branch
     the hook cannot resolve (an unknown checked-out branch, a refspec the shell expands) counts as protected."""
     protected = protected or ProtectedBranches()
-    state = LineState()
+    state = LineState(protected)
     for words, directory in ShellCommand(command).launched(cwd, {"git"}):
         subcommand, push_directory = git_subcommand(words, directory)
         if subcommand != "push":
@@ -280,15 +316,15 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
         targets = push_targets(arguments)
         if not targets:
             continue
-        remote = pushed_remote(arguments)
-        added_url = state.remotes.get((push_directory, remote))
+        remote = pushed_remote(arguments) or protected.push_remote(push_directory, state.current(push_directory))
+        added_url = state.added_url(push_directory, remote)
         if protected.exempt(push_directory, added_url or remote):
             continue
         names = protected.NAMES if added_url else protected.names(push_directory, remote)
         hit = None
         for target in targets:
             if target is None:
-                target = state.current(push_directory, protected)
+                target = state.current(push_directory)
             if target in (None, UNKNOWN):
                 hit = UNRESOLVED_PUSH
                 break
@@ -317,22 +353,33 @@ class GhApiCall:
 
     def __init__(self, words: list[str]):
         self.words = words[2:]
-        method, fields, self.path = None, False, ""
+        method, self.fields, self.path = None, [], ""
         index = 0
         while index < len(self.words):
             word = self.words[index]
-            if word in self.VALUE_OPTIONS:
-                if word in ("-X", "--method") and index + 1 < len(self.words):
-                    method = self.words[index + 1].upper()
-                fields = fields or word in self.FIELD_OPTIONS
-                index += 2
+            option, attached = self._split(word)
+            value = attached if attached is not None else (self.words[index + 1] if index + 1 < len(self.words) else "")
+            if option in self.VALUE_OPTIONS:
+                if option in ("-X", "--method"):
+                    method = value.upper()
+                if option in self.FIELD_OPTIONS:
+                    self.fields.append(value if option != "--input" else "@" + value)
+                index += 1 if attached is not None else 2
                 continue
-            if word.startswith("--method="):
-                method = word.split("=", 1)[1].upper()
-            elif not word.startswith("-") and not self.path:
+            if not word.startswith("-") and not self.path:
                 self.path = word
             index += 1
-        self.method = method or ("POST" if fields else "GET")
+        self.method = method or ("POST" if self.fields else "GET")
+
+    @staticmethod
+    def _split(word: str) -> tuple[str, str | None]:
+        """`-XPUT`, `-X=PUT`, `--field=a=b`, `-fa=b` -> (option, attached value); a bare option -> (option, None)."""
+        if word.startswith("--"):
+            option, equals, value = word.partition("=")
+            return option, (value if equals else None)
+        if word.startswith("-") and len(word) > 2:
+            return word[:2], word[2:].removeprefix("=")
+        return word, None
 
     def slug(self) -> str | None:
         match = re.search(r"repos/([^/\s]+/[^/\s]+)/", self.path)
@@ -344,7 +391,10 @@ class GhApiCall:
             body = " ".join(self.words)
             if self.MERGE_MUTATIONS.search(body):
                 return "merge"
-            return "write" if self.WRITE_MUTATIONS.search(body) else None
+            if self.WRITE_MUTATIONS.search(body):
+                return "write"
+            hidden = any(field.split("=", 1)[-1].startswith("@") or unresolved(field) for field in self.fields)
+            return "unresolved" if hidden else None
         if self.method == "GET":
             return None
         if self.MERGE_PATHS.search(self.path):
@@ -397,7 +447,15 @@ def command_of(tool_input: dict) -> str:
     return shlex.join(command) if isinstance(command, list) else str(command)
 
 
-def decide(payload: dict, pull_requests=OpenPullRequest, protected=None) -> dict | None:
+def running_agent(hooks_dir: Path | None = None) -> str:
+    """"codex" when this copy of the hook is installed under the Codex home (ml-setup copies the hooks there for
+    Codex), else "claude"."""
+    hooks_dir = (hooks_dir or Path(__file__).resolve().parent).resolve()
+    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").resolve()
+    return "codex" if hooks_dir.parent == codex_home else "claude"
+
+
+def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: str | None = None) -> dict | None:
     if payload.get("tool_name") not in ("Bash", "exec_command"):
         return None
     protected = protected or ProtectedBranches()
@@ -413,6 +471,9 @@ def decide(payload: dict, pull_requests=OpenPullRequest, protected=None) -> dict
         return deny(f"Push в {branch} заблокирован: код попадает в основную ветку только через PR. "
                     "Закоммить в рабочую ветку, запушь ее и открой PR (`gh pr create`).")
     actions = gh_actions(command, cwd)
+    if any(action == "unresolved" for action, _slug in actions):
+        return deny("`gh api graphql` с запросом из файла, stdin или переменной заблокирован: гейт не видит, что он "
+                    "меняет. Передай текст запроса прямо в аргументе `-f query='...'`.")
     if any(action == "write" and not protected.exempt_slug(slug) for action, slug in actions):
         return deny("Запись кода или веток через `gh api` заблокирована: код попадает в репозиторий через push "
                     "рабочей ветки и PR.")
@@ -429,7 +490,8 @@ def decide(payload: dict, pull_requests=OpenPullRequest, protected=None) -> dict
             return deny(reason)
     if any(action == "merge" for action, _slug in actions):
         reason = "Мерж PR — только по просьбе человека."
-        if payload.get("tool_name") == "Bash":
+        agent = agent or ("codex" if payload.get("tool_name") == "exec_command" else running_agent())
+        if agent == "claude":
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": reason}}
         return deny(reason + " Попроси его смержить PR самому.")
     return None
