@@ -69,14 +69,22 @@ class PublishGate:
         reviewer = CodexReviewer(workdir)
         # A copy to run reproductions in (git worktree at HEAD, or the working copy checked for changes after).
         sandbox = ReviewSandbox(self.publication.repo, workdir, VcsRegistry.for_name(self.publication.vcs))
-        with sandbox as cwd:
-            verdict = reviewer.review_and_prove(source.description(), patches.text(), cwd, sandbox.scratch)
+        try:
+            with sandbox as cwd:
+                verdict = reviewer.review_and_prove(source.description(), patches.text(), cwd, sandbox.scratch)
+        except RuntimeError as error:
+            if "изменил рабочую копию" in str(error):
+                # A voided review is not a failure of the gate: the publication waits, like one with findings.
+                return "deny", f"Публикация PR остановлена: {error}"
+            raise
         findings = verdict.get("findings", [])
         blocking = [item for item in findings if blocks(item)]
         unconfirmed = [item for item in findings if item.get("priority") in BLOCKING and not blocks(item)]
         report = self._report(patches, verdict, time.time() - started, reviewer.label)
-        MARKS.mkdir(parents=True, exist_ok=True)
-        mark.write_text(json.dumps({"blocking": bool(blocking), "report": str(report)}), encoding="utf-8")
+        if not reviewer.proof_problem:
+            # A rerun that failed (a timeout, a crash) proved nothing either way: the next attempt reviews again.
+            MARKS.mkdir(parents=True, exist_ok=True)
+            mark.write_text(json.dumps({"blocking": bool(blocking), "report": str(report)}), encoding="utf-8")
         listing = "\n".join(
             f"- {item['priority']} {item['file']}:{item['line']} — {item['title']} "
             f"[{'подтверждена запуском' if item.get('confirmed') else 'не подтверждена'}]. {item['body']}" for item in findings

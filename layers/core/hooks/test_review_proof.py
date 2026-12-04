@@ -254,5 +254,56 @@ class SecondReviewOfProofTest(unittest.TestCase):
         self.assertEqual(command[command.index("--add-dir") + 1], "/tmp/scratch")
 
 
+class GateOfProofTest(unittest.TestCase):
+    """The publish gate with the reviewer and the sandbox stubbed: what it decides and what it remembers."""
+
+    def gate(self, directory: Path, review):
+        import codex_publish_gate
+        from review_common import Publication
+
+        publication = Publication("gh", "create", directory, None, "main", None)
+        source = mock.Mock(**{"patch.return_value": "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n",
+                              "description.return_value": "req"})
+        reviewer = mock.Mock(label="Codex", warnings=[], proof_problem="")
+        reviewer.review_and_prove.side_effect = lambda *args: review(reviewer)
+        with mock.patch.object(codex_publish_gate, "STATE_DIR", directory), \
+                mock.patch.object(codex_publish_gate, "MARKS", directory / "marks"), \
+                mock.patch.object(codex_publish_gate, "PullRequestSource", return_value=source), \
+                mock.patch.object(codex_publish_gate, "CodexReviewer", return_value=reviewer), \
+                mock.patch.object(codex_publish_gate, "VcsRegistry"), \
+                mock.patch.object(codex_publish_gate, "ReviewSandbox") as sandbox:
+            sandbox.return_value.__enter__.return_value = directory
+            sandbox.return_value.scratch = None
+            return codex_publish_gate.PublishGate(publication).check()
+
+    def test_a_review_voided_by_a_changed_working_copy_denies_the_publication(self):
+        def review(reviewer):
+            raise RuntimeError("ревьюер изменил рабочую копию, ревью не засчитано")
+
+        with tempfile.TemporaryDirectory() as directory:
+            decision, message = self.gate(Path(directory), review)
+        self.assertEqual(decision, "deny")
+        self.assertIn("изменил рабочую копию", message)
+
+    def test_a_failed_rerun_is_not_remembered_for_the_next_attempt(self):
+        def review(reviewer):
+            reviewer.proof_problem = "перепроверка не прошла (TimeoutExpired), находки не подтверждены"
+            return {"summary": "s", "findings": [finding(confirmed=False)]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            decision, _message = self.gate(Path(directory), review)
+            marks = Path(directory) / "marks"
+            self.assertNotEqual(decision, "deny")
+            self.assertFalse(marks.exists() and any(marks.iterdir()), "a failed rerun must not be cached")
+
+    def test_a_clean_rerun_is_remembered(self):
+        def review(reviewer):
+            return {"summary": "s", "findings": []}
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.gate(Path(directory), review)
+            self.assertTrue(any((Path(directory) / "marks").iterdir()))
+
+
 if __name__ == "__main__":
     unittest.main()

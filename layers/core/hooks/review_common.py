@@ -627,6 +627,7 @@ class CodexReviewer:
         self.shown_model = self.model or configured.get("model") or "Codex default model"
         self.cost_usd: float | None = None
         self.warnings: list[str] = []
+        self.proof_problem = ""
 
     @staticmethod
     def configured_models(path: Path | None = None) -> dict[str, str]:
@@ -711,6 +712,7 @@ class CodexReviewer:
         check.confirm(answer["findings"])
         if check.problem:
             self.warnings.append(check.problem)
+            self.proof_problem = check.problem
         return answer
 
     def _exec_schema(self, prompt: str, schema: dict, sandbox: str, cwd: Path, timeout: float | None = None,
