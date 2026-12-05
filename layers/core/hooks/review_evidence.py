@@ -96,6 +96,9 @@ class Repository:
     def default_base(self) -> str:
         return self.adapter.default_base(self.root)
 
+    def covers(self, base: str) -> bool:
+        return self.adapter.covers(self.root, base, self.default_base())
+
 
 class ReviewerChoice:
     """A fresh headless Claude when Claude Code is installed, otherwise Codex with the same checklist."""
@@ -191,7 +194,9 @@ class Evidence:
         """The review recorded for this HEAD. No diff is computed here: the gate must stay fast, because a
         hook that runs past its timeout lets the command through. `review` reuses a receipt of the same diff."""
         pointer = self.store.review_pointer(head)
-        if not pointer or pointer.get("base") != self.repository.default_base():
+        if not pointer:
+            return None
+        if pointer.get("base") != self.repository.default_base() and not self.repository.covers(pointer.get("base", "")):
             return None
         return self.store.review_by_digest(pointer["digest"])
 
@@ -291,14 +296,22 @@ class EvidenceCommands:
         print(f"\nexit {exit_code}; receipt {path}")
         return 0 if exit_code == 0 else 1
 
-    def review(self, requirements: Path) -> int:
-        """Reviews the whole diff from the publication base: a base chosen by the agent could hide commits."""
+    def review(self, requirements: Path, base: str | None = None) -> int:
+        """Reviews the whole diff from the publication base. An earlier base (after a push the diff from the
+        publication base is empty) must hold every commit not yet in the publication base: a base chosen by the agent
+        could hide commits."""
         if not requirements.is_file() or requirements.stat().st_size == 0:
             raise EvidenceError(f"requirements file {requirements} is missing or empty: give the ticket or PR description")
         head = self.repository.head()
         if self.repository.is_clean(untracked=False) is False:
             raise EvidenceError("uncommitted changes: the reviewer reads the working copy, commit first")
-        base = self.repository.default_base()
+        if base is None:
+            base = self.repository.default_base()
+        elif not self.repository.covers(base):
+            raise EvidenceError(f"--base {base} не покрывает коммиты HEAD, которых нет в {self.repository.default_base()}: "
+                                "дифф от нее скрыл бы их")
+        else:
+            base = self.repository.adapter.resolve(self.repository.root, base)
         patches = self.repository.patch(base)
         if not patches.parts:
             raise EvidenceError(f"no code changes between {base} and HEAD")
@@ -379,6 +392,8 @@ def main(arguments: list[str]) -> int:
             sub.add_argument("argv", nargs=argparse.REMAINDER)
         if name == "review":
             sub.add_argument("--requirements", required=True, type=Path)
+            sub.add_argument("--base", help="an earlier commit to review from, e.g. after a push; it must hold every "
+                                            "commit not yet in the publication base")
         if name == "dispute":
             sub.add_argument("number", type=int)
             sub.add_argument("--reason", required=True)
@@ -391,7 +406,7 @@ def main(arguments: list[str]) -> int:
             argv = options.argv[1:] if options.argv[:1] == ["--"] else options.argv
             return cli.test(argv, options.cwd, options.timeout)
         if options.action == "review":
-            return cli.review(options.requirements.expanduser().resolve())
+            return cli.review(options.requirements.expanduser().resolve(), options.base)
         if options.action == "dispute":
             return cli.dispute(options.number, options.reason)
         return cli.check("all" if options.action == "status" else options.kind)

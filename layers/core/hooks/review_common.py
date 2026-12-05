@@ -520,6 +520,14 @@ class VcsAdapter:
     def default_base(self, root: Path) -> str:
         raise NotImplementedError
 
+    def covers(self, root: Path, base: str, default: str) -> bool:
+        """Whether the diff from `base` to HEAD holds every commit HEAD has beyond `default`: then a review of it
+        stands for a review from `default` (after a push the diff from `default` is empty)."""
+        return False
+
+    def resolve(self, root: Path, revision: str) -> str:
+        return revision
+
     def patch(self, publication: Publication) -> str:
         raise NotImplementedError
 
@@ -552,6 +560,13 @@ class GitAdapter(VcsAdapter):
     def default_base(self, root: Path) -> str:
         result = run(["git", "rev-parse", "--abbrev-ref", "origin/HEAD"], root)
         return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else "main"
+
+    def covers(self, root: Path, base: str, default: str) -> bool:
+        return all(run(["git", "merge-base", "--is-ancestor", base, tip], root, 30).returncode == 0 for tip in (default, "HEAD"))
+
+    def resolve(self, root: Path, revision: str) -> str:
+        result = run(["git", "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"], root, 30)
+        return result.stdout.strip() or revision
 
     def patch(self, publication: Publication) -> str:
         p = publication

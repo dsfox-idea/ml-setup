@@ -153,6 +153,63 @@ class EvidenceVerdictTest(unittest.TestCase):
         self.assertFalse(self.verdict([finding(confirmed=True)]).passed)
 
 
+class ReviewAfterPushTest(unittest.TestCase):
+    """A push moves origin/HEAD to HEAD: the diff from it is empty, and only an earlier base can be reviewed."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        top = Path(directory.name).resolve()
+        git("init", "--bare", "-q", "-b", "main", str(top / "origin.git"), cwd=top)
+        git("clone", "-q", str(top / "origin.git"), "work", cwd=top)
+        self.work = top / "work"
+        git("config", "user.email", "t@example.com", cwd=self.work)
+        git("config", "user.name", "T", cwd=self.work)
+        self.first = self.commit("a.py", "x = 1\n")
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("remote", "set-head", "origin", "main", cwd=self.work)
+        self.store = review_evidence.ReceiptStore(top / "receipts")
+        self.requirements = top / "req.md"
+        self.requirements.write_text("change x\n")
+        reviewer = mock.Mock(label="R", cost_usd=0, warnings=[])
+        reviewer.review_and_prove.return_value = {"summary": "ok", "findings": []}
+        patcher = mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=reviewer)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def commit(self, name: str, content: str) -> str:
+        (self.work / name).write_text(content)
+        git("add", "-A", cwd=self.work)
+        git("commit", "-qm", name, cwd=self.work)
+        return git("rev-parse", "HEAD", cwd=self.work).strip()
+
+    def cli(self) -> review_evidence.EvidenceCommands:
+        return review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+
+    def covered(self) -> bool:
+        repository = review_evidence.Repository(self.work)
+        return review_evidence.Evidence(repository, self.store).review_for(repository.head()) is not None
+
+    def test_a_pushed_head_is_reviewed_from_an_earlier_base(self):
+        self.commit("b.py", "y = 2\n")
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "no code changes"):
+            self.cli().review(self.requirements)
+        self.assertEqual(self.cli().review(self.requirements, base=self.first), 0)
+        self.assertTrue(self.covered())
+
+    def test_a_base_that_leaves_out_an_unpublished_commit_is_refused(self):
+        hidden = self.commit("b.py", "y = 2\n")
+        self.commit("c.py", "z = 3\n")
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "не покрывает"):
+            self.cli().review(self.requirements, base=hidden)
+        self.assertFalse(self.covered())
+        self.store.put_review({"kind": "review", "head": git("rev-parse", "HEAD", cwd=self.work).strip(), "base": hidden,
+                               "digest": "d", "files": [], "findings": [], "disputes": {}})
+        self.assertFalse(self.covered(), "a receipt from such a base does not open the gate")
+
+
 class SandboxSupportTest(unittest.TestCase):
     def test_without_a_sandbox_the_review_reads_only_and_says_why(self):
         calls = []
