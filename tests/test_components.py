@@ -179,6 +179,26 @@ class RendererTest(unittest.TestCase):
         self.assertLess(publish.index("PUB-3."), publish.index("PUB-4."))
         self.assertNotIn(layout.resolve("claude:hooks/test_phase_context.py"), files)
 
+    def test_pstack_layer_installs_its_skills_unchanged_next_to_their_license(self):
+        pstack = Layer.load(REPOSITORY / "layers" / "pstack")
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), pstack])
+        profile = Profile(agents=["claude"], name="Ann", personal_email="a@example.org")
+        layout = OsLayout(Path(tempfile.gettempdir()).resolve(), "linux")
+        files = stack.files(layout, stack.renderer(profile.template_vars(), profile.layer_answers), profile.agents)
+        pairs = pstack.expand_files(layout, profile.agents)
+        self.assertGreaterEqual(len(pairs), 5)
+        for source, destination in pairs:
+            with self.subTest(source=source.name):
+                self.assertEqual(files[destination], source.read_bytes())
+        for name in ("benchmark-checklist", "blast-radius", "correct", "create-verification-skill"):
+            skill = files[layout.resolve(f"claude:skills/{name}/SKILL.md")].decode().replace("\r\n", "\n")
+            self.assertTrue(skill.startswith(f"---\nname: {name}\n"))
+            # Started by hand only: `correct` commits on the current branch.
+            self.assertIn("\ndisable-model-invocation: true\n", skill.split("\n---\n", 1)[0] + "\n")
+            self.assertIn("../LICENSE-pstack", skill)
+        self.assertIn(layout.resolve("claude:skills/LICENSE-pstack"), files)
+        self.assertEqual(pstack.expand_files(layout, ["codex"]), [])
+
     def test_answers_with_backslashes_and_quotes_stay_text(self):
         workplace = Layer.load(REPOSITORY / "tests" / "fixtures" / "workplace-layer")
         stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), workplace])

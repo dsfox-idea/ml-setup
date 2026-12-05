@@ -125,6 +125,14 @@ the core's phase rules), and the hooks read the layer's settings from `hooks.jso
 A layer's Codex rules must contain its phase rules inline, since Codex has no phase hook. A layer can ask its
 own questions (`questions` in `layer.json`).
 
+`layers/pstack` is an optional layer in this repository: four engineering skills for Claude Code adapted from
+pstack (Lauren Tan's skills from cursor/plugins, mirrored at [backnotprop/pstack](https://github.com/backnotprop/pstack); MIT,
+`skills/LICENSE-pstack`), all started by hand:
+`/benchmark-checklist` vets a measured number before it is reported, `/blast-radius` finds what a change breaks
+beyond its diff and proves the one fact it is safe because of, `/correct` makes the mistakes agents repeat in a
+repository impossible, and `/create-verification-skill` generates a project's `verify-<app>` skill that drives the
+app like a user and keeps the evidence. Add it with `~/ml-setup/setup.sh --layer ~/ml-setup/layers/pstack`.
+
 ## Secrets
 
 The wizard stores no tokens. The GitHub MCP server gets the GitHub CLI's token when it starts
