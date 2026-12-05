@@ -42,6 +42,15 @@ CORE_LAYER = REPOSITORY / "layers" / "core"
 LOG_PATH: Path | None = None
 
 
+def close_logging() -> None:
+    """Close the log file: Windows keeps an open file locked, so the configuration folder could not be moved or
+    removed while the setup's handler still holds setup.log."""
+    for handler in log.handlers[:]:
+        if isinstance(handler, logging.FileHandler):
+            handler.close()
+            log.removeHandler(handler)
+
+
 def configure_logging(layout: OsLayout, verbose: bool, dry_run: bool) -> Path:
     """setup.log in the configuration folder; a --dry-run logs to a temporary file and leaves the machine as it is."""
     if dry_run:
@@ -54,6 +63,7 @@ def configure_logging(layout: OsLayout, verbose: bool, dry_run: bool) -> Path:
         path = layout.config_dir / "setup.log"
     global LOG_PATH
     LOG_PATH = path
+    close_logging()
     handler = logging.FileHandler(path, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     console = logging.StreamHandler(sys.stderr)
@@ -238,3 +248,5 @@ def main(arguments: list[str] | None = None) -> int:
         print(f"Внутренняя ошибка сетапа: {type(error).__name__}: {error}.{saved} Лог: {LOG_PATH or 'нет'}",
               file=sys.stderr)
         return EXIT_STOPPED
+    finally:
+        close_logging()
