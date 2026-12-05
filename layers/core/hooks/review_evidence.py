@@ -18,6 +18,7 @@ The review always covers the diff from the publication base (origin HEAD, or the
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -102,7 +103,23 @@ class Repository:
     def covers(self, base: str) -> bool:
         return self.adapter.covers(self.root, base, self.default_base())
 
+    def patch_between(self, old: str, new: str = "HEAD") -> PatchSet:
+        publication = Publication(self.vcs, "layer", self.root, None, old, None, head=new)
+        return PatchSet(PullRequestSource(publication).patch())
 
+    def is_ancestor(self, old: str) -> bool:
+        return run(["git", "merge-base", "--is-ancestor", old, "HEAD"], self.root, 30).returncode == 0
+
+    def rounds_key(self, base: str) -> str | None:
+        """Which review rounds a review belongs to: those of this repository from the same merge base (git only)."""
+        if not isinstance(self.adapter, GitAdapter):
+            return None
+        merge = run(["git", "merge-base", base, "HEAD"], self.root, 60).stdout.strip()
+        return hashlib.sha256(f"{self.root}\n{merge}".encode()).hexdigest() if merge else None
+
+
+MAX_ROUNDS = 2  # a full review and one of the changes made after it (see review)
+SPLIT_LINES = 800  # a diff above this many changed lines of code gets a warning to split the PR
 TEST_FILE = re.compile(r"(^|/)(tests?/|__tests__/|spec/|test_[^/]*$|[^/]*_(test|spec)\.[A-Za-z]+$|[^/]*\.(test|spec)\.[A-Za-z]+$)")
 # Folders git ignores that tests need to run: the copy of the base gets them as links to HEAD's.
 DEPENDENCY_FOLDERS = ("node_modules", ".venv", "venv")
@@ -273,6 +290,12 @@ class ReceiptStore:
 
     def review_pointer(self, head: str) -> dict | None:
         return self._read(self.root / "heads" / f"{head}.json")
+
+    def rounds(self, key: str) -> list[dict]:
+        return (self._read(self.root / "rounds" / f"{key}.json") or {}).get("rounds", [])
+
+    def add_round(self, key: str, entry: dict) -> None:
+        self._write(self.root / "rounds" / f"{key}.json", {"rounds": [*self.rounds(key), entry]})
 
 
 @dataclass
@@ -449,6 +472,18 @@ class EvidenceCommands:
         patches = self.repository.patch(base)
         if not patches.parts:
             raise EvidenceError(f"no code changes between {base} and HEAD")
+        key = self.repository.rounds_key(base)
+        previous = next((entry for entry in reversed(self.store.rounds(key)) if entry["head"] != head
+                         and self.repository.is_ancestor(entry["head"])), None) if key else None
+        earlier = self.store.review_by_digest(previous["digest"]) if previous else None
+        if previous and earlier is not None and previous["round"] >= MAX_ROUNDS:
+            open_blocking = [item for index, item in enumerate(earlier["findings"], 1)
+                             if blocks(item) and str(index) not in earlier.get("disputes", {})]
+            if not open_blocking:
+                raise EvidenceError(
+                    f"третий круг ревью не нужен: круг {previous['round']} (HEAD {previous['head'][:10]}) не оставил "
+                    "блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR; P2/P3 — в доработки:\n"
+                    + "\n".join(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}" for item in earlier["findings"]))
         known = self.store.review_by_digest(patches.digest())
         if known and not known.get("proof_problem") and known.get("behavior_reason", "") == stated_reason(self.store, head):
             known.update(head=head, base=base)
@@ -457,15 +492,24 @@ class EvidenceCommands:
             print(f"the same diff was reviewed for {known['finished']}; the receipt now covers HEAD {head[:10]}")
             return 1 if any(blocks(item) and str(index) not in known.get("disputes", {})
                             for index, item in enumerate(known["findings"], 1)) else 0
-        workdir = patches.workdir(self.repository.root)
+        size = sum(1 for part in patches.parts for line in part.splitlines()
+                   if line[:1] in "+-" and not line.startswith(("+++", "---")))
+        reviewed, requirements_text = patches, self._requirements(requirements, head)
+        number = 1
+        if previous and earlier is not None:
+            delta = self.repository.patch_between(previous["head"])
+            if delta.parts:
+                # Only what changed since the last round, and whether its findings are fixed.
+                reviewed, number = delta, previous["round"] + 1
+                requirements_text += self._earlier_findings(earlier, previous)
+        workdir = reviewed.workdir(self.repository.root)
         reviewer = ReviewerChoice.make(workdir)
         started = time.time()
         try:
             # A copy to run reproductions in: a git worktree at HEAD, or the working copy checked for changes after.
             sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter)
             with sandbox as cwd:
-                answer = reviewer.review_and_prove(self._requirements(requirements, head), patches.text(), cwd,
-                                                   sandbox.scratch)
+                answer = reviewer.review_and_prove(requirements_text, reviewed.text(), cwd, sandbox.scratch)
         except RuntimeError as error:
             if "изменил рабочую копию" in str(error):
                 raise EvidenceError(str(error)) from error
@@ -475,14 +519,18 @@ class EvidenceCommands:
             "truncated": patches.truncated,
             "reviewer": reviewer.label, "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
             "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
-            "warnings": list(reviewer.warnings),
+            "warnings": list(reviewer.warnings) + ([f"дифф {size} строк кода (больше {SPLIT_LINES}): раздели PR по темам, "
+                                                    "ревью меньшего диффа сходится за 1-2 круга"] if size > SPLIT_LINES else []),
+            "round": number,
             # A rerun that failed proved nothing: the next `review` of the same diff runs again.
             "proof_problem": not settled(reviewer.warnings),
             "behavior_reason": stated_reason(self.store, head),
             "disputes": {}, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }
         path = self.store.put_review(receipt)
-        log(f"review {head[:10]} digest={receipt['digest'][:12]} findings={len(receipt['findings'])} cost={reviewer.cost_usd}")
+        if key:
+            self.store.add_round(key, {"head": head, "digest": receipt["digest"], "round": number})
+        log(f"review {head[:10]} round={number} digest={receipt['digest'][:12]} findings={len(receipt['findings'])} cost={reviewer.cost_usd}")
         print(f"{reviewer.label}: {receipt['summary']}")
         for warning in receipt["warnings"]:
             print(f"! {warning}")
@@ -490,8 +538,22 @@ class EvidenceCommands:
             proof = item.get("proof") or {}
             mark = f"✔ подтверждена: {proof.get('command', '')}" if item.get("confirmed") else proof_label(item)
             print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']} [{mark}]\n   {item['body']}")
-        print(f"receipt {path}")
+        follow_ups = [item for item in receipt["findings"] if not blocks(item)]
+        if number >= MAX_ROUNDS and follow_ups:
+            print("Доработки (в описание PR, отдельной задачей; новый круг ревью ради них не нужен):")
+            for item in follow_ups:
+                print(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}")
+        print(f"round {number}; receipt {path}")
         return 1 if any(blocks(item) for item in receipt["findings"]) else 0
+
+    @staticmethod
+    def _earlier_findings(earlier: dict, previous: dict) -> str:
+        listed = "\n".join(f"{index}. {item['priority']} {item['file']}:{item['line']} {item['title']}: {item['body'][:400]}"
+                            for index, item in enumerate(earlier["findings"], 1)) or "(находок не было)"
+        return (f"\n\nЭто круг {previous['round'] + 1} ревью. Дифф ниже — только изменения после круга {previous['round']} "
+                f"(HEAD {previous['head'][:10]}). Проверь, исправлены ли его находки, и нет ли дефектов в этих изменениях. "
+                "Неисправленную находку прошлого круга верни еще раз с тем же приоритетом; исправленную не повторяй. "
+                f"Находки круга {previous['round']}:\n{listed}")
 
     def _requirements(self, requirements: Path, head: str) -> str:
         """The description, and the author's word that the behaviour stays, for the reviewer to check."""

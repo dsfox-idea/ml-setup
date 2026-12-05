@@ -383,6 +383,92 @@ class TestsFailOnBaseTest(HermeticTest):
         self.assertEqual(self.run_tests().problems, [])
 
 
+class ReviewRoundsTest(HermeticTest):
+    """Two rounds: a full review, then one of the changes since it with the earlier findings to check. A third one
+    only when the second left a P0-P1 open; otherwise the rest goes to follow-ups."""
+
+    real_programs = ("git",)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        top = Path(directory.name).resolve()
+        git("init", "--bare", "-q", "-b", "main", str(top / "origin.git"), cwd=top)
+        git("clone", "-q", str(top / "origin.git"), "work", cwd=top)
+        self.work = top / "work"
+        git("config", "user.email", "t@example.com", cwd=self.work)
+        git("config", "user.name", "T", cwd=self.work)
+        self.commit("a.py", "x = 1\n")
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("remote", "set-head", "origin", "main", cwd=self.work)
+        self.store = review_evidence.ReceiptStore(top / "receipts")
+        self.requirements = top / "req.md"
+        self.requirements.write_text("change things\n")
+        self.calls = []
+        self.answers = []
+
+        def review_and_prove(description, patch, cwd, scratch=None):
+            self.calls.append((description, patch))
+            return self.answers.pop(0) if self.answers else {"summary": "ok", "findings": []}
+        reviewer = mock.Mock(label="R", cost_usd=0, warnings=[])
+        reviewer.review_and_prove.side_effect = review_and_prove
+        patcher = mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=reviewer)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def commit(self, name: str, content: str) -> None:
+        (self.work / name).write_text(content)
+        git("add", "-A", cwd=self.work)
+        git("commit", "-qm", name, cwd=self.work)
+
+    def review(self) -> int:
+        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = cli.review(self.requirements)
+        self.output = out.getvalue()
+        return code
+
+    def test_the_second_round_sees_only_what_changed_and_the_earlier_findings(self):
+        self.commit("b.py", "first = 1\n")
+        self.answers.append({"summary": "s", "findings": [finding("P2", title="b.py is wrong")]})
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.review()
+        description, patch = self.calls[1]
+        self.assertIn("c.py", patch)
+        self.assertNotIn("b.py", patch)
+        self.assertIn("b.py is wrong", description)
+        receipt = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).review_for(
+            review_evidence.Repository(self.work).head())
+        self.assertEqual(receipt["round"], 2)
+
+    def test_a_third_round_is_refused_when_the_second_left_nothing_blocking(self):
+        self.commit("b.py", "first = 1\n")
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.answers.append({"summary": "s", "findings": [finding("P3", title="a nit")]})
+        self.review()
+        self.assertIn("a nit", self.output, "the second round lists what goes to follow-ups")
+        self.commit("d.py", "third = 3\n")
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "третий круг"):
+            self.review()
+
+    def test_a_third_round_checks_the_fix_of_a_blocker_the_second_found(self):
+        self.commit("b.py", "first = 1\n")
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.answers.append({"summary": "s", "findings": [finding("P1", title="a blocker", confirmed=True)]})
+        self.review()
+        self.commit("c.py", "second = 3\n")
+        self.review()
+        self.assertIn("a blocker", self.calls[2][0])
+
+    def test_a_large_change_gets_a_warning_to_split_it(self):
+        self.commit("big.py", "".join(f"value_{index} = {index}\n" for index in range(900)))
+        self.review()
+        self.assertIn("раздели", self.output)
+
+
 class SandboxSupportTest(HermeticTest):
     def test_without_a_sandbox_the_review_reads_only_and_says_why(self):
         calls = []
