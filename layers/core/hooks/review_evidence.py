@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -31,8 +32,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import shutil  # noqa: E402
 
 from review_common import (  # noqa: E402
-    BLOCKING, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewPrompt,
-    ReviewSandbox, VcsRegistry, blocks, proof_label, run, settled,
+    BLOCKING, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, PatchSet, Publication, PullRequestSource,
+    ReviewPrompt, ReviewSandbox, VcsRegistry, blocks, proof_label, run, settled,
 )
 
 RECEIPTS = Path.home() / ".claude" / "review-gate" / "receipts"
@@ -98,6 +99,57 @@ class Repository:
 
     def covers(self, base: str) -> bool:
         return self.adapter.covers(self.root, base, self.default_base())
+
+
+TEST_FILE = re.compile(r"(^|/)(tests?/|test_[^/]*$|[^/]*_test\.[A-Za-z]+$|[^/]*\.(test|spec)\.[A-Za-z]+$)")
+
+
+class BaseRun:
+    """Whether the tests catch the change: HEAD's tests run on the code of the base must fail. Tests that pass there
+    as well do not check the change; a change that keeps the behaviour (a refactoring) says so with a reason."""
+
+    def __init__(self, repository: "Repository"):
+        self.repository = repository
+
+    def run(self, argv: list[str], directory: Path, timeout: int) -> dict:
+        repository = self.repository
+        if not isinstance(repository.adapter, GitAdapter):
+            return {"unsupported": f"{repository.vcs}: копии на базе нет, тесты на старом коде не прогонялись"}
+        default = repository.default_base()
+        base = run(["git", "merge-base", default, "HEAD"], repository.root, 60).stdout.strip()
+        if not base:
+            return {"unsupported": f"нет общей базы с {default}"}
+        files = run(["git", "diff", "--name-only", base, "HEAD"], repository.root, 60).stdout.split()
+        tests = [name for name in files if TEST_FILE.search(name)]
+        if not [name for name in files if not TEST_FILE.search(name) and Path(name).suffix.lower() not in DOC_SUFFIXES]:
+            return {"base": base, "skipped": "изменены только тесты и документы"}
+        sandbox = ReviewSandbox(repository.root, directory, repository.adapter, revision=base)
+        with sandbox as folder:
+            for name in tests:
+                source, copy = repository.root / name, sandbox.worktree / name
+                if source.is_file():
+                    copy.parent.mkdir(parents=True, exist_ok=True)
+                    copy.write_bytes(source.read_bytes())
+                elif copy.is_file():
+                    copy.unlink()
+            try:
+                result = subprocess.run(argv, cwd=folder, capture_output=True, text=True, timeout=timeout)
+                exit_code, output = result.returncode, result.stdout + result.stderr
+            except subprocess.TimeoutExpired:
+                exit_code, output = 124, f"timed out after {timeout}s"
+        return {"base": base, "exit_code": exit_code, "tests": tests, "output_tail": output[-OUTPUT_TAIL:]}
+
+    @staticmethod
+    def problem(receipt: dict) -> str | None:
+        """Why the run does not show that the tests check the change; None when it does or need not."""
+        base_run = receipt.get("base_run")
+        if base_run is None:
+            return "тесты не прогонялись на коде базы (квитанция старше этой проверки): запусти test снова"
+        if base_run.get("reason") or base_run.get("skipped") or base_run.get("unsupported") or base_run.get("exit_code"):
+            return None
+        return (f"тесты `{' '.join(receipt['command'])}` проходят и на базе {base_run['base'][:10]}: они не проверяют "
+                "изменение. Добавь тест, который падает на старом коде, или, если поведение не меняется, запусти test "
+                "--no-behavior-change --reason '<почему>'")
 
 
 class ReviewerChoice:
@@ -217,8 +269,18 @@ class Evidence:
                 f"--repo {self.repository.root} -- <go test ... | pytest ... | npm test>"
             )
             return
+        problems = [BaseRun.problem(receipt) for receipt in passing]
+        if all(problems):
+            verdict.problems.append(problems[-1])
+            return
+        passing = [receipt for receipt, problem in zip(passing, problems) if problem is None]
         for receipt in passing:
             verdict.summary.append(f"тесты: `{' '.join(receipt['command'])}` -> 0 за {receipt['seconds']:.0f} с")
+            base_run = receipt["base_run"]
+            if base_run.get("reason"):
+                verdict.warnings.append(f"поведение, по словам автора, не меняется: {base_run['reason']}")
+            if base_run.get("unsupported"):
+                verdict.warnings.append(base_run["unsupported"])
             if receipt.get("clean") is None:
                 verdict.warnings.append(f"чистота рабочей копии при прогоне `{' '.join(receipt['command'])}` не проверена (status не успел)")
 
@@ -264,7 +326,7 @@ class EvidenceCommands:
         self.repository = repository
         self.store = store or ReceiptStore()
 
-    def test(self, argv: list[str], cwd: str | None, timeout: int) -> int:
+    def test(self, argv: list[str], cwd: str | None, timeout: int, no_behavior_change: str | None = None) -> int:
         refusal = RunnerPolicy().refusal(argv)
         if refusal:
             raise EvidenceError(refusal)
@@ -285,14 +347,22 @@ class EvidenceCommands:
             raise EvidenceError(f"runner not found: {error}") from error
         if self.repository.head() != head:
             raise EvidenceError("HEAD changed while the tests ran: the result belongs to no single commit, run again")
+        base_run = None
+        if exit_code == 0:
+            base_run = {"reason": no_behavior_change.strip()} if no_behavior_change and no_behavior_change.strip() \
+                else BaseRun(self.repository).run(argv, directory, timeout)
         receipt = {
             "kind": "test", "head": head, "command": argv, "cwd": str(directory), "exit_code": exit_code,
+            "base_run": base_run,
             "seconds": round(time.time() - started, 1), "clean": clean, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "output_tail": output[-OUTPUT_TAIL:],
         }
         path = self.store.add_test(head, receipt)
         log(f"test {head[:10]} exit={exit_code} clean={clean} {' '.join(argv)}")
         print(output[-OUTPUT_TAIL:])
+        if base_run and "exit_code" in base_run:
+            print(f"on the base {base_run['base'][:10]} with these tests: exit {base_run['exit_code']}"
+                  + ("" if base_run["exit_code"] else " — they do not catch the change"))
         print(f"\nexit {exit_code}; receipt {path}")
         return 0 if exit_code == 0 else 1
 
@@ -330,8 +400,8 @@ class EvidenceCommands:
             # A copy to run reproductions in: a git worktree at HEAD, or the working copy checked for changes after.
             sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter)
             with sandbox as cwd:
-                answer = reviewer.review_and_prove(requirements.read_text(encoding="utf-8", errors="replace"),
-                                                   patches.text(), cwd, sandbox.scratch)
+                answer = reviewer.review_and_prove(self._requirements(requirements, head), patches.text(), cwd,
+                                                   sandbox.scratch)
         except RuntimeError as error:
             if "изменил рабочую копию" in str(error):
                 raise EvidenceError(str(error)) from error
@@ -357,6 +427,16 @@ class EvidenceCommands:
             print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']} [{mark}]\n   {item['body']}")
         print(f"receipt {path}")
         return 1 if any(blocks(item) for item in receipt["findings"]) else 0
+
+    def _requirements(self, requirements: Path, head: str) -> str:
+        """The description, and the author's word that the behaviour stays, for the reviewer to check."""
+        text = requirements.read_text(encoding="utf-8", errors="replace")
+        reasons = [receipt["base_run"]["reason"] for receipt in self.store.tests(head)
+                   if (receipt.get("base_run") or {}).get("reason")]
+        if reasons:
+            text += ("\n\nАвтор заявил, что изменение не меняет поведение, поэтому ни один тест не падает на старом коде: "
+                     f"{reasons[-1]}. Проверь это утверждение: изменение поведения без теста — находка.")
+        return text
 
     def dispute(self, number: int, reason: str) -> int:
         if not reason.strip():
@@ -388,6 +468,8 @@ def main(arguments: list[str]) -> int:
         sub.add_argument("--repo", default=os.getcwd())
         if name == "test":
             sub.add_argument("--cwd")
+            sub.add_argument("--no-behavior-change", metavar="REASON",
+                             help="the change keeps the behaviour (a refactoring): no test has to fail on the base")
             sub.add_argument("--timeout", type=int, default=3600)
             sub.add_argument("argv", nargs=argparse.REMAINDER)
         if name == "review":
@@ -404,7 +486,7 @@ def main(arguments: list[str]) -> int:
         cli = EvidenceCommands(Repository(Path(options.repo)))
         if options.action == "test":
             argv = options.argv[1:] if options.argv[:1] == ["--"] else options.argv
-            return cli.test(argv, options.cwd, options.timeout)
+            return cli.test(argv, options.cwd, options.timeout, options.no_behavior_change)
         if options.action == "review":
             return cli.review(options.requirements.expanduser().resolve(), options.base)
         if options.action == "dispute":

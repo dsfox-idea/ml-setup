@@ -211,6 +211,64 @@ class ReviewAfterPushTest(HermeticTest):
         self.assertFalse(self.covered(), "a receipt from such a base does not open the gate")
 
 
+class TestsFailOnBaseTest(HermeticTest):
+    """A change of the code needs a test that fails on the code before it: run with HEAD's tests on the base."""
+
+    real_programs = ("git",)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        top = Path(directory.name).resolve()
+        git("init", "--bare", "-q", "-b", "main", str(top / "origin.git"), cwd=top)
+        git("clone", "-q", str(top / "origin.git"), "work", cwd=top)
+        self.work = top / "work"
+        git("config", "user.email", "t@example.com", cwd=self.work)
+        git("config", "user.name", "T", cwd=self.work)
+        self.commit({"m.py": "def f():\n    return 1\n", "test_m.py": self.unit_test(1)})
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("remote", "set-head", "origin", "main", cwd=self.work)
+        self.store = review_evidence.ReceiptStore(top / "receipts")
+
+    @staticmethod
+    def unit_test(value: int) -> str:
+        return f"import unittest\nfrom m import f\n\n\nclass T(unittest.TestCase):\n    def test_f(self):\n        self.assertEqual(f(), {value})\n"
+
+    def commit(self, files: dict[str, str]) -> None:
+        for name, content in files.items():
+            (self.work / name).write_text(content)
+        git("add", "-A", cwd=self.work)
+        git("commit", "-qm", "change", cwd=self.work)
+
+    def tested(self, **options) -> review_evidence.Verdict:
+        repository = review_evidence.Repository(self.work)
+        cli = review_evidence.EvidenceCommands(repository, self.store)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.test([sys.executable, "-m", "unittest", "discover", "-s", "."], None, 120, **options)
+        return review_evidence.Evidence(repository, self.store).verdict(("test",))
+
+    def test_a_change_with_a_test_that_fails_on_the_base_passes(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        verdict = self.tested()
+        self.assertEqual(verdict.problems, [])
+
+    def test_a_change_whose_tests_also_pass_on_the_base_is_stopped(self):
+        self.commit({"m.py": "def f():\n    return 2 - 1\n"})
+        verdict = self.tested()
+        self.assertTrue(any("проходят и на базе" in problem for problem in verdict.problems), verdict.problems)
+
+    def test_a_change_said_to_keep_the_behaviour_passes_with_its_reason_on_record(self):
+        self.commit({"m.py": "def f():\n    return 2 - 1\n"})
+        verdict = self.tested(no_behavior_change="refactoring: the same value, written differently")
+        self.assertEqual(verdict.problems, [])
+        receipt = self.store.tests(review_evidence.Repository(self.work).head())[-1]
+        self.assertEqual(receipt["base_run"]["reason"], "refactoring: the same value, written differently")
+
+    def test_a_change_of_tests_alone_needs_no_run_on_the_base(self):
+        self.commit({"test_m.py": self.unit_test(1) + "\n# one more note\n"})
+        self.assertEqual(self.tested().problems, [])
+
+
 class SandboxSupportTest(HermeticTest):
     def test_without_a_sandbox_the_review_reads_only_and_says_why(self):
         calls = []
