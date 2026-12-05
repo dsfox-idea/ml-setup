@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import difflib
 import logging
+import os
 import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .changes import Change, ChangeKind
-from .ledger import Ledger, digest
+from .ledger import Journal, Ledger, digest
 from .prompter import Prompter
 
 log = logging.getLogger("ml_setup")
@@ -28,7 +29,9 @@ class Backups:
         relative = path.relative_to(home) if path.is_relative_to(home) else Path(path.name)
         target = self.root / self.stamp / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, target)
+        partial = target.with_name(target.name + ".part")  # a backup cut short must not pass for a whole one
+        shutil.copy2(path, partial)
+        os.replace(partial, target)
         log.info("backed up %s to %s", path, target)
         return target
 
@@ -61,8 +64,10 @@ class FileWriter:
     is restored from its backup when the setup no longer needs the path.
     """
 
-    def __init__(self, ledger: Ledger, prompter: Prompter, backups: Backups, home: Path, dry_run: bool):
+    def __init__(self, ledger: Ledger, prompter: Prompter, backups: Backups, home: Path, dry_run: bool,
+                 journal: Journal | None = None):
         self.ledger, self.backups, self.home, self.dry_run = ledger, backups, home, dry_run
+        self.journal = journal or Journal(ledger, None, dry_run)
         self.question = ReplaceQuestion(prompter)
         self.changes: list[str] = []
 
@@ -71,9 +76,12 @@ class FileWriter:
         if path.is_file():
             current = path.read_bytes()
             if current == data:
-                if name not in self.ledger.files and name not in self.ledger.adopted_files:
+                # A file a killed run had started to write is the setup's, not the person's.
+                if name not in self.ledger.files and name not in self.ledger.adopted_files and name not in self.ledger.pending:
                     self.ledger.adopted_files.append(name)
                 self.ledger.files[name] = digest(data)
+                if name in self.ledger.pending:
+                    self.journal.done(path)
                 return
             owned = self.ledger.owns_unchanged(path)
             if not owned and not self.question.allows(path.name, f"Файл {path}", current.decode("utf-8", "replace"),
@@ -90,13 +98,12 @@ class FileWriter:
         else:
             self.changes.append(Change(ChangeKind.ADDED, f"создан: {path}"))
         if not self.dry_run:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-            if executable:
-                path.chmod(0o755)
+            self.journal.intend(path)
+            self.journal.write_bytes(path, data, 0o755 if executable else None)
             if name in self.ledger.adopted_files:
                 self.ledger.adopted_files.remove(name)
             self.ledger.files[name] = digest(data)
+            self.journal.done(path)
 
     def remove_unowned(self, keep: set[Path]) -> None:
         """Files a former run wrote that no layer writes now.
@@ -116,7 +123,7 @@ class FileWriter:
                 if backup and Path(backup).is_file():
                     self.changes.append(Change(ChangeKind.RESTORED, f"возвращен твой файл из бэкапа: {path}"))
                     if not self.dry_run:
-                        shutil.copy2(backup, path)
+                        self.journal.write_bytes(path, Path(backup).read_bytes())
                 else:
                     self.changes.append(Change(ChangeKind.REMOVED, f"удален (больше не входит в сетап): {path}"))
                     if not self.dry_run:

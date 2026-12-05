@@ -6,7 +6,7 @@ import logging
 
 from .changes import Change, ChangeKind
 from .files import FileWriter
-from .ledger import Ledger
+from .ledger import Journal, Ledger
 from .oslayout import OsLayout
 from .runner import DOWNLOAD, CommandRunner
 
@@ -17,8 +17,10 @@ PYTHON_VERSION = "3.12"
 
 
 class StatemInstaller:
-    def __init__(self, layout: OsLayout, runner: CommandRunner, ledger: Ledger, uv: str, git: str):
+    def __init__(self, layout: OsLayout, runner: CommandRunner, ledger: Ledger, uv: str, git: str,
+                 journal: Journal | None = None):
         self.layout, self.runner, self.ledger, self.uv, self.git = layout, runner, ledger, uv, git
+        self.journal = journal or Journal(ledger, None, runner.dry_run)
         self.changes: list[str] = []
 
     def apply(self, writer: FileWriter) -> None:
@@ -27,10 +29,10 @@ class StatemInstaller:
         if not (source / ".git").is_dir():
             if not dry_run:
                 source.parent.mkdir(parents=True, exist_ok=True)
+                self.ledger.created(source)
+                self.journal.save()  # on record before it exists: a killed run's clone is the setup's
             self.runner.run([self.git, "clone", "--quiet", REPOSITORY_URL, str(source)], timeout=DOWNLOAD)
             self.changes.append(Change(ChangeKind.ADDED, f"StateM скачан: {source}"))
-            if not dry_run:
-                self.ledger.created(source)
         current = self.runner.probe([self.git, "-C", str(source), "rev-parse", "HEAD"])
         changed = not current or current.stdout.strip() != PINNED_COMMIT
         if changed:
@@ -39,10 +41,11 @@ class StatemInstaller:
             self.changes.append(Change(ChangeKind.UPDATED, f"StateM переключен на {PINNED_COMMIT[:7]}"))
         python = self.layout.venv_python(self.layout.statem_venv)
         if not python.exists():
-            self.runner.run([self.uv, "venv", "--quiet", "--python", PYTHON_VERSION, str(self.layout.statem_venv)], timeout=DOWNLOAD)
-            changed = True
             if not dry_run:
                 self.ledger.created(self.layout.statem_venv)
+                self.journal.save()
+            self.runner.run([self.uv, "venv", "--quiet", "--python", PYTHON_VERSION, str(self.layout.statem_venv)], timeout=DOWNLOAD)
+            changed = True
         importable = self.runner.probe([str(python), "-c", "import statem"]) if python.exists() else None
         if changed or not importable or importable.returncode != 0:
             self.runner.run([self.uv, "pip", "install", "--quiet", "--python", str(python), str(source)], timeout=DOWNLOAD)

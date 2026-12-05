@@ -228,7 +228,7 @@ class Toolchain:
     def refresh_path(self) -> None:
         extend_path(self.layout)
 
-    def github_mcp_server(self, ledger) -> Path:
+    def github_mcp_server(self, journal) -> Path:
         """The github-mcp-server binary: Homebrew on macOS, the verified release asset elsewhere (recorded in the
         ledger as created by the setup, so uninstall removes it)."""
         found = shutil.which("github-mcp-server") or shutil.which("github-mcp-server", path=str(self.layout.data_dir / "bin"))
@@ -238,10 +238,14 @@ class Toolchain:
             self._ensure_brew()
             self.runner.run([self.environment.tools.get("brew", "brew"), "install", "github-mcp-server"])
             return Path(shutil.which("github-mcp-server") or "/opt/homebrew/bin/github-mcp-server")
-        target = self._github_mcp_release()
         if not self.runner.dry_run:
-            ledger.created(target)
-        return target
+            # On record before it exists: a killed run's binary is the setup's, and uninstall removes it.
+            journal.ledger.created(self._github_mcp_target())
+            journal.save()
+        return self._github_mcp_release()
+
+    def _github_mcp_target(self) -> Path:
+        return self.layout.data_dir / "bin" / ("github-mcp-server.exe" if self.layout.is_windows else "github-mcp-server")
 
     def _github_mcp_release(self) -> Path:
         system = "Windows" if self.layout.is_windows else "Linux"
@@ -249,7 +253,7 @@ class Toolchain:
         if machine is None:
             raise ToolchainError(f"нет сборки github-mcp-server для {platform.machine()}")
         asset = f"github-mcp-server_{system}_{machine}.{'zip' if self.layout.is_windows else 'tar.gz'}"
-        target = self.layout.data_dir / "bin" / ("github-mcp-server.exe" if self.layout.is_windows else "github-mcp-server")
+        target = self._github_mcp_target()
         if self.runner.dry_run:
             self.runner.planned.append(f"download {asset} from {GITHUB_MCP_REPO}")
             return target
@@ -277,8 +281,10 @@ class Toolchain:
                         raise ToolchainError(f"в {asset} нет {name}")
                     data = member.read()
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
-            target.chmod(0o755)
+            partial = target.with_name(target.name + ".part")  # a binary cut short must not pass for a whole one
+            partial.write_bytes(data)
+            partial.chmod(0o755)
+            os.replace(partial, target)
         return target
 
     def login(self, agent: str) -> None:

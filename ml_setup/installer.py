@@ -13,7 +13,7 @@ from pathlib import Path
 from .detect import Environment
 from .files import Backups, FileWriter, ManagedBlock, ReplaceQuestion
 from .layers import LayerStack
-from .ledger import Ledger, digest
+from .ledger import Journal, Ledger, digest
 from .mcp import REPOSITORY as MCP_REPOSITORY
 from .mcp import McpCatalog, McpInstaller
 from .oslayout import OsLayout
@@ -69,7 +69,8 @@ class Installer:
         self.layout: OsLayout = environment.layout
         self.toolchain = Toolchain(environment, runner, prompter)
         self.backups = Backups(self.layout.config_dir / "backups")
-        self.writer = FileWriter(ledger, prompter, self.backups, self.layout.home, runner.dry_run)
+        self.journal = Journal(ledger, self.layout.config_dir, runner.dry_run)
+        self.writer = FileWriter(ledger, prompter, self.backups, self.layout.home, runner.dry_run, self.journal)
         self.question = ReplaceQuestion(prompter)
         self.changes: list[str] = []
         self.warnings: list[str] = []
@@ -241,7 +242,7 @@ class Installer:
         return self._result(self._changes_during(apply), "уже актуальны")
 
     def _step_statem(self) -> StepResult:
-        statem = StatemInstaller(self.layout, self.runner, self.ledger, self._tool("uv"), self._tool("git"))
+        statem = StatemInstaller(self.layout, self.runner, self.ledger, self._tool("uv"), self._tool("git"), self.journal)
 
         def apply() -> None:
             try:
@@ -276,7 +277,7 @@ class Installer:
         return self._result(changes, "уже подключен", mcp_summary(changes))
 
     def _step_plugins(self, profile: Profile) -> StepResult:
-        plugins = PluginInstaller(self.environment, self.runner, self.ledger)
+        plugins = PluginInstaller(self.environment, self.runner, self.ledger, self.journal)
         if not profile.uses("claude") and not ((self.ledger.plugins or self.ledger.marketplaces) and self.environment.has("claude")):
             return StepResult(Status.UNCHANGED, "Claude Code не выбран")
         try:
@@ -330,11 +331,11 @@ class Installer:
 
     def _hook_venv(self) -> None:
         if not self.hook_python.exists():
-            created = not self.layout.venv.exists()
+            if not self.layout.venv.exists() and not self.runner.dry_run:
+                self.ledger.created(self.layout.venv)
+                self.journal.save()  # on record before it exists: a killed run's venv is the setup's
             self.runner.run([self._tool("uv"), "venv", "--quiet", "--python", PYTHON_VERSION, str(self.layout.venv)], timeout=DOWNLOAD)
             self.changes.append(Change(ChangeKind.ADDED, f"создан Python для хуков: {self.layout.venv}"))
-            if created and not self.runner.dry_run:
-                self.ledger.created(self.layout.venv)
 
     # ---- rules blocks --------------------------------------------------------------------------------------------
 
@@ -399,6 +400,8 @@ class Installer:
                     os.replace(partial, backup)
                 self.changes.append(Change(ChangeKind.ADDED, f"твои правила сохранены: {backup}"))
         text = ManagedBlock.alone(rules) if backup else block.merged(rules)
+        if not self.runner.dry_run:
+            self.ledger.blocks[str(path)] = {**state, "digest": None}
         if not path.is_file() or path.read_text(encoding="utf-8") != text:
             self._write_text(path, text, Change(ChangeKind.UPDATED, f"правила обновлены: {path}"))
         if backup is None and recorded is not None and recorded.exists() and self.continues_unfinished_run:
@@ -458,8 +461,7 @@ class Installer:
             # The file holds only the setup's rules: the person's own file comes back from .bak.
             self.changes.append(Change(ChangeKind.RESTORED, f"твой прежний {path.name} возвращен из {backup}"))
             if not self.runner.dry_run:
-                path.write_bytes(backup.read_bytes())
-                backup.unlink()
+                os.replace(backup, path)
                 self.ledger.blocks.pop(str(path), None)
             return
         if backup is not None and backup.is_file():
@@ -479,10 +481,13 @@ class Installer:
         self.changes.append(change)
         if self.runner.dry_run:
             return
+        if change.kind is not ChangeKind.REMOVED:
+            # What the write adds is on record before the file changes; what a removal takes off the record leaves
+            # it only after (the ledger is saved at the end), so a killed uninstall still knows what to remove.
+            self.journal.save()
         if path.is_file():
             self.backups.save(path, self.layout.home)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        self.journal.write_text(path, text)
 
     # ---- settings and hooks --------------------------------------------------------------------------------------
 
@@ -556,7 +561,7 @@ class Installer:
                    without: set[str] = frozenset()) -> None:
         """Brings the setup's servers in line. `only`: look after these names and keep the rest of the setup's
         servers as they are; `without`: leave these out of the list; `keep`: never remove these here."""
-        github_binary = self.toolchain.github_mcp_server(self.ledger) if github else None
+        github_binary = self.toolchain.github_mcp_server(self.journal) if github else None
         servers = McpCatalog().desired(self.environment, profile.optional_mcp, github, self.hook_python,
                                        github_binary, self.layout.data_dir / "mcp")
         if only is not None:
@@ -564,7 +569,7 @@ class Installer:
             servers = [server for server in servers if server.name in only]
         servers = [server for server in servers if server.name not in without]
         for agent in ("claude", "codex"):
-            installer = McpInstaller(agent, self.environment, self.runner, self.ledger, self.prompter)
+            installer = McpInstaller(agent, self.environment, self.runner, self.ledger, self.prompter, self.journal, self.backups)
             try:
                 if profile.uses(agent):
                     installer.apply(servers, keep)
