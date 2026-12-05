@@ -369,15 +369,18 @@ class Installer:
             # unless the setup's .bak of it is still there.
             if recorded is None or not recorded.exists():
                 state = {key: value for key, value in state.items() if key != "backup"}
-        backup = None
+        backup, tools = None, []
         if unfinished:
             backup = recorded
+            tools = ManagedBlock.tool_blocks(recorded.read_text(encoding="utf-8", errors="replace"))
         elif state is None or "backup" not in state or (recorded is not None and not recorded.exists() and current is None):
             # The person's own text goes to .bak once, and the file becomes the setup's rules: two sets of
             # instructions in one file contradict each other. Also on a machine where an older setup put its block on
             # top of the person's rules, when the ledger was lost, and when the person moved the .bak back by hand.
             own = self._own_text(block, rules, (state or {}).get("wrapped") or "")
-            backup = self._free_backup_name(path) if own else None
+            # Blocks of other tools stay in the file; a .bak is for the person's own text.
+            tools = ManagedBlock.tool_blocks(own)
+            backup = self._free_backup_name(path) if ManagedBlock.without_tool_blocks(own).strip() else None
             if state is None:
                 state = {"created": not path.exists(), "wrapped": rules.strip() if block.wraps_existing(rules) else None}
             state = {**state, "backup": str(backup) if backup else None}
@@ -393,7 +396,7 @@ class Installer:
                 else:
                     self.journal.write_text(backup, own)
                 self.changes.append(Change(ChangeKind.ADDED, f"твои правила сохранены: {backup}"))
-        text = ManagedBlock.alone(rules) if backup else block.merged(rules)
+        text = ManagedBlock.with_tool_blocks(ManagedBlock.alone(rules), tools) if backup else block.merged(rules)
         self.ledger.blocks[str(path)] = {**state, "digest": None}
         if not path.is_file() or path.read_text(encoding="utf-8") != text:
             self._write_text(path, text, Change(ChangeKind.UPDATED, f"правила обновлены: {path}"))
@@ -447,11 +450,19 @@ class Installer:
         backup = Path(state["backup"]) if state.get("backup") else None
         remaining = ManagedBlock(path).without_block(state.get("wrapped") or "")
         # Nothing of the person's would be overwritten: the file holds only the setup's block, is empty, or is gone.
-        nothing_else = (not remaining.strip()) if remaining is not None else (
+        nothing_else = (not ManagedBlock.without_tool_blocks(remaining).strip()) if remaining is not None else (
             not path.is_file() or not path.read_text(encoding="utf-8").strip())
         if backup is not None and backup.is_file() and nothing_else:
-            # The file holds only the setup's rules: the person's own file comes back from .bak.
+            # The file holds only the setup's rules and other tools' blocks: the person's own file comes back from
+            # .bak, with those blocks as the tools keep them now. The .bak is brought up to date first and then
+            # becomes the file in one step, so a killed run leaves either the .bak or the restored file.
             self.changes.append(Change(ChangeKind.RESTORED, f"твой прежний {path.name} возвращен из {backup}"))
+            tools = ManagedBlock.tool_blocks(remaining or "")
+            if tools:
+                saved = backup.read_text(encoding="utf-8")
+                current = ManagedBlock.with_tool_blocks(saved, tools)
+                if current != saved:
+                    self.journal.write_text(backup, current)
             self.journal.move(backup, path)
             self.ledger.blocks.pop(str(path), None)
             return

@@ -34,7 +34,7 @@ from ml_setup.runner import CommandError, CommandRunner  # noqa: E402
 from ml_setup.steps import SetupStopped, Status  # noqa: E402
 
 WORKPLACE = REPOSITORY / "tests" / "fixtures" / "workplace-layer"
-FOREIGN_RULES = "<!-- other:start -->\nTheir rules\n<!-- other:end -->\n"
+FOREIGN_RULES = "# My rules\n\nTheir rules\n"
 FOREIGN_SETTINGS = {"theme": "light", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "their-stop-hook"}]}]}}
 
 
@@ -217,6 +217,49 @@ class SupersededHookTest(InstallerBase):
         self.uninstall()
         self.assertIn(old["command"], self.hook_commands(self.settings()))
         self.assertIn("their-stop-hook", self.hook_commands(self.settings()))
+
+
+class ForeignBlockTest(InstallerBase):
+    """Other tools keep their own blocks in CLAUDE.md between their markers (a desktop app: app-core). They
+    stay in the file through install and uninstall; only the person's own text goes to .bak and back."""
+
+    TOOL = "<!-- app-core:start -->\nThe app's rules {version}\n<!-- app-core:end -->\n"
+
+    def rules_file(self, text: str) -> Path:
+        path = self.home / ".claude" / "CLAUDE.md"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_a_tools_block_stays_and_the_persons_text_goes_to_bak(self):
+        original = "# My rules\n\nmine\n\n" + self.TOOL.format(version=1)
+        path = self.rules_file(original)
+        self.install(self.profile(["claude"], workplace=False))
+        text = path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith(BLOCK_START))
+        self.assertIn(self.TOOL.format(version=1), text)
+        self.assertNotIn("mine", text)
+        self.assertEqual(self.read(".claude/CLAUDE.md.bak"), original)
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+        self.assertFalse((self.home / ".claude/CLAUDE.md.bak").exists())
+
+    def test_the_tools_update_of_its_block_survives_uninstall(self):
+        path = self.rules_file("mine\n\n" + self.TOOL.format(version=1))
+        self.install(self.profile(["claude"], workplace=False))
+        path.write_text(path.read_text(encoding="utf-8").replace("rules 1", "rules 2"), encoding="utf-8")
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertIn(self.TOOL.format(version=2), path.read_text(encoding="utf-8"))
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8"), "mine\n\n" + self.TOOL.format(version=2))
+
+    def test_a_file_of_tool_blocks_alone_needs_no_bak(self):
+        original = self.TOOL.format(version=1)
+        path = self.rules_file(original)
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertFalse((self.home / ".claude/CLAUDE.md.bak").exists())
+        self.assertIn(original, path.read_text(encoding="utf-8"))
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
 
 
 class InstallerTest(InstallerBase):

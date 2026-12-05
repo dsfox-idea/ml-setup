@@ -96,6 +96,13 @@ class Kill:
 
 
 class KilledRunTest(ResilienceBase):
+    def fresh(self) -> None:
+        super().fresh()
+        # A block another tool keeps in the file: it stays there, and uninstall brings the .bak back around it.
+        rules = self.home / ".claude" / "CLAUDE.md"
+        rules.write_text(rules.read_text(encoding="utf-8") + "\n<!-- tool:start -->\nThe tool's rules\n<!-- tool:end -->\n",
+                         encoding="utf-8")
+
     def new_process(self) -> None:
         self.ledger = Ledger.load(self.layout.config_dir)
 

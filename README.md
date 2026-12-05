@@ -91,8 +91,9 @@ means a required one stopped the setup. Either way the report lists what to do b
 
 Your own `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` are moved to `CLAUDE.md.bak` / `AGENTS.md.bak` next to
 them (`.bak.2`, … when an older `.bak` is there), and the files get the setup's rules: two sets of instructions in
-one file contradict each other. The report says where your file went and how to get it back; `uninstall` puts it
-back. Any other file that differs from the setup's version, or a rules block you edited later, is never
+one file contradict each other. Blocks other tools keep in these files between their own markers
+(`<!-- name:start -->` … `<!-- name:end -->`) stay in them. The report says where your file went and how to get it
+back; `uninstall` puts it back, with those blocks as the tools keep them by then. Any other file that differs from the setup's version, or a rules block you edited later, is never
 overwritten silently: you choose to replace it (the old one goes to a backup), keep yours, or see the difference
 first. `uninstall` puts back the files, hooks and settings values that were there before the setup.
 

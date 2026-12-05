@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import logging
 import os
+import re
 import shutil
 import time
 from dataclasses import dataclass, field
@@ -18,6 +19,8 @@ log = logging.getLogger("ml_setup")
 
 BLOCK_START = "<!-- ml-setup:start -->"
 BLOCK_END = "<!-- ml-setup:end -->"
+# A block another tool keeps in the file between its own markers (a desktop app: app-core).
+TOOL_BLOCK = re.compile(r"<!-- ([\w.-]+):start -->.*?<!-- \1:end -->\n?", re.S)
 
 
 @dataclass
@@ -161,6 +164,27 @@ class ManagedBlock:
         """Rules installed by hand before this wizard existed: they get wrapped instead of copied."""
         text = self._text()
         return self._span(text) is None and bool(rules.strip()) and text.startswith(rules.strip())
+
+    @staticmethod
+    def tool_blocks(text: str) -> list[tuple[str, str]]:
+        """(name, text) of the blocks other tools keep in the file: they stay in it whoever owns the rest."""
+        return [(match.group(1), match.group(0)) for match in TOOL_BLOCK.finditer(text) if match.group(1) != "ml-setup"]
+
+    @staticmethod
+    def without_tool_blocks(text: str) -> str:
+        return TOOL_BLOCK.sub(lambda match: match.group(0) if match.group(1) == "ml-setup" else "", text)
+
+    @staticmethod
+    def with_tool_blocks(text: str, blocks: list[tuple[str, str]]) -> str:
+        """`text` with these blocks in place of its blocks of the same name; the others are added at its end."""
+        for name, block in blocks:
+            block = block if block.endswith("\n") else block + "\n"
+            pattern = re.compile(rf"<!-- {re.escape(name)}:start -->.*?<!-- {re.escape(name)}:end -->\n?", re.S)
+            if pattern.search(text):
+                text = pattern.sub(lambda _match: block, text, count=1)
+            else:
+                text = text.rstrip("\n") + "\n\n" + block if text.strip() else block
+        return text
 
     @staticmethod
     def alone(rules: str) -> str:
