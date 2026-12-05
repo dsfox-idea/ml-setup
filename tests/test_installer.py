@@ -207,6 +207,15 @@ class SupersededHookTest(InstallerBase):
     """A layer names the hooks its own replace (a guard installed by hand before the layer had one): the install
     takes them out of the agent's settings and uninstall puts them back."""
 
+    def test_a_superseded_hook_comes_back_when_its_layer_goes(self):
+        old = {"type": "command", "command": f"/usr/bin/python3 -I -S {self.home}/.claude/hooks/old_workplace_guard.py"}
+        settings = json.loads(self.read(".claude/settings.json"))
+        settings["hooks"]["PreToolUse"] = [{"matcher": "", "hooks": [old]}]
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.install(self.profile(["claude"], workplace=True))
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertIn(old["command"], self.hook_commands(self.settings()))
+
     def test_a_superseded_hook_goes_and_comes_back(self):
         old = {"type": "command", "command": f"/usr/bin/python3 -I -S {self.home}/.claude/hooks/old_workplace_guard.py"}
         settings = json.loads(self.read(".claude/settings.json"))

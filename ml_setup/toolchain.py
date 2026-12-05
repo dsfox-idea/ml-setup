@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import hashlib
 import json
 import logging
@@ -187,7 +188,7 @@ class Toolchain:
                 self.prompter.show("Официальный установщик Claude не сработал, ставлю Claude из npm-реестра…")
                 try:
                     self.claude_npm.install()
-                except (OSError, ValueError, KeyError, tarfile.TarError, ToolchainError) as error:
+                except (OSError, ValueError, KeyError, tarfile.TarError, http.client.HTTPException, ToolchainError) as error:
                     raise ToolchainError(f"Claude не установлен: официальный установщик ({official.reason or official}) "
                                          f"и npm-реестр ({error}) недоступны") from error
             return

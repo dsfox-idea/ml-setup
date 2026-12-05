@@ -293,6 +293,18 @@ class TestsFailOnBaseTest(HermeticTest):
         verdict = self.run_tests()
         self.assertEqual(verdict.problems, [], "the new test fails on the base, so the change is tested")
 
+    def test_tests_of_a_new_folder_run_in_that_folder_on_the_base(self):
+        (self.work / "pkg").mkdir()
+        self.commit({"pkg/n.py": "def n():\n    return 5\n",
+                     "pkg/test_n.py": "import unittest\nfrom n import n\n\n\nclass N(unittest.TestCase):\n"
+                                      "    def test_n(self):\n        self.assertEqual(n(), 5)\n"})
+        repository = review_evidence.Repository(self.work)
+        with contextlib.redirect_stdout(io.StringIO()):
+            review_evidence.EvidenceCommands(repository, self.store).test(
+                [sys.executable, "-m", "unittest", "discover", "-s", "."], "pkg", 120)
+        verdict = review_evidence.Evidence(repository, self.store).verdict(("test",))
+        self.assertEqual(verdict.problems, [])
+
     def test_a_change_of_tests_alone_needs_no_run_on_the_base(self):
         self.commit({"test_m.py": self.unit_test(1) + "\n# one more note\n"})
         self.assertEqual(self.run_tests().problems, [])

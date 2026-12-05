@@ -127,7 +127,10 @@ class BaseRun:
         if not [name for name in files if not TEST_FILE.search(name) and Path(name).suffix.lower() not in DOC_SUFFIXES]:
             return {"base": base, "skipped": "изменены только тесты и документы"}
         sandbox = ReviewSandbox(repository.root, directory, repository.adapter, revision=base)
-        with sandbox as folder:
+        with sandbox:
+            inside = directory.resolve().relative_to(repository.root.resolve())
+            folder = sandbox.worktree / inside
+            existed = folder.is_dir()  # a folder new in HEAD has no tests of the base to fail on their own
             for name in tests:
                 source, copy = repository.root / name, sandbox.worktree / name
                 if source.is_file():
@@ -135,9 +138,10 @@ class BaseRun:
                     copy.write_bytes(source.read_bytes())
                 elif copy.is_file():
                     copy.unlink()
+            folder.mkdir(parents=True, exist_ok=True)
             exit_code, output = self._run(argv, folder, timeout)
             outcome = {"base": base, "exit_code": exit_code, "tests": tests, "output_tail": output[-OUTPUT_TAIL:]}
-            if exit_code:
+            if exit_code and existed:
                 # The base's own tests must pass in the copy: otherwise the copy cannot run them at all (a file
                 # git ignores, dependencies outside the repository) and the failure says nothing about the change.
                 run(["git", "checkout", "--quiet", "--", "."], sandbox.worktree, 120)

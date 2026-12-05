@@ -323,6 +323,15 @@ class FileWriterTest(TempDirTest):
         self.assertFalse(path.exists())
         self.assertEqual((ledger.files, ledger.pending), ({}, []))
 
+    def test_a_file_saved_twice_in_one_run_keeps_its_first_backup(self):
+        backups = Backups(self.root / "backups")
+        path = self.root / "config.toml"
+        path.write_text("mine", encoding="utf-8")
+        first = backups.save(path, self.root)
+        path.write_text("mine and the setup's", encoding="utf-8")
+        self.assertEqual(backups.save(path, self.root), first)
+        self.assertEqual(first.read_text(encoding="utf-8"), "mine")
+
     def test_same_content_is_taken_over_and_changed_own_file_is_replaced(self):
         path = self.root / "a.md"
         path.write_text("v1", encoding="utf-8")
@@ -531,6 +540,17 @@ class ClaudeFromNpmTest(TempDirTest):
         self.assertIn("контрольная сумма", str(caught.exception))
         self.assertIn("403", str(caught.exception), "the official installer's failure is named too")
         self.assertFalse((self.root / ".local" / "bin" / "claude").exists())
+
+    def test_a_registry_answer_cut_short_names_both_sources(self):
+        import http.client
+
+        from ml_setup.toolchain import ToolchainError
+
+        def cut(url, timeout):
+            raise http.client.IncompleteRead(b"partial")
+        with self.assertRaises(ToolchainError) as caught:
+            self.toolchain(True, cut)._install("claude")
+        self.assertIn("403", str(caught.exception))
 
     def test_when_both_sources_fail_the_error_names_both(self):
         from ml_setup.toolchain import ToolchainError

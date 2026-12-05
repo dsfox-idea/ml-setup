@@ -514,6 +514,12 @@ class Installer:
         table.remove([HookEntry.from_dict(item) for item in previous])
         replaced = self.ledger.replaced_hooks.setdefault(agent, [])
         scripts = self._script_paths(entries) + [f"/{name}" for name in superseded]
+        # A hook of the person's that no layer replaces any more (its layer was turned off) comes back.
+        still = [item for item in replaced
+                 if any(str(item["hook"].get("command", "")).replace("\\", "/").rstrip().rstrip("\"'").endswith(script)
+                        for script in scripts)]
+        table.restore([item for item in replaced if item not in still])
+        replaced[:] = still
         for item in table.remove_scripts(scripts):
             if item not in replaced:
                 replaced.append(item)

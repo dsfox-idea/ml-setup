@@ -33,8 +33,8 @@ class Backups:
         """Where the copy of `path` goes; made there unless this is a dry run."""
         relative = path.relative_to(home) if path.is_relative_to(home) else Path(path.name)
         target = self.root / self.stamp / relative
-        if self.dry_run:
-            return target
+        if self.dry_run or target.exists():
+            return target  # saved already in this run: that copy is the one from before the setup
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(target.name + ".part")  # a backup cut short must not pass for a whole one
         shutil.copy2(path, partial)

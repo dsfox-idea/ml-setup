@@ -65,8 +65,8 @@ def script_interpreter(words: list[str]) -> str | None:
             word = words[position]
             if position == len(words) - 1:
                 return Path(words[index]).name if GLUED_SCRIPT.match(word) and len(word) > 2 else None
-            if word in SCRIPT_FLAGS or SHORT_SCRIPT_FLAG.match(word):
-                return Path(words[index]).name if position == len(words) - 2 else None
+            if position == len(words) - 2 and (word in SCRIPT_FLAGS or SHORT_SCRIPT_FLAG.match(word)):
+                return Path(words[index]).name
             if not word.startswith("-"):
                 return None  # a script name: what follows are its own arguments
             position += 2 if word in OPTION_VALUES else 1
