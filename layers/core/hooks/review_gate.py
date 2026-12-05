@@ -503,8 +503,11 @@ class GhApiCall:
 
     def action(self) -> str | None:
         """"topic", "merge", "write", "unresolved" or None."""
-        if self.method != "GET" and any(DIRECT_PUSH_TOPIC in word for word in self.words) and (
-                re.search(r"/topics\b", self.path) or self.is_graphql()):
+        # A topic write replaces the whole list, and its value can come from a file, stdin or a variable: an agent
+        # does not write topics through the API at all, whatever the command spells out.
+        if self.method != "GET" and re.search(r"/topics\b", self.path):
+            return "topic"
+        if self.is_graphql() and re.search(r"\bupdateTopics\b", " ".join(self.words)):
             return "topic"
         if self.is_graphql():
             body = " ".join(self.words)
@@ -523,7 +526,8 @@ class GhApiCall:
 
 
 def added_topics(arguments: list[str]) -> set[str]:
-    """Topics `gh repo edit` adds: `--add-topic a,b`, `--add-topic=a`, repeated."""
+    """Topics `gh repo edit` adds: `--add-topic a,b`, `--add-topic=a`, repeated. A value the shell expands later
+    (`$T`, `$(...)`, `{a,b}`) stays as written, so the caller can refuse what it cannot read."""
     topics: set[str] = set()
     for index, word in enumerate(arguments):
         option, equals, value = word.partition("=")
@@ -539,7 +543,9 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, Path]]:
     merges, writes or hides what it does."""
     found: list[tuple[str, str | None, Path]] = []
     for words, directory in ShellCommand(command).launched(cwd, {"gh"}):
-        if words[1:3] == ["repo", "edit"] and DIRECT_PUSH_TOPIC in added_topics(words[3:]):
+        if words[1:3] == ["repo", "edit"] and any(
+                topic.lower() == DIRECT_PUSH_TOPIC or unresolved(topic) or any(mark in topic for mark in "{}@")
+                for topic in added_topics(words[3:])):
             found.append(("topic", None, directory))
         elif words[1:2] == ["pr"]:
             rest, index = words[2:], 0

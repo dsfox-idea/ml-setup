@@ -187,14 +187,20 @@ class ReviewGateTest(unittest.TestCase):
 
     def test_only_a_person_adds_the_direct_push_topic(self):
         for command in ("gh repo edit o/r --add-topic agent-direct-push", "gh repo edit --add-topic=docs,agent-direct-push",
-                        "gh api -X PUT repos/o/r/topics -f 'names[]=agent-direct-push'",
-                        "gh api graphql -f query='mutation { updateTopics(input: {topicNames: [\"agent-direct-push\"]}) { clientMutationId } }'"):
+                        "gh repo edit o/r --add-topic Agent-Direct-Push", 'gh repo edit o/r --add-topic "$T"',
+                        "gh repo edit o/r --add-topic $(cat topic.txt)", "gh repo edit o/r --add-topic {agent-direct-push,docs}",
+                        "gh api -X PUT repos/o/r/topics -f 'names[]=agent-direct-push'", 'gh api -X PUT repos/o/r/topics -f "names[]=$T"',
+                        "gh api -X PUT repos/o/r/topics --input topics.json",
+                        "gh api -X PUT repos/o/r/topics --input - <<'EOF'\n{\"names\": [\"agent-direct-push\"]}\nEOF",
+                        "echo '{\"names\": []}' | gh api --method PUT repos/o/r/topics --input -",
+                        "gh api graphql -f query='mutation { updateTopics(input: {repositoryId: \"x\", topicNames: [\"a\"]}) { clientMutationId } }'"):
             with self.subTest(command=command):
                 answer = self.decide(command, self.present, branches=Branches(exempt={"o/r", "origin"}))
                 self.assertTrue(self.denied(answer))
                 self.assertIn("agent-direct-push", answer["hookSpecificOutput"]["permissionDecisionReason"])
         for command in ("gh repo edit o/r --add-topic docs", "gh repo edit o/r --remove-topic agent-direct-push",
-                        "gh api repos/o/r/topics", "gh search repos topic:agent-direct-push"):
+                        "gh api repos/o/r/topics", "gh search repos topic:agent-direct-push",
+                        "gh api graphql -f query='query { search(query: \"topic:agent-direct-push\", type: REPOSITORY, first: 5) { repositoryCount } }'"):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, self.present))
 
