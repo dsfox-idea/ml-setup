@@ -82,8 +82,8 @@ class HookConfig:
         return value.strip() if isinstance(value, str) and value.strip() in self.REVIEW_EFFORTS else None
 
     def direct_push_repos(self) -> set[str]:
-        """`owner/name` of repositories that keep pushing to their default branch (older projects without
-        accepted test runners); the review gate leaves their pushes and PRs alone. Lowercase."""
+        """`owner/name` of repositories that keep pushing to their default branch; the review gate leaves their
+        pushes and PRs alone. The GitHub topic agent-direct-push does the same from the repository's side. Lowercase."""
         return {repo.strip().lower() for repo in self._strings("direct_push_repos")}
 
     def root_commands(self) -> list[list[str]]:
