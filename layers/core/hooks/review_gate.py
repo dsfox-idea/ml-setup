@@ -107,16 +107,64 @@ def git_subcommand(words: list[str], directory: Path) -> tuple[str | None, Path]
     return (words[index] if index < len(words) else None), directory
 
 
+DIRECT_PUSH_TOPIC = "agent-direct-push"
+
+
+class RepositoryTopics:
+    """GitHub topics of a repository, cached for an hour. The topic DIRECT_PUSH_TOPIC is the owner's mark, readable on
+    any machine, that agents may push to the repository's default branch. Without an answer from GitHub a stale
+    cached answer is used; with neither, the repository has no topics and the push stays refused."""
+
+    TTL_SECONDS = 3600
+    CACHE = Path.home() / ".cache" / "ml-setup" / "repo-topics.json"
+
+    def __init__(self, cache: Path | None = None, clock=time.time):
+        self.cache, self.clock = cache or self.CACHE, clock
+
+    def of(self, slug: str) -> set[str]:
+        key = slug.lower()
+        cached = self._load()
+        entry = cached.get(key) if isinstance(cached.get(key), dict) else None
+        if entry and self.clock() - float(entry.get("at", 0)) < self.TTL_SECONDS:
+            return set(entry.get("topics", []))
+        fetched = self._fetch(slug)
+        if fetched is None:
+            return set(entry.get("topics", [])) if entry else set()
+        cached[key] = {"topics": fetched, "at": self.clock()}
+        try:
+            self.cache.parent.mkdir(parents=True, exist_ok=True)
+            self.cache.write_text(json.dumps(cached, indent=1), encoding="utf-8")
+        except OSError:
+            pass
+        return set(fetched)
+
+    def _load(self) -> dict:
+        try:
+            loaded = json.loads(self.cache.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return loaded if isinstance(loaded, dict) else {}
+
+    @staticmethod
+    def _fetch(slug: str) -> list[str] | None:
+        try:
+            result = run(["gh", "api", f"repos/{slug}/topics", "-q", ".names[]"], Path.home(), 10)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return result.stdout.split() if result.returncode == 0 else None
+
+
 class ProtectedBranches:
     """Branches that take code only through a pull request (main, master and the remote's default branch), and the
-    repositories exempt from that rule (`direct_push_repos` in the hook config: older projects that keep pushing
-    to their default branch)."""
+    repositories exempt from that rule: `direct_push_repos` in the hook config, or the GitHub topic
+    DIRECT_PUSH_TOPIC on the repository (older projects that keep pushing to their default branch)."""
 
     NAMES = {"main", "master"}
     UNSAFE_URL_PREFIXES = ("ext::", "fd::")
 
-    def __init__(self, config: HookConfig | None = None):
+    def __init__(self, config: HookConfig | None = None, topics: RepositoryTopics | None = None):
         self.config = config or HookConfig()
+        self.topics = topics or RepositoryTopics()
 
     @staticmethod
     def _git(directory: Path, arguments: list[str]) -> str | None:
@@ -180,7 +228,9 @@ class ProtectedBranches:
         return not (missing_is_empty and self.MISSING_REPOSITORY.search(result.stderr or ""))
 
     def exempt_slug(self, slug: str | None) -> bool:
-        return bool(slug) and slug.lower() in self.config.direct_push_repos()
+        if not slug:
+            return False
+        return slug.lower() in self.config.direct_push_repos() or DIRECT_PUSH_TOPIC in self.topics.of(slug)
 
     def exempt(self, directory: Path, remote_or_url: str) -> bool:
         url = remote_or_url if repository_slug(remote_or_url) and ("/" in remote_or_url) else self.remote_url(directory, remote_or_url)
@@ -452,7 +502,13 @@ class GhApiCall:
         return match.group(1) if match and "{" not in match.group(1) else None
 
     def action(self) -> str | None:
-        """"merge", "write" or None."""
+        """"topic", "merge", "write", "unresolved" or None."""
+        # A topic write replaces the whole list, and its value can come from a file, stdin or a variable: an agent
+        # does not write topics through the API at all, whatever the command spells out.
+        if self.method != "GET" and re.search(r"(?:^|/)repos/[^/\s]+/[^/\s]+/topics/?(?:\?|$)", self.path):
+            return "topic"
+        if self.is_graphql() and re.search(r"\bupdateTopics\b", " ".join(self.words)):
+            return "topic"
         if self.is_graphql():
             body = " ".join(self.words)
             if self.MERGE_MUTATIONS.search(body):
@@ -474,7 +530,10 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, Path]]:
     merges, writes or hides what it does."""
     found: list[tuple[str, str | None, Path]] = []
     for words, directory in ShellCommand(command).launched(cwd, {"gh"}):
-        if words[1:2] == ["pr"]:
+        if words[1:3] == ["repo", "edit"] and any(word.partition("=")[0] == "--add-topic" for word in words[3:]):
+            # Values can arrive as globs, CSV quoting or through xargs: an agent adds no topics at all.
+            found.append(("topic", None, directory))
+        elif words[1:2] == ["pr"]:
             rest, index = words[2:], 0
             while index < len(rest) and rest[index].startswith("-"):
                 index += 2 if rest[index] in ("-R", "--repo") else 1
@@ -563,6 +622,9 @@ def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: 
         return deny(f"Push в {branch} заблокирован: код попадает в основную ветку только через PR. "
                     "Закоммить в рабочую ветку, запушь ее и открой PR (`gh pr create`).")
     actions = gh_actions(command, cwd)
+    if any(action == "topic" for action, _slug, _directory in actions):
+        return deny(f"Темы репозитория добавляет только человек: тема {DIRECT_PUSH_TOPIC} разрешает агентам пушить прямо "
+                    "в main, и ее нельзя отличить по тексту команды. Попроси человека добавить тему самому.")
     if any(action == "unresolved" for action, _slug, _directory in actions):
         return deny("`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он "
                     "меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`).")
