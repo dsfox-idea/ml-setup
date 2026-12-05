@@ -29,8 +29,8 @@ class StatemInstaller:
         if not (source / ".git").is_dir():
             if not dry_run:
                 source.parent.mkdir(parents=True, exist_ok=True)
-                self.ledger.created(source)
-                self.journal.save()  # on record before it exists: a killed run's clone is the setup's
+            self.ledger.created(source)
+            self.journal.save()  # on record before it exists: a killed run's clone is the setup's
             self.runner.run([self.git, "clone", "--quiet", REPOSITORY_URL, str(source)], timeout=DOWNLOAD)
             self.changes.append(Change(ChangeKind.ADDED, f"StateM скачан: {source}"))
         current = self.runner.probe([self.git, "-C", str(source), "rev-parse", "HEAD"])
@@ -41,9 +41,8 @@ class StatemInstaller:
             self.changes.append(Change(ChangeKind.UPDATED, f"StateM переключен на {PINNED_COMMIT[:7]}"))
         python = self.layout.venv_python(self.layout.statem_venv)
         if not python.exists():
-            if not dry_run:
-                self.ledger.created(self.layout.statem_venv)
-                self.journal.save()
+            self.ledger.created(self.layout.statem_venv)
+            self.journal.save()
             self.runner.run([self.uv, "venv", "--quiet", "--python", PYTHON_VERSION, str(self.layout.statem_venv)], timeout=DOWNLOAD)
             changed = True
         importable = self.runner.probe([str(python), "-c", "import statem"]) if python.exists() else None

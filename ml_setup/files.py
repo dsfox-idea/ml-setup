@@ -24,10 +24,14 @@ BLOCK_END = "<!-- ml-setup:end -->"
 class Backups:
     root: Path
     stamp: str = field(default_factory=lambda: time.strftime("%Y%m%d-%H%M%S"))
+    dry_run: bool = False
 
     def save(self, path: Path, home: Path) -> Path:
+        """Where the copy of `path` goes; made there unless this is a dry run."""
         relative = path.relative_to(home) if path.is_relative_to(home) else Path(path.name)
         target = self.root / self.stamp / relative
+        if self.dry_run:
+            return target
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(target.name + ".part")  # a backup cut short must not pass for a whole one
         shutil.copy2(path, partial)
@@ -89,21 +93,19 @@ class FileWriter:
                 self.ledger.files.pop(name, None)
                 self.changes.append(Change(ChangeKind.KEPT, f"оставлен как есть: {path}"))
                 return
-            if not self.dry_run:
-                backup = self.backups.save(path, self.home)
-                # The person's content (theirs from the start, taken over, or their edit of ours) comes back on uninstall.
-                if not owned or name in self.ledger.adopted_files:
-                    self.ledger.replaced_files.setdefault(name, str(backup))
+            backup = self.backups.save(path, self.home)
+            # The person's content (theirs from the start, taken over, or their edit of ours) comes back on uninstall.
+            if not owned or name in self.ledger.adopted_files:
+                self.ledger.replaced_files.setdefault(name, str(backup))
             self.changes.append(Change(ChangeKind.UPDATED, f"обновлен: {path}"))
         else:
             self.changes.append(Change(ChangeKind.ADDED, f"создан: {path}"))
-        if not self.dry_run:
-            self.journal.intend(path)
-            self.journal.write_bytes(path, data, 0o755 if executable else None)
-            if name in self.ledger.adopted_files:
-                self.ledger.adopted_files.remove(name)
-            self.ledger.files[name] = digest(data)
-            self.journal.done(path)
+        self.journal.intend(path)
+        self.journal.write_bytes(path, data, 0o755 if executable else None)
+        if name in self.ledger.adopted_files:
+            self.ledger.adopted_files.remove(name)
+        self.ledger.files[name] = digest(data)
+        self.journal.done(path)
 
     def remove_unowned(self, keep: set[Path]) -> None:
         """Files a former run wrote that no layer writes now.
@@ -117,22 +119,18 @@ class FileWriter:
                 continue
             backup = self.ledger.replaced_files.get(name)
             if name in self.ledger.adopted_files:
-                if not self.dry_run:
-                    self.ledger.adopted_files.remove(name)
+                self.ledger.adopted_files.remove(name)
             elif self.ledger.owns_unchanged(path):
                 if backup and Path(backup).is_file():
                     self.changes.append(Change(ChangeKind.RESTORED, f"возвращен твой файл из бэкапа: {path}"))
-                    if not self.dry_run:
-                        self.journal.write_bytes(path, Path(backup).read_bytes())
+                    self.journal.write_bytes(path, Path(backup).read_bytes())
                 else:
                     self.changes.append(Change(ChangeKind.REMOVED, f"удален (больше не входит в сетап): {path}"))
-                    if not self.dry_run:
-                        path.unlink()
+                    self.journal.remove(path)
             elif path.exists():
                 self.changes.append(Change(ChangeKind.KEPT, f"оставлен, есть твои правки: {path}"))
-            if not self.dry_run:
-                self.ledger.files.pop(name, None)
-                self.ledger.replaced_files.pop(name, None)
+            self.ledger.files.pop(name, None)
+            self.ledger.replaced_files.pop(name, None)
 
 
 class ManagedBlock:

@@ -167,6 +167,8 @@ class Toolchain:
         log.info("installing %s", tool)
         self.prompter.show(f"Ставлю {tool}…")
         self._install(tool)
+        if self.runner.dry_run:
+            self.runner.planned_tools.add(tool)
         self.refresh_path()
         self.environment.refresh(self.runner)
         if not self.environment.has(tool) and not self.runner.dry_run:
@@ -238,10 +240,9 @@ class Toolchain:
             self._ensure_brew()
             self.runner.run([self.environment.tools.get("brew", "brew"), "install", "github-mcp-server"])
             return Path(shutil.which("github-mcp-server") or "/opt/homebrew/bin/github-mcp-server")
-        if not self.runner.dry_run:
-            # On record before it exists: a killed run's binary is the setup's, and uninstall removes it.
-            journal.ledger.created(self._github_mcp_target())
-            journal.save()
+        # On record before it exists: a killed run's binary is the setup's, and uninstall removes it.
+        journal.ledger.created(self._github_mcp_target())
+        journal.save()
         return self._github_mcp_release()
 
     def _github_mcp_target(self) -> Path:

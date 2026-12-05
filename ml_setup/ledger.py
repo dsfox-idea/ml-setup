@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -91,6 +92,15 @@ class Journal:
         if str(path) in self.ledger.pending:
             self.ledger.pending.remove(str(path))
         self.save()
+
+    def remove(self, path: Path) -> None:
+        if not self.dry_run:
+            shutil.rmtree(path, ignore_errors=True) if path.is_dir() else path.unlink(missing_ok=True)
+
+    def move(self, source: Path, target: Path) -> None:
+        """In one step: the target is the source's file or still its own, never a mix."""
+        if not self.dry_run:
+            os.replace(source, target)
 
     def write_bytes(self, path: Path, data: bytes, mode: int | None = None) -> None:
         self._replace(path, lambda partial: partial.write_bytes(data), mode)

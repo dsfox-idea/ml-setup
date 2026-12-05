@@ -516,7 +516,7 @@ class PartialRunTest(InstallerBase):
 class DryRunWithoutToolsTest(InstallerBase):
     def test_clean_machine_dry_run_plans_instead_of_crashing(self):
         environment = Environment(OsLayout(self.home, "win32"))
-        environment.tools = {"winget": "winget"}
+        environment.tools = {"winget": "winget", "uv": "uv"}  # setup.ps1 starts the wizard with uv
         environment.refresh = lambda runner: None
         runner = CommandRunner(dry_run=True)
         runner.which = lambda name: None
