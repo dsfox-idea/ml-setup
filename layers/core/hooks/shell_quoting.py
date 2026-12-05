@@ -31,6 +31,10 @@ def decide(payload: dict) -> dict | None:
             continue
         commands = ShellCommand(line.text[:start] + '"').commands()
         program = ShellCommand.program(commands[-1]) if commands else []
+        if program and Path(program[0]).name in ShellCommand.WRAPPERS:
+            # sudo -u x, nice -n 5, exec ...: the interpreter is the first word that names one.
+            program = next((program[index:] for index, word in enumerate(program) if INTERPRETERS.match(Path(word).name)),
+                           program)
         if program and INTERPRETERS.match(Path(program[0]).name):
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": REASON.format(program=Path(program[0]).name, body=body)}}

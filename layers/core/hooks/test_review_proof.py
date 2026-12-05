@@ -279,6 +279,20 @@ class TestsFailOnBaseTest(HermeticTest):
         receipt = self.store.tests(review_evidence.Repository(self.work).head())[-1]
         self.assertNotEqual(receipt["base_run"]["control_exit"], 0)
 
+    def test_the_suggested_exception_command_parses(self):
+        self.commit({"m.py": "def f():\n    return 2 - 1\n"})
+        problem = next(p for p in self.run_tests().problems if "проходят и на базе" in p)
+        suggested = problem[problem.index("test --no-behavior-change"):].split(" -- ")[0].split()
+        with mock.patch.object(review_evidence.EvidenceCommands, "test", return_value=0) as test:
+            review_evidence.main([*suggested, "--repo", str(self.work), "--", sys.executable, "-m", "unittest"])
+        self.assertTrue(test.call_args.args[3])
+
+    def test_a_new_test_with_a_non_ascii_name_is_run_on_the_base(self):
+        test_g = "import unittest\nfrom m import g\n\n\nclass G(unittest.TestCase):\n    def test_g(self):\n        self.assertEqual(g(), 3)\n"
+        self.commit({"m.py": "def f():\n    return 1\n\n\ndef g():\n    return 3\n", "test_ëm.py": test_g})
+        verdict = self.run_tests()
+        self.assertEqual(verdict.problems, [], "the new test fails on the base, so the change is tested")
+
     def test_a_change_of_tests_alone_needs_no_run_on_the_base(self):
         self.commit({"test_m.py": self.unit_test(1) + "\n# one more note\n"})
         self.assertEqual(self.run_tests().problems, [])
@@ -605,6 +619,7 @@ class CodexHookFailureTest(HermeticTest):
                 return "allow", ""
 
             gate = mock.Mock(**{"return_value.check.side_effect": slow_check})
+            self.addCleanup(review_common.LEFTOVERS.sandboxes.clear)
             # After os._exit nothing of the gate runs: its own cleanup must not hide what the watchdog left.
             with mock.patch.dict(os.environ, {"PATH": f"{programs}{os.pathsep}{os.environ['PATH']}"}), \
                     mock.patch.object(ReviewSandbox, "__exit__", lambda *args: None), \
@@ -615,7 +630,7 @@ class CodexHookFailureTest(HermeticTest):
             time.sleep(2.5)  # an add that outlived the hook would have finished by now
             self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1, "a review copy outlived the hook")
 
-    def test_the_watchdog_cleanup_keeps_to_its_budget(self):
+    def test_a_copy_locked_by_a_killed_add_goes_with_the_watchdog_and_with_the_next_review(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory).resolve()
             git("init", "-q", cwd=repo)
@@ -623,7 +638,31 @@ class CodexHookFailureTest(HermeticTest):
             git("add", "-A", cwd=repo)
             git("commit", "-qm", "base", cwd=repo)
             sandbox = ReviewSandbox(repo, repo, GitAdapter())
+            self.addCleanup(review_common.LEFTOVERS.sandboxes.clear)
             sandbox.__enter__()
+            # What git leaves when it is killed in the middle of `worktree add`.
+            git("worktree", "lock", "--reason", "initializing", str(sandbox.worktree), cwd=repo)
+            review_common.LEFTOVERS.abandon(budget=5)
+            self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1)
+            stale = Path(tempfile.mkdtemp(prefix="review-worktree-"))
+            git("worktree", "add", "--detach", "--quiet", str(stale), "HEAD", cwd=repo)
+            git("worktree", "lock", "--reason", "initializing", str(stale), cwd=repo)
+            shutil.rmtree(stale)
+            with ReviewSandbox(repo, repo, GitAdapter()):
+                pass
+            self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1, "a locked copy with no folder stays")
+
+    def test_the_watchdog_cleanup_keeps_to_its_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            git("init", "-q", cwd=repo)
+            (repo / "a.py").write_text("x = 1\n")
+            git("add", "-A", cwd=repo)
+            git("commit", "-qm", "base", cwd=repo)
+            self.addCleanup(review_common.LEFTOVERS.sandboxes.clear)
+            sandboxes = [ReviewSandbox(repo, repo, GitAdapter()) for _ in range(3)]
+            for sandbox in sandboxes:
+                sandbox.__enter__()
             real_rmtree = shutil.rmtree
             with mock.patch.object(review_common.shutil, "rmtree", lambda *args, **kwargs: time.sleep(3)):
                 started = time.monotonic()
@@ -631,9 +670,30 @@ class CodexHookFailureTest(HermeticTest):
                 seconds = time.monotonic() - started
             self.assertLess(seconds, 1.5, "a slow delete of the copy ran past the watchdog's budget")
             self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1)
-            review_common.LEFTOVERS.sandboxes.clear()
-            for leftover in Path(tempfile.gettempdir()).glob(f"{sandbox.worktree.name}*"):
-                real_rmtree(leftover, ignore_errors=True)
+            for sandbox in sandboxes:
+                for leftover in Path(tempfile.gettempdir()).glob(f"{sandbox.worktree.name}*"):
+                    real_rmtree(leftover, ignore_errors=True)
+
+    def test_a_gate_that_answers_after_the_watchdog_prints_one_answer(self):
+        import codex_publish_gate
+
+        def late():
+            time.sleep(0.6)
+            return "deny", "Публикация PR остановлена:\nнаходка"
+
+        gate = mock.Mock(**{"return_value.check.side_effect": late})
+        stdout = io.StringIO()
+        with mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.2), \
+                mock.patch.object(codex_publish_gate.os, "_exit") as leave, \
+                mock.patch.object(review_common.LEFTOVERS, "abandon", lambda *args, **kwargs: time.sleep(1)), \
+                contextlib.redirect_stdout(stdout):
+            payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr create"}, "cwd": "/tmp"})
+            with mock.patch.object(codex_publish_gate.Publication, "parse", return_value=mock.Mock()), \
+                    mock.patch.object(codex_publish_gate, "PublishGate", gate), \
+                    mock.patch.object(sys, "stdin", io.StringIO(payload)):
+                codex_publish_gate.hook()
+            self.wait_for(leave)
+        self.assertEqual(len([line for line in stdout.getvalue().splitlines() if line.strip()]), 1, stdout.getvalue())
 
     def test_a_crash_of_the_review_denies_the_publication(self):
         failing = mock.Mock(**{"return_value.check.side_effect": RuntimeError("codex: not logged in")})

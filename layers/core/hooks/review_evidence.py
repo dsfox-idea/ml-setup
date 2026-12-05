@@ -121,7 +121,8 @@ class BaseRun:
         base = run(["git", "merge-base", default, "HEAD"], repository.root, 60).stdout.strip()
         if not base:
             return {"unsupported": f"нет общей базы с {default}"}
-        files = run(["git", "diff", "--name-only", base, "HEAD"], repository.root, 60).stdout.split()
+        files = [name for name in run(["git", "diff", "-z", "--name-only", base, "HEAD"], repository.root, 60).stdout.split("\0")
+                 if name]
         tests = [name for name in files if TEST_FILE.search(name)]
         if not [name for name in files if not TEST_FILE.search(name) and Path(name).suffix.lower() not in DOC_SUFFIXES]:
             return {"base": base, "skipped": "изменены только тесты и документы"}
@@ -165,7 +166,7 @@ class BaseRun:
             return None
         return (f"тесты `{' '.join(receipt['command'])}` проходят и на базе {base_run['base'][:10]}: они не проверяют "
                 "изменение. Добавь тест, который падает на старом коде, или, если поведение не меняется, запусти test "
-                "--no-behavior-change --reason '<почему>'")
+                "--no-behavior-change '<почему>' -- <раннер>")
 
 
 class ReviewerChoice:

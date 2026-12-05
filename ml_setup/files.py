@@ -126,7 +126,7 @@ class FileWriter:
             elif self.ledger.owns_unchanged(path):
                 if backup and Path(backup).is_file():
                     self.changes.append(Change(ChangeKind.RESTORED, f"возвращен твой файл из бэкапа: {path}"))
-                    self.journal.write_bytes(path, Path(backup).read_bytes())
+                    self.journal.write_bytes(path, Path(backup).read_bytes(), Path(backup).stat().st_mode & 0o7777)
                 else:
                     self.changes.append(Change(ChangeKind.REMOVED, f"удален (больше не входит в сетап): {path}"))
                     self.journal.remove(path)
@@ -179,10 +179,12 @@ class ManagedBlock:
         """`text` with these blocks in place of its blocks of the same name; the others are added at its end.
         `only`: the tool blocks of `text` that are not among them go (their tool removed them)."""
         if only:
-            names = {name for name, _block in blocks}
-            text = TOOL_BLOCK.sub(lambda match: match.group(0) if match.group(1) in names or match.group(1) == "ml-setup"
-                                  else "", text)
-            text = re.sub(r"\n{3,}", "\n\n", text).rstrip("\n") + "\n" if text.strip() else ""
+            names = {name for name, _block in blocks} | {"ml-setup"}
+            removed = re.compile(r"\n?(<!-- ([\w.-]+):start -->.*?<!-- \2:end -->\n?)", re.S)
+            starts_bare = not text.startswith("\n")
+            text = removed.sub(lambda match: match.group(0) if match.group(2) in names else "", text)
+            if starts_bare:
+                text = text.lstrip("\n")
         for name, block in blocks:
             block = block if block.endswith("\n") else block + "\n"
             pattern = re.compile(rf"<!-- {re.escape(name)}:start -->.*?<!-- {re.escape(name)}:end -->\n?", re.S)

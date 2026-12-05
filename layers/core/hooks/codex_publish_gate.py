@@ -55,7 +55,12 @@ def log(message: str) -> None:
         pass
 
 
+ANSWERED = threading.Lock()  # the watchdog and the gate may both answer: only the first one is printed
+
+
 def emit(decision: str, message: str) -> None:
+    if not ANSWERED.acquire(blocking=False):
+        return
     if decision == "deny":
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                  "permissionDecisionReason": message},
@@ -192,6 +197,8 @@ def hook() -> int:
         log(f"gate error: {error!r}")
         print(json.dumps({"systemMessage": f"Codex-ревью перед публикацией не выполнено: {str(error)[:300]}"}, ensure_ascii=False))
         return 0
+    global ANSWERED
+    ANSWERED = threading.Lock()  # one hook call, one answer
     watchdog = threading.Timer(HOOK_LIMIT, overrun)
     watchdog.daemon = True
     watchdog.start()

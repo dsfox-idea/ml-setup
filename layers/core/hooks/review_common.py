@@ -81,16 +81,31 @@ class Leftovers:
         import signal
 
         deadline = time.monotonic() + budget
+        # The copies first: renaming takes no time, and nothing may see them once the reviewer is gone.
+        doomed = [folder for sandbox in list(self.sandboxes) for folder in sandbox.detach()]
         for pid in list(self.groups):
             try:
                 if os.name == "nt":
-                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False, timeout=5)
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False,
+                                   timeout=max(0.5, min(5.0, deadline - time.monotonic())))
                 else:
                     os.killpg(pid, signal.SIGKILL)
             except (OSError, subprocess.TimeoutExpired):
                 pass
-        for sandbox in list(self.sandboxes):
-            sandbox.discard(max(1.0, deadline - time.monotonic()))
+        import threading
+
+        # Out of the repository at once, then deleted side by side for the rest of the budget.
+        for root in {sandbox.root for sandbox in self.sandboxes if sandbox.worktree is not None}:
+            try:
+                run(["git", "worktree", "prune"], root, max(0.5, deadline - time.monotonic()))
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        removers = [threading.Thread(target=shutil.rmtree, args=(folder,), kwargs={"ignore_errors": True}, daemon=True)
+                    for folder in doomed]
+        for remover in removers:
+            remover.start()
+        for remover in removers:
+            remover.join(max(0.0, deadline - time.monotonic()))
 
 
 LEFTOVERS = Leftovers()
@@ -1109,13 +1124,15 @@ class ReviewSandbox:
         LEFTOVERS.sandboxes.append(self)
         return self.workdir
 
-    def discard(self, seconds: float) -> None:
-        """Removes the copy within `seconds`, without waiting for the reviewer: for a run that is about to end. The
-        copy is renamed first, so the repository forgets it at once; what the time does not allow to delete stays
-        as *.discarded, and the next review removes it."""
-        import threading
-
-        deadline = time.monotonic() + seconds
+    def detach(self) -> list[Path]:
+        """Takes the copy out of the repository at once, for a run that is about to end (Leftovers.abandon): the
+        folder is renamed to *.discarded (deleted by the caller, or by the next review if the time ran out) and the
+        lock a killed `worktree add` leaves ("initializing", which prune respects) is lifted. Returns the renamed
+        folders."""
+        if self.worktree is not None:
+            lock = self.root / ".git" / "worktrees" / self.worktree.name / "locked"
+            if lock.parent.is_dir():
+                lock.unlink(missing_ok=True)
         doomed = []
         for folder in (self.worktree, self.scratch):
             if folder is not None and folder.exists():
@@ -1125,32 +1142,27 @@ class ReviewSandbox:
                 except OSError:
                     target = folder
                 doomed.append(target)
-        if self.worktree is not None:
-            try:
-                run(["git", "worktree", "prune"], self.root, max(1, int(deadline - time.monotonic())))
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-        for folder in doomed:
-            remover = threading.Thread(target=shutil.rmtree, args=(folder,), kwargs={"ignore_errors": True}, daemon=True)
-            remover.start()
-            remover.join(max(0.0, deadline - time.monotonic()))
+        return doomed
 
     def _sweep(self) -> None:
         """Removes the review copies of ended runs (see Leftovers) from the repository and the temp folder."""
         temp = Path(tempfile.gettempdir()).resolve()
         for leftover in [*temp.glob("review-worktree-*.discarded"), *temp.glob("review-scratch-*.discarded")]:
             shutil.rmtree(leftover, ignore_errors=True)
+        gone = False
         for line in run(["git", "worktree", "list", "--porcelain"], self.root, 60).stdout.splitlines():
             folder = Path(line[len("worktree "):]) if line.startswith("worktree ") else None
-            if folder is None or not folder.name.startswith("review-worktree-"):
+            if folder is None or not folder.name.startswith("review-worktree-") or folder.parent.resolve() != temp:
                 continue
-            try:
-                stale = folder.resolve().parent == temp and time.time() - folder.stat().st_mtime > self.STALE
-            except OSError:
-                continue  # already gone: prune forgets it
-            if stale:
-                run(["git", "worktree", "remove", "--force", str(folder)], self.root, 60)
+            if not folder.exists():
+                # Its folder is gone; a lock left by a killed `worktree add` would keep prune from forgetting it.
+                run(["git", "worktree", "unlock", str(folder)], self.root, 60)
+                gone = True
+            elif time.time() - folder.stat().st_mtime > self.STALE:
+                run(["git", "worktree", "remove", "--force", "--force", str(folder)], self.root, 60)
                 shutil.rmtree(folder, ignore_errors=True)
+        if gone:
+            run(["git", "worktree", "prune"], self.root, 60)
 
     def _enter_worktree(self) -> Path:
         self._sweep()

@@ -259,6 +259,13 @@ class ForeignBlockTest(InstallerBase):
         self.uninstall()
         self.assertEqual(path.read_text(encoding="utf-8"), "mine\n")
 
+    def test_the_persons_own_text_comes_back_byte_for_byte(self):
+        original = "mine\n\n\n\nmore of mine\n\n\n" + self.TOOL.format(version=1) + "\n\n"
+        path = self.rules_file(original)
+        self.install(self.profile(["claude"], workplace=False))
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+
     def test_a_file_of_tool_blocks_alone_needs_no_bak(self):
         original = self.TOOL.format(version=1)
         path = self.rules_file(original)
@@ -267,6 +274,18 @@ class ForeignBlockTest(InstallerBase):
         self.assertIn(original, path.read_text(encoding="utf-8"))
         self.uninstall()
         self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+
+class RestoredModeTest(InstallerBase):
+    def test_a_replaced_executable_of_the_person_comes_back_executable(self):
+        statem = self.home / ".local" / "bin" / "statem"
+        statem.parent.mkdir(parents=True)
+        statem.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+        statem.chmod(0o755)
+        self.install(self.profile(["claude"], workplace=False))
+        self.uninstall()
+        self.assertEqual(statem.read_text(encoding="utf-8"), "#!/bin/sh\necho mine\n")
+        self.assertTrue(os.access(statem, os.X_OK))
 
 
 class InstallerTest(InstallerBase):
