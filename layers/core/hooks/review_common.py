@@ -1110,19 +1110,36 @@ class ReviewSandbox:
         return self.workdir
 
     def discard(self, seconds: float) -> None:
-        """Removes the copy at once, without waiting for the reviewer: for a run that is about to end."""
+        """Removes the copy within `seconds`, without waiting for the reviewer: for a run that is about to end. The
+        copy is renamed first, so the repository forgets it at once; what the time does not allow to delete stays
+        as *.discarded, and the next review removes it."""
+        import threading
+
+        deadline = time.monotonic() + seconds
+        doomed = []
         for folder in (self.worktree, self.scratch):
-            if folder is not None:
-                shutil.rmtree(folder, ignore_errors=True)
+            if folder is not None and folder.exists():
+                target = folder.with_name(folder.name + ".discarded")
+                try:
+                    os.rename(folder, target)
+                except OSError:
+                    target = folder
+                doomed.append(target)
         if self.worktree is not None:
             try:
-                run(["git", "worktree", "prune"], self.root, max(1, int(seconds)))
+                run(["git", "worktree", "prune"], self.root, max(1, int(deadline - time.monotonic())))
             except (OSError, subprocess.TimeoutExpired):
                 pass
+        for folder in doomed:
+            remover = threading.Thread(target=shutil.rmtree, args=(folder,), kwargs={"ignore_errors": True}, daemon=True)
+            remover.start()
+            remover.join(max(0.0, deadline - time.monotonic()))
 
     def _sweep(self) -> None:
         """Removes the review copies of ended runs (see Leftovers) from the repository and the temp folder."""
         temp = Path(tempfile.gettempdir()).resolve()
+        for leftover in [*temp.glob("review-worktree-*.discarded"), *temp.glob("review-scratch-*.discarded")]:
+            shutil.rmtree(leftover, ignore_errors=True)
         for line in run(["git", "worktree", "list", "--porcelain"], self.root, 60).stdout.splitlines():
             folder = Path(line[len("worktree "):]) if line.startswith("worktree ") else None
             if folder is None or not folder.name.startswith("review-worktree-"):
@@ -1137,7 +1154,9 @@ class ReviewSandbox:
 
     def _enter_worktree(self) -> Path:
         self._sweep()
-        result = run(["git", "worktree", "add", "--detach", "--quiet", str(self.worktree), self.revision], self.root, 300)
+        # As a registered process group: a watchdog that ends the run kills the checkout before removing the copy.
+        result = run_tree(["git", "worktree", "add", "--detach", "--quiet", str(self.worktree), self.revision], "", 300,
+                          cwd=self.root)
         if result.returncode != 0:
             shutil.rmtree(self.worktree, ignore_errors=True)
             raise RuntimeError(f"git worktree add: {result.stderr.strip()[:300]}")

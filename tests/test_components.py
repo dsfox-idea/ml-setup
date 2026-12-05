@@ -516,8 +516,10 @@ class ClaudeFromNpmTest(TempDirTest):
     def test_a_package_that_does_not_match_its_checksum_is_not_installed(self):
         from ml_setup.toolchain import ToolchainError
 
-        with self.assertRaisesRegex(ToolchainError, "контрольная сумма"):
+        with self.assertRaises(ToolchainError) as caught:
             self.toolchain(True, self.package(integrity="sha512-AAAA"))._install("claude")
+        self.assertIn("контрольная сумма", str(caught.exception))
+        self.assertIn("403", str(caught.exception), "the official installer's failure is named too")
         self.assertFalse((self.root / ".local" / "bin" / "claude").exists())
 
     def test_when_both_sources_fail_the_error_names_both(self):

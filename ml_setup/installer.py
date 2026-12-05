@@ -457,10 +457,13 @@ class Installer:
             # .bak, with those blocks as the tools keep them now. The .bak is brought up to date first and then
             # becomes the file in one step, so a killed run leaves either the .bak or the restored file.
             self.changes.append(Change(ChangeKind.RESTORED, f"твой прежний {path.name} возвращен из {backup}"))
-            tools = ManagedBlock.tool_blocks(remaining or "")
-            if tools:
+            try:
                 saved = backup.read_text(encoding="utf-8")
-                current = ManagedBlock.with_tool_blocks(saved, tools)
+            except UnicodeDecodeError:
+                saved = ""  # not text the setup can edit: it comes back as it was
+            tools = ManagedBlock.tool_blocks(remaining or "")
+            if saved and (tools or ManagedBlock.tool_blocks(saved)):
+                current = ManagedBlock.with_tool_blocks(saved, tools, only=True)
                 if current != saved:
                     self.journal.write_text(backup, current)
             self.journal.move(backup, path)

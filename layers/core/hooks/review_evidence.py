@@ -36,15 +36,17 @@ from review_common import (  # noqa: E402
     ReviewPrompt, ReviewSandbox, VcsRegistry, blocks, proof_label, run, settled,
 )
 
-RECEIPTS = Path.home() / ".claude" / "review-gate" / "receipts"
-LOG = Path.home() / ".claude" / "review-gate" / "evidence.log"
+def gate_dir() -> Path:
+    """Read at each use: a test (or a run) with another home keeps its receipts and log there."""
+    return Path.home() / ".claude" / "review-gate"
 OUTPUT_TAIL = 4000
 CLEAN_CHECK_TIMEOUT = 600
 
 
 def log(message: str) -> None:
-    LOG.parent.mkdir(parents=True, exist_ok=True)
-    with LOG.open("a", encoding="utf-8") as handle:
+    log_path = gate_dir() / "evidence.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as handle:
         handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + message + "\n")
 
 
@@ -132,12 +134,26 @@ class BaseRun:
                     copy.write_bytes(source.read_bytes())
                 elif copy.is_file():
                     copy.unlink()
-            try:
-                result = subprocess.run(argv, cwd=folder, capture_output=True, text=True, timeout=timeout)
-                exit_code, output = result.returncode, result.stdout + result.stderr
-            except subprocess.TimeoutExpired:
-                exit_code, output = 124, f"timed out after {timeout}s"
-        return {"base": base, "exit_code": exit_code, "tests": tests, "output_tail": output[-OUTPUT_TAIL:]}
+            exit_code, output = self._run(argv, folder, timeout)
+            outcome = {"base": base, "exit_code": exit_code, "tests": tests, "output_tail": output[-OUTPUT_TAIL:]}
+            if exit_code:
+                # The base's own tests must pass in the copy: otherwise the copy cannot run them at all (a file
+                # git ignores, dependencies outside the repository) and the failure says nothing about the change.
+                run(["git", "checkout", "--quiet", "--", "."], sandbox.worktree, 120)
+                run(["git", "clean", "-fdq"], sandbox.worktree, 120)
+                outcome["control_exit"], _control_output = self._run(argv, folder, timeout)
+                if outcome["control_exit"]:
+                    outcome["unsupported"] = (f"на базе {base[:10]} тесты падают и без новых тестов (копии не хватает "
+                                              "файлов вне git?): проверка на старом коде невозможна")
+        return outcome
+
+    @staticmethod
+    def _run(argv: list[str], folder: Path, timeout: int) -> tuple[int, str]:
+        try:
+            result = subprocess.run(argv, cwd=folder, capture_output=True, text=True, timeout=timeout)
+            return result.returncode, result.stdout + result.stderr
+        except subprocess.TimeoutExpired:
+            return 124, f"timed out after {timeout}s"
 
     @staticmethod
     def problem(receipt: dict) -> str | None:
@@ -192,8 +208,8 @@ class RunnerPolicy:
 class ReceiptStore:
     """JSON receipts under ~/.claude/review-gate/receipts."""
 
-    def __init__(self, root: Path = RECEIPTS):
-        self.root = root
+    def __init__(self, root: Path | None = None):
+        self.root = root or gate_dir() / "receipts"
 
     def _write(self, path: Path, data: dict) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)

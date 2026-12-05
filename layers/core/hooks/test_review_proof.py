@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -240,7 +241,7 @@ class TestsFailOnBaseTest(HermeticTest):
         git("add", "-A", cwd=self.work)
         git("commit", "-qm", "change", cwd=self.work)
 
-    def tested(self, **options) -> review_evidence.Verdict:
+    def run_tests(self, **options) -> review_evidence.Verdict:
         repository = review_evidence.Repository(self.work)
         cli = review_evidence.EvidenceCommands(repository, self.store)
         with contextlib.redirect_stdout(io.StringIO()):
@@ -249,24 +250,38 @@ class TestsFailOnBaseTest(HermeticTest):
 
     def test_a_change_with_a_test_that_fails_on_the_base_passes(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
-        verdict = self.tested()
+        verdict = self.run_tests()
         self.assertEqual(verdict.problems, [])
 
     def test_a_change_whose_tests_also_pass_on_the_base_is_stopped(self):
         self.commit({"m.py": "def f():\n    return 2 - 1\n"})
-        verdict = self.tested()
+        verdict = self.run_tests()
         self.assertTrue(any("проходят и на базе" in problem for problem in verdict.problems), verdict.problems)
 
     def test_a_change_said_to_keep_the_behaviour_passes_with_its_reason_on_record(self):
         self.commit({"m.py": "def f():\n    return 2 - 1\n"})
-        verdict = self.tested(no_behavior_change="refactoring: the same value, written differently")
+        verdict = self.run_tests(no_behavior_change="refactoring: the same value, written differently")
         self.assertEqual(verdict.problems, [])
         receipt = self.store.tests(review_evidence.Repository(self.work).head())[-1]
         self.assertEqual(receipt["base_run"]["reason"], "refactoring: the same value, written differently")
 
+    def test_a_base_that_fails_without_the_new_tests_proves_nothing(self):
+        # The tests need a file git ignores: the copy at the base has none and fails whatever the tests are.
+        (self.work / ".gitignore").write_text("local_settings.py\n")
+        (self.work / "local_settings.py").write_text("VALUE = 1\n")
+        self.commit({"test_m.py": "import local_settings\n" + self.unit_test(1)})
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        self.commit({"m.py": "def f():\n    return 2 - 1\n"})
+        verdict = self.run_tests()
+        self.assertEqual(verdict.problems, [])
+        self.assertTrue(any("невозможна" in warning for warning in verdict.warnings), verdict.warnings)
+        receipt = self.store.tests(review_evidence.Repository(self.work).head())[-1]
+        self.assertNotEqual(receipt["base_run"]["control_exit"], 0)
+
     def test_a_change_of_tests_alone_needs_no_run_on_the_base(self):
         self.commit({"test_m.py": self.unit_test(1) + "\n# one more note\n"})
-        self.assertEqual(self.tested().problems, [])
+        self.assertEqual(self.run_tests().problems, [])
 
 
 class SandboxSupportTest(HermeticTest):
@@ -490,6 +505,8 @@ class CodexHookFailureTest(HermeticTest):
     """A failure of the Codex gate itself: before a publication is recognised it lets the command through,
     after that it denies."""
 
+    real_programs = ("git",)
+
     def hook(self, parse=None, check=None, log=None) -> dict:
         import codex_publish_gate
 
@@ -503,6 +520,13 @@ class CodexHookFailureTest(HermeticTest):
                 mock.patch.object(sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(stdout):
             self.assertEqual(codex_publish_gate.hook(), 0)
         return json.loads(stdout.getvalue() or "{}")
+
+    @staticmethod
+    def wait_for(leave: mock.Mock) -> None:
+        """The watchdog runs in its own thread: it must reach os._exit while that is still replaced."""
+        deadline = time.monotonic() + 20
+        while not leave.called and time.monotonic() < deadline:
+            time.sleep(0.05)
 
     def test_a_crash_while_recognising_the_command_lets_it_through_with_a_warning(self):
         answer = self.hook(parse={"side_effect": ValueError("parser bug")})
@@ -548,11 +572,68 @@ class CodexHookFailureTest(HermeticTest):
                 return "allow", ""
 
             slow = mock.Mock(**{"return_value.check.side_effect": slow_check})
-            with mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.5), mock.patch.object(codex_publish_gate.os, "_exit"):
+            with mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.5), \
+                    mock.patch.object(codex_publish_gate.os, "_exit") as leave:
                 self.hook(parse={"return_value": mock.Mock()}, check={"new": slow})
+                self.wait_for(leave)
             self.assertLess(seen["seconds"], 4, "the reviewer outlived the hook")
             self.assertFalse(seen["copy"], "the review copy outlived the hook")
             self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1)
+
+    def test_a_gate_past_its_hook_limit_while_making_the_copy_leaves_no_copy(self):
+        import codex_publish_gate
+
+        real_git = shutil.which("git")
+        with tempfile.TemporaryDirectory() as directory:
+            top = Path(directory).resolve()
+            repo, programs = top / "repo", top / "bin"
+            repo.mkdir()
+            programs.mkdir()
+            git("init", "-q", cwd=repo)
+            (repo / "a.py").write_text("x = 1\n")
+            git("add", "-A", cwd=repo)
+            git("commit", "-qm", "base", cwd=repo)
+            slow = programs / "git"  # a checkout of a big repository: `worktree add` takes its time
+            slow.write_text(f'#!/bin/sh\n[ "$1 $2" = "worktree add" ] && sleep 2\nexec "{real_git}" "$@"\n')
+            slow.chmod(0o755)
+
+            def slow_check():
+                try:
+                    ReviewSandbox(repo, repo, GitAdapter()).__enter__()
+                except Exception:  # noqa: BLE001 - the add was killed; what is left on disk is what counts
+                    pass
+                return "allow", ""
+
+            gate = mock.Mock(**{"return_value.check.side_effect": slow_check})
+            # After os._exit nothing of the gate runs: its own cleanup must not hide what the watchdog left.
+            with mock.patch.dict(os.environ, {"PATH": f"{programs}{os.pathsep}{os.environ['PATH']}"}), \
+                    mock.patch.object(ReviewSandbox, "__exit__", lambda *args: None), \
+                    mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.5), \
+                    mock.patch.object(codex_publish_gate.os, "_exit") as leave:
+                self.hook(parse={"return_value": mock.Mock()}, check={"new": gate})
+                self.wait_for(leave)
+            time.sleep(2.5)  # an add that outlived the hook would have finished by now
+            self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1, "a review copy outlived the hook")
+
+    def test_the_watchdog_cleanup_keeps_to_its_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            git("init", "-q", cwd=repo)
+            (repo / "a.py").write_text("x = 1\n")
+            git("add", "-A", cwd=repo)
+            git("commit", "-qm", "base", cwd=repo)
+            sandbox = ReviewSandbox(repo, repo, GitAdapter())
+            sandbox.__enter__()
+            real_rmtree = shutil.rmtree
+            with mock.patch.object(review_common.shutil, "rmtree", lambda *args, **kwargs: time.sleep(3)):
+                started = time.monotonic()
+                review_common.LEFTOVERS.abandon(budget=0.5)
+                seconds = time.monotonic() - started
+            self.assertLess(seconds, 1.5, "a slow delete of the copy ran past the watchdog's budget")
+            self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1)
+            review_common.LEFTOVERS.sandboxes.clear()
+            for leftover in Path(tempfile.gettempdir()).glob(f"{sandbox.worktree.name}*"):
+                real_rmtree(leftover, ignore_errors=True)
 
     def test_a_crash_of_the_review_denies_the_publication(self):
         failing = mock.Mock(**{"return_value.check.side_effect": RuntimeError("codex: not logged in")})

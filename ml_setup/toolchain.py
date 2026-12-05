@@ -187,7 +187,7 @@ class Toolchain:
                 self.prompter.show("Официальный установщик Claude не сработал, ставлю Claude из npm-реестра…")
                 try:
                     self.claude_npm.install()
-                except (OSError, ValueError, KeyError, tarfile.TarError) as error:
+                except (OSError, ValueError, KeyError, tarfile.TarError, ToolchainError) as error:
                     raise ToolchainError(f"Claude не установлен: официальный установщик ({official.reason or official}) "
                                          f"и npm-реестр ({error}) недоступны") from error
             return

@@ -174,9 +174,15 @@ class ManagedBlock:
     def without_tool_blocks(text: str) -> str:
         return TOOL_BLOCK.sub(lambda match: match.group(0) if match.group(1) == "ml-setup" else "", text)
 
-    @staticmethod
-    def with_tool_blocks(text: str, blocks: list[tuple[str, str]]) -> str:
-        """`text` with these blocks in place of its blocks of the same name; the others are added at its end."""
+    @classmethod
+    def with_tool_blocks(cls, text: str, blocks: list[tuple[str, str]], only: bool = False) -> str:
+        """`text` with these blocks in place of its blocks of the same name; the others are added at its end.
+        `only`: the tool blocks of `text` that are not among them go (their tool removed them)."""
+        if only:
+            names = {name for name, _block in blocks}
+            text = TOOL_BLOCK.sub(lambda match: match.group(0) if match.group(1) in names or match.group(1) == "ml-setup"
+                                  else "", text)
+            text = re.sub(r"\n{3,}", "\n\n", text).rstrip("\n") + "\n" if text.strip() else ""
         for name, block in blocks:
             block = block if block.endswith("\n") else block + "\n"
             pattern = re.compile(rf"<!-- {re.escape(name)}:start -->.*?<!-- {re.escape(name)}:end -->\n?", re.S)
