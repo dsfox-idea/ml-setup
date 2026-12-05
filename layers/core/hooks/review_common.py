@@ -67,6 +67,35 @@ def windows_drive_path(text: str) -> str:
     return text
 
 
+class Leftovers:
+    """What a review leaves behind when its process ends without cleanup (the Codex gate ends itself with os._exit
+    before its hook times out): the process groups of running reviewers and the review copies."""
+
+    BUDGET = 10  # seconds
+
+    def __init__(self):
+        self.groups: set[int] = set()
+        self.sandboxes: list[ReviewSandbox] = []
+
+    def abandon(self, budget: float = BUDGET) -> None:
+        import signal
+
+        deadline = time.monotonic() + budget
+        for pid in list(self.groups):
+            try:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False, timeout=5)
+                else:
+                    os.killpg(pid, signal.SIGKILL)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        for sandbox in list(self.sandboxes):
+            sandbox.discard(max(1.0, deadline - time.monotonic()))
+
+
+LEFTOVERS = Leftovers()
+
+
 def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, str] | None = None,
              cwd: Path | None = None) -> subprocess.CompletedProcess:
     """subprocess.run that ends the whole process tree on a timeout. npm installs start the real program as a
@@ -102,6 +131,7 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
                     previous[signum] = signal.signal(signum, stop)
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True, env=env, cwd=cwd, start_new_session=posix)
+        LEFTOVERS.groups.add(process.pid)
         if deferred:
             stop(deferred[0], None)
         stdout, stderr = process.communicate(input_text, timeout=timeout)
@@ -129,6 +159,8 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
+        if process is not None:
+            LEFTOVERS.groups.discard(process.pid)
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
@@ -1032,6 +1064,7 @@ class ReviewSandbox:
     status compared before and after, and a reviewer that changed it voids the review."""
 
     CLEANUP = 90  # seconds after the review: removing the copy, or the status check of a working copy used in place
+    STALE = 6 * 3600  # a review copy this old belongs to no running review: its run ended without cleanup
 
     def __init__(self, root: Path, workdir: Path, adapter: "VcsAdapter", revision: str = "HEAD"):
         self.root, self.workdir, self.adapter, self.revision = root, workdir, adapter, revision
@@ -1044,6 +1077,7 @@ class ReviewSandbox:
     def __enter__(self) -> Path:
         if isinstance(self.adapter, GitAdapter):
             self.worktree = Path(tempfile.mkdtemp(prefix="review-worktree-"))
+            LEFTOVERS.sandboxes.append(self)
             try:
                 return self._enter_worktree()
             except BaseException:
@@ -1051,9 +1085,37 @@ class ReviewSandbox:
                 raise
         self.before = self._snapshot()
         self.scratch = Path(tempfile.mkdtemp(prefix="review-scratch-"))
+        LEFTOVERS.sandboxes.append(self)
         return self.workdir
 
+    def discard(self, seconds: float) -> None:
+        """Removes the copy at once, without waiting for the reviewer: for a run that is about to end."""
+        for folder in (self.worktree, self.scratch):
+            if folder is not None:
+                shutil.rmtree(folder, ignore_errors=True)
+        if self.worktree is not None:
+            try:
+                run(["git", "worktree", "prune"], self.root, max(1, int(seconds)))
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
+    def _sweep(self) -> None:
+        """Removes the review copies of ended runs (see Leftovers) from the repository and the temp folder."""
+        temp = Path(tempfile.gettempdir()).resolve()
+        for line in run(["git", "worktree", "list", "--porcelain"], self.root, 60).stdout.splitlines():
+            folder = Path(line[len("worktree "):]) if line.startswith("worktree ") else None
+            if folder is None or not folder.name.startswith("review-worktree-"):
+                continue
+            try:
+                stale = folder.resolve().parent == temp and time.time() - folder.stat().st_mtime > self.STALE
+            except OSError:
+                continue  # already gone: prune forgets it
+            if stale:
+                run(["git", "worktree", "remove", "--force", str(folder)], self.root, 60)
+                shutil.rmtree(folder, ignore_errors=True)
+
     def _enter_worktree(self) -> Path:
+        self._sweep()
         result = run(["git", "worktree", "add", "--detach", "--quiet", str(self.worktree), self.revision], self.root, 300)
         if result.returncode != 0:
             shutil.rmtree(self.worktree, ignore_errors=True)
@@ -1068,6 +1130,8 @@ class ReviewSandbox:
         return folder
 
     def __exit__(self, kind, error, trace) -> None:
+        if self in LEFTOVERS.sandboxes:
+            LEFTOVERS.sandboxes.remove(self)
         if self.worktree is not None:
             try:
                 run(["git", "worktree", "remove", "--force", str(self.worktree)], self.root, self.CLEANUP * 2 // 3)

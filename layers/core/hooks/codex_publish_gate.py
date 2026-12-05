@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from review_common import (  # noqa: E402
-    BLOCKING, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewSandbox, VcsRegistry, blocks, proof_label, settled,
+    BLOCKING, LEFTOVERS, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewSandbox, VcsRegistry, blocks, proof_label, settled,
     run,
 )
 
@@ -68,6 +68,7 @@ def emit(decision: str, message: str) -> None:
 def overrun() -> None:
     """Every step has a limit, but their sum can pass the hook's: deny before the agent drops the hook."""
     emit("deny", f"Публикация PR остановлена: Codex-ревью не уложилось в {HOOK_LIMIT} с. Повтори команду.")
+    LEFTOVERS.abandon()  # os._exit skips every cleanup: the reviewer and its copy would outlive the hook
     os._exit(0)
 
 

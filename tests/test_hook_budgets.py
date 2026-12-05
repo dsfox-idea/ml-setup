@@ -16,7 +16,7 @@ sys.path.insert(0, str(HOOKS))
 
 import codex_publish_gate  # noqa: E402
 import review_gate  # noqa: E402
-from review_common import CodexReviewer, ReviewSandbox  # noqa: E402
+from review_common import CodexReviewer, Leftovers, ReviewSandbox  # noqa: E402
 
 # Seconds a gate needs beyond its main budget, which already counts the diff and the review copy: removing the copy
 # (ReviewSandbox.CLEANUP) and writing the report.
@@ -41,7 +41,7 @@ class HookBudgetTest(unittest.TestCase):
 
     def test_the_codex_gate_denies_by_itself_before_its_hook_is_dropped(self):
         for timeout in self.registered("codex_publish_gate.py"):
-            self.assertGreaterEqual(timeout, codex_publish_gate.HOOK_LIMIT + 10)
+            self.assertGreaterEqual(timeout, codex_publish_gate.HOOK_LIMIT + Leftovers.BUDGET + 5)
         self.assertGreaterEqual(codex_publish_gate.HOOK_LIMIT, CodexReviewer.TIMEOUT + ReviewSandbox.CLEANUP)
 
 

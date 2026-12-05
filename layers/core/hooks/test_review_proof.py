@@ -101,6 +101,22 @@ class ReviewSandboxTest(unittest.TestCase):
         self.assertFalse(cwd.exists())
         self.assertEqual(self.worktrees(), 1)
 
+    def test_a_copy_left_by_an_ended_run_goes_away_with_the_next_review(self):
+        def leftover(age: float) -> Path:
+            folder = Path(tempfile.mkdtemp(prefix="review-worktree-"))
+            git("worktree", "add", "--detach", "--quiet", str(folder), "HEAD", cwd=self.repo)
+            os.utime(folder, (time.time() - age, time.time() - age))
+            self.addCleanup(lambda: subprocess.run(["git", "worktree", "remove", "--force", str(folder)], cwd=self.repo,
+                                                   capture_output=True, timeout=60))
+            return folder
+
+        stale, running = leftover(ReviewSandbox.STALE + 60), leftover(60)
+        with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()):
+            pass
+        self.assertFalse(stale.exists())
+        self.assertTrue(running.exists(), "a copy of a review that may still run stays")
+        self.assertEqual(self.worktrees(), 2)
+
     def test_a_reviewer_that_changes_a_working_copy_in_place_voids_the_review(self):
         status = self.repo / "status.txt"
         status.write_text("clean\n")
@@ -396,6 +412,31 @@ class CodexHookFailureTest(unittest.TestCase):
             answer = self.hook(parse={"return_value": mock.Mock()}, check={"new": slow})
         self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
         leave.assert_called_once_with(0)
+
+    def test_a_gate_past_its_hook_limit_ends_its_reviewer_and_removes_its_copy(self):
+        import codex_publish_gate
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            git("init", "-q", cwd=repo)
+            (repo / "a.py").write_text("x = 1\n")
+            git("add", "-A", cwd=repo)
+            git("commit", "-qm", "base", cwd=repo)
+            seen = {}
+
+            def slow_check():
+                with ReviewSandbox(repo, repo, GitAdapter()) as copy:
+                    started = time.monotonic()
+                    review_common.run_tree([sys.executable, "-c", "import time; time.sleep(5)"], "", 60, cwd=copy)
+                    seen.update(seconds=time.monotonic() - started, copy=copy.exists())
+                return "allow", ""
+
+            slow = mock.Mock(**{"return_value.check.side_effect": slow_check})
+            with mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.5), mock.patch.object(codex_publish_gate.os, "_exit"):
+                self.hook(parse={"return_value": mock.Mock()}, check={"new": slow})
+            self.assertLess(seen["seconds"], 4, "the reviewer outlived the hook")
+            self.assertFalse(seen["copy"], "the review copy outlived the hook")
+            self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1)
 
     def test_a_crash_of_the_review_denies_the_publication(self):
         failing = mock.Mock(**{"return_value.check.side_effect": RuntimeError("codex: not logged in")})
