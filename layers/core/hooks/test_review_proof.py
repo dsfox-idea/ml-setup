@@ -351,7 +351,7 @@ class SecondReviewOfProofTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 claude.ask("p", "{}")
         command = run_tree.call_args.args[0]
-        self.assertEqual(command[command.index("--add-dir") + 1], "/tmp/scratch")
+        self.assertEqual(command[command.index("--add-dir") + 1], str(Path("/tmp/scratch")))  # \\tmp\\scratch on Windows
 
 
 class CodexHookFailureTest(unittest.TestCase):

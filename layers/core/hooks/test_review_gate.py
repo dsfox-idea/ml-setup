@@ -371,21 +371,22 @@ class ProtectedBranchesTest(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.decide(command)["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIsNone(self.decide("git push fresh HEAD:main"))
-        self.assertIsNone(self.decide(f"git remote add new {self.root / 'empty.git'} && git push -u new main"))
+        self.assertIsNone(self.decide(f"git remote add new {(self.root / 'empty.git').as_posix()} && git push -u new main"))
 
     def test_set_url_keeps_the_default_branch_and_an_unreadable_url_is_not_empty(self):
         self.git("-C", str(self.work), "switch", "-q", "-c", "feature")
         remote = self.root / "remote.git"
-        self.assertEqual(self.decide(f"git remote set-url origin {remote} && git push origin trunk")["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(self.decide(f"git remote set-url origin {remote.as_posix()} && git push origin trunk")["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertEqual(self.decide('git remote set-url origin "$URL" && git push origin main')["hookSpecificOutput"]["permissionDecision"], "deny")
         with mock.patch.object(review_gate, "run", side_effect=subprocess.TimeoutExpired(["git"], 20)):
             self.assertTrue(review_gate.ProtectedBranches().url_has_branches(self.work, str(remote), missing_is_empty=True))
 
+    # Paths go into these command lines in POSIX spelling: an unquoted Windows path loses its backslashes in a shell.
     def test_a_first_push_to_a_remote_created_in_the_same_line_passes(self):
         missing = self.root / "not-yet.git"
-        self.assertIsNone(self.decide(f"git remote add new {missing} && git push -u new main"))
-        self.assertIsNone(self.decide(f"mkdir p && cd p && git init -q && git remote add origin {missing} && git push -u origin main"))
-        self.assertEqual(self.decide(f"git remote add up {self.root / 'remote.git'} && git push up main")["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIsNone(self.decide(f"git remote add new {missing.as_posix()} && git push -u new main"))
+        self.assertIsNone(self.decide(f"mkdir p && cd p && git init -q && git remote add origin {missing.as_posix()} && git push -u origin main"))
+        self.assertEqual(self.decide(f"git remote add up {(self.root / 'remote.git').as_posix()} && git push up main")["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_a_repository_gh_creates_in_the_line_takes_the_first_push(self):
         fresh = self.root / "fresh-repo"
