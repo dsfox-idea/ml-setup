@@ -306,6 +306,8 @@ class EntryPointTest(PhaseContextTestCase):
         stdout = io.StringIO()
         with mock.patch.object(sys, "stdin", io.StringIO(stdin)), mock.patch.object(sys, "stdout", stdout), \
                 mock.patch.dict(os.environ, environ or {}):
+            if "REVIEW_CHILD" not in (environ or {}):
+                os.environ.pop("REVIEW_CHILD", None)  # a reviewer runs these tests with it set
             code = phase_context.main()
         return code, stdout.getvalue()
 
