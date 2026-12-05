@@ -674,6 +674,18 @@ class CodexHookFailureTest(HermeticTest):
                 for leftover in Path(tempfile.gettempdir()).glob(f"{sandbox.worktree.name}*"):
                     real_rmtree(leftover, ignore_errors=True)
 
+    def test_a_gate_that_answers_during_the_watchdog_cleanup_waits_for_it(self):
+        import codex_publish_gate
+
+        cleaned = []
+        gate = mock.Mock(**{"return_value.check.side_effect": lambda: time.sleep(0.4) or ("allow", "")})
+        with mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.2), \
+                mock.patch.object(codex_publish_gate.os, "_exit") as leave, \
+                mock.patch.object(review_common.LEFTOVERS, "abandon", lambda *args, **kwargs: time.sleep(1) or cleaned.append(1)):
+            self.hook(parse={"return_value": mock.Mock()}, check={"new": gate})
+            self.assertEqual(cleaned, [1], "the hook ended while the watchdog was still removing the copy")
+            self.wait_for(leave)
+
     def test_a_gate_that_answers_after_the_watchdog_prints_one_answer(self):
         import codex_publish_gate
 

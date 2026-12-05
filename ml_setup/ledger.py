@@ -113,6 +113,8 @@ class Journal:
             return
         path.parent.mkdir(parents=True, exist_ok=True)
         partial = path.with_name(path.name + ".part")
+        if mode is None and path.exists():
+            mode = path.stat().st_mode & 0o7777
         fill(partial)
         if mode is not None:
             partial.chmod(mode)

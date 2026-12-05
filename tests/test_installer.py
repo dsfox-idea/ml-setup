@@ -273,6 +273,13 @@ class ForeignBlockTest(InstallerBase):
         self.uninstall()
         self.assertEqual(path.read_text(encoding="utf-8"), original)
 
+    def test_a_tool_block_removed_from_the_middle_keeps_the_lines_around_it(self):
+        path = self.rules_file("first line\n" + self.TOOL.format(version=1) + "last line\n")
+        self.install(self.profile(["claude"], workplace=False))
+        path.write_text(path.read_text(encoding="utf-8").replace(self.TOOL.format(version=1), ""), encoding="utf-8")
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8"), "first line\nlast line\n")
+
     def test_a_file_of_tool_blocks_alone_needs_no_bak(self):
         original = self.TOOL.format(version=1)
         path = self.rules_file(original)
@@ -281,6 +288,16 @@ class ForeignBlockTest(InstallerBase):
         self.assertIn(original, path.read_text(encoding="utf-8"))
         self.uninstall()
         self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+
+class KeptModeTest(InstallerBase):
+    def test_a_settings_file_only_its_owner_reads_stays_so(self):
+        settings = self.home / ".claude" / "settings.json"
+        settings.chmod(0o600)
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
+        self.uninstall()
+        self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
 
 
 class RestoredModeTest(InstallerBase):

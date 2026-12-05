@@ -36,6 +36,7 @@ class ShellQuotingTest(HermeticTest):
                         'echo "a"',
                         'python3 -c "print(1)"',
                         'git commit -m "use `rg` here"',
+                        'echo python3 "`date`"', 'python3 report.py --since "`date +%F`"',
                         'python3 -I /tmp/edit.py'):
             with self.subTest(command=command):
                 self.assertFalse(self.denied(command))

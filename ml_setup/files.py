@@ -183,11 +183,24 @@ class ManagedBlock:
         `only`: the tool blocks of `text` that are not among them go (their tool removed them)."""
         if only:
             names = {name for name, _block in blocks} | {"ml-setup"}
-            removed = re.compile(r"\n?(<!-- ([\w.-]+):start -->.*?<!-- \2:end -->\n?)", re.S)
-            starts_bare = not text.startswith("\n")
-            text = removed.sub(lambda match: match.group(0) if match.group(2) in names else "", text)
-            if starts_bare:
-                text = text.lstrip("\n")
+            kept = []
+            position = 0
+            for match in TOOL_BLOCK.finditer(text):
+                if match.group(1) in names:
+                    continue
+                before = text[position:match.start()]
+                after = text[match.end():]
+                # A blank line set the block apart: it goes with it when nothing follows or another blank line does.
+                if before.endswith("\n\n") and (not after or after.startswith("\n")):
+                    before = before[:-1]
+                elif not text[:match.start()].strip() and after.startswith("\n"):
+                    after_skip = len(after) - len(after.lstrip("\n"))
+                    kept.append(before)
+                    position = match.end() + after_skip
+                    continue
+                kept.append(before)
+                position = match.end()
+            text = "".join(kept) + text[position:]
         for name, block in blocks:
             block = block if block.endswith("\n") else block + "\n"
             pattern = re.compile(rf"<!-- {re.escape(name)}:start -->.*?<!-- {re.escape(name)}:end -->\n?", re.S)

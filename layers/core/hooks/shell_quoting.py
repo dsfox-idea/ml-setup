@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from review_common import ShellCommand  # noqa: E402
 
 INTERPRETERS = re.compile(r"^(python[0-9.]*|node|ruby|perl|php)$")
+SCRIPT_FLAGS = {"-c", "-e", "-E", "--eval", "-p", "--print", "-r"}  # the next word is the script itself
 REASON = ("Обратная кавычка внутри \"...\" у {program}: shell выполнит `{body}` как команду раньше, чем скрипт "
           "запустится. Запиши скрипт в файл (Write) и запусти {program} -I ФАЙЛ, или возьми его в одинарные кавычки.")
 
@@ -38,15 +39,14 @@ def refusal(command: str, depth: int = 0) -> dict | None:
     for start, body, quoted in line.substitutions():
         if not quoted or line.text[start] != "`":
             continue
+        # The word the backtick sits in, closed where it stands: the script when the word before it is -c / -e
+        # and an interpreter comes earlier (sudo -u x, nice, exec, uv run ... may stand before it).
         commands = ShellCommand(line.text[:start] + '"').commands()
-        program = ShellCommand.program(commands[-1]) if commands else []
-        if program and not INTERPRETERS.match(Path(program[0]).name):
-            # sudo -u x, nice -n 5, exec, uv run ...: the interpreter is the first word that names one.
-            program = next((program[index:] for index, word in enumerate(program) if INTERPRETERS.match(Path(word).name)),
-                           program)
-        if program and INTERPRETERS.match(Path(program[0]).name):
+        words = commands[-1] if commands else []
+        interpreters = [Path(word).name for word in words[:-2] if INTERPRETERS.match(Path(word).name)]
+        if len(words) >= 3 and words[-2] in SCRIPT_FLAGS and interpreters:
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                           "permissionDecisionReason": REASON.format(program=Path(program[0]).name, body=body)}}
+                                           "permissionDecisionReason": REASON.format(program=interpreters[-1], body=body)}}
     return None
 
 
