@@ -14,7 +14,7 @@ For a quick ballpark the owner asked for, one run is enough. Still check questio
 
 - Write the claim you expect to make, in the words you would ship ("export is 30% faster at p50 on the 60k-row dataset"), the result that would change the decision, and the noise floor you expect. The questions test that sentence.
 - Read the measurement script. Note what it times, counts, and ignores.
-- Check the machine is quiet. Windows: `Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 5`, `nvidia-smi`, `Get-Process | Sort-Object CPU -Descending | Select -First 10`. Linux/mac: `uptime`, `nproc`, `top`. If it is busy and you cannot stop what runs, interleave the sides so both see the same noise, and say so.
+- Check the machine is quiet. Windows: `Get-Counter '\Processor(_Total)\% Processor Time' -SampleInterval 1 -MaxSamples 5`, `nvidia-smi`, `Get-Process | Sort-Object CPU -Descending | Select -First 10`. Linux: `uptime`, `nproc`, `top`. macOS: `uptime`, `sysctl -n hw.ncpu`, `top -l 1`. If it is busy and you cannot stop what runs, interleave the sides so both see the same noise, and say so.
 
 ## The questions
 

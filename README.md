@@ -126,7 +126,8 @@ A layer's Codex rules must contain its phase rules inline, since Codex has no ph
 own questions (`questions` in `layer.json`).
 
 `layers/pstack` is an optional layer in this repository: four engineering skills for Claude Code adapted from
-[pstack](https://github.com/backnotprop/pstack) (MIT, `skills/LICENSE-pstack`), all started by hand:
+pstack (Lauren Tan's skills from cursor/plugins, mirrored at [backnotprop/pstack](https://github.com/backnotprop/pstack); MIT,
+`skills/LICENSE-pstack`), all started by hand:
 `/benchmark-checklist` vets a measured number before it is reported, `/blast-radius` finds what a change breaks
 beyond its diff and proves the one fact it is safe because of, `/correct` makes the mistakes agents repeat in a
 repository impossible, and `/create-verification-skill` generates a project's `verify-<app>` skill that drives the
