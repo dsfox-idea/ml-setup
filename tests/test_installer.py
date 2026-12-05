@@ -188,6 +188,19 @@ class InstallerBase(unittest.TestCase):
         return [hook["command"] for groups in data.get("hooks", {}).values() for group in groups for hook in group["hooks"]]
 
 
+class ChangeKindTest(InstallerBase):
+    """Whether a step changed anything comes from the kind of each change, never from its wording."""
+
+    def test_every_change_of_a_run_has_a_kind(self):
+        from ml_setup.changes import Change
+
+        profile = self.profile(["claude", "codex"], workplace=True)
+        recorded = [change for installer in (self.install(profile), self.install(profile), self.uninstall())
+                    for change in installer.changes + installer.writer.changes]
+        self.assertTrue(recorded)
+        self.assertEqual([change for change in recorded if not isinstance(change, Change)], [])
+
+
 class InstallerTest(InstallerBase):
     def test_full_cycle(self):
         self.install(self.profile(["claude", "codex"], workplace=True))

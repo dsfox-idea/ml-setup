@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from ml_setup.changes import Change, ChangeKind  # noqa: E402
 from ml_setup.prompter import Prompter  # noqa: E402
 from ml_setup.report import EXIT_DONE, EXIT_INTERRUPTED, EXIT_PARTIAL, EXIT_STOPPED, Report  # noqa: E402
 from ml_setup.runner import CommandError  # noqa: E402
@@ -39,7 +40,7 @@ class Flaky:
         self.calls += 1
         if self.calls <= self.failures:
             raise self.error
-        return StepResult(Status.DONE, "сделано", ["файл записан"])
+        return StepResult(Status.DONE, "сделано", [Change(ChangeKind.ADDED, "файл записан")])
 
 
 def steps(first: Flaky, optional: bool = False) -> list[Step]:
@@ -126,8 +127,9 @@ class ReportTest(unittest.TestCase):
 
     def test_changes_are_counted_by_kind_and_kept_items_are_not_changes(self):
         results = [
-            (Step("files", "Файлы", Flaky(0)), StepResult(Status.DONE, "", ["a", "b"])),
-            (Step("mcp", "MCP", Flaky(0), kind="mcp"), StepResult(Status.DONE, "", ["claude: MCP x добавлен", "claude: MCP y оставлен твой"])),
+            (Step("files", "Файлы", Flaky(0)), StepResult(Status.DONE, "", [Change(ChangeKind.ADDED, "a"), Change(ChangeKind.UPDATED, "b")])),
+            (Step("mcp", "MCP", Flaky(0), kind="mcp"), StepResult(Status.DONE, "", [Change(ChangeKind.ADDED, "claude: MCP x добавлен"),
+                                                                     Change(ChangeKind.KEPT, "claude: MCP y оставлен твой")])),
         ]
         self.assertIn("Изменено: 2 файла, 1 MCP", Report(results, Path("setup.log")).text())
 
@@ -139,7 +141,8 @@ class ReviewFindingsTest(unittest.TestCase):
         self.assertEqual(describe(error), "код 128: fatal: could not resolve host (git clone https://example.org/x)")
 
     def test_a_note_alone_leaves_the_step_unchanged_and_is_not_counted(self):
-        result = StepResult.from_changes(["блок правил оставлен с твоими правками: ~/.claude/CLAUDE.md"], "уже актуальны")
+        result = StepResult.from_changes([Change(ChangeKind.KEPT, "блок правил оставлен с твоими правками: ~/.claude/CLAUDE.md")],
+                                         "уже актуальны")
         self.assertEqual(result.status, Status.UNCHANGED)
         report = Report([(Step("rules", "Правила", Flaky(0)), result)], Path("setup.log"))
         self.assertIn("Изменено: ничего", report.text())
@@ -170,10 +173,17 @@ class ThirdReviewStepsTest(unittest.TestCase):
 
 class FourthReviewStepsTest(unittest.TestCase):
     def test_an_installed_program_is_a_change_and_a_kept_one_is_not(self):
+        from ml_setup.changes import Change, ChangeKind
         from ml_setup.steps import is_change
-        self.assertTrue(is_change("поставлен gh"))
-        self.assertFalse(is_change("claude: MCP x оставлен твой"))
-        self.assertEqual(StepResult.from_changes(["поставлен gh"], "уже стоит").status, Status.DONE)
+        installed = Change(ChangeKind.ADDED, "поставлен gh")  # "поставлен" contains "оставлен": words cannot decide
+        self.assertTrue(is_change(installed))
+        self.assertFalse(is_change(Change(ChangeKind.KEPT, "claude: MCP x оставлен твой")))
+        self.assertEqual(StepResult.from_changes([installed], "уже стоит").status, Status.DONE)
+
+    def test_a_change_without_a_kind_is_refused(self):
+        from ml_setup.steps import is_change
+        with self.assertRaisesRegex(TypeError, "Change"):
+            is_change("поставлен gh")
 
 
 class LinuxFindingsTest(unittest.TestCase):

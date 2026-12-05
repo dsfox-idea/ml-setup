@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .changes import Change, ChangeKind
 from .ledger import Ledger, digest
 from .prompter import Prompter
 
@@ -78,16 +79,16 @@ class FileWriter:
             if not owned and not self.question.allows(path.name, f"Файл {path}", current.decode("utf-8", "replace"),
                                                       data.decode("utf-8", "replace")):
                 self.ledger.files.pop(name, None)
-                self.changes.append(f"оставлен как есть: {path}")
+                self.changes.append(Change(ChangeKind.KEPT, f"оставлен как есть: {path}"))
                 return
             if not self.dry_run:
                 backup = self.backups.save(path, self.home)
                 # The person's content (theirs from the start, taken over, or their edit of ours) comes back on uninstall.
                 if not owned or name in self.ledger.adopted_files:
                     self.ledger.replaced_files.setdefault(name, str(backup))
-            self.changes.append(f"обновлен: {path}")
+            self.changes.append(Change(ChangeKind.UPDATED, f"обновлен: {path}"))
         else:
-            self.changes.append(f"создан: {path}")
+            self.changes.append(Change(ChangeKind.ADDED, f"создан: {path}"))
         if not self.dry_run:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
@@ -113,15 +114,15 @@ class FileWriter:
                     self.ledger.adopted_files.remove(name)
             elif self.ledger.owns_unchanged(path):
                 if backup and Path(backup).is_file():
-                    self.changes.append(f"возвращен твой файл из бэкапа: {path}")
+                    self.changes.append(Change(ChangeKind.RESTORED, f"возвращен твой файл из бэкапа: {path}"))
                     if not self.dry_run:
                         shutil.copy2(backup, path)
                 else:
-                    self.changes.append(f"удален (больше не входит в сетап): {path}")
+                    self.changes.append(Change(ChangeKind.REMOVED, f"удален (больше не входит в сетап): {path}"))
                     if not self.dry_run:
                         path.unlink()
             elif path.exists():
-                self.changes.append(f"оставлен, есть твои правки: {path}")
+                self.changes.append(Change(ChangeKind.KEPT, f"оставлен, есть твои правки: {path}"))
             if not self.dry_run:
                 self.ledger.files.pop(name, None)
                 self.ledger.replaced_files.pop(name, None)

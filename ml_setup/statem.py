@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from .changes import Change, ChangeKind
 from .files import FileWriter
 from .ledger import Ledger
 from .oslayout import OsLayout
@@ -27,7 +28,7 @@ class StatemInstaller:
             if not dry_run:
                 source.parent.mkdir(parents=True, exist_ok=True)
             self.runner.run([self.git, "clone", "--quiet", REPOSITORY_URL, str(source)], timeout=DOWNLOAD)
-            self.changes.append(f"StateM скачан: {source}")
+            self.changes.append(Change(ChangeKind.ADDED, f"StateM скачан: {source}"))
             if not dry_run:
                 self.ledger.created(source)
         current = self.runner.probe([self.git, "-C", str(source), "rev-parse", "HEAD"])
@@ -35,7 +36,7 @@ class StatemInstaller:
         if changed:
             self.runner.run([self.git, "-C", str(source), "fetch", "--quiet", "origin"], timeout=DOWNLOAD)
             self.runner.run([self.git, "-C", str(source), "checkout", "--quiet", PINNED_COMMIT], timeout=DOWNLOAD)
-            self.changes.append(f"StateM переключен на {PINNED_COMMIT[:7]}")
+            self.changes.append(Change(ChangeKind.UPDATED, f"StateM переключен на {PINNED_COMMIT[:7]}"))
         python = self.layout.venv_python(self.layout.statem_venv)
         if not python.exists():
             self.runner.run([self.uv, "venv", "--quiet", "--python", PYTHON_VERSION, str(self.layout.statem_venv)], timeout=DOWNLOAD)
@@ -45,7 +46,7 @@ class StatemInstaller:
         importable = self.runner.probe([str(python), "-c", "import statem"]) if python.exists() else None
         if changed or not importable or importable.returncode != 0:
             self.runner.run([self.uv, "pip", "install", "--quiet", "--python", str(python), str(source)], timeout=DOWNLOAD)
-            self.changes.append(f"StateM установлен в {self.layout.statem_venv}")
+            self.changes.append(Change(ChangeKind.ADDED, f"StateM установлен в {self.layout.statem_venv}"))
         cli = self.layout.claude_dir / "statem" / "statem_cli.py"
         if self.layout.is_windows:
             writer.write(self.layout.bin_dir / "statem.cmd", f'@"{python}" "{cli}" %*\r\n'.encode())

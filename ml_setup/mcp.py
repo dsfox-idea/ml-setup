@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .detect import Environment
+from .changes import Change, ChangeKind
 from .ledger import Ledger
 from .prompter import Prompter
 from .runner import QUICK, CommandRunner
@@ -105,7 +106,7 @@ class McpInstaller:
         for name in sorted(owned - wanted - set(keep)):
             if name in existing and name not in adopted:
                 self._remove(name)
-                self.changes.append(f"{self.agent}: MCP {name} удален")
+                self.changes.append(Change(ChangeKind.REMOVED, f"{self.agent}: MCP {name} удален"))
         adopted[:] = [name for name in adopted if name in wanted or name in keep]
         # Recorded as each command succeeds: a failed run must not leave added servers looking like the person's.
         kept = self.ledger.mcp[self.agent] = [name for name in owned if name in wanted or name in keep]
@@ -124,7 +125,7 @@ class McpInstaller:
                         f"mcp_conflict:{server.name}",
                         f"У {self.agent} уже есть свой MCP-сервер {server.name} ({shown}). Заменить версией сетапа? "
                         "При удалении сетапа твой вариант не вернется.", False):
-                    self.changes.append(f"{self.agent}: MCP {server.name} оставлен твой")
+                    self.changes.append(Change(ChangeKind.KEPT, f"{self.agent}: MCP {server.name} оставлен твой"))
                     continue
                 self._remove(server.name)
                 if server.name in adopted:
@@ -138,7 +139,8 @@ class McpInstaller:
                 continue
             if server.name not in kept:
                 kept.append(server.name)
-            self.changes.append(f"{self.agent}: MCP {server.name} {'обновлен' if current else 'добавлен'}")
+            self.changes.append(Change(ChangeKind.UPDATED if current else ChangeKind.ADDED,
+                                       f"{self.agent}: MCP {server.name} {'обновлен' if current else 'добавлен'}"))
 
     def remove_all(self) -> None:
         existing = self.existing()

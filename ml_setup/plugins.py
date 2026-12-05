@@ -7,6 +7,7 @@ import logging
 from pathlib import Path
 
 from .detect import Environment
+from .changes import Change, ChangeKind
 from .ledger import Ledger
 from .runner import QUICK, CommandError, CommandRunner
 
@@ -71,27 +72,27 @@ class PluginInstaller:
         desired = self.desired()
         if MARKETPLACE not in self._known_marketplaces():
             self.runner.run([self._claude(), "plugin", "marketplace", "add", str(MARKETPLACE_DIR)], timeout=QUICK)
-            self.changes.append(f"маркетплейс плагинов {MARKETPLACE} подключен")
+            self.changes.append(Change(ChangeKind.ADDED, f"маркетплейс плагинов {MARKETPLACE} подключен"))
             if MARKETPLACE not in self.ledger.marketplaces:
                 self.ledger.marketplaces.append(MARKETPLACE)
         installed = self._installed()
         for plugin in [plugin for plugin in self.ledger.plugins if plugin not in desired]:
             if plugin in installed and plugin not in self.ledger.plugins_adopted:
                 if self._try([self._claude(), "plugin", "uninstall", plugin], f"удалить плагин {plugin}"):
-                    self.changes.append(f"плагин {plugin} удален")
+                    self.changes.append(Change(ChangeKind.REMOVED, f"плагин {plugin} удален"))
             self.ledger.plugins.remove(plugin)
         self.ledger.plugins_adopted = [plugin for plugin in self.ledger.plugins_adopted if plugin in desired]
         for plugin in desired:
             name = plugin.split("@", 1)[0]
             elsewhere = sorted(other for other in installed if other.split("@", 1)[0] == name and other != plugin)
             if elsewhere and plugin not in self.ledger.plugins:
-                self.changes.append(f"плагин {name} уже стоит из другого источника ({elsewhere[0]}), оставлен он")
+                self.changes.append(Change(ChangeKind.KEPT, f"плагин {name} уже стоит из другого источника ({elsewhere[0]}), оставлен он"))
                 continue
             if plugin in installed:
                 if plugin not in self.ledger.plugins and plugin not in self.ledger.plugins_adopted:
                     self.ledger.plugins_adopted.append(plugin)
             elif self._try([self._claude(), "plugin", "install", plugin, "--scope", "user"], f"установить плагин {plugin}"):
-                self.changes.append(f"плагин {plugin} установлен")
+                self.changes.append(Change(ChangeKind.ADDED, f"плагин {plugin} установлен"))
             else:
                 continue
             if plugin not in self.ledger.plugins:
