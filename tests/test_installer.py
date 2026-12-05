@@ -234,7 +234,8 @@ class InstallerTest(InstallerBase):
         self.assertFalse((self.home / ".claude/hooks/test_phase_context.py").exists())
         commands = self.hook_commands(self.settings())
         self.assertIn("their-stop-hook", commands)
-        for script in ("phase_context.py", "codex_publish_gate.py", "statem_stop.py", "workplace_gate.py", "review_gate.py"):
+        for script in ("phase_context.py", "codex_publish_gate.py", "statem_stop.py", "workplace_gate.py", "review_gate.py",
+                       "shell_quoting.py"):
             self.assertTrue(any(script in command for command in commands), script)
         self.assertEqual(self.settings()["permissions"]["defaultMode"], "auto")
         self.assertIn("Bash(vcsx push *)", self.settings()["permissions"]["allow"])
