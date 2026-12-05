@@ -157,8 +157,10 @@ class ShellCommand:
                              r"(?:'[^']*'|\"[^\"]*\"|[^\s;&|()<>'\"])+")
 
     def __init__(self, text: str):
-        joined = self.without_line_continuations(text)
-        self.text = self.without_redirections(self.without_comments(self.HEREDOC.sub(lambda match: match.group(3), joined)))
+        # Comments go before continuations are joined: the shell does not continue a comment line, so a comment that
+        # ends with `\` must not swallow the command on the next line.
+        uncommented = self.without_comments(self.HEREDOC.sub(lambda match: match.group(3), text))
+        self.text = self.without_redirections(self.without_line_continuations(uncommented))
 
     @classmethod
     def without_line_continuations(cls, text: str) -> str:
@@ -173,10 +175,10 @@ class ShellCommand:
     def without_redirections(cls, text: str) -> str:
         """The line without redirections (`2>&1`, `> log`, `&>/dev/null`, `<<< "x"`) outside quotes: their operands
         are not arguments of the command, and `git push 2>&1` must not read as remote `2`, refspec `1`."""
-        quoted = {index for index, _char, single, double in cls.scan(text) if single or double}
-        # Matching runs on a copy with quoted text masked, so a `>` inside quotes ("a -> b", "<x@y>") neither starts
-        # a match nor lets one run past the closing quote and swallow a real redirection after it.
-        masked = "".join("x" if index in quoted and char not in "'\"" else char for index, char in enumerate(text))
+        literal = cls.literal_positions(text)
+        # Matching runs on a copy with quoted and escaped text masked, so a `>` inside quotes ("a -> b", "\\<TODO\\>")
+        # or an escaped `\\>` neither starts a match nor lets one run past a quote and swallow what follows.
+        masked = "".join("x" if index in literal else char for index, char in enumerate(text))
         # An operand with a command substitution keeps it: the command inside still runs and must be seen.
         cut = [match.span() for match in cls.REDIRECTION.finditer(masked)
                if "$(" not in text[match.start():match.end()] and "`" not in text[match.start():match.end()]]
@@ -185,22 +187,51 @@ class ShellCommand:
         return text
 
     @staticmethod
-    def scan(text: str):
-        """(position, character, inside single quotes, inside double quotes) for each character the shell reads;
-        the character after a backslash outside single quotes is skipped."""
-        index, single, double = 0, False, False
+    def _walk(text: str):
+        """(position, character, inside single quotes, inside double quotes, escaped by a backslash) for every
+        character. `$'...'` is single-quoted text in which a backslash escapes, as in bash."""
+        index, single, double, ansi = 0, False, False, False
         while index < len(text):
             char = text[index]
-            yield index, char, single, double
+            yield index, char, single, double, False
             if single:
-                single = char != "'"
+                if ansi and char == "\\" and index + 1 < len(text):
+                    index += 1
+                    yield index, text[index], True, double, True
+                elif char == "'":
+                    single = ansi = False
             elif char == "\\":
-                index += 1
+                if index + 1 < len(text):
+                    index += 1
+                    yield index, text[index], single, double, True
             elif char == "'" and not double:
-                single = True
+                single, ansi = True, index > 0 and text[index - 1] == "$"
             elif char == '"':
                 double = not double
             index += 1
+
+    @classmethod
+    def scan(cls, text: str):
+        """(position, character, inside single quotes, inside double quotes) for each character the shell reads;
+        the character after a backslash outside single quotes is skipped."""
+        for index, char, single, double, escaped in cls._walk(text):
+            if not escaped:
+                yield index, char, single, double
+
+    @classmethod
+    def literal_positions(cls, text: str) -> set[int]:
+        """Positions of text the shell takes literally: inside quotes, and escaped characters with their backslash.
+        The quote characters that open and close a quoted part are not included."""
+        positions: set[int] = set()
+        previous = -1
+        for index, char, single, double, escaped in cls._walk(text):
+            delimiter = not escaped and ((char == "'" and not double) or (char == '"' and not single))
+            if escaped:
+                positions.update((previous, index))
+            elif (single or double) and not delimiter:
+                positions.add(index)
+            previous = index
+        return positions
 
     @classmethod
     def without_comments(cls, text: str) -> str:
@@ -210,7 +241,10 @@ class ShellCommand:
         for index, char, single, double in cls.scan(text):
             if index < skip_to or single or double or char != "#":
                 continue
-            if index == 0 or text[index - 1] in " \t\n;&|()":
+            before = index
+            while before >= 2 and text[before - 2:before] == "\\\n":
+                before -= 2  # a continued line: what counts is the character before the `\\` + newline
+            if before == 0 or text[before - 1] in " \t\n;&|()":
                 end = text.find("\n", index)
                 skip_to = len(text) if end < 0 else end
                 cut.append((index, skip_to))

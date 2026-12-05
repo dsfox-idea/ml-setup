@@ -194,6 +194,7 @@ def repository_slug(url: str) -> str | None:
 
 
 UNKNOWN = "?"
+CREATED_IN_LINE = "<repository created in this line>"
 UNRESOLVED_PUSH = "<unresolved>"
 ALL_BRANCHES = "*"
 
@@ -266,6 +267,9 @@ class LineState:
         self.remotes: dict[tuple[str, str], str] = {}
 
     def follow(self, words: list[str], directory: Path) -> None:
+        if Path(words[0]).name == "gh":
+            self._follow_gh(words, directory)
+            return
         subcommand, directory = git_subcommand(words, directory)
         if subcommand is None:
             return
@@ -282,6 +286,24 @@ class LineState:
             names = [word for word in rest[1:] if not word.startswith("-")]
             if len(names) >= 2:
                 self.remotes[(key, names[0])] = names[1]
+
+    def _follow_gh(self, words: list[str], directory: Path) -> None:
+        """`gh repo create ... --source=DIR [--remote=NAME]` makes an empty repository and adds it as a remote."""
+        if words[1:3] != ["repo", "create"]:
+            return
+        source, remote, index = None, "origin", 3
+        while index < len(words):
+            option, equals, value = words[index].partition("=")
+            if option in ("-s", "--source", "-r", "--remote") and not equals and index + 1 < len(words):
+                value, index = words[index + 1], index + 1
+            if option in ("-s", "--source"):
+                source = value
+            elif option in ("-r", "--remote"):
+                remote = value
+            index += 1
+        if source is not None:
+            target = Path(source) if Path(source).is_absolute() else directory / source
+            self.remotes[(self.protected.root(target), remote)] = CREATED_IN_LINE
 
     def _switched_to(self, subcommand: str, rest: list[str], directory: Path) -> str | None:
         """The branch checked out afterwards; UNKNOWN when it cannot be told; None when the branch stays."""
@@ -300,8 +322,8 @@ class LineState:
                 tracked = next((other for other in rest[index + 1:] if not other.startswith("-")), None)
                 return tracked.split("/", 1)[-1] if tracked else UNKNOWN
         names = [word for word in rest if not word.startswith("-")]
-        if not names:
-            return None
+        if not names or (subcommand == "checkout" and len(names) > 1):
+            return None  # `git checkout <tree-ish> <paths>` restores files and keeps the branch
         if unresolved(names[0]):
             return UNKNOWN
         # A path (`git checkout README.md`) or a commit leaves no branch checked out under a new name.
@@ -322,7 +344,10 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
     the hook cannot resolve (an unknown checked-out branch, a refspec the shell expands) counts as protected."""
     protected = protected or ProtectedBranches()
     state = LineState(protected)
-    for words, directory in ShellCommand(command).launched(cwd, {"git"}):
+    for words, directory in ShellCommand(command).launched(cwd, {"git", "gh"}):
+        if Path(words[0]).name == "gh":
+            state.follow(words, directory)
+            continue
         subcommand, push_directory = git_subcommand(words, directory)
         if subcommand != "push":
             state.follow(words, directory)
@@ -333,6 +358,8 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
             continue
         remote = pushed_remote(arguments) or protected.push_remote(push_directory, state.current(push_directory))
         added_url = state.added_url(push_directory, remote)
+        if added_url == CREATED_IN_LINE:
+            continue  # the repository was created empty in this line: its first branch comes by a direct push
         if protected.exempt(push_directory, added_url or remote):
             continue
         names = protected.names(push_directory, remote)

@@ -112,7 +112,10 @@ class ReviewGateTest(unittest.TestCase):
                                   ("git checkout main -- && git merge feature && git push", Branches()),
                                   ("git push \\\n  origin HEAD:main", Branches()),
                                   ('git commit -m "rename a -> b" && git push 2>&1 | grep -v "remote:"', on_main),
-                                  ('git commit -m "x\n\nCo-Authored-By: A <a@b.c>" && git push 2>&1', on_main), ('grep -q x <<< "$(git push origin main 2>&1)"', Branches())):
+                                  ('git commit -m "x\n\nCo-Authored-By: A <a@b.c>" && git push 2>&1', on_main),
+                                  ("# sync with the remote \\\ngit push origin main", Branches()),
+                                  ('grep -c "\\<TODO\\>" notes.txt; git push origin main; echo "done"', Branches()),
+                                  ("echo $'x\\' > \"' ; git push origin main; echo \"y\"", Branches()), ('grep -q x <<< "$(git push origin main 2>&1)"', Branches())):
             with self.subTest(command=command):
                 answer = self.decide(command, self.present, branches=branches)
                 self.assertTrue(self.denied(answer))
@@ -127,6 +130,7 @@ class ReviewGateTest(unittest.TestCase):
                                   ("git checkout -b fix && git commit -am x && git push -u origin HEAD", on_main),
                                   ("git switch -c fix main && git push -u origin fix", on_main),
                                   ("git checkout main -- a.txt && git push", Branches()),
+                                  ("git checkout main package-lock.json && git commit -qam x && git push", Branches()),
                                   ("git push origin main", Branches(exempt={"origin"})), ("git push", Branches(current="main", exempt={"origin"})),
                                   ("git commit -m 'git push origin main'", on_main)):
             with self.subTest(command=command):
@@ -382,6 +386,23 @@ class ProtectedBranchesTest(unittest.TestCase):
         self.assertIsNone(self.decide(f"git remote add new {missing} && git push -u new main"))
         self.assertIsNone(self.decide(f"mkdir p && cd p && git init -q && git remote add origin {missing} && git push -u origin main"))
         self.assertEqual(self.decide(f"git remote add up {self.root / 'remote.git'} && git push up main")["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_repository_gh_creates_in_the_line_takes_the_first_push(self):
+        fresh = self.root / "fresh-repo"
+        self.git("init", "-q", "-b", "main", str(fresh))
+        payload = {"tool_name": "Bash", "cwd": str(fresh)}
+        class Unreadable(review_gate.ProtectedBranches):
+            def url_has_branches(self, *args, **kwargs):
+                return True  # no remote answers: only knowing that gh just made the repository lets the push through
+
+        for command in ("gh repo create demo --private --source=. --remote=origin && git push -u origin main",
+                        "gh repo create o/demo --private -s . && git push -u origin main"):
+            with self.subTest(command=command):
+                self.assertIsNone(review_gate.decide({**payload, "tool_input": {"command": command}}, PullRequests(set()),
+                                                     Unreadable(review_gate.HookConfig({})), "claude"))
+        refused = review_gate.decide({**payload, "tool_input": {"command": "gh repo create demo --private && git push -u origin main"}},
+                                     PullRequests(set()), review_gate.ProtectedBranches(review_gate.HookConfig({})), "claude")
+        self.assertEqual(refused["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_a_remote_added_in_the_line_with_an_ext_url_is_refused_without_running_it(self):
         marker = self.root / "ran"
