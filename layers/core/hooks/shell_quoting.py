@@ -44,6 +44,9 @@ def refusal(command: str, depth: int = 0) -> dict | None:
             body = line._nested_body(line._shell_behind_wrappers(program))
             if body is not None and (answer := refusal(body, depth + 1)):
                 return answer  # bash -c '...': the inner shell reads its body afresh
+        for body, _directory in line.nested(Path.cwd()):
+            if answer := refusal(body, depth + 1):
+                return answer  # $(...) runs its body as a command line of its own
     for start, body, quoted in line.substitutions():
         if not quoted or line.text[start] != "`":
             continue
