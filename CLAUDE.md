@@ -1,0 +1,21 @@
+# ml-setup
+
+Rules of this repository and what enforces each. A rule without a check here is a wish: add the check, not
+stronger wording.
+
+| Rule | Enforced by |
+|---|---|
+| Every external command has a time limit, or says that a person drives it | `tests/test_no_unbounded_commands.py` |
+| A test sees nothing of the machine it runs on (home, PATH, inherited agent variables, Ctrl+C) | `tests/test_hermetic.py`: every test class derives from `layers/core/hooks/test_support.HermeticTest` |
+| Whether a step changed anything comes from the kind of each change, never its wording | `ml_setup.changes.Change`; `steps.is_change` refuses a plain string |
+| A run killed at any write can be continued by the next run and by uninstall | `ml_setup.ledger.Journal`; `tests/test_crash_safety.py` kills a run at every write |
+| A dry run takes the real run's path and changes nothing | `tests/test_dry_run.py` |
+| Blocks other tools keep in CLAUDE.md / AGENTS.md stay there | `tests/test_installer.py::ForeignBlockTest` |
+| A hook finishes inside the timeout it is registered with | `tests/test_hook_budgets.py` |
+| Rule references resolve; rules that once drifted say the same to Claude and Codex | `tests/test_rule_references.py` |
+| After a publishing command is recognised, any failure of a gate denies it | `layers/core/hooks/test_review_gate.py`, `test_review_proof.py::CodexHookFailureTest` |
+| Before a PR is published: tests on HEAD, a test that fails on the base, an independent review | `layers/core/hooks/review_gate.py` with the receipts of `review_evidence.py` |
+| Shell commands are read with `review_common.ShellCommand` only | `layers/core/hooks/test_one_shell_parser.py` |
+| No backtick inside a double-quoted interpreter script | `layers/core/hooks/shell_quoting.py` |
+
+Verification runs locally: `.claude/skills/verify-ml-setup` (both suites, a dry run on macOS, a Linux VM).
