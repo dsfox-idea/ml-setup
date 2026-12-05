@@ -158,6 +158,23 @@ class RuleReferencesTest(unittest.TestCase):
             self.assertEqual(rendered.codex.dangling(set(mirrored)), [])
             self.assertEqual(sorted(set(mirrored) - self.known(rendered)), [])
 
+    # Rules whose Codex text once drifted from Claude's into the opposite behaviour: they must stay word for word.
+    SAME_TEXT = ("13", "23", "40", "PUB-2", "PUB-3")
+
+    @staticmethod
+    def rule(texts: list[RuleText], rule_id: str) -> str:
+        lines = [line for text in texts for line in text.text.splitlines() if line.startswith(f"{rule_id}. ")]
+        return lines[0] if lines else ""
+
+    def test_rules_that_drifted_say_the_same_for_codex(self):
+        for name, (profile, extra) in SCENARIOS.items():
+            rendered = Rendered(profile, extra)
+            for rule_id in self.SAME_TEXT:
+                with self.subTest(scenario=name, rule=rule_id):
+                    claude = self.rule([rendered.claude, *rendered.phases.values()], rule_id)
+                    self.assertTrue(claude)
+                    self.assertEqual(self.rule([rendered.codex], rule_id), claude)
+
     def test_identity_and_address_follow_the_profile(self):
         rendered = Rendered(*SCENARIOS["core + workplace"])
         self.assertIn("a@work.example", rendered.phases["publish"].text)
