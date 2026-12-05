@@ -36,6 +36,13 @@ class HermeticTestTest(HermeticTest):
         self.assertNotIn("REVIEW_CHILD", os.environ)
         self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
 
+    def test_programs_a_test_starts_do_not_come_from_the_machine(self):
+        import subprocess
+
+        found = subprocess.run(["/bin/sh", "-c", "command -v claude codex brew || true"], capture_output=True, text=True,
+                               timeout=30).stdout.strip()
+        self.assertEqual(found, "", "a child process of a test found the machine's agents")
+
     def test_every_test_class_is_hermetic(self):
         loose = sorted(f"{cls.__module__}.{cls.__name__}" for start in (REPOSITORY / "tests", HOOKS)
                        for cls in test_classes(start) if not issubclass(cls, HermeticTest))

@@ -126,6 +126,9 @@ class BaseRun:
         tests = [name for name in files if TEST_FILE.search(name)]
         if not [name for name in files if not TEST_FILE.search(name) and Path(name).suffix.lower() not in DOC_SUFFIXES]:
             return {"base": base, "skipped": "изменены только тесты и документы"}
+        if "/" in argv[0] and not Path(argv[0]).is_absolute():
+            # .venv/bin/python: the copy of the base has no ignored folders, the runner of HEAD's folder serves both.
+            argv = [str((directory / argv[0]).absolute()), *argv[1:]]
         sandbox = ReviewSandbox(repository.root, directory, repository.adapter, revision=base)
         with sandbox:
             inside = directory.resolve().relative_to(repository.root.resolve())
@@ -141,6 +144,9 @@ class BaseRun:
             folder.mkdir(parents=True, exist_ok=True)
             exit_code, output = self._run(argv, folder, timeout)
             outcome = {"base": base, "exit_code": exit_code, "tests": tests, "output_tail": output[-OUTPUT_TAIL:]}
+            if exit_code == 127:
+                outcome["unsupported"] = f"на базе {base[:10]} раннер не запустился: проверка на старом коде невозможна"
+                return outcome
             if exit_code and existed:
                 # The base's own tests must pass in the copy: otherwise the copy cannot run them at all (a file
                 # git ignores, dependencies outside the repository) and the failure says nothing about the change.
@@ -159,6 +165,8 @@ class BaseRun:
             return result.returncode, result.stdout + result.stderr
         except subprocess.TimeoutExpired:
             return 124, f"timed out after {timeout}s"
+        except OSError as error:
+            return 127, f"the runner did not start in the copy of the base: {error}"
 
     @staticmethod
     def problem(receipt: dict) -> str | None:
@@ -171,6 +179,13 @@ class BaseRun:
         return (f"тесты `{' '.join(receipt['command'])}` проходят и на базе {base_run['base'][:10]}: они не проверяют "
                 "изменение. Добавь тест, который падает на старом коде, или, если поведение не меняется, запусти test "
                 "--no-behavior-change '<почему>' -- <раннер>")
+
+
+def stated_reason(store: "ReceiptStore", head: str) -> str:
+    """The last --no-behavior-change reason of a passing test run of HEAD: the reviewer must have seen it."""
+    reasons = [receipt["base_run"]["reason"] for receipt in store.tests(head)
+               if receipt.get("exit_code") == 0 and (receipt.get("base_run") or {}).get("reason")]
+    return reasons[-1] if reasons else ""
 
 
 class ReviewerChoice:
@@ -313,6 +328,10 @@ class Evidence:
                 f"--repo {self.repository.root} --requirements <тикет/описание PR>"
             )
             return
+        stated = stated_reason(self.store, head)
+        if stated and receipt.get("behavior_reason") != stated:
+            verdict.problems.append(f"ревьюер не проверял довод «{stated}» (--no-behavior-change): запусти review еще раз")
+            return
         if receipt.get("truncated"):
             verdict.warnings.append(f"дифф длиннее {MAX_PATCH_CHARS} символов: ревьюер видел только его начало ({len(receipt['files'])} файлов в диффе)")
         findings = receipt["findings"]
@@ -407,7 +426,7 @@ class EvidenceCommands:
         if not patches.parts:
             raise EvidenceError(f"no code changes between {base} and HEAD")
         known = self.store.review_by_digest(patches.digest())
-        if known and not known.get("proof_problem"):
+        if known and not known.get("proof_problem") and known.get("behavior_reason", "") == stated_reason(self.store, head):
             known.update(head=head, base=base)
             self.store.put_review(known)
             log(f"review {head[:10]} reuses digest={known['digest'][:12]}")
@@ -435,6 +454,7 @@ class EvidenceCommands:
             "warnings": list(reviewer.warnings),
             # A rerun that failed proved nothing: the next `review` of the same diff runs again.
             "proof_problem": not settled(reviewer.warnings),
+            "behavior_reason": stated_reason(self.store, head),
             "disputes": {}, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }
         path = self.store.put_review(receipt)
@@ -452,11 +472,10 @@ class EvidenceCommands:
     def _requirements(self, requirements: Path, head: str) -> str:
         """The description, and the author's word that the behaviour stays, for the reviewer to check."""
         text = requirements.read_text(encoding="utf-8", errors="replace")
-        reasons = [receipt["base_run"]["reason"] for receipt in self.store.tests(head)
-                   if (receipt.get("base_run") or {}).get("reason")]
-        if reasons:
+        reason = stated_reason(self.store, head)
+        if reason:
             text += ("\n\nАвтор заявил, что изменение не меняет поведение, поэтому ни один тест не падает на старом коде: "
-                     f"{reasons[-1]}. Проверь это утверждение: изменение поведения без теста — находка.")
+                     f"{reason}. Проверь это утверждение: изменение поведения без теста — находка.")
         return text
 
     def dispute(self, number: int, reason: str) -> int:

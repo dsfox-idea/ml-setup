@@ -57,7 +57,12 @@ class HermeticTest(unittest.TestCase):
                     path = os.pathsep.join([str(programs), *own])
                 return real_which(command, mode, path=path)
 
+            # Child processes too: the system's folders, the folders of real_programs and the test's own.
+            system = [folder for folder in ("/usr/bin", "/bin", "/usr/sbin", "/sbin") if Path(folder).is_dir()]
+            path = [str(programs), *dict.fromkeys(str(Path(found_path).parent) for found_path in found.values() if found_path),
+                    *system] if os.name != "nt" else [str(programs), os.environ.get("PATH", "")]
             environment = {name: str(self.test_home) for name in HOME_VARIABLES}
+            environment["PATH"] = os.pathsep.join(path)
             environment.update({name: str(self.test_home / folder) for name, folder in FOLDER_VARIABLES.items()})
             stack.enter_context(mock.patch.dict(os.environ, environment))
             for name in INHERITED:

@@ -289,6 +289,18 @@ class ForeignBlockTest(InstallerBase):
         self.uninstall()
         self.assertEqual(path.read_text(encoding="utf-8"), "first line\nlast line\n")
 
+    def test_two_blocks_of_one_tool_both_stay_and_come_back(self):
+        first = "<!-- tool:start -->\none\n<!-- tool:end -->\n"
+        second = "<!-- tool:start -->\ntwo\n<!-- tool:end -->\n"
+        original = "mine\n\n" + first + "\nmiddle\n\n" + second
+        path = self.rules_file(original)
+        self.install(self.profile(["claude"], workplace=False))
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(first, text)
+        self.assertIn(second, text)
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+
     def test_a_file_of_tool_blocks_alone_needs_no_bak(self):
         original = self.TOOL.format(version=1)
         path = self.rules_file(original)
@@ -339,6 +351,14 @@ class SymlinkTest(InstallerBase):
 
 
 class KeptModeTest(InstallerBase):
+    def test_rules_only_their_owner_reads_stay_so_in_the_bak_and_after_uninstall(self):
+        rules = self.home / ".claude" / "CLAUDE.md"
+        rules.chmod(0o600)
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertEqual((self.home / ".claude" / "CLAUDE.md.bak").stat().st_mode & 0o777, 0o600)
+        self.uninstall()
+        self.assertEqual(rules.stat().st_mode & 0o777, 0o600)
+
     def test_a_settings_file_only_its_owner_reads_stays_so(self):
         settings = self.home / ".claude" / "settings.json"
         settings.chmod(0o600)

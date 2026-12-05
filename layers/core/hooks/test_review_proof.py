@@ -139,7 +139,7 @@ class ReviewSandboxTest(HermeticTest):
 class EvidenceVerdictTest(HermeticTest):
     def verdict(self, findings: list[dict]) -> review_evidence.Verdict:
         repository = mock.Mock(root=Path("/r"), default_base=lambda: "main")
-        store = mock.Mock(review_pointer=lambda head: {"digest": "d", "base": "main"},
+        store = mock.Mock(review_pointer=lambda head: {"digest": "d", "base": "main"}, tests=lambda head: [],
                           review_by_digest=lambda digest: {"reviewer": "R", "findings": findings, "disputes": {}, "files": []})
         evidence = review_evidence.Evidence(repository, store)
         verdict = review_evidence.Verdict([], [], [])
@@ -304,6 +304,28 @@ class TestsFailOnBaseTest(HermeticTest):
                 [sys.executable, "-m", "unittest", "discover", "-s", "."], "pkg", 120)
         verdict = review_evidence.Evidence(repository, self.store).verdict(("test",))
         self.assertEqual(verdict.problems, [])
+
+    def test_a_runner_given_by_a_relative_path_runs_on_the_base_too(self):
+        venv = self.work / ".venv" / "bin"
+        venv.mkdir(parents=True)
+        (self.work / ".gitignore").write_text(".venv/\n")
+        (venv / "python").symlink_to(sys.executable)
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        repository = review_evidence.Repository(self.work)
+        with contextlib.redirect_stdout(io.StringIO()):
+            review_evidence.EvidenceCommands(repository, self.store).test(
+                [".venv/bin/python", "-m", "unittest", "discover", "-s", "."], None, 120)
+        self.assertEqual(review_evidence.Evidence(repository, self.store).verdict(("test",)).problems, [])
+
+    def test_a_review_made_before_the_behaviour_claim_does_not_count(self):
+        self.commit({"m.py": "def f():\n    return 2 - 1\n"})
+        repository = review_evidence.Repository(self.work)
+        head = repository.head()
+        self.store.put_review({"kind": "review", "head": head, "base": repository.default_base(), "digest": "d",
+                               "files": [], "findings": [], "disputes": {}, "reviewer": "R", "warnings": []})
+        self.run_tests(no_behavior_change="refactoring")
+        verdict = review_evidence.Evidence(repository, self.store).verdict()
+        self.assertTrue(any("refactoring" in problem for problem in verdict.problems), verdict.problems)
 
     def test_a_change_of_tests_alone_needs_no_run_on_the_base(self):
         self.commit({"test_m.py": self.unit_test(1) + "\n# one more note\n"})

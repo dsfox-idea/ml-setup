@@ -40,6 +40,7 @@ class ShellQuotingTest(HermeticTest):
                         'git commit -m "use `rg` here"',
                         'echo python3 "`date`"', 'python3 report.py --since "`date +%F`"',
                         'python3 deploy.py -c "`git rev-parse --show-toplevel`/deploy.yml"',
+                        'python3 -m pytest -c "`git rev-parse --show-toplevel`/pytest.ini"',
                         'python3 -I /tmp/edit.py'):
             with self.subTest(command=command):
                 self.assertFalse(self.denied(command))

@@ -201,12 +201,19 @@ class ManagedBlock:
                 kept.append(before)
                 position = match.end()
             text = "".join(kept) + text[position:]
+        queues: dict[str, list[str]] = {}
         for name, block in blocks:
-            block = block if block.endswith("\n") else block + "\n"
-            pattern = re.compile(rf"<!-- {re.escape(name)}:start -->.*?<!-- {re.escape(name)}:end -->\n?", re.S)
-            if pattern.search(text):
-                text = pattern.sub(lambda match: block if match.group(0).endswith("\n") else block[:-1], text, count=1)
-            else:
+            queues.setdefault(name, []).append(block if block.endswith("\n") else block + "\n")
+
+        def replaced(match: re.Match) -> str:
+            queue = queues.get(match.group(1))
+            if not queue:
+                return match.group(0)
+            block = queue.pop(0)  # the n-th block of a tool takes the place of its n-th block
+            return block if match.group(0).endswith("\n") else block[:-1]
+        text = TOOL_BLOCK.sub(replaced, text)
+        for queue in queues.values():
+            for block in queue:
                 text = text.rstrip("\n") + "\n\n" + block if text.strip() else block
         return text
 

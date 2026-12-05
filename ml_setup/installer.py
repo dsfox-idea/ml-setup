@@ -391,10 +391,11 @@ class Installer:
                 self.ledger.blocks[str(path)] = {**state, "digest": None}
                 self.journal.save()
                 # Whole or not at all: a .bak cut short would be taken for a finished move on the next run.
+                mode = path.stat().st_mode & 0o7777 if path.exists() else None  # rules only the owner reads stay so
                 if current is None:
-                    self.journal.write_bytes(backup, path.read_bytes())  # the whole file: byte for byte, line endings too
+                    self.journal.write_bytes(backup, path.read_bytes(), mode)  # the whole file: byte for byte, line endings too
                 else:
-                    self.journal.write_text(backup, own)
+                    self.journal.write_bytes(backup, own.encode("utf-8"), mode)
                 self.changes.append(Change(ChangeKind.ADDED, f"твои правила сохранены: {backup}"))
         text = ManagedBlock.with_tool_blocks(ManagedBlock.alone(rules), tools) if backup else block.merged(rules)
         self.ledger.blocks[str(path)] = {**state, "digest": None}

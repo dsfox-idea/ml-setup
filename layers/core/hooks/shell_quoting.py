@@ -21,7 +21,7 @@ INTERPRETERS = re.compile(r"^(python[0-9.]*|node|ruby|perl|php)$")
 SCRIPT_FLAGS = {"--eval", "--print"}  # long forms; short ones may be bundled: -c, -ne, -lpe, -Ic
 SHORT_SCRIPT_FLAG = re.compile(r"^-[A-Za-z]*[ceEpr]$")
 GLUED_SCRIPT = re.compile(r"^-[A-Za-z]*[ceEr]")  # -c"..." : the script in the same word as its flag
-OPTION_VALUES = {"-W", "-X", "-m", "-r", "--require", "-M", "--import"}  # options whose value is the next word
+OPTION_VALUES = {"-W", "-X", "-r", "--require", "-M", "--import"}  # options whose value is the next word
 REASON = ("Обратная кавычка внутри \"...\" у {program}: shell выполнит `{body}` как команду раньше, чем скрипт "
           "запустится. Запиши скрипт в файл (Write) и запусти {program} -I ФАЙЛ, или возьми его в одинарные кавычки.")
 
@@ -67,8 +67,8 @@ def script_interpreter(words: list[str]) -> str | None:
                 return Path(words[index]).name if GLUED_SCRIPT.match(word) and len(word) > 2 else None
             if position == len(words) - 2 and (word in SCRIPT_FLAGS or SHORT_SCRIPT_FLAG.match(word)):
                 return Path(words[index]).name
-            if not word.startswith("-"):
-                return None  # a script name: what follows are its own arguments
+            if not word.startswith("-") or word == "-m":
+                return None  # a script name, or python -m module: what follows are its own arguments
             position += 2 if word in OPTION_VALUES else 1
     return None
 
