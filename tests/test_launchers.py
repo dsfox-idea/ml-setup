@@ -17,7 +17,7 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 
 @unittest.skipUnless(shutil.which("git") and shutil.which("uv"), "needs git and uv")
 class StandaloneLauncherTest(HermeticTest):
-    real_programs = ("git", "uv")
+    real_programs = ("git", "uv", "python3.12", "python3")
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

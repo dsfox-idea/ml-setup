@@ -182,12 +182,16 @@ class ManagedBlock:
         """`text` with these blocks in place of its blocks of the same name; the others are added at its end.
         `only`: the tool blocks of `text` that are not among them go (their tool removed them)."""
         if only:
-            names = {name for name, _block in blocks} | {"ml-setup"}
+            counts: dict[str, int] = {"ml-setup": 1 << 30}
+            for name, _block in blocks:
+                counts[name] = counts.get(name, 0) + 1
+            seen: dict[str, int] = {}
             kept = []
             position = 0
             for match in TOOL_BLOCK.finditer(text):
-                if match.group(1) in names:
-                    continue
+                seen[match.group(1)] = seen.get(match.group(1), 0) + 1
+                if seen[match.group(1)] <= counts.get(match.group(1), 0):
+                    continue  # a block the tool still keeps: replaced below; one it no longer has goes
                 before = text[position:match.start()]
                 after = text[match.end():]
                 # A blank line set the block apart: it goes with it when nothing follows or another blank line does.

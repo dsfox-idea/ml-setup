@@ -18,9 +18,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from review_common import ShellCommand  # noqa: E402
 
 INTERPRETERS = re.compile(r"^(python[0-9.]*|node|ruby|perl|php)$")
-SCRIPT_FLAGS = {"--eval", "--print"}  # long forms; short ones may be bundled: -c, -ne, -lpe, -Ic
-SHORT_SCRIPT_FLAG = re.compile(r"^-[A-Za-z]*[ceEpr]$")
-GLUED_SCRIPT = re.compile(r"^-[A-Za-z]*[ceEr]")  # -c"..." : the script in the same word as its flag
+# The short flags whose value is the script, by interpreter; they may be bundled (-ne, -Ic) or glued (-c"...").
+SCRIPT_LETTERS = {"python": "c", "node": "ep", "ruby": "e", "perl": "eE", "php": "r"}
+LONG_SCRIPT_FLAGS = {"--eval", "--print"}  # node; also as --eval="..."
 OPTION_VALUES = {"-W", "-X", "-r", "--require", "-M", "--import"}  # options whose value is the next word
 REASON = ("Обратная кавычка внутри \"...\" у {program}: shell выполнит `{body}` как команду раньше, чем скрипт "
           "запустится. Запиши скрипт в файл (Write) и запусти {program} -I ФАЙЛ, или возьми его в одинарные кавычки.")
@@ -60,13 +60,19 @@ def script_interpreter(words: list[str]) -> str | None:
     for index in range(len(words) - 1):
         if not INTERPRETERS.match(Path(words[index]).name):
             continue
+        program = Path(words[index]).name
+        kind = re.sub(r"[0-9.]+$", "", program)
+        letters = SCRIPT_LETTERS[kind]
+        longs = LONG_SCRIPT_FLAGS if kind == "node" else set()
+        flag = re.compile(rf"^-[A-Za-z]*[{letters}]$")
+        glued = re.compile(rf"^-[A-Za-z]*[{letters}].")  # -c"..." : the script in the same word as its flag
         position = index + 1
         while position < len(words):
             word = words[position]
             if position == len(words) - 1:
-                return Path(words[index]).name if GLUED_SCRIPT.match(word) and len(word) > 2 else None
-            if position == len(words) - 2 and (word in SCRIPT_FLAGS or SHORT_SCRIPT_FLAG.match(word)):
-                return Path(words[index]).name
+                return program if glued.match(word) or word.startswith(tuple(f"{long}=" for long in longs)) else None
+            if position == len(words) - 2 and (flag.match(word) or word in longs):
+                return program
             if not word.startswith("-") or word == "-m":
                 return None  # a script name, or python -m module: what follows are its own arguments
             position += 2 if word in OPTION_VALUES else 1

@@ -301,6 +301,15 @@ class ForeignBlockTest(InstallerBase):
         self.uninstall()
         self.assertEqual(path.read_text(encoding="utf-8"), original)
 
+    def test_one_of_two_tool_blocks_removed_is_not_brought_back(self):
+        first = "<!-- tool:start -->\none\n<!-- tool:end -->\n"
+        second = "<!-- tool:start -->\ntwo\n<!-- tool:end -->\n"
+        path = self.rules_file("mine\n\n" + first + "\n" + second)
+        self.install(self.profile(["claude"], workplace=False))
+        path.write_text(path.read_text(encoding="utf-8").replace(first, ""), encoding="utf-8")
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8").count("<!-- tool:start -->"), 1)
+
     def test_a_file_of_tool_blocks_alone_needs_no_bak(self):
         original = self.TOOL.format(version=1)
         path = self.rules_file(original)

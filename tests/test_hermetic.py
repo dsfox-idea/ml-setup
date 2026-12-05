@@ -43,6 +43,20 @@ class HermeticTestTest(HermeticTest):
                                timeout=30).stdout.strip()
         self.assertEqual(found, "", "a child process of a test found the machine's agents")
 
+    def test_a_real_program_does_not_bring_its_neighbours(self):
+        import subprocess
+
+        class WithGit(HermeticTest):
+            real_programs = ("git",)
+
+            def runTest(self):
+                self.found = subprocess.run(["/bin/sh", "-c", "command -v git; command -v claude codex brew || true"],
+                                            capture_output=True, text=True, timeout=30).stdout.split()
+
+        probe = WithGit()
+        probe.run()
+        self.assertEqual(len(probe.found), 1, probe.found)
+
     def test_every_test_class_is_hermetic(self):
         loose = sorted(f"{cls.__module__}.{cls.__name__}" for start in (REPOSITORY / "tests", HOOKS)
                        for cls in test_classes(start) if not issubclass(cls, HermeticTest))

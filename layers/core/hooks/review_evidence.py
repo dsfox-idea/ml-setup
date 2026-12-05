@@ -103,7 +103,9 @@ class Repository:
         return self.adapter.covers(self.root, base, self.default_base())
 
 
-TEST_FILE = re.compile(r"(^|/)(tests?/|test_[^/]*$|[^/]*_test\.[A-Za-z]+$|[^/]*\.(test|spec)\.[A-Za-z]+$)")
+TEST_FILE = re.compile(r"(^|/)(tests?/|__tests__/|spec/|test_[^/]*$|[^/]*_(test|spec)\.[A-Za-z]+$|[^/]*\.(test|spec)\.[A-Za-z]+$)")
+# Folders git ignores that tests need to run: the copy of the base gets them as links to HEAD's.
+DEPENDENCY_FOLDERS = ("node_modules", ".venv", "venv")
 
 
 class BaseRun:
@@ -142,6 +144,11 @@ class BaseRun:
                 elif copy.is_file():
                     copy.unlink()
             folder.mkdir(parents=True, exist_ok=True)
+            for place in dict.fromkeys([Path("."), inside]):
+                for name in DEPENDENCY_FOLDERS:
+                    source, copy = repository.root / place / name, sandbox.worktree / place / name
+                    if source.is_dir() and not copy.exists():
+                        copy.symlink_to(source.resolve(), target_is_directory=True)
             exit_code, output = self._run(argv, folder, timeout)
             outcome = {"base": base, "exit_code": exit_code, "tests": tests, "output_tail": output[-OUTPUT_TAIL:]}
             if exit_code == 127:

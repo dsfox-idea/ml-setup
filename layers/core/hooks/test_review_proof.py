@@ -327,6 +327,25 @@ class TestsFailOnBaseTest(HermeticTest):
         verdict = review_evidence.Evidence(repository, self.store).verdict()
         self.assertTrue(any("refactoring" in problem for problem in verdict.problems), verdict.problems)
 
+    def test_dependencies_git_ignores_reach_the_copy_of_the_base(self):
+        # npm runners and their packages live in node_modules, which git ignores: the copy of the base needs it.
+        (self.work / ".gitignore").write_text("node_modules/\n")
+        (self.work / "node_modules").mkdir()
+        (self.work / "node_modules" / "dep.py").write_text("VALUE = 1\n")
+        self.commit({"test_m.py": "import sys\nsys.path.insert(0, 'node_modules')\nimport dep\n" + self.unit_test(1)})
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        self.commit({"m.py": "def f():\n    return 2 - 1\n"})
+        repository = review_evidence.Repository(self.work)
+        verdict = self.run_tests()
+        receipt = self.store.tests(repository.head())[-1]
+        self.assertNotIn("unsupported", receipt["base_run"], receipt["base_run"])
+        self.assertTrue(any("проходят и на базе" in problem for problem in verdict.problems), verdict.problems)
+
+    def test_tests_in_a_jest_folder_count_as_tests(self):
+        self.assertTrue(review_evidence.TEST_FILE.search("src/__tests__/x.js"))
+        self.assertTrue(review_evidence.TEST_FILE.search("spec/models/user_spec.rb"))
+
     def test_a_change_of_tests_alone_needs_no_run_on_the_base(self):
         self.commit({"test_m.py": self.unit_test(1) + "\n# one more note\n"})
         self.assertEqual(self.run_tests().problems, [])
