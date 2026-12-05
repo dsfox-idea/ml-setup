@@ -525,10 +525,10 @@ class SandboxSupportTest(HermeticTest):
 class CarriedBlockerTest(HermeticTest):
     """An open P0-P1 of the earlier round is checked again on the new HEAD by running its proof."""
 
-    def run_with(self, output: str) -> dict:
+    def run_with(self, output: str, exit_code: int = 1) -> dict:
         def ask(self, prompt, schema):
             if "Выполни по очереди" in prompt:
-                return {"results": [{"index": 1, "exit_code": 1, "output": output}]}, None
+                return {"results": [{"index": 1, "exit_code": exit_code, "output": output}]}, None
             return {"summary": "s", "findings": []}, None
 
         carried = [finding("P1", command="python3 r.py", observed="boom", title="still there?", confirmed=True)]
@@ -542,8 +542,13 @@ class CarriedBlockerTest(HermeticTest):
         self.assertTrue(blocks(answer["findings"][0]))
 
     def test_a_fixed_blocker_stops_blocking(self):
-        answer = self.run_with("all fine")
+        answer = self.run_with("Ran 1 test\nOK", exit_code=0)
         self.assertFalse(blocks(answer["findings"][0]))
+
+    def test_a_blocker_whose_proof_no_longer_runs_keeps_blocking(self):
+        # The reviewer's script lived in the earlier round's copy: its absence proves no fix.
+        answer = self.run_with("python3: can't open file 'r.py': No such file or directory", exit_code=2)
+        self.assertTrue(blocks(answer["findings"][0]))
 
 
 class ReviewFindingsOfProofTest(HermeticTest):

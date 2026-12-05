@@ -58,6 +58,15 @@ def carry(findings: list[dict], carried) -> list[dict]:
     return added
 
 
+def settle_carried(added: list[dict]) -> None:
+    """A carried blocker stops blocking only when its proof ran cleanly (exit 0) without showing the defect. A proof
+    that no longer runs (its script lived in the earlier round's copy) proves no fix: it keeps blocking until the
+    defect is fixed with a proof that runs, or the finding is disputed."""
+    for item in added:
+        if not item.get("confirmed") and (item.get("proof_check") or {}).get("exit_code") != 0:
+            item["proof_unchecked"] = True
+
+
 def proof_label(item: dict) -> str:
     if item.get("confirmed"):
         return "подтверждена запуском"
@@ -875,8 +884,9 @@ class CodexReviewer:
         remaining = deadline - time.monotonic()
         check = ProofCheck(lambda prompt, schema: self._exec_schema(prompt, schema, "workspace-write", cwd,
                                                                     timeout=remaining, effort="low"))
-        carry(answer["findings"], carried)
+        added = carry(answer["findings"], carried)
         check.confirm(answer["findings"])
+        settle_carried(added)
         if check.problem:
             self.warnings.append(check.problem)
         return answer
@@ -987,8 +997,9 @@ class ClaudeReviewer:
         structured = self._checked(structured)
         verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=900, settings=CLAUDE_SANDBOX, writable=scratch)
         check = ProofCheck(lambda prompt, answer_schema: verifier.ask(prompt, json.dumps(answer_schema))[0])
-        carry(structured["findings"], carried)
+        added = carry(structured["findings"], carried)
         check.confirm(structured["findings"])
+        settle_carried(added)
         if check.problem:
             self.warnings.append(check.problem)
         return structured
