@@ -332,6 +332,15 @@ class FileWriterTest(TempDirTest):
         self.assertFalse(path.exists())
         self.assertEqual((ledger.files, ledger.pending), ({}, []))
 
+    def test_two_runs_in_one_second_keep_their_own_backups(self):
+        path = self.root / "config.toml"
+        path.write_text("first run's", encoding="utf-8")
+        first = Backups(self.root / "backups").save(path, self.root)
+        path.write_text("second run's", encoding="utf-8")
+        second = Backups(self.root / "backups").save(path, self.root)
+        self.assertNotEqual(first, second)
+        self.assertEqual(second.read_text(encoding="utf-8"), "second run's")
+
     def test_a_file_saved_twice_in_one_run_keeps_its_first_backup(self):
         backups = Backups(self.root / "backups")
         path = self.root / "config.toml"

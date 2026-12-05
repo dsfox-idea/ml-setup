@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import time
+from datetime import datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -26,19 +27,24 @@ TOOL_BLOCK = re.compile(r"<!-- ([\w.-]+):start -->.*?<!-- \1:end -->\n?", re.S)
 @dataclass
 class Backups:
     root: Path
-    stamp: str = field(default_factory=lambda: time.strftime("%Y%m%d-%H%M%S"))
+    # One folder per run: two runs within a second must not share it (microseconds).
+    stamp: str = field(default_factory=lambda: datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
     dry_run: bool = False
+    saved: dict = field(default_factory=dict)  # path -> its copy made in this run
 
     def save(self, path: Path, home: Path) -> Path:
         """Where the copy of `path` goes; made there unless this is a dry run."""
         relative = path.relative_to(home) if path.is_relative_to(home) else Path(path.name)
         target = self.root / self.stamp / relative
-        if self.dry_run or target.exists():
-            return target  # saved already in this run: that copy is the one from before the setup
+        if self.dry_run:
+            return target
+        if path in self.saved:
+            return self.saved[path]  # saved already in this run: that copy is the one from before the setup
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(target.name + ".part")  # a backup cut short must not pass for a whole one
         shutil.copy2(path, partial)
         os.replace(partial, target)
+        self.saved[path] = target
         log.info("backed up %s to %s", path, target)
         return target
 
