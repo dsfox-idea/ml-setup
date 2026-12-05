@@ -14,6 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
+from test_support import HermeticTest  # noqa: E402
 
 from ml_setup.detect import AgentLogin, Environment  # noqa: E402
 from ml_setup.files import BLOCK_END, BLOCK_START, Backups, FileWriter, ManagedBlock  # noqa: E402
@@ -31,14 +33,14 @@ from ml_setup.wizard import Wizard  # noqa: E402
 REPOSITORY = Path(__file__).resolve().parent.parent
 
 
-class TempDirTest(unittest.TestCase):
+class TempDirTest(HermeticTest):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
 
 
-class CommandRunnerTest(unittest.TestCase):
+class CommandRunnerTest(HermeticTest):
     """Commands the setup runs on its own: no hidden waiting for input, a sign of life, a time limit."""
 
     def python(self, code: str) -> list[str]:
@@ -60,7 +62,7 @@ class CommandRunnerTest(unittest.TestCase):
             CommandRunner().run(self.python("import sys; print('boom'); sys.exit(3)"), timeout=20)
 
 
-class ProcessTreeTest(unittest.TestCase):
+class ProcessTreeTest(HermeticTest):
     @unittest.skipIf(os.name == "nt", "process groups are POSIX; Windows uses taskkill /T")
     def test_a_command_past_its_limit_is_stopped_with_its_children(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -84,7 +86,7 @@ class ProcessTreeTest(unittest.TestCase):
                 self.fail("the child of a stopped command is still running")
 
 
-class AgentLoginTest(unittest.TestCase):
+class AgentLoginTest(HermeticTest):
     def test_claude_status_json(self):
         logged = AgentLogin.from_claude_status(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "max"}), False)
         self.assertEqual((logged.logged_in, logged.method, logged.plan), (True, "claude.ai", "max"))
@@ -162,7 +164,7 @@ class ProfileTest(TempDirTest):
             Profile.from_answers({"agents": ["claude"], "colour": "red"})
 
 
-class RendererTest(unittest.TestCase):
+class RendererTest(HermeticTest):
     def test_unknown_variable_is_an_error(self):
         self.assertEqual(Renderer({"a": "1"}).render("x{{a}}y", "t"), "x1y")
         with self.assertRaises(LayerError):
@@ -357,7 +359,7 @@ class FileWriterTest(TempDirTest):
         self.assertEqual(ledger.files, {})
 
 
-class WizardTest(unittest.TestCase):
+class WizardTest(HermeticTest):
     def environment(self, claude: AgentLogin, codex: AgentLogin, gh: bool = True) -> Environment:
         environment = Environment(OsLayout(Path("/tmp"), "linux"))
         environment.claude, environment.codex, environment.gh_logged_in = claude, codex, gh
@@ -419,7 +421,7 @@ class WizardTest(unittest.TestCase):
         self.assertEqual((profile.name, profile.agents, profile.optional_mcp), ("Anna", ["claude"], ["figma"]))
 
 
-class WindowsPowershellTest(unittest.TestCase):
+class WindowsPowershellTest(HermeticTest):
     def test_inherited_module_path_is_dropped_for_the_installers(self):
         import os
         from unittest import mock
@@ -432,7 +434,7 @@ class WindowsPowershellTest(unittest.TestCase):
         self.assertEqual(environment["KEEP"], "1")
 
 
-class WindowsInstallerTest(unittest.TestCase):
+class WindowsInstallerTest(HermeticTest):
     def test_agent_installers_run_without_the_inherited_module_path(self):
         import os
         from unittest import mock
@@ -529,7 +531,7 @@ class ClaudeFromNpmTest(TempDirTest):
         self.assertIn("Name or service not known", str(caught.exception))
 
 
-class NodeTest(unittest.TestCase):
+class NodeTest(HermeticTest):
     def toolchain(self, version: str, managed: bool):
         from unittest import mock
 

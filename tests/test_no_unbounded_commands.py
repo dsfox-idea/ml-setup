@@ -10,6 +10,9 @@ from __future__ import annotations
 import ast
 import unittest
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
+from test_support import HermeticTest  # noqa: E402
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 SOURCES = [*sorted((REPOSITORY / "ml_setup").glob("*.py")),
@@ -18,7 +21,7 @@ CALLS = {"run", "call", "check_call", "check_output"}
 EXEMPT = "# waits for a person:"
 
 
-def unbounded(path: Path) -> list[str]:
+def unbounded(path: Path, root: Path = REPOSITORY) -> list[str]:
     lines = path.read_text(encoding="utf-8").splitlines()
     found = []
     for node in ast.walk(ast.parse("\n".join(lines))):
@@ -35,11 +38,11 @@ def unbounded(path: Path) -> list[str]:
         span = lines[node.lineno - 1:(node.end_lineno or node.lineno)]
         if any(EXEMPT in line for line in span) or (node.lineno > 1 and EXEMPT in lines[node.lineno - 2]):
             continue
-        found.append(f"{path.relative_to(REPOSITORY)}:{node.lineno}: {lines[node.lineno - 1].strip()}")
+        found.append(f"{path.relative_to(root)}:{node.lineno}: {lines[node.lineno - 1].strip()}")
     return found
 
 
-class UnboundedCommandsTest(unittest.TestCase):
+class UnboundedCommandsTest(HermeticTest):
     def test_every_external_command_has_a_time_limit(self):
         found = [line for path in SOURCES for line in unbounded(path)]
         self.assertEqual(found, [], "a command without timeout= hangs silently; use CommandRunner.run / review_common.run "

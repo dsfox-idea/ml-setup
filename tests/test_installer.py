@@ -19,6 +19,8 @@ from unittest import mock
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPOSITORY))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
+from test_support import HermeticTest  # noqa: E402
 
 from ml_setup.detect import AgentLogin, Environment  # noqa: E402
 from ml_setup.files import BLOCK_START  # noqa: E402
@@ -138,7 +140,7 @@ class FakeRunner(CommandRunner):
         return any(all(word in command for word in words) for command in self.commands)
 
 
-class InstallerBase(unittest.TestCase):
+class InstallerBase(HermeticTest):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

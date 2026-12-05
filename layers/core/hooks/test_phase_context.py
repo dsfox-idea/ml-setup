@@ -19,6 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_support import HermeticTest  # noqa: E402
 
 import phase_context  # noqa: E402
 from hook_config import HookConfig  # noqa: E402
@@ -78,7 +79,7 @@ class Answer:
         return PHASE_HEADER.findall(self.text)
 
 
-class PhaseContextTestCase(unittest.TestCase):
+class PhaseContextTestCase(HermeticTest):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="phase-ledgers-")
         self.addCleanup(directory.cleanup)
@@ -214,7 +215,7 @@ class ReviewAndCorporateTest(PhaseContextTestCase):
         self.assertPhases(HookSession(session_id="cd").bash(f"cd {WORKPLACE_ROOT.as_posix()}/junk && ls"), ["corporate", "publish"])
 
 
-class ComparablePathTest(unittest.TestCase):
+class ComparablePathTest(HermeticTest):
     def test_windows_spellings_meet(self):
         with mock.patch.object(phase_context.os, "name", "nt"):
             self.assertEqual(phase_context.comparable_path("C:\\Work\\Repo"), "c:/work/repo")

@@ -19,6 +19,8 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
+from test_support import HermeticTest  # noqa: E402
 
 from test_installer import FOREIGN_RULES, FOREIGN_SETTINGS, REPOSITORY, FakeRunner, InstallerBase  # noqa: E402
 
@@ -570,7 +572,7 @@ class OwnRulesFifthReviewTest(ResilienceBase):
         self.assertTrue(any(".bak" in warning for warning in self.install_claude(continues=True).warnings))
 
 
-class DoctorTest(unittest.TestCase):
+class DoctorTest(HermeticTest):
     """After the first install that gets through, the wizard opens claude "/doctor" in a terminal, or says to."""
 
     ANSWERS = {"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", "github": "skip", "optional_mcp": []}
@@ -688,7 +690,7 @@ class DoctorTest(unittest.TestCase):
                 self.assertEqual(self.doctor_runs(runner), expected)
 
 
-class ClosedInputTest(unittest.TestCase):
+class ClosedInputTest(HermeticTest):
     def test_a_question_without_a_terminal_ends_with_a_message_not_a_traceback(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

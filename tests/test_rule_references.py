@@ -20,6 +20,8 @@ import sys
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPOSITORY))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
+from test_support import HermeticTest  # noqa: E402
 
 from ml_setup.layers import Layer, LayerStack  # noqa: E402
 from ml_setup.oslayout import OsLayout  # noqa: E402
@@ -66,7 +68,7 @@ class RuleText:
         return [f"{self.path.name}:{number}: {rule_id}" for number, rule_id in self.references() if rule_id not in known]
 
 
-class ReferenceParserTest(unittest.TestCase):
+class ReferenceParserTest(HermeticTest):
     """The parser itself, so that a regex that matches nothing cannot pass the checks below."""
 
     @staticmethod
@@ -118,7 +120,7 @@ class Rendered:
         self.all_text = "\n".join([self.claude.text, self.codex.text, *[text.text for text in self.phases.values()]])
 
 
-class RuleReferencesTest(unittest.TestCase):
+class RuleReferencesTest(HermeticTest):
     @staticmethod
     def scenarios() -> list[Rendered]:
         return [Rendered(profile, extra) for profile, extra in SCENARIOS.values()]

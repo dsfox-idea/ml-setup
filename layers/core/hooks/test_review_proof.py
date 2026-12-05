@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_support import HermeticTest  # noqa: E402
 
 import review_common  # noqa: E402
 import review_evidence  # noqa: E402
@@ -31,7 +32,7 @@ def git(*argv: str, cwd: Path) -> str:
                           capture_output=True, text=True).stdout
 
 
-class BlocksTest(unittest.TestCase):
+class BlocksTest(HermeticTest):
     def test_only_a_confirmed_p0_p1_blocks_and_old_receipts_still_do(self):
         self.assertTrue(blocks(finding(confirmed=True)))
         self.assertFalse(blocks(finding(confirmed=False)))
@@ -39,7 +40,7 @@ class BlocksTest(unittest.TestCase):
         self.assertTrue(blocks({"priority": "P0"}), "a receipt from before confirmation keeps blocking")
 
 
-class ProofCheckTest(unittest.TestCase):
+class ProofCheckTest(HermeticTest):
     def test_a_finding_is_confirmed_only_when_the_rerun_prints_what_was_quoted(self):
         calls = []
 
@@ -69,7 +70,7 @@ class ProofCheckTest(unittest.TestCase):
         self.assertFalse(findings[0]["confirmed"])
 
 
-class ReviewSandboxTest(unittest.TestCase):
+class ReviewSandboxTest(HermeticTest):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -134,7 +135,7 @@ class ReviewSandboxTest(unittest.TestCase):
                 status.write_text("M some/file\n")
 
 
-class EvidenceVerdictTest(unittest.TestCase):
+class EvidenceVerdictTest(HermeticTest):
     def verdict(self, findings: list[dict]) -> review_evidence.Verdict:
         repository = mock.Mock(root=Path("/r"), default_base=lambda: "main")
         store = mock.Mock(review_pointer=lambda head: {"digest": "d", "base": "main"},
@@ -153,7 +154,7 @@ class EvidenceVerdictTest(unittest.TestCase):
         self.assertFalse(self.verdict([finding(confirmed=True)]).passed)
 
 
-class ReviewAfterPushTest(unittest.TestCase):
+class ReviewAfterPushTest(HermeticTest):
     """A push moves origin/HEAD to HEAD: the diff from it is empty, and only an earlier base can be reviewed."""
 
     def setUp(self):
@@ -210,7 +211,7 @@ class ReviewAfterPushTest(unittest.TestCase):
         self.assertFalse(self.covered(), "a receipt from such a base does not open the gate")
 
 
-class SandboxSupportTest(unittest.TestCase):
+class SandboxSupportTest(HermeticTest):
     def test_without_a_sandbox_the_review_reads_only_and_says_why(self):
         calls = []
 
@@ -244,7 +245,7 @@ class SandboxSupportTest(unittest.TestCase):
         self.assertTrue(answer["findings"][0]["confirmed"])
 
 
-class ReviewFindingsOfProofTest(unittest.TestCase):
+class ReviewFindingsOfProofTest(HermeticTest):
     def test_the_codex_rerun_gets_the_rest_of_the_hook_budget_with_low_effort(self):
         calls = []
 
@@ -351,7 +352,7 @@ class ReviewFindingsOfProofTest(unittest.TestCase):
         self.assertIn("первые 4000", review_common.PROOF_PROMPT)
 
 
-class SecondReviewOfProofTest(unittest.TestCase):
+class SecondReviewOfProofTest(HermeticTest):
     def test_a_filter_for_the_quoted_text_still_confirms(self):
         def rerun(output):
             return lambda prompt, schema: {"results": [{"index": 1, "exit_code": 0, "output": output}]}
@@ -427,7 +428,7 @@ class SecondReviewOfProofTest(unittest.TestCase):
         self.assertEqual(command[command.index("--add-dir") + 1], str(Path("/tmp/scratch")))  # \\tmp\\scratch on Windows
 
 
-class CodexHookFailureTest(unittest.TestCase):
+class CodexHookFailureTest(HermeticTest):
     """A failure of the Codex gate itself: before a publication is recognised it lets the command through,
     after that it denies."""
 
@@ -502,7 +503,7 @@ class CodexHookFailureTest(unittest.TestCase):
         self.assertIn("not logged in", answer["hookSpecificOutput"]["permissionDecisionReason"])
 
 
-class GateOfProofTest(unittest.TestCase):
+class GateOfProofTest(HermeticTest):
     """The publish gate with the reviewer and the sandbox stubbed: what it decides and what it remembers."""
 
     def gate(self, directory: Path, review, pr=None, revision="HEAD"):
