@@ -298,6 +298,37 @@ class FailedMcpAddTest(InstallerBase):
         self.assertNotIn("excalidraw", self.ledger.mcp.get("claude", []))
 
 
+class ForeignFolderTest(InstallerBase):
+    def test_a_folder_of_the_person_where_the_setup_would_clone_or_make_a_venv_survives_uninstall(self):
+        folders = [self.layout.statem_source, self.layout.statem_venv]
+        for folder in folders:
+            folder.mkdir(parents=True)
+            (folder / "mine.txt").write_text("mine", encoding="utf-8")
+        try:
+            self.install(self.profile(["claude"], workplace=False))
+        except SetupStopped:
+            pass
+        self.uninstall()
+        for folder in folders:
+            self.assertTrue((folder / "mine.txt").is_file(), f"{folder} was taken for the setup's and removed")
+
+
+class SymlinkTest(InstallerBase):
+    def test_settings_and_rules_kept_as_links_stay_links(self):
+        dotfiles = self.home / "dotfiles"
+        dotfiles.mkdir()
+        for name in ("settings.json", "CLAUDE.md"):
+            target = dotfiles / name
+            target.write_bytes((self.home / ".claude" / name).read_bytes())
+            (self.home / ".claude" / name).unlink()
+            (self.home / ".claude" / name).symlink_to(target)
+        self.install(self.profile(["claude"], workplace=False))
+        self.uninstall()
+        for name in ("settings.json", "CLAUDE.md"):
+            self.assertTrue((self.home / ".claude" / name).is_symlink(), f"{name} is no longer a link")
+        self.assertEqual((dotfiles / "CLAUDE.md").read_text(encoding="utf-8"), FOREIGN_RULES)
+
+
 class KeptModeTest(InstallerBase):
     def test_a_settings_file_only_its_owner_reads_stays_so(self):
         settings = self.home / ".claude" / "settings.json"

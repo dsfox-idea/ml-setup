@@ -98,8 +98,14 @@ class Journal:
             shutil.rmtree(path, ignore_errors=True) if path.is_dir() else path.unlink(missing_ok=True)
 
     def move(self, source: Path, target: Path) -> None:
-        """In one step: the target is the source's file or still its own, never a mix."""
-        if not self.dry_run:
+        """In one step: the target is the source's file or still its own, never a mix. A target that is a link
+        (dotfiles) stays one: the file it points to gets the content."""
+        if self.dry_run:
+            return
+        if target.is_symlink():
+            self.write_bytes(target, source.read_bytes())
+            source.unlink()
+        else:
             os.replace(source, target)
 
     def write_bytes(self, path: Path, data: bytes, mode: int | None = None) -> None:
@@ -111,6 +117,8 @@ class Journal:
     def _replace(self, path: Path, fill, mode: int | None) -> None:
         if self.dry_run:
             return
+        if path.is_symlink():
+            path = path.resolve()  # a link kept in a dotfiles repository stays a link
         path.parent.mkdir(parents=True, exist_ok=True)
         partial = path.with_name(path.name + ".part")
         if mode is None and path.exists():

@@ -1105,6 +1105,7 @@ class ReviewSandbox:
     def __init__(self, root: Path, workdir: Path, adapter: "VcsAdapter", revision: str = "HEAD"):
         self.root, self.workdir, self.adapter, self.revision = root, workdir, adapter, revision
         self.worktree: Path | None = None
+        self.common: Path | None = None  # the repository's git directory, shared by its linked worktrees
         self.before: str | None = None
         # Where the reviewer puts its own files when it works in place: outside the working copy, so they do not
         # change its status (the sandboxes allow writes in the temp folder).
@@ -1129,8 +1130,8 @@ class ReviewSandbox:
         folder is renamed to *.discarded (deleted by the caller, or by the next review if the time ran out) and the
         lock a killed `worktree add` leaves ("initializing", which prune respects) is lifted. Returns the renamed
         folders."""
-        if self.worktree is not None:
-            lock = self.root / ".git" / "worktrees" / self.worktree.name / "locked"
+        if self.worktree is not None and self.common is not None:
+            lock = self.common / "worktrees" / self.worktree.name / "locked"
             if lock.parent.is_dir():
                 lock.unlink(missing_ok=True)
         doomed = []
@@ -1166,6 +1167,8 @@ class ReviewSandbox:
 
     def _enter_worktree(self) -> Path:
         self._sweep()
+        common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], self.root, 60).stdout.strip()
+        self.common = Path(common) if common else self.root / ".git"
         # As a registered process group: a watchdog that ends the run kills the checkout before removing the copy.
         result = run_tree(["git", "worktree", "add", "--detach", "--quiet", str(self.worktree), self.revision], "", 300,
                           cwd=self.root)

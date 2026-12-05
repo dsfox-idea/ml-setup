@@ -18,7 +18,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from review_common import ShellCommand  # noqa: E402
 
 INTERPRETERS = re.compile(r"^(python[0-9.]*|node|ruby|perl|php)$")
-SCRIPT_FLAGS = {"-c", "-e", "-E", "--eval", "-p", "--print", "-r"}  # the next word is the script itself
+SCRIPT_FLAGS = {"--eval", "--print"}  # long forms; short ones may be bundled: -c, -ne, -lpe, -Ic
+SHORT_SCRIPT_FLAG = re.compile(r"^-[A-Za-z]*[ceEpr]$")
+GLUED_SCRIPT = re.compile(r"^-[A-Za-z]*[ceEr]")  # -c"..." : the script in the same word as its flag
+OPTION_VALUES = {"-W", "-X", "-m", "-r", "--require", "-M", "--import"}  # options whose value is the next word
 REASON = ("Обратная кавычка внутри \"...\" у {program}: shell выполнит `{body}` как команду раньше, чем скрипт "
           "запустится. Запиши скрипт в файл (Write) и запусти {program} -I ФАЙЛ, или возьми его в одинарные кавычки.")
 
@@ -45,13 +48,28 @@ def refusal(command: str, depth: int = 0) -> dict | None:
         words = commands[-1] if commands else []
         # Only the interpreter's own options may stand between it and the flag: after a script name, -c is the
         # script's option (python3 deploy.py -c "...").
-        interpreter = next((index for index in range(len(words) - 3, -1, -1)
-                            if INTERPRETERS.match(Path(words[index]).name)), None)
-        if (len(words) >= 3 and words[-2] in SCRIPT_FLAGS and interpreter is not None
-                and all(word.startswith("-") for word in words[interpreter + 1:-2])):
-            program = Path(words[interpreter]).name
+        program = script_interpreter(words)
+        if program:
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                            "permissionDecisionReason": REASON.format(program=program, body=body)}}
+    return None
+
+
+def script_interpreter(words: list[str]) -> str | None:
+    """The interpreter whose script is the last word (the one the backtick sits in), or None."""
+    for index in range(len(words) - 1):
+        if not INTERPRETERS.match(Path(words[index]).name):
+            continue
+        position = index + 1
+        while position < len(words):
+            word = words[position]
+            if position == len(words) - 1:
+                return Path(words[index]).name if GLUED_SCRIPT.match(word) and len(word) > 2 else None
+            if word in SCRIPT_FLAGS or SHORT_SCRIPT_FLAG.match(word):
+                return Path(words[index]).name if position == len(words) - 2 else None
+            if not word.startswith("-"):
+                return None  # a script name: what follows are its own arguments
+            position += 2 if word in OPTION_VALUES else 1
     return None
 
 

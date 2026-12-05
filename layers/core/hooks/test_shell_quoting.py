@@ -26,7 +26,8 @@ class ShellQuotingTest(HermeticTest):
                         'cd repo && python3 -c "print(\'see `profile` below\')"',
                         'node -e "console.log(`x`)"',
                         'sudo -u ann python3 -c "x = `y`"', 'exec python3 -c "x = `y`"', 'nice -n 5 python3 -c "x = `y`"',
-                        'uv run python -c "x = `y`"', "bash -c 'python3 -c \"x = `y`\"'", 'python3 -I -c "x = `y`"'):
+                        'uv run python -c "x = `y`"', "bash -c 'python3 -c \"x = `y`\"'", 'python3 -I -c "x = `y`"',
+                        'perl -ne "print `x`"', 'python3 -W ignore -c "x = `y`"', 'python3 -c"x = `y`"'):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(command))
 

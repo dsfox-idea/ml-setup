@@ -652,6 +652,23 @@ class CodexHookFailureTest(HermeticTest):
                 pass
             self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1, "a locked copy with no folder stays")
 
+    def test_a_locked_copy_of_a_linked_worktree_goes_with_the_watchdog(self):
+        with tempfile.TemporaryDirectory() as directory:
+            main = Path(directory).resolve() / "main"
+            main.mkdir()
+            git("init", "-q", cwd=main)
+            (main / "a.py").write_text("x = 1\n")
+            git("add", "-A", cwd=main)
+            git("commit", "-qm", "base", cwd=main)
+            linked = main.parent / "linked"
+            git("worktree", "add", "-q", "--detach", str(linked), "HEAD", cwd=main)
+            self.addCleanup(review_common.LEFTOVERS.sandboxes.clear)
+            sandbox = ReviewSandbox(linked, linked, GitAdapter())
+            sandbox.__enter__()
+            git("worktree", "lock", "--reason", "initializing", str(sandbox.worktree), cwd=main)
+            review_common.LEFTOVERS.abandon(budget=5)
+            self.assertEqual(git("worktree", "list", cwd=main).count("\n"), 2, "the locked review copy stays registered")
+
     def test_the_watchdog_cleanup_keeps_to_its_budget(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory).resolve()

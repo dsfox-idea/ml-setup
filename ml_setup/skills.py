@@ -44,8 +44,9 @@ class ExternalSkills:
         if not (source / ".git").is_dir():
             if not self.runner.dry_run:
                 source.parent.mkdir(parents=True, exist_ok=True)
-            self.ledger.created(source)  # on record before it exists: a killed run's clone is the setup's
-            self.journal.save()
+            if not source.exists():  # a folder of the person's there stays theirs
+                self.ledger.created(source)  # on record before it exists: a killed run's clone is the setup's
+                self.journal.save()
             self.runner.run([self.git, "clone", "--quiet", entry["repo"], str(source)], timeout=DOWNLOAD)
         current = self.runner.probe([self.git, "-C", str(source), "rev-parse", "HEAD"])
         if not current or current.stdout.strip() != entry["commit"]:
