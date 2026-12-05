@@ -149,7 +149,7 @@ class BaseRun:
                     source, copy = repository.root / place / name, sandbox.worktree / place / name
                     if source.is_dir() and not copy.exists():
                         copy.symlink_to(source.resolve(), target_is_directory=True)
-            exit_code, output = self._run(argv, folder, timeout)
+            exit_code, output = self._run(argv, folder, timeout, sandbox.worktree)
             outcome = {"base": base, "exit_code": exit_code, "tests": tests, "output_tail": output[-OUTPUT_TAIL:]}
             if exit_code == 127:
                 outcome["unsupported"] = f"на базе {base[:10]} раннер не запустился: проверка на старом коде невозможна"
@@ -158,17 +158,23 @@ class BaseRun:
                 # The base's own tests must pass in the copy: otherwise the copy cannot run them at all (a file
                 # git ignores, dependencies outside the repository) and the failure says nothing about the change.
                 run(["git", "checkout", "--quiet", "--", "."], sandbox.worktree, 120)
-                run(["git", "clean", "-fdq"], sandbox.worktree, 120)
-                outcome["control_exit"], _control_output = self._run(argv, folder, timeout)
+                run(["git", "clean", "-fdq", *[option for name in DEPENDENCY_FOLDERS for option in ("-e", name)]],
+                    sandbox.worktree, 120)
+                outcome["control_exit"], _control_output = self._run(argv, folder, timeout, sandbox.worktree)
                 if outcome["control_exit"]:
                     outcome["unsupported"] = (f"на базе {base[:10]} тесты падают и без новых тестов (копии не хватает "
                                               "файлов вне git?): проверка на старом коде невозможна")
         return outcome
 
     @staticmethod
-    def _run(argv: list[str], folder: Path, timeout: int) -> tuple[int, str]:
+    def _run(argv: list[str], folder: Path, timeout: int, top: Path | None = None) -> tuple[int, str]:
+        environment = None
+        if top is not None:
+            # A venv shared with HEAD may point at HEAD's code (an editable install of src/): the copy's code first.
+            first = [str(path) for path in (top, top / "src") if path.is_dir()]
+            environment = {**os.environ, "PYTHONPATH": os.pathsep.join([*first, os.environ.get("PYTHONPATH", "")]).rstrip(os.pathsep)}
         try:
-            result = subprocess.run(argv, cwd=folder, capture_output=True, text=True, timeout=timeout)
+            result = subprocess.run(argv, cwd=folder, capture_output=True, text=True, timeout=timeout, env=environment)
             return result.returncode, result.stdout + result.stderr
         except subprocess.TimeoutExpired:
             return 124, f"timed out after {timeout}s"

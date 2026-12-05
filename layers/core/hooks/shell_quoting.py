@@ -21,7 +21,9 @@ INTERPRETERS = re.compile(r"^(python[0-9.]*|node|ruby|perl|php)$")
 # The short flags whose value is the script, by interpreter; they may be bundled (-ne, -Ic) or glued (-c"...").
 SCRIPT_LETTERS = {"python": "c", "node": "ep", "ruby": "e", "perl": "eE", "php": "r"}
 LONG_SCRIPT_FLAGS = {"--eval", "--print"}  # node; also as --eval="..."
-OPTION_VALUES = {"-W", "-X", "-r", "--require", "-M", "--import"}  # options whose value is the next word
+# Options whose value is the next word, by interpreter.
+OPTION_VALUES = {"python": {"-W", "-X"}, "node": {"-r", "--require", "--import"}, "ruby": {"-r", "-I"},
+                 "perl": {"-I", "-M"}, "php": {"-d", "-c"}}
 REASON = ("Обратная кавычка внутри \"...\" у {program}: shell выполнит `{body}` как команду раньше, чем скрипт "
           "запустится. Запиши скрипт в файл (Write) и запусти {program} -I ФАЙЛ, или возьми его в одинарные кавычки.")
 
@@ -36,7 +38,10 @@ def refusal(command: str, depth: int = 0) -> dict | None:
     line = ShellCommand(command)
     if depth < 3:
         for words in line.commands():
-            body = line._nested_body(line._shell_behind_wrappers(line.program(words)))
+            program = line.program(words)
+            if not program:
+                continue  # an assignment alone: nothing runs
+            body = line._nested_body(line._shell_behind_wrappers(program))
             if body is not None and (answer := refusal(body, depth + 1)):
                 return answer  # bash -c '...': the inner shell reads its body afresh
     for start, body, quoted in line.substitutions():
@@ -75,7 +80,7 @@ def script_interpreter(words: list[str]) -> str | None:
                 return program
             if not word.startswith("-") or word == "-m":
                 return None  # a script name, or python -m module: what follows are its own arguments
-            position += 2 if word in OPTION_VALUES else 1
+            position += 2 if word in OPTION_VALUES[kind] else 1
     return None
 
 

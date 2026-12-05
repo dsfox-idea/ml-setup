@@ -66,6 +66,7 @@ class HermeticTest(unittest.TestCase):
             path = [str(programs), *system] if os.name != "nt" else [str(programs), os.environ.get("PATH", "")]
             environment = {name: str(self.test_home) for name in HOME_VARIABLES}
             environment["PATH"] = os.pathsep.join(path)
+            environment["PYTHONDONTWRITEBYTECODE"] = "1"  # bytecode of a file rewritten within a second can be stale
             environment.update({name: str(self.test_home / folder) for name, folder in FOLDER_VARIABLES.items()})
             stack.enter_context(mock.patch.dict(os.environ, environment))
             for name in INHERITED:

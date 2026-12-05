@@ -94,6 +94,8 @@ class FileWriter:
             if not owned and not self.question.allows(path.name, f"Файл {path}", current.decode("utf-8", "replace"),
                                                       data.decode("utf-8", "replace")):
                 self.ledger.files.pop(name, None)
+                if name in self.ledger.pending:
+                    self.journal.done(path)  # the person keeps their file: no write of the setup is under way
                 self.changes.append(Change(ChangeKind.KEPT, f"оставлен как есть: {path}"))
                 return
             backup = self.backups.save(path, self.home)

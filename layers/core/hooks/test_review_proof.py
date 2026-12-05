@@ -329,7 +329,7 @@ class TestsFailOnBaseTest(HermeticTest):
 
     def test_dependencies_git_ignores_reach_the_copy_of_the_base(self):
         # npm runners and their packages live in node_modules, which git ignores: the copy of the base needs it.
-        (self.work / ".gitignore").write_text("node_modules/\n")
+        (self.work / ".gitignore").write_text("node_modules/\n__pycache__/\n")
         (self.work / "node_modules").mkdir()
         (self.work / "node_modules" / "dep.py").write_text("VALUE = 1\n")
         self.commit({"test_m.py": "import sys\nsys.path.insert(0, 'node_modules')\nimport dep\n" + self.unit_test(1)})
@@ -341,6 +341,26 @@ class TestsFailOnBaseTest(HermeticTest):
         receipt = self.store.tests(repository.head())[-1]
         self.assertNotIn("unsupported", receipt["base_run"], receipt["base_run"])
         self.assertTrue(any("проходят и на базе" in problem for problem in verdict.problems), verdict.problems)
+        # A new test that fails on the base starts the control run: it must keep the links too.
+        self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": "import sys\nsys.path.insert(0, 'node_modules')\n"
+                                                                     "import dep\n" + self.unit_test(3)})
+        verdict = self.run_tests()
+        receipt = self.store.tests(repository.head())[-1]
+        self.assertEqual((verdict.problems, receipt["base_run"].get("unsupported")), ([], None), receipt["base_run"])
+
+    def test_the_base_runs_its_own_code_also_where_the_environment_points_at_heads(self):
+        # An editable install puts HEAD's src/ on every path of the shared venv; the copy of the base must win.
+        (self.work / "src").mkdir()
+        self.commit({"src/k.py": "def k():\n    return 1\n"})
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        site = self.work.parent / "site"
+        site.mkdir()
+        (site / "head.pth").write_text(str(self.work / "src") + "\n")
+        self.commit({"src/k.py": "def k():\n    return 2\n",
+                     "test_k.py": "import site, unittest\nsite.addsitedir(" + repr(str(site)) + ")\nfrom k import k\n\n\n"
+                                  "class K(unittest.TestCase):\n    def test_k(self):\n        self.assertEqual(k(), 2)\n"})
+        self.assertEqual(self.run_tests().problems, [])
 
     def test_tests_in_a_jest_folder_count_as_tests(self):
         self.assertTrue(review_evidence.TEST_FILE.search("src/__tests__/x.js"))

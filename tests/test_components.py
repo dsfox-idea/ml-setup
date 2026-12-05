@@ -313,6 +313,15 @@ class FileWriterTest(TempDirTest):
     def writer(self, answers: dict, ledger: Ledger | None = None) -> FileWriter:
         return FileWriter(ledger or Ledger(), AnswersPrompter(answers), Backups(self.root / "backups"), self.root, dry_run=False)
 
+    def test_a_file_kept_after_a_killed_write_is_the_persons_again(self):
+        path = self.root / "a.md"
+        path.write_text("mine", encoding="utf-8")
+        ledger = Ledger(pending=[str(path)])
+        self.writer({"conflict:a.md": "keep"}, ledger).write(path, b"setup's")
+        self.assertEqual(ledger.pending, [])
+        self.writer({}, ledger).remove_unowned(set())
+        self.assertEqual(path.read_text(encoding="utf-8"), "mine")
+
     def test_an_update_cut_short_is_still_the_setups_file_on_uninstall(self):
         from ml_setup.ledger import digest
 
