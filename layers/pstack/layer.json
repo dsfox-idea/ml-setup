@@ -1,0 +1,6 @@
+{
+  "name": "pstack",
+  "files": [
+    {"from": "skills", "to": "claude:skills"}
+  ]
+}
