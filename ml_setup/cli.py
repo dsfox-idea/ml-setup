@@ -162,7 +162,7 @@ class SetupCommand:
         # Ctrl+C in the session belongs to Claude Code (it stops a reply there); the wizard only waits.
         previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
-            session.wait()
+            session.wait()  # waits for a person: the /doctor session ends when they leave it
         finally:
             signal.signal(signal.SIGINT, previous)
 

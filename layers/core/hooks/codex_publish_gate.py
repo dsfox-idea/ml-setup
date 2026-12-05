@@ -7,7 +7,8 @@ are not checked here.
 Codex (review_model of the person's Codex configuration, else its model; medium effort, read-only sandbox) gets the PR diff without documents and
 the PR description as the requirement. Findings P0-P1 deny the command once per diff; publishing
 the same diff again is allowed with a warning, so a disputed finding does not lock the PR. P2-P3
-are shown as a warning. A verdict is remembered per diff and not repeated.
+are shown as a warning. A verdict is remembered per diff and not repeated. A crash before the command is
+recognised as a publication lets it through with a warning; a failure after that denies it.
 
 Manual mode for PRs published in a web UI:
     codex_publish_gate.py --gh-pr N --repo DIR
@@ -21,13 +22,18 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from review_common import BLOCKING, CodexReviewer, PatchSet, Publication, PullRequestSource  # noqa: E402
+from review_common import (  # noqa: E402
+    BLOCKING, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewSandbox, VcsRegistry, blocks, proof_label, settled,
+    run,
+)
 
 HOME = Path.home()
 STATE_DIR = HOME / ".claude" / "codex-review"
@@ -35,10 +41,34 @@ MARKS = STATE_DIR / "publish"
 LOG = STATE_DIR / "gate.log"
 
 
+# The hook is registered with 900 s (tests/test_hook_budgets.py); past it the agent runs the command unchecked.
+HOOK_LIMIT = 880
+
+
 def log(message: str) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    with LOG.open("a", encoding="utf-8") as handle:
-        handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + message + "\n")
+    """Best effort: a full disk must not turn a denial into an exception, which lets the command through."""
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a", encoding="utf-8") as handle:
+            handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + message + "\n")
+    except OSError:
+        pass
+
+
+def emit(decision: str, message: str) -> None:
+    if decision == "deny":
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                 "permissionDecisionReason": message},
+                          "systemMessage": message.splitlines()[1] if "\n" in message else message}, ensure_ascii=False),
+              flush=True)
+    elif message:
+        print(json.dumps({"systemMessage": message}, ensure_ascii=False), flush=True)
+
+
+def overrun() -> None:
+    """Every step has a limit, but their sum can pass the hook's: deny before the agent drops the hook."""
+    emit("deny", f"Публикация PR остановлена: Codex-ревью не уложилось в {HOOK_LIMIT} с. Повтори команду.")
+    os._exit(0)
 
 
 class PublishGate:
@@ -46,6 +76,27 @@ class PublishGate:
 
     def __init__(self, publication: Publication):
         self.publication = publication
+        # The hook's time runs from here: the diff and the review copy count against CodexReviewer.TIMEOUT.
+        self.deadline = time.monotonic() + CodexReviewer.TIMEOUT
+
+    def revision(self) -> str | None:
+        """The commit the published code is at, for the review copy; None when this clone does not have it."""
+        publication = self.publication
+        if publication.head:
+            return publication.head
+        # `gh pr create` publishes the local branch; `gh pr ready [N]` the PR's head on GitHub.
+        if publication.vcs != "gh" or publication.action == "create":
+            return "HEAD"
+        try:
+            result = run(["gh", "pr", "view", *([publication.pr] if publication.pr else []), "--json", "headRefOid", "-q",
+                          ".headRefOid"], publication.repo, 60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        commit = result.stdout.strip()
+        if result.returncode != 0 or not commit:
+            return None
+        present = run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], publication.repo, 30).returncode == 0
+        return commit if present else None
 
     def check(self) -> tuple[str, str]:
         """Returns (decision, message): decision is allow, warn or deny."""
@@ -56,24 +107,50 @@ class PublishGate:
         mark = MARKS / f"{patches.digest()}.json"
         if mark.is_file():
             previous = json.loads(mark.read_text(encoding="utf-8"))
-            if not previous["blocking"]:
+            if previous["blocking"]:
+                return "warn", (
+                    "Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. "
+                    f"Отчет: {previous['report']}"
+                )
+            if not previous.get("retry"):
                 return "allow", ""
-            return "warn", (
-                "Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. "
-                f"Отчет: {previous['report']}"
-            )
+            # A verdict without blocking findings that a new review could change (it can run them now): review again.
         started = time.time()
-        reviewer = CodexReviewer(patches.workdir(self.publication.repo))
-        verdict = reviewer.review(source.description(), patches.text())
+        workdir = patches.workdir(self.publication.repo)
+        reviewer = CodexReviewer(workdir)
+        revision = self.revision()
+        try:
+            if revision is None:
+                # The PR's commit is not in this clone: a copy at HEAD would hold other code, so nothing is run.
+                verdict = reviewer.review_and_prove(source.description(), patches.text(), workdir, None, self.deadline,
+                                                    no_runs="коммита PR нет в этом клоне (git fetch)")
+            else:
+                # A copy to run reproductions in (git worktree at the PR's commit, or the working copy checked after).
+                sandbox = ReviewSandbox(self.publication.repo, workdir, VcsRegistry.for_name(self.publication.vcs), revision)
+                with sandbox as cwd:
+                    verdict = reviewer.review_and_prove(source.description(), patches.text(), cwd, sandbox.scratch,
+                                                        self.deadline)
+        except RuntimeError as error:
+            if "изменил рабочую копию" in str(error):
+                # A voided review is not a failure of the gate: the publication waits, like one with findings.
+                return "deny", f"Публикация PR остановлена: {error}"
+            raise
         findings = verdict.get("findings", [])
-        blocking = [item for item in findings if item.get("priority") in BLOCKING]
+        blocking = [item for item in findings if blocks(item)]
+        unconfirmed = [item for item in findings if item.get("priority") in BLOCKING and not blocks(item)]
         report = self._report(patches, verdict, time.time() - started, reviewer.label)
+        # Remembered always, so a second publication of a diff with blocking findings passes with a warning; `retry`
+        # (a failed rerun, a missing PR commit) makes a verdict without them be reviewed again.
         MARKS.mkdir(parents=True, exist_ok=True)
-        mark.write_text(json.dumps({"blocking": bool(blocking), "report": str(report)}), encoding="utf-8")
+        mark.write_text(json.dumps({"blocking": bool(blocking), "report": str(report),
+                                    "retry": not settled(reviewer.warnings)}), encoding="utf-8")
         listing = "\n".join(
-            f"- {item['priority']} {item['file']}:{item['line']} — {item['title']}. {item['body']}" for item in findings
+            f"- {item['priority']} {item['file']}:{item['line']} — {item['title']} "
+            f"[{proof_label(item)}]. {item['body']}" for item in findings
         )
-        summary = f"{reviewer.label}: {len(findings)} находок, из них P0–P1: {len(blocking)}. Отчет: {report}"
+        notes = "".join(f"\n! {warning}" for warning in reviewer.warnings)
+        summary = (f"{reviewer.label}: {len(findings)} находок, P0–P1 блокируют: {len(blocking)}, "
+                   f"не подтверждено: {len(unconfirmed)}. Отчет: {report}{notes}")
         if blocking:
             return "deny", (
                 "Публикация PR остановлена: независимое ревью Codex нашло P0–P1. Исправь (с тестом, где это "
@@ -93,7 +170,11 @@ class PublishGate:
                  f"PR: {self.publication.pr or '(current branch)'}", "Files: " + ", ".join(patches.files), "",
                  verdict.get("summary", ""), ""]
         for item in verdict.get("findings", []):
-            lines.append(f"- **{item['priority']}** `{item['file']}:{item['line']}` {item['title']}\n  {item['body']}")
+            proof = item.get("proof") or {}
+            check = item.get("proof_check") or {}
+            evidence = (f"\n  Подтверждена запуском: `{proof.get('command', '')}` (код {check.get('exit_code')})"
+                        if item.get("confirmed") else f"\n  {proof_label(item).capitalize()}.")
+            lines.append(f"- **{item['priority']}** `{item['file']}:{item['line']}` {item['title']}\n  {item['body']}{evidence}")
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return path
 
@@ -106,17 +187,21 @@ def hook() -> int:
         publication = Publication.parse((payload.get("tool_input") or {}).get("command", ""), Path(payload.get("cwd") or os.getcwd()))
         if publication is None:
             return 0
-        decision, message = PublishGate(publication).check()
-    except Exception as error:  # the gate must not stop work because of its own failure
+    except Exception as error:  # a crash before a publication is recognised must not stop ordinary work
         log(f"gate error: {error!r}")
         print(json.dumps({"systemMessage": f"Codex-ревью перед публикацией не выполнено: {str(error)[:300]}"}, ensure_ascii=False))
         return 0
-    if decision == "deny":
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                 "permissionDecisionReason": message},
-                          "systemMessage": message.splitlines()[1] if "\n" in message else message}, ensure_ascii=False))
-    elif message:
-        print(json.dumps({"systemMessage": message}, ensure_ascii=False))
+    watchdog = threading.Timer(HOOK_LIMIT, overrun)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        decision, message = PublishGate(publication).check()
+    except Exception as error:  # a publication that was not reviewed does not go out
+        decision, message = "deny", f"Публикация PR остановлена: Codex-ревью не выполнено ({type(error).__name__}: {str(error)[:300]})"
+        log(f"gate error: {error!r}")
+    finally:
+        watchdog.cancel()
+    emit(decision, message)
     return 0
 
 

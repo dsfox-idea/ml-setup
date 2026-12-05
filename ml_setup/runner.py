@@ -63,6 +63,7 @@ class CommandRunner:
         log.info("run: %s", shown)
         try:
             if interactive:
+                # waits for a person: a sign-in or an installer asking for a password, stopped with Ctrl+C
                 returncode, output = subprocess.run(argv, cwd=cwd, check=False, env=env).returncode, ""
             else:
                 returncode, output = self._quiet(argv, cwd, env, timeout, shown)
@@ -108,7 +109,7 @@ class CommandRunner:
 def stop_tree(process: subprocess.Popen, shown: str) -> None:
     """Kills the command and every process it started (its process group; the process tree on Windows)."""
     if os.name == "nt":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False)
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False, timeout=30)
     else:
         try:
             os.killpg(process.pid, signal.SIGKILL)

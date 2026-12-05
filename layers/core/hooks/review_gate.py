@@ -8,8 +8,9 @@ denied: code reaches it only through a PR (an empty remote may take its first br
 PR are not gated. Merging a PR (`gh pr merge`, or the merge through `gh api`) asks the person in Claude Code and is
 denied in Codex, which has no question to ask.
 
-Evidence that cannot be checked blocks the command. Fail-open only when the gate itself crashes: it must not
-stop work because of its own bug; a warning is returned then.
+A crash before the command is recognised as a publication lets it through with a warning: the gate must not
+stop ordinary work because of its own bug. Once it is recognised, evidence that cannot be checked, any failure,
+or a check that runs past DEADLINE blocks it: a hook that runs past its own timeout would let it through.
 """
 
 from __future__ import annotations
@@ -21,6 +22,8 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -29,6 +32,7 @@ from hook_config import HookConfig  # noqa: E402
 from review_common import ShellCommand, run, windows_drive_path  # noqa: E402
 from review_evidence import Evidence, EvidenceError, Repository  # noqa: E402
 
+DEADLINE = 50  # seconds, inside the hook timeout of layer.json (tests/test_hook_budgets.py)
 GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
 
 
@@ -492,7 +496,31 @@ def running_agent(hooks_dir: Path | None = None) -> str:
     return "codex" if hooks_dir.parent == codex_home else "claude"
 
 
-def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: str | None = None) -> dict | None:
+def within(seconds: float, work):
+    """(True, work()) when work finishes in `seconds`, else (False, None). Its exceptions are raised here."""
+    outcome: dict = {}
+
+    def run_work() -> None:
+        try:
+            outcome["value"] = work()
+        except BaseException as error:  # noqa: BLE001 - handed to the caller
+            outcome["error"] = error
+
+    worker = threading.Thread(target=run_work, daemon=True)
+    worker.start()
+    worker.join(max(seconds, 0))
+    if worker.is_alive():
+        return False, None
+    if "error" in outcome:
+        raise outcome["error"]
+    return True, outcome.get("value")
+
+
+def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: str | None = None,
+           started: float | None = None) -> dict | None:
+    """Recognising the command is not bounded here: a slow `gh` before it is known to publish lets the hook time out,
+    which lets the command through. The evidence of a recognised publication is checked by DEADLINE from `started`."""
+    started = time.monotonic() if started is None else started
     if payload.get("tool_name") not in ("Bash", "exec_command"):
         return None
     protected = protected or ProtectedBranches()
@@ -521,9 +549,11 @@ def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: 
     directory = gated_directory(command, cwd, pull_requests)
     if directory is not None and not protected.exempt(directory, "origin"):
         try:
-            verdict = Evidence(Repository(directory)).verdict()
-        except (EvidenceError, subprocess.SubprocessError, OSError, ValueError) as error:
+            finished, verdict = within(DEADLINE - (time.monotonic() - started), lambda: Evidence(Repository(directory)).verdict())
+        except Exception as error:  # noqa: BLE001 - a publication whose evidence was not checked does not go out
             return deny(f"Публикация PR заблокирована: доказательства не проверены ({type(error).__name__}: {error})")
+        if not finished:
+            return deny(f"Публикация PR заблокирована: доказательства не проверены за {DEADLINE} с. Повтори команду.")
         if not verdict.passed:
             reason = "Публикация PR заблокирована, не хватает доказательств:\n- " + "\n- ".join(verdict.problems)
             if verdict.warnings:
@@ -538,10 +568,19 @@ def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: 
     return None
 
 
+def decide_in_time(payload: dict, deadline: float = DEADLINE, judge=None) -> dict | None:
+    """judge(payload) (this gate's decide() by default) that blocks the command when it does not finish in time:
+    for a gate whose recognition is only parsing. Its exceptions are raised here."""
+    finished, decision = within(deadline, lambda: (judge or decide)(payload))
+    if not finished:
+        return deny(f"Команда остановлена: гейт публикации не проверил ее за {deadline:.0f} с. Повтори команду.")
+    return decision
+
+
 def main() -> None:
     try:
         decision = decide(json.loads(sys.stdin.read(1_000_000) or "{}"))
-    except Exception as error:  # noqa: BLE001 - fail-open by design
+    except Exception as error:  # noqa: BLE001 - a crash before a publication is recognised lets the command through
         print(f"review_gate failed open: {type(error).__name__}: {error}", file=sys.stderr)
         return
     if decision:

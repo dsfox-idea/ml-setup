@@ -1,21 +1,69 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["summary", "findings"],
+  "required": [
+    "summary",
+    "findings"
+  ],
   "properties": {
-    "summary": {"type": "string"},
+    "summary": {
+      "type": "string"
+    },
     "findings": {
       "type": "array",
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["priority", "file", "line", "title", "body"],
+        "required": [
+          "priority",
+          "file",
+          "line",
+          "title",
+          "body",
+          "proof"
+        ],
         "properties": {
-          "priority": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
-          "file": {"type": "string"},
-          "line": {"type": "integer"},
-          "title": {"type": "string"},
-          "body": {"type": "string"}
+          "priority": {
+            "type": "string",
+            "enum": [
+              "P0",
+              "P1",
+              "P2",
+              "P3"
+            ]
+          },
+          "file": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "title": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string"
+          },
+          "proof": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "command",
+              "observed",
+              "expected"
+            ],
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "observed": {
+                "type": "string"
+              },
+              "expected": {
+                "type": "string"
+              }
+            }
+          }
         }
       }
     }

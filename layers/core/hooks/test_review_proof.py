@@ -1,0 +1,543 @@
+"""Findings confirmed by a run: what blocks, how a proof is checked, where reproductions run."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import review_common  # noqa: E402
+import review_evidence  # noqa: E402
+from review_common import GitAdapter, ProofCheck, ReviewSandbox, VcsAdapter, blocks  # noqa: E402
+
+
+def finding(priority="P1", command="", observed="", **extra) -> dict:
+    return {"priority": priority, "file": "a.py", "line": 1, "title": "t", "body": "b",
+            "proof": {"command": command, "observed": observed, "expected": ""}, **extra}
+
+
+def git(*argv: str, cwd: Path) -> str:
+    return subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.org", *argv], cwd=cwd, check=True,
+                          capture_output=True, text=True).stdout
+
+
+class BlocksTest(unittest.TestCase):
+    def test_only_a_confirmed_p0_p1_blocks_and_old_receipts_still_do(self):
+        self.assertTrue(blocks(finding(confirmed=True)))
+        self.assertFalse(blocks(finding(confirmed=False)))
+        self.assertFalse(blocks(finding("P2", confirmed=True)))
+        self.assertTrue(blocks({"priority": "P0"}), "a receipt from before confirmation keeps blocking")
+
+
+class ProofCheckTest(unittest.TestCase):
+    def test_a_finding_is_confirmed_only_when_the_rerun_prints_what_was_quoted(self):
+        calls = []
+
+        def rerun(prompt, schema):
+            calls.append(prompt)
+            return {"results": [{"index": 1, "exit_code": 1, "output": "Traceback ...\nAssertionError:   2  !=  3\n"},
+                                {"index": 2, "exit_code": 0, "output": "all good"}]}
+
+        findings = [finding(command="python3 repro.py", observed="AssertionError: 2 != 3"),
+                    finding(command="python3 other.py", observed="KeyError"),
+                    finding(command="", observed="")]
+        ProofCheck(rerun).confirm(findings)
+        self.assertEqual([item["confirmed"] for item in findings], [True, False, False])
+        self.assertEqual(len(calls), 1)
+        self.assertIn("1. python3 repro.py", calls[0])
+        self.assertNotIn("3. ", calls[0], "a finding without a proof is not rerun")
+        self.assertEqual(findings[0]["proof_check"]["exit_code"], 1)
+
+    def test_nothing_to_rerun_asks_nobody(self):
+        findings = [finding()]
+        ProofCheck(lambda prompt, schema: self.fail("no rerun expected")).confirm(findings)
+        self.assertFalse(findings[0]["confirmed"])
+
+    def test_a_missing_rerun_result_leaves_the_finding_unconfirmed(self):
+        findings = [finding(command="make test", observed="FAIL")]
+        ProofCheck(lambda prompt, schema: {"results": []}).confirm(findings)
+        self.assertFalse(findings[0]["confirmed"])
+
+
+class ReviewSandboxTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.repo = Path(directory.name).resolve() / "repo"
+        (self.repo / "pkg").mkdir(parents=True)
+        git("init", "--quiet", cwd=self.repo)
+        (self.repo / "pkg" / "a.py").write_text("committed\n")
+        git("add", ".", cwd=self.repo)
+        git("commit", "--quiet", "-m", "one", cwd=self.repo)
+        (self.repo / "pkg" / "a.py").write_text("uncommitted edit\n")
+
+    def worktrees(self) -> int:
+        return git("worktree", "list", cwd=self.repo).count("\n")
+
+    def test_a_git_review_runs_in_a_worktree_at_head_that_goes_away(self):
+        with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
+            self.assertNotEqual(cwd, self.repo / "pkg")
+            self.assertEqual((cwd / "a.py").read_text(), "committed\n")
+            (cwd / "repro.py").write_text("print('x')\n")
+            self.assertEqual(self.worktrees(), 2)
+        self.assertFalse(cwd.exists())
+        self.assertEqual(self.worktrees(), 1)
+        self.assertEqual((self.repo / "pkg" / "a.py").read_text(), "uncommitted edit\n")
+
+    def test_the_worktree_goes_away_also_when_the_review_fails(self):
+        with self.assertRaises(RuntimeError):
+            with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
+                raise RuntimeError("reviewer crashed")
+        self.assertFalse(cwd.exists())
+        self.assertEqual(self.worktrees(), 1)
+
+    def test_a_reviewer_that_changes_a_working_copy_in_place_voids_the_review(self):
+        status = self.repo / "status.txt"
+        status.write_text("clean\n")
+
+        class InPlace(VcsAdapter):
+            names = ("inplace",)
+
+            def status_command(self, untracked):
+                return [sys.executable, "-c", f"print(open({str(status)!r}).read())"]
+
+        with ReviewSandbox(self.repo, self.repo, InPlace()) as cwd:
+            self.assertEqual(cwd, self.repo)
+        with self.assertRaisesRegex(RuntimeError, "изменил рабочую копию"):
+            with ReviewSandbox(self.repo, self.repo, InPlace()):
+                status.write_text("M some/file\n")
+
+
+class EvidenceVerdictTest(unittest.TestCase):
+    def verdict(self, findings: list[dict]) -> review_evidence.Verdict:
+        repository = mock.Mock(root=Path("/r"), default_base=lambda: "main")
+        store = mock.Mock(review_pointer=lambda head: {"digest": "d", "base": "main"},
+                          review_by_digest=lambda digest: {"reviewer": "R", "findings": findings, "disputes": {}, "files": []})
+        evidence = review_evidence.Evidence(repository, store)
+        verdict = review_evidence.Verdict([], [], [])
+        evidence._judge_review("h" * 40, verdict)
+        return verdict
+
+    def test_an_unconfirmed_p1_is_shown_but_does_not_stop_the_publication(self):
+        verdict = self.verdict([finding(confirmed=False)])
+        self.assertTrue(verdict.passed)
+        self.assertTrue(any("не подтверждена запуском" in warning for warning in verdict.warnings))
+
+    def test_a_confirmed_p1_stops_it(self):
+        self.assertFalse(self.verdict([finding(confirmed=True)]).passed)
+
+
+class SandboxSupportTest(unittest.TestCase):
+    def test_without_a_sandbox_the_review_reads_only_and_says_why(self):
+        calls = []
+
+        def ask(self, prompt, schema):
+            calls.append((self.tools, self.settings))
+            return {"summary": "s", "findings": [finding(command="x", observed="y")]}, None
+
+        with mock.patch.object(review_common.SandboxSupport, "claude", return_value="no bubblewrap"), \
+                mock.patch.object(review_common.HeadlessClaude, "ask", ask):
+            reviewer = review_common.ClaudeReviewer(Path("/tmp"))
+            answer = reviewer.review_and_prove("req", "diff", Path("/tmp"))
+        self.assertEqual(calls, [("Read,Grep,Glob", None)])
+        self.assertFalse(answer["findings"][0]["confirmed"])
+        self.assertTrue(any("no bubblewrap" in warning for warning in reviewer.warnings))
+
+    def test_with_a_sandbox_the_reviewer_and_the_rerun_get_bash_inside_it(self):
+        calls = []
+
+        def ask(self, prompt, schema):
+            calls.append((self.model, self.tools, self.settings))
+            if "Выполни по очереди" in prompt:
+                return {"results": [{"index": 1, "exit_code": 1, "output": "boom"}]}, None
+            return {"summary": "s", "findings": [finding(command="python3 r.py", observed="boom")]}, None
+
+        with mock.patch.object(review_common.SandboxSupport, "claude", return_value=None), \
+                mock.patch.object(review_common.HeadlessClaude, "ask", ask):
+            answer = review_common.ClaudeReviewer(Path("/tmp")).review_and_prove("req", "diff", Path("/tmp"))
+        self.assertEqual([call[1] for call in calls], ["Read,Grep,Glob,Bash", "Bash"])
+        self.assertTrue(all(call[2] == review_common.CLAUDE_SANDBOX for call in calls))
+        self.assertEqual(calls[1][0], review_common.PROOF_MODEL)
+        self.assertTrue(answer["findings"][0]["confirmed"])
+
+
+class ReviewFindingsOfProofTest(unittest.TestCase):
+    def test_the_codex_rerun_gets_the_rest_of_the_hook_budget_with_low_effort(self):
+        calls = []
+
+        def fake_exec(self, prompt, schema, sandbox, cwd, timeout=None, effort=None):
+            calls.append((sandbox, timeout, effort))
+            if "Выполни по очереди" in prompt:
+                return {"results": [{"index": 1, "exit_code": 1, "output": "boom"}]}
+            return {"summary": "s", "findings": [finding(command="python3 r.py", observed="boom")]}
+
+        with mock.patch.object(review_common.SandboxSupport, "codex", return_value=None), \
+                mock.patch.object(review_common.CodexReviewer, "_exec", fake_exec), \
+                mock.patch.object(review_common.CodexReviewer, "configured_models", return_value={}):
+            reviewer = review_common.CodexReviewer(Path("/tmp"))
+            answer = reviewer.review_and_prove("req", "diff", Path("/tmp"))
+        review, rerun = calls
+        self.assertEqual(review[::2], ("workspace-write", None))
+        self.assertAlmostEqual(review[1], reviewer.TIMEOUT - reviewer.PROOF_TIME, delta=1)
+        self.assertEqual((rerun[0], rerun[2]), ("workspace-write", "low"))
+        self.assertLessEqual(rerun[1], reviewer.TIMEOUT)
+        self.assertLess(reviewer.TIMEOUT, 900, "the gate hook is stopped at 900 s and then lets the PR through")
+        self.assertTrue(answer["findings"][0]["confirmed"])
+
+    def test_a_rerun_that_fails_leaves_the_findings_unconfirmed_with_a_reason(self):
+        def rerun(prompt, schema):
+            raise subprocess.TimeoutExpired(["codex"], 10)
+
+        findings = [finding(command="make test", observed="FAIL")]
+        check = ProofCheck(rerun)
+        check.confirm(findings)
+        self.assertFalse(findings[0]["confirmed"])
+        self.assertIn("перепроверка не прошла", check.problem)
+        # A failed rerun does not refute a finding that came with a proof: it keeps blocking.
+        self.assertTrue(blocks(findings[0]))
+        unproved = [finding()]
+        ProofCheck(rerun).confirm(unproved)
+        self.assertFalse(blocks(unproved[0]))
+
+    def test_the_time_the_gate_spent_before_the_review_counts(self):
+        calls = []
+
+        def fake_exec(self, prompt, schema, sandbox, cwd, timeout=None, effort=None):
+            calls.append(timeout)
+            return {"summary": "s", "findings": []}
+
+        with mock.patch.object(review_common.SandboxSupport, "codex", return_value=None), \
+                mock.patch.object(review_common.CodexReviewer, "_exec", fake_exec), \
+                mock.patch.object(review_common.CodexReviewer, "configured_models", return_value={}):
+            reviewer = review_common.CodexReviewer(Path("/tmp"))
+            started = time.monotonic() - 300  # the diff and the copy took 300 s
+            reviewer.review_and_prove("req", "diff", Path("/tmp"), None, started + reviewer.TIMEOUT)
+            self.assertAlmostEqual(calls[0], reviewer.TIMEOUT - reviewer.PROOF_TIME - 300, delta=1)
+            with self.assertRaises(RuntimeError):
+                reviewer.review_and_prove("req", "diff", Path("/tmp"), None, time.monotonic() + reviewer.PROOF_TIME + 30)
+
+    def test_a_folder_the_change_deletes_gives_its_parent_in_the_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            git("init", "-q", cwd=repo)
+            (repo / "pkg" / "old").mkdir(parents=True)
+            (repo / "pkg" / "keep.py").write_text("x = 1\n")
+            (repo / "pkg" / "old" / "gone.py").write_text("y = 2\n")
+            git("add", "-A", cwd=repo)
+            git("commit", "-qm", "base", cwd=repo)
+            git("rm", "-q", "pkg/old/gone.py", cwd=repo)
+            git("commit", "-qm", "drop old", cwd=repo)
+            (repo / "pkg" / "old").mkdir(exist_ok=True)  # ignored leftovers keep the folder on disk
+            sandbox = ReviewSandbox(repo, repo / "pkg" / "old", GitAdapter())
+            with sandbox as cwd:
+                self.assertTrue(cwd.is_dir())
+                self.assertEqual(cwd.name, "pkg")
+
+    def test_a_slow_cleanup_of_the_copy_does_not_fail_the_review(self):
+        sandbox = ReviewSandbox(Path("/tmp"), Path("/tmp"), GitAdapter())
+        with tempfile.TemporaryDirectory() as directory:
+            sandbox.worktree = Path(directory) / "copy"
+            sandbox.worktree.mkdir()
+            slow = mock.Mock(side_effect=subprocess.TimeoutExpired(["git"], 1))
+            with mock.patch.object(review_common, "run", slow):
+                sandbox.__exit__(None, None, None)
+            self.assertFalse(sandbox.worktree.exists())
+        self.assertLessEqual(sum(call.args[2] for call in slow.call_args_list), ReviewSandbox.CLEANUP)
+
+    def test_working_in_place_the_reviewer_writes_into_a_scratch_folder_outside(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+
+            class InPlace(VcsAdapter):
+                names = ("inplace",)
+
+                def status_command(self, untracked):
+                    return [sys.executable, "-c", "print('clean')"]
+
+            sandbox = ReviewSandbox(repo, repo, InPlace())
+            with sandbox as cwd:
+                scratch = sandbox.scratch
+                self.assertTrue(scratch.is_dir())
+                self.assertFalse(scratch.resolve().is_relative_to(repo))
+                prompt = review_common.ReviewPrompt.inline().render("d", "p", runs=True, scratch=scratch)
+                self.assertIn(str(scratch), prompt)
+                self.assertIn("не создавай", prompt)
+            self.assertFalse(scratch.exists())
+
+    def test_the_rerun_returns_the_head_of_a_long_output_too(self):
+        self.assertIn("первые 4000", review_common.PROOF_PROMPT)
+
+
+class SecondReviewOfProofTest(unittest.TestCase):
+    def test_a_filter_for_the_quoted_text_still_confirms(self):
+        def rerun(output):
+            return lambda prompt, schema: {"results": [{"index": 1, "exit_code": 0, "output": output}]}
+
+        filtered = [finding(command="python3 -m unittest tests.test_x 2>&1 | grep FAILED", observed="FAILED")]
+        ProofCheck(rerun("FAILED (failures=1)")).confirm(filtered)
+        self.assertTrue(filtered[0]["confirmed"])
+        alternatives = [finding(command='python3 -m unittest 2>&1 | grep -E "Ran|FAILED"', observed="FAILED")]
+        ProofCheck(rerun("Ran 3 tests\nFAILED (failures=1)")).confirm(alternatives)
+        self.assertTrue(alternatives[0]["confirmed"])
+        echoed = [finding(command="echo FAILED | grep FAILED", observed="FAILED")]
+        ProofCheck(rerun("FAILED")).confirm(echoed)
+        self.assertFalse(echoed[0]["confirmed"])
+
+    def test_a_script_whose_arguments_contain_the_quoted_text_still_confirms(self):
+        findings = [finding(command="python3 -c \"from m import f; print(f({'confirmed': True}))\"", observed="True")]
+        ProofCheck(lambda prompt, schema: {"results": [{"index": 1, "exit_code": 0, "output": "True"}]}).confirm(findings)
+        self.assertTrue(findings[0]["confirmed"])
+        for command in ("python3 r.py; echo True", "/bin/echo True", "(echo True)", "{ echo True; }", "command echo True"):
+            with self.subTest(command=command):
+                chained = [finding(command=command, observed="True")]
+                ProofCheck(lambda prompt, schema: {"results": [{"index": 1, "exit_code": 0, "output": "True"}]}).confirm(chained)
+                self.assertFalse(chained[0]["confirmed"])
+
+    def test_a_failure_while_making_the_copy_removes_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            git("init", "-q", cwd=repo)
+            (repo / "a.py").write_text("x = 1\n")
+            git("add", "-A", cwd=repo)
+            git("commit", "-qm", "base", cwd=repo)
+            sandbox = ReviewSandbox(repo, repo, GitAdapter())
+            real_run = review_common.run
+
+            def failing_top(args, cwd, timeout=300):
+                if args[:2] == ["git", "rev-parse"]:
+                    raise subprocess.TimeoutExpired(args, timeout)
+                return real_run(args, cwd, timeout)
+
+            with mock.patch.object(review_common, "run", failing_top), self.assertRaises(subprocess.TimeoutExpired):
+                with sandbox:
+                    pass
+            self.assertFalse(sandbox.worktree.exists())
+            self.assertEqual(len(git("worktree", "list", cwd=repo).splitlines()), 1)
+
+    def test_a_command_that_prints_the_quoted_text_itself_confirms_nothing(self):
+        findings = [finding(command='echo "AssertionError: 2 != 3"', observed="AssertionError: 2 != 3")]
+        ProofCheck(lambda prompt, schema: {"results": [{"index": 1, "exit_code": 0, "output": "AssertionError: 2 != 3"}]}).confirm(findings)
+        self.assertFalse(findings[0]["confirmed"])
+
+    def test_a_further_edit_to_an_already_modified_file_voids_the_review(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            edited = repo / "a.py"
+            edited.write_text("modified before the review\n")
+
+            class InPlace(VcsAdapter):
+                names = ("inplace",)
+
+                def status_command(self, untracked):
+                    return [sys.executable, "-c", "print(' M a.py')"]
+
+            with self.assertRaisesRegex(RuntimeError, "изменил рабочую копию"):
+                with ReviewSandbox(repo, repo, InPlace()):
+                    edited.write_text("changed again by the reviewer\n")
+
+    def test_the_scratch_folder_is_writable_for_both_reviewers(self):
+        claude = review_common.HeadlessClaude("m", "low", "Bash", Path("/tmp"), writable=Path("/tmp/scratch"))
+        with mock.patch.object(review_common, "run_tree", side_effect=RuntimeError("stop")) as run_tree:
+            with self.assertRaises(RuntimeError):
+                claude.ask("p", "{}")
+        command = run_tree.call_args.args[0]
+        self.assertEqual(command[command.index("--add-dir") + 1], "/tmp/scratch")
+
+
+class CodexHookFailureTest(unittest.TestCase):
+    """A failure of the Codex gate itself: before a publication is recognised it lets the command through,
+    after that it denies."""
+
+    def hook(self, parse=None, check=None, log=None) -> dict:
+        import codex_publish_gate
+
+        stdout = io.StringIO()
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr create"}, "cwd": "/tmp"})
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(codex_publish_gate, "LOG", log or Path(directory) / "gate.log"), \
+                mock.patch.object(codex_publish_gate, "STATE_DIR", log.parent if log else Path(directory)), \
+                mock.patch.object(codex_publish_gate.Publication, "parse", **parse), \
+                mock.patch.object(codex_publish_gate, "PublishGate", **(check or {})), \
+                mock.patch.object(sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(stdout):
+            self.assertEqual(codex_publish_gate.hook(), 0)
+        return json.loads(stdout.getvalue() or "{}")
+
+    def test_a_crash_while_recognising_the_command_lets_it_through_with_a_warning(self):
+        answer = self.hook(parse={"side_effect": ValueError("parser bug")})
+        self.assertNotIn("hookSpecificOutput", answer)
+        self.assertIn("parser bug", answer["systemMessage"])
+
+    def test_a_failing_log_does_not_turn_a_denial_into_a_pass(self):
+        import codex_publish_gate
+
+        failing = mock.Mock(**{"return_value.check.side_effect": OSError("disk full")})
+        with tempfile.TemporaryDirectory() as directory:
+            blocked = Path(directory) / "file"
+            blocked.write_text("")  # a file where the log folder should be: writing the log fails
+            answer = self.hook(parse={"return_value": mock.Mock()}, check={"new": failing}, log=blocked / "state" / "gate.log")
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_gate_past_its_hook_limit_denies_before_the_hook_is_dropped(self):
+        import codex_publish_gate
+
+        slow = mock.Mock(**{"return_value.check.side_effect": lambda: time.sleep(2) or ("allow", "")})
+        with mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.2), \
+                mock.patch.object(codex_publish_gate.os, "_exit") as leave:
+            answer = self.hook(parse={"return_value": mock.Mock()}, check={"new": slow})
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
+        leave.assert_called_once_with(0)
+
+    def test_a_crash_of_the_review_denies_the_publication(self):
+        failing = mock.Mock(**{"return_value.check.side_effect": RuntimeError("codex: not logged in")})
+        answer = self.hook(parse={"return_value": mock.Mock()}, check={"new": failing})
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("not logged in", answer["hookSpecificOutput"]["permissionDecisionReason"])
+
+
+class GateOfProofTest(unittest.TestCase):
+    """The publish gate with the reviewer and the sandbox stubbed: what it decides and what it remembers."""
+
+    def gate(self, directory: Path, review, pr=None, revision="HEAD"):
+        import codex_publish_gate
+        from review_common import Publication
+
+        publication = Publication("gh", "create", directory, pr, "main", None)
+        source = mock.Mock(**{"patch.return_value": "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n",
+                              "description.return_value": "req"})
+        reviewer = mock.Mock(label="Codex", warnings=[])
+        reviewer.review_and_prove.side_effect = lambda *args, **options: review(reviewer)
+        self.reviewer = reviewer
+        with mock.patch.object(codex_publish_gate, "STATE_DIR", directory), \
+                mock.patch.object(codex_publish_gate, "MARKS", directory / "marks"), \
+                mock.patch.object(codex_publish_gate, "PullRequestSource", return_value=source), \
+                mock.patch.object(codex_publish_gate, "CodexReviewer", return_value=reviewer), \
+                mock.patch.object(codex_publish_gate, "VcsRegistry"), \
+                mock.patch.object(codex_publish_gate.PublishGate, "revision", return_value=revision), \
+                mock.patch.object(codex_publish_gate, "ReviewSandbox") as sandbox:
+            sandbox.return_value.__enter__.return_value = directory
+            sandbox.return_value.scratch = None
+            self.sandbox = sandbox
+            return codex_publish_gate.PublishGate(publication).check()
+
+    def test_a_failed_rerun_of_a_proved_p1_denies_the_publication(self):
+        def review(reviewer):
+            reviewer.warnings.append("перепроверка не прошла (TimeoutExpired)")
+            return {"summary": "s", "findings": [finding(command="python3 r.py", observed="boom", confirmed=False,
+                                                         proof_unchecked=True)]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            decision, message = self.gate(Path(directory), review)
+        self.assertEqual(decision, "deny")
+        self.assertIn("перепроверка не прошла", message)
+
+    def test_the_review_copy_is_at_the_commit_of_the_pr(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []}, pr="5", revision="abc123")
+            self.assertEqual(self.sandbox.call_args.args[3], "abc123")
+        with tempfile.TemporaryDirectory() as directory:
+            self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []}, pr="5", revision=None)
+            self.sandbox.assert_not_called()
+            self.assertIn("коммита PR нет", self.reviewer.review_and_prove.call_args.kwargs["no_runs"])
+
+    def test_a_review_without_the_pr_commit_is_done_again_after_a_fetch(self):
+        def review(reviewer):
+            reviewer.warnings.append("находки не подтверждались запуском: коммита PR нет в этом клоне (git fetch)")
+            return {"summary": "s", "findings": [finding(command="python3 r.py", observed="boom", confirmed=False)]}
+
+        _decisions, runs = self.twice(review, pr="5", revision=None)
+        self.assertEqual(runs, 2)
+
+    def test_the_commit_of_a_pr_is_used_only_when_this_clone_has_it(self):
+        import codex_publish_gate
+        from review_common import Publication
+
+        def answers(head_ok, present):
+            def fake(args, cwd, timeout=300):
+                if args[:3] == ["gh", "pr", "view"]:
+                    return subprocess.CompletedProcess(args, 0 if head_ok else 1, "abc123\n" if head_ok else "", "")
+                return subprocess.CompletedProcess(args, 0 if present else 128, "", "")
+            return fake
+
+        publication = Publication("gh", "ready", Path("/tmp"), "5", None, None)
+        for head_ok, present, expected in ((True, True, "abc123"), (True, False, None), (False, True, None)):
+            with self.subTest(head_ok=head_ok, present=present), mock.patch.object(codex_publish_gate, "run", answers(head_ok, present)):
+                self.assertEqual(codex_publish_gate.PublishGate(publication).revision(), expected)
+        local = Publication("gh", "create", Path("/tmp"), None, "main", None)
+        self.assertEqual(codex_publish_gate.PublishGate(local).revision(), "HEAD")
+        # `gh pr ready` without a number publishes the current branch's PR as GitHub has it.
+        asked = []
+        current = Publication("gh", "publish", Path("/tmp"), None, None, None)
+        with mock.patch.object(codex_publish_gate, "run", lambda args, cwd, timeout=300: asked.append(args) or
+                               subprocess.CompletedProcess(args, 0, "abc123\n", "")):
+            self.assertEqual(codex_publish_gate.PublishGate(current).revision(), "abc123")
+        self.assertEqual(asked[0][:4], ["gh", "pr", "view", "--json"])
+
+    def test_a_review_voided_by_a_changed_working_copy_denies_the_publication(self):
+        def review(reviewer):
+            raise RuntimeError("ревьюер изменил рабочую копию, ревью не засчитано")
+
+        with tempfile.TemporaryDirectory() as directory:
+            decision, message = self.gate(Path(directory), review)
+        self.assertEqual(decision, "deny")
+        self.assertIn("изменил рабочую копию", message)
+
+    def twice(self, review, **options) -> tuple[list, int]:
+        """Two publications of the same diff: the decisions and how many times the reviewer ran."""
+        runs = []
+
+        def counted(reviewer):
+            runs.append(1)
+            return review(reviewer)
+
+        with tempfile.TemporaryDirectory() as directory:
+            decisions = [self.gate(Path(directory), counted, **options)[0] for _ in range(2)]
+        return decisions, len(runs)
+
+    def test_a_failed_rerun_is_reviewed_again_next_time(self):
+        def review(reviewer):
+            reviewer.warnings.append("перепроверка не прошла (TimeoutExpired), находки с доказательством P0–P1 блокируют")
+            return {"summary": "s", "findings": [finding(confirmed=False)]}
+
+        decisions, runs = self.twice(review)
+        self.assertNotIn("deny", decisions)
+        self.assertEqual(runs, 2)
+
+    def test_a_blocking_verdict_with_a_failed_rerun_does_not_lock_the_pr(self):
+        def review(reviewer):
+            reviewer.warnings.append("перепроверка не прошла (TimeoutExpired), находки с доказательством P0–P1 блокируют")
+            return {"summary": "s", "findings": [finding(command="pytest", observed="FAILED", confirmed=False,
+                                                         proof_unchecked=True)]}
+
+        decisions, runs = self.twice(review)
+        self.assertEqual(decisions, ["deny", "warn"])
+        self.assertEqual(runs, 1)
+
+    def test_without_a_sandbox_the_verdict_is_remembered(self):
+        def review(reviewer):
+            reviewer.warnings.append("находки не подтверждались запуском: песочницы Codex на Windows нет")
+            return {"summary": "s", "findings": [finding(confirmed=False)]}
+
+        decisions, runs = self.twice(review)
+        self.assertEqual(runs, 1)
+
+    def test_a_clean_rerun_is_remembered(self):
+        def review(reviewer):
+            return {"summary": "s", "findings": []}
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.gate(Path(directory), review)
+            self.assertTrue(any((Path(directory) / "marks").iterdir()))
+
+
+if __name__ == "__main__":
+    unittest.main()
