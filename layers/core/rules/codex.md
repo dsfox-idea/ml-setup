@@ -70,7 +70,7 @@ REV-3. Код-ревью в Codex (/review, ревью PR, коммита, ло�
 
 PUB-1. {{git_identity_rule}} Configure per repository; preserve global and personal-project defaults. If classification is unclear, ask before committing. Rewrite history only with explicit authorization.
 PUB-2. Откат. Только через git revert. git reset --hard, git checkout --, git commit --amend и git push --force — только по явной просьбе. Сохраняй чужие правки. При неожиданных чужих изменениях остановись и спроси, если они пересекаются с твоей работой или мешают проверке; иначе продолжай.
-PUB-3. Ветки. Коммить в текущую ветку, включая main. Новую ветку и push делай только по просьбе.
+PUB-3. Ветки и PR. Код попадает в основную ветку (main, master, ветка remote по умолчанию) только через PR: прямой push туда отклоняет хук review_gate. На основной ветке перед первым коммитом создай рабочую ветку; в репозитории без remote коммить в текущую ветку. Старые проекты из `direct_push_repos` (hooks.json в папке настроек ml-setup) — коммить в текущую ветку, как раньше. Push, PR и мерж PR — только по просьбе.
 
 # Decision stability
 

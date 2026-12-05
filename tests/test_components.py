@@ -492,5 +492,43 @@ class NodeTest(unittest.TestCase):
         self.assertIn("PATH", warning)
 
 
+class GithubMcpWrapperTest(unittest.TestCase):
+    """mcp/github_mcp.py: the server starts with the gh token and without the tools that write code or merge."""
+
+    WRITE_TOOLS = {"push_files", "create_or_update_file", "delete_file", "merge_pull_request"}
+
+    def start(self, environment: dict) -> dict:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("github_mcp", Path(__file__).resolve().parent.parent / "mcp" / "github_mcp.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        started = {}
+
+        def execve(program, argv, env):
+            started.update(argv=argv, env=env)
+            raise SystemExit(0)
+
+        with mock.patch.dict(os.environ, environment, clear=False), mock.patch.object(sys, "argv", ["github_mcp.py", "/bin/server"]), \
+                mock.patch.object(module.shutil, "which", lambda name: "/usr/bin/gh"), \
+                mock.patch.object(module.subprocess, "run", lambda *args, **kwargs: mock.Mock(stdout="token-1\n")), \
+                mock.patch.object(module.os, "name", "posix"), mock.patch.object(module.os, "execve", execve):
+            with self.assertRaises(SystemExit):
+                module.main()
+        return started
+
+    def test_write_tools_are_excluded_and_the_token_is_passed(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GITHUB_EXCLUDE_TOOLS", None)
+            started = self.start({})
+        self.assertEqual(started["argv"], ["/bin/server", "stdio"])
+        self.assertEqual(started["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"], "token-1")
+        self.assertEqual(set(started["env"]["GITHUB_EXCLUDE_TOOLS"].split(",")), self.WRITE_TOOLS)
+
+    def test_the_persons_own_exclusions_are_kept(self):
+        started = self.start({"GITHUB_EXCLUDE_TOOLS": "delete_repository,"})
+        self.assertEqual(set(started["env"]["GITHUB_EXCLUDE_TOOLS"].split(",")), self.WRITE_TOOLS | {"delete_repository"})
+
+
 if __name__ == "__main__":
     unittest.main()

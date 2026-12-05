@@ -5,8 +5,10 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import shlex
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -36,11 +38,173 @@ class PullRequests:
         return self.key(directory, branch) in self.open_in
 
 
+class Branches:
+    """A repository on `current` whose remote names `default` as its default branch; `exempt` lists remote names
+    or URLs whose repository may take direct pushes."""
+
+    NAMES = review_gate.ProtectedBranches.NAMES
+
+    def __init__(self, current="feature", default="main", remote_empty=False, exempt=(), local=("main", "feature", "fix")):
+        self.current_branch, self.default, self.remote_empty, self.exempted = current, default, remote_empty, set(exempt)
+        self.local = set(local)
+
+    @staticmethod
+    def root(directory: Path) -> str:
+        path = os.path.normpath(str(directory))
+        repo = os.path.normpath("/tmp/repo")
+        return repo if path == repo or path.startswith(repo + os.sep) else path
+
+    def branch_exists(self, directory: Path, name: str) -> bool:
+        return name in self.local
+
+    def push_remote(self, directory: Path, branch: str | None) -> str:
+        return "origin"
+
+    def current(self, directory: Path) -> str | None:
+        return self.current_branch
+
+    def names(self, directory: Path, remote: str) -> set[str]:
+        return self.NAMES | {self.default}
+
+    def remote_has_branches(self, directory: Path, remote: str) -> bool:
+        return not self.remote_empty
+
+    def url_has_branches(self, directory: Path, url: str, missing_is_empty: bool = False) -> bool:
+        return not self.remote_empty
+
+    def exempt(self, directory: Path, remote_or_url: str) -> bool:
+        return remote_or_url in self.exempted
+
+    def exempt_slug(self, slug: str | None) -> bool:
+        return slug in self.exempted
+
+
 class ReviewGateTest(unittest.TestCase):
-    def decide(self, command, evidence, open_in=(), tool="Bash", key="command") -> dict | None:
+    def decide(self, command, evidence, open_in=(), tool="Bash", key="command", branches=None, agent=None) -> dict | None:
         payload = {"tool_name": tool, "tool_input": {key: command}, "cwd": "/tmp/repo"}
         with mock.patch.object(review_gate, "Repository"), mock.patch.object(review_gate, "Evidence", return_value=evidence):
-            return review_gate.decide(payload, PullRequests({Path(path) for path in open_in}))
+            return review_gate.decide(payload, PullRequests({Path(path) for path in open_in}), branches or Branches(),
+                                      agent or ("codex" if tool == "exec_command" else "claude"))
+
+    def test_a_push_to_a_protected_branch_is_denied_even_with_evidence(self):
+        on_main, unknown = Branches(current="main"), Branches(current=None)
+        for command, branches in (("git push", on_main), ("git push origin HEAD", on_main), ("git push origin @", on_main),
+                                  ("git push -u origin main", Branches()), ("git push origin heads/main", Branches()),
+                                  ("git push origin feature:master", Branches()), ("git push origin HEAD:trunk", Branches(default="trunk")),
+                                  ("git push origin :", Branches()), ("git push origin 'refs/heads/*:refs/heads/*'", Branches()),
+                                  ("git push origin 'refs/*:refs/*'", Branches()), ("git push origin '+refs/*:refs/*'", Branches()),
+                                  ("git push --all", Branches()), ("git commit -m x && git push", on_main),
+                                  ("git -C ../other push origin main", Branches()), ("git push --follow-tags", on_main),
+                                  ("git checkout main && git merge feature && git push", Branches()),
+                                  ("git switch main && git push origin HEAD", Branches()),
+                                  ("git branch -M main && git push -u origin HEAD", Branches()),
+                                  ('cd "$REPO" && git push', unknown), ("git push origin HEAD", unknown),
+                                  ('git push origin "$BRANCH"', Branches()), ("git push -u origin $(git branch --show-current)", Branches()),
+                                  ('git checkout "$BRANCH" && git push', Branches()), ("git push --mirror", Branches()),
+                                  ("git push origin --branches", Branches()),
+                                  ("git checkout README.md && git commit -am x && git push", on_main),
+                                  ("git checkout -t origin/main && git push", Branches()), ("git checkout - && git push", Branches()),
+                                  ("git switch - && git push", Branches()),
+                                  ("git checkout main && git merge feature && cd frontend && git push", Branches()),
+                                  ("cd sub && git checkout main && cd .. && git push", Branches()),
+                                  ("git push 2>&1 | tail -5", on_main), ("git push origin 2>&1", on_main),
+                                  ("git push > /tmp/log", on_main), ("git push &>/dev/null", on_main),
+                                  ("git checkout main -- && git merge feature && git push", Branches()),
+                                  ("git push \\\n  origin HEAD:main", Branches()),
+                                  ('git commit -m "rename a -> b" && git push 2>&1 | grep -v "remote:"', on_main),
+                                  ('git commit -m "x\n\nCo-Authored-By: A <a@b.c>" && git push 2>&1', on_main),
+                                  ("# sync with the remote \\\ngit push origin main", Branches()),
+                                  ('grep -c "\\<TODO\\>" notes.txt; git push origin main; echo "done"', Branches()),
+                                  ("echo $'x\\' > \"' ; git push origin main; echo \"y\"", Branches()), ('grep -q x <<< "$(git push origin main 2>&1)"', Branches())):
+            with self.subTest(command=command):
+                answer = self.decide(command, self.present, branches=branches)
+                self.assertTrue(self.denied(answer))
+                self.assertIn("только через PR", answer["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_pushes_that_do_not_send_code_to_a_protected_branch_pass(self):
+        on_main = Branches(current="main")
+        for command, branches in (("git push -u origin feature", on_main), ("git push", Branches()), ("git push --tags", on_main),
+                                  ("git push origin v1.2", Branches()), ("git push --dry-run", on_main), ("git push --all -n", on_main),
+                                  ("git push origin --delete old", on_main), ("git push -u origin main", Branches(remote_empty=True)),
+                                  ("git push origin feature", Branches(current=None)), ("git push origin 'refs/heads/feat-*'", on_main),
+                                  ("git checkout -b fix && git commit -am x && git push -u origin HEAD", on_main),
+                                  ("git switch -c fix main && git push -u origin fix", on_main),
+                                  ("git checkout main -- a.txt && git push", Branches()),
+                                  ("git checkout main package-lock.json && git commit -qam x && git push", Branches()),
+                                  ("git push origin main", Branches(exempt={"origin"})), ("git push", Branches(current="main", exempt={"origin"})),
+                                  ("git commit -m 'git push origin main'", on_main)):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, self.present, branches=branches))
+
+    def test_a_remote_added_in_the_same_line_is_checked_by_its_url(self):
+        self.assertIsNone(self.decide("git remote add origin git@github.com:o/new.git && git push -u origin main", self.present,
+                                      branches=Branches(remote_empty=True)))
+        self.assertTrue(self.denied(self.decide("git remote add up git@github.com:o/r.git && git push up main", self.present)))
+        self.assertIsNone(self.decide("git remote add up git@github.com:o/r.git && git push up main", self.present,
+                                      branches=Branches(exempt={"git@github.com:o/r.git"})))
+
+    def test_merging_a_pull_request_asks_in_claude_and_is_denied_in_codex(self):
+        for command in ("gh pr merge 3", "gh pr merge --squash", "gh pr -R owner/repo merge 3", "env gh pr merge 3",
+                        "sh -c 'gh pr merge 3'", "git status && gh pr merge 3", "gh api -X PUT repos/o/r/pulls/3/merge",
+                        'gh api -X PUT "repos/o/r/pulls/$PR/merge"',
+                        "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+                        "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
+                        "gh api -XPUT repos/o/r/pulls/3/merge", "gh api --method=PUT repos/o/r/pulls/3/merge",
+                        "gh api -iXPUT repos/o/r/pulls/3/merge",
+                        "gh api /graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+                        "gh api graphql -f query='mutation { enqueuePullRequest(input: {}) { clientMutationId } }'",
+                        "gh api \\\n  --method PUT \\\n  /repos/o/r/pulls/3/merge"):
+            with self.subTest(command=command):
+                answer = self.decide(command, self.present)
+                self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "ask")
+                if "\n" not in command:
+                    self.assertTrue(self.denied(self.decide(shlex.split(command), self.present, tool="exec_command", key="cmd")))
+                self.assertTrue(self.denied(self.decide(command, self.present, agent="codex")))
+        exempt = self.decide("gh pr merge 3", self.present, branches=Branches(exempt={"origin", "o/r"}))
+        self.assertEqual(exempt["hookSpecificOutput"]["permissionDecision"], "ask")
+        for command in ("gh pr view 3", "gh pr list --search merge", "git merge main", "gh api repos/o/r/pulls/3",
+                        "gh api -H 'Accept: application/vnd.github+json' repos/o/r/pulls/3/merge", "echo 'gh pr merge 3'"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, self.present))
+
+    def test_evidence_is_checked_before_a_merge_is_offered(self):
+        for command in ("gh pr create --fill && gh pr merge --squash", "gh pr ready && gh pr merge 3"):
+            with self.subTest(command=command):
+                answer = self.decide(command, self.missing)
+                self.assertTrue(self.denied(answer))
+                self.assertIn("доказательств", answer["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_code_and_ref_writes_through_gh_api_are_denied(self):
+        for command in ("gh api repos/o/r/merges -f base=main -f head=feature", "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=x",
+                        "gh api -X PUT repos/o/r/contents/a.txt -f message=x -f content=eA==", "gh api --method DELETE repos/o/r/contents/a.txt",
+                        "gh api graphql -f query='mutation { createCommitOnBranch(input: {}) { commit { oid } } }'",
+                        "gh api graphql -f query='mutation { mergeBranch(input: {}) { clientMutationId } }'",
+                        "gh api graphql -f query='mutation { createRef(input: {}) { clientMutationId } }'",
+                        "gh api graphql -f query='mutation { updateRefs(input: {}) { clientMutationId } }'",
+                        "gh api repos/o/r/merges --field=base=main --field=head=feature", "gh api -fbase=main -fhead=x repos/o/r/merges",
+                        "gh api -X=PUT repos/o/r/contents/a.txt", "gh api graphql -F query=@merge.graphql",
+                        "gh api graphql --input body.json", 'gh api graphql -f query="$QUERY"', 'gh api graphql -f query="$(cat q.graphql)"',
+                        "gh api https://api.github.com/graphql -f query='mutation { createCommitOnBranch(input: {}) { commit { oid } } }'",
+                        "gh api -iXPUT repos/o/r/contents/a.txt -f message=x", 'gh api -X PUT "$URL"',
+                        'gh api -X PUT "$(gh pr view 3 --json url -q .url)/merge"'):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.decide(command, self.present)))
+        for command in ("gh api repos/o/r/contents/a.txt", "gh api repos/o/r/git/refs/heads/main", "gh api -X POST repos/o/r/issues -f title=x",
+                        "gh api graphql -f query='query { viewer { login } }'", "gh api -H 'X-Mode: merges' repos/o/r/pulls",
+                        "gh api graphql -f query='query($owner: String!) { repositoryOwner(login: $owner) { id } }' -f owner=o",
+                        "gh api graphql --paginate -f query='query($endCursor: String) { viewer { repositories(after: $endCursor) { nodes { name } } } }'",
+                        "gh api -i repos/o/r/pulls", 'gh api "$URL"',
+                        "gh api graphql -f query='mutation($b: String!) { addComment(input: {subjectId: \"x\", body: $b}) { clientMutationId } }' -F b=@body.md"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, self.present))
+        self.assertIsNone(self.decide("gh api -X PUT repos/o/r/contents/a.txt -f message=x", self.present, branches=Branches(exempt={"o/r"})))
+        self.assertIsNone(self.decide("gh api -X PUT repos/{owner}/{repo}/contents/a.txt -f message=x", self.present,
+                                      branches=Branches(exempt={"origin"})))
+        self.assertTrue(self.denied(self.decide("gh api -X PUT repos/{owner}/{repo}/contents/a.txt -f message=x", self.present)))
+
+    def test_an_exempt_repository_publishes_without_evidence(self):
+        self.assertIsNone(self.decide("gh pr create --fill", self.missing, branches=Branches(exempt={"origin"})))
+        self.assertTrue(self.denied(self.decide("gh pr create --fill", self.missing)))
 
     @staticmethod
     def denied(answer: dict | None) -> bool:
@@ -115,7 +279,9 @@ class ReviewGateTest(unittest.TestCase):
             return None
 
         stdout = io.StringIO()
+        # The push goes to a work branch: the protected-branch rule is not what this test is about.
         with mock.patch.object(review_gate, "DEADLINE", 0.2), mock.patch.object(review_gate, "gated_directory", slow), \
+                mock.patch.object(review_gate, "protected_push", lambda *args, **kwargs: None), \
                 mock.patch.object(sys, "stdin", io.StringIO('{"tool_name": "Bash", "tool_input": {"command": "git push"}}')), \
                 contextlib.redirect_stdout(stdout):
             review_gate.main()
@@ -153,6 +319,126 @@ class ReviewGateTest(unittest.TestCase):
         pull_requests = PullRequests(set())
         review_gate.gated_directory("git status && gh pr view && make test", Path("/tmp/repo"), pull_requests)
         self.assertEqual(pull_requests.asked, [])
+
+
+class ProtectedBranchesTest(unittest.TestCase):
+    """The real git queries behind the gate, on throwaway repositories."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.git("init", "-q", "--bare", "-b", "trunk", str(self.root / "remote.git"))
+        self.git("init", "-q", "--bare", "-b", "trunk", str(self.root / "empty.git"))
+        self.work = self.root / "work"
+        self.git("init", "-q", "-b", "trunk", str(self.work))
+        self.git("-C", str(self.work), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
+        self.git("-C", str(self.work), "remote", "add", "origin", str(self.root / "remote.git"))
+        self.git("-C", str(self.work), "remote", "add", "fresh", str(self.root / "empty.git"))
+        self.git("-C", str(self.work), "push", "-q", "origin", "trunk")
+        self.git("-C", str(self.work), "remote", "set-head", "origin", "trunk")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    @staticmethod
+    def git(*arguments):
+        subprocess.run(["git", *arguments], check=True, capture_output=True)
+
+    def test_names_current_branch_and_remote_state_come_from_git(self):
+        branches = review_gate.ProtectedBranches()
+        self.assertEqual(branches.names(self.work, "origin"), {"main", "master", "trunk"})
+        self.assertEqual(branches.names(self.work, "fresh"), {"main", "master"})
+        self.assertEqual(branches.current(self.work), "trunk")
+        self.assertIsNone(branches.current(self.root / "missing"))
+        self.assertTrue(branches.remote_has_branches(self.work, "origin"))
+        self.assertFalse(branches.remote_has_branches(self.work, "fresh"))
+        self.assertTrue(branches.remote_has_branches(self.work, "unknown"))
+
+    def test_a_url_remote_is_never_contacted(self):
+        marker = self.root / "ran"
+        remote = f"ext::sh -c touch% {marker}"
+        allow_ext = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "always"}
+        with mock.patch.dict(os.environ, allow_ext):
+            self.assertTrue(review_gate.ProtectedBranches().remote_has_branches(self.work, remote))
+        self.assertFalse(marker.exists())
+
+    def decide(self, command, config=None):
+        payload = {"tool_name": "Bash", "cwd": str(self.work), "tool_input": {"command": command}}
+        return review_gate.decide(payload, PullRequests(set()), review_gate.ProtectedBranches(review_gate.HookConfig(config or {})))
+
+    def test_the_gate_refuses_a_push_of_the_default_branch_and_allows_a_first_push(self):
+        for command in ("git push origin trunk", "git push origin HEAD:main", "git switch -q trunk && git push origin HEAD"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIsNone(self.decide("git push fresh HEAD:main"))
+        self.assertIsNone(self.decide(f"git remote add new {self.root / 'empty.git'} && git push -u new main"))
+
+    def test_set_url_keeps_the_default_branch_and_an_unreadable_url_is_not_empty(self):
+        self.git("-C", str(self.work), "switch", "-q", "-c", "feature")
+        remote = self.root / "remote.git"
+        self.assertEqual(self.decide(f"git remote set-url origin {remote} && git push origin trunk")["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(self.decide('git remote set-url origin "$URL" && git push origin main')["hookSpecificOutput"]["permissionDecision"], "deny")
+        with mock.patch.object(review_gate, "run", side_effect=subprocess.TimeoutExpired(["git"], 20)):
+            self.assertTrue(review_gate.ProtectedBranches().url_has_branches(self.work, str(remote), missing_is_empty=True))
+
+    def test_a_first_push_to_a_remote_created_in_the_same_line_passes(self):
+        missing = self.root / "not-yet.git"
+        self.assertIsNone(self.decide(f"git remote add new {missing} && git push -u new main"))
+        self.assertIsNone(self.decide(f"mkdir p && cd p && git init -q && git remote add origin {missing} && git push -u origin main"))
+        self.assertEqual(self.decide(f"git remote add up {self.root / 'remote.git'} && git push up main")["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_repository_gh_creates_in_the_line_takes_the_first_push(self):
+        fresh = self.root / "fresh-repo"
+        self.git("init", "-q", "-b", "main", str(fresh))
+        payload = {"tool_name": "Bash", "cwd": str(fresh)}
+        class Unreadable(review_gate.ProtectedBranches):
+            def url_has_branches(self, *args, **kwargs):
+                return True  # no remote answers: only knowing that gh just made the repository lets the push through
+
+        for command in ("gh repo create demo --private --source=. --remote=origin && git push -u origin main",
+                        "gh repo create o/demo --private -s . && git push -u origin main"):
+            with self.subTest(command=command):
+                self.assertIsNone(review_gate.decide({**payload, "tool_input": {"command": command}}, PullRequests(set()),
+                                                     Unreadable(review_gate.HookConfig({})), "claude"))
+        refused = review_gate.decide({**payload, "tool_input": {"command": "gh repo create demo --private && git push -u origin main"}},
+                                     PullRequests(set()), review_gate.ProtectedBranches(review_gate.HookConfig({})), "claude")
+        self.assertEqual(refused["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_remote_added_in_the_line_with_an_ext_url_is_refused_without_running_it(self):
+        marker = self.root / "ran"
+        allow_ext = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "always"}
+        with mock.patch.dict(os.environ, allow_ext):
+            answer = self.decide(f"git remote add x 'ext::sh -c touch% {marker}' && git push x main")
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertFalse(marker.exists())
+
+    def test_a_push_without_a_remote_goes_where_git_config_sends_it(self):
+        self.git("-C", str(self.work), "remote", "add", "up", str(self.root / "remote.git"))
+        self.git("-C", str(self.work), "fetch", "-q", "up")
+        self.git("-C", str(self.work), "remote", "set-head", "up", "trunk")
+        self.git("-C", str(self.work), "remote", "set-head", "origin", "-d")
+        self.git("-C", str(self.work), "config", "branch.trunk.pushRemote", "up")
+        self.assertEqual(self.decide("git push")["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_checkout_of_a_file_keeps_the_branch_and_a_new_local_branch_is_followed(self):
+        self.git("-C", str(self.work), "switch", "-q", "-c", "feature")
+        (self.work / "a.txt").write_text("x")
+        (self.work / "sub").mkdir()
+        self.assertIsNone(self.decide("git checkout a.txt && git push origin HEAD"))
+        self.assertEqual(self.decide("git checkout trunk && git push origin HEAD")["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(self.decide("git checkout trunk && cd sub && git push origin HEAD")["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_the_agent_is_told_by_where_the_hook_is_installed(self):
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / ".codex")}):
+            self.assertEqual(review_gate.running_agent(self.root / ".codex" / "hooks"), "codex")
+            self.assertEqual(review_gate.running_agent(self.root / ".claude" / "hooks"), "claude")
+
+    def test_an_exempt_repository_is_recognized_by_its_remote_url(self):
+        self.git("-C", str(self.work), "remote", "add", "legacy", "git@github-legacy:Acme/Legacy.git")
+        self.assertIsNone(self.decide("git push legacy main", {"direct_push_repos": ["acme/legacy"]}))
+        self.assertEqual(self.decide("git push origin trunk", {"direct_push_repos": ["acme/legacy"]})["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(review_gate.repository_slug("https://github.com/o/r.git"), "o/r")
+        self.assertEqual(review_gate.repository_slug("github-x:dsfox-idea/xray-gate-client.git"), "dsfox-idea/xray-gate-client")
 
 
 if __name__ == "__main__":
