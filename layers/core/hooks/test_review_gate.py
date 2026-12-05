@@ -275,7 +275,9 @@ class ReviewGateTest(unittest.TestCase):
             return None
 
         stdout = io.StringIO()
+        # The push goes to a work branch: the protected-branch rule is not what this test is about.
         with mock.patch.object(review_gate, "DEADLINE", 0.2), mock.patch.object(review_gate, "gated_directory", slow), \
+                mock.patch.object(review_gate, "protected_push", lambda *args, **kwargs: None), \
                 mock.patch.object(sys, "stdin", io.StringIO('{"tool_name": "Bash", "tool_input": {"command": "git push"}}')), \
                 contextlib.redirect_stdout(stdout):
             review_gate.main()
