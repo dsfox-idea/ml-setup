@@ -38,6 +38,17 @@ class PullRequests:
         return self.key(directory, branch) in self.open_in
 
 
+class Topics:
+    """GitHub topics by `owner/name`, without the network."""
+
+    def __init__(self, topics: dict | None = None):
+        self.topics, self.asked = {key.lower(): set(value) for key, value in (topics or {}).items()}, []
+
+    def of(self, slug: str) -> set[str]:
+        self.asked.append(slug)
+        return self.topics.get(slug.lower(), set())
+
+
 class Branches:
     """A repository on `current` whose remote names `default` as its default branch; `exempt` lists remote names
     or URLs whose repository may take direct pushes."""
@@ -173,6 +184,19 @@ class ReviewGateTest(unittest.TestCase):
                 answer = self.decide(command, self.missing)
                 self.assertTrue(self.denied(answer))
                 self.assertIn("доказательств", answer["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_only_a_person_adds_the_direct_push_topic(self):
+        for command in ("gh repo edit o/r --add-topic agent-direct-push", "gh repo edit --add-topic=docs,agent-direct-push",
+                        "gh api -X PUT repos/o/r/topics -f 'names[]=agent-direct-push'",
+                        "gh api graphql -f query='mutation { updateTopics(input: {topicNames: [\"agent-direct-push\"]}) { clientMutationId } }'"):
+            with self.subTest(command=command):
+                answer = self.decide(command, self.present, branches=Branches(exempt={"o/r", "origin"}))
+                self.assertTrue(self.denied(answer))
+                self.assertIn("agent-direct-push", answer["hookSpecificOutput"]["permissionDecisionReason"])
+        for command in ("gh repo edit o/r --add-topic docs", "gh repo edit o/r --remove-topic agent-direct-push",
+                        "gh api repos/o/r/topics", "gh search repos topic:agent-direct-push"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, self.present))
 
     def test_code_and_ref_writes_through_gh_api_are_denied(self):
         for command in ("gh api repos/o/r/merges -f base=main -f head=feature", "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=x",
@@ -321,6 +345,41 @@ class ReviewGateTest(unittest.TestCase):
         self.assertEqual(pull_requests.asked, [])
 
 
+class RepositoryTopicsTest(unittest.TestCase):
+    """Topics come from GitHub at most once an hour; without an answer, an old answer or none."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.now = 10_000.0
+        self.topics = review_gate.RepositoryTopics(Path(self.temp.name) / "topics.json", clock=lambda: self.now)
+
+    def answer(self, stdout="", returncode=0, error=None):
+        if error:
+            return mock.patch.object(review_gate, "run", side_effect=error)
+        return mock.patch.object(review_gate, "run", return_value=mock.Mock(returncode=returncode, stdout=stdout))
+
+    def test_a_fresh_answer_is_reused_and_an_old_one_is_asked_again(self):
+        with self.answer("agent-direct-push\ndataset\n") as run:
+            self.assertEqual(self.topics.of("O/R"), {"agent-direct-push", "dataset"})
+            self.assertEqual(self.topics.of("o/r"), {"agent-direct-push", "dataset"})
+        self.assertEqual(run.call_count, 1)
+        self.now += review_gate.RepositoryTopics.TTL_SECONDS + 1
+        with self.answer("") as run:
+            self.assertEqual(self.topics.of("o/r"), set())
+        self.assertEqual(run.call_count, 1)
+
+    def test_without_github_an_old_answer_or_none(self):
+        with self.answer(error=subprocess.TimeoutExpired(["gh"], 10)):
+            self.assertEqual(self.topics.of("o/r"), set())
+        with self.answer("agent-direct-push\n"):
+            self.topics.of("o/r")
+        self.now += review_gate.RepositoryTopics.TTL_SECONDS + 1
+        for failure in (self.answer(returncode=1), self.answer(error=OSError("no gh"))):
+            with self.subTest(failure=failure), failure:
+                self.assertEqual(self.topics.of("o/r"), {"agent-direct-push"})
+
+
 class ProtectedBranchesTest(unittest.TestCase):
     """The real git queries behind the gate, on throwaway repositories."""
 
@@ -362,9 +421,9 @@ class ProtectedBranchesTest(unittest.TestCase):
             self.assertTrue(review_gate.ProtectedBranches().remote_has_branches(self.work, remote))
         self.assertFalse(marker.exists())
 
-    def decide(self, command, config=None):
+    def decide(self, command, config=None, topics=None):
         payload = {"tool_name": "Bash", "cwd": str(self.work), "tool_input": {"command": command}}
-        return review_gate.decide(payload, PullRequests(set()), review_gate.ProtectedBranches(review_gate.HookConfig(config or {})))
+        return review_gate.decide(payload, PullRequests(set()), review_gate.ProtectedBranches(review_gate.HookConfig(config or {}), topics or Topics()))
 
     def test_the_gate_refuses_a_push_of_the_default_branch_and_allows_a_first_push(self):
         for command in ("git push origin trunk", "git push origin HEAD:main", "git switch -q trunk && git push origin HEAD"):
@@ -399,9 +458,9 @@ class ProtectedBranchesTest(unittest.TestCase):
                         "gh repo create o/demo --private -s . && git push -u origin main"):
             with self.subTest(command=command):
                 self.assertIsNone(review_gate.decide({**payload, "tool_input": {"command": command}}, PullRequests(set()),
-                                                     Unreadable(review_gate.HookConfig({})), "claude"))
+                                                     Unreadable(review_gate.HookConfig({}), Topics()), "claude"))
         refused = review_gate.decide({**payload, "tool_input": {"command": "gh repo create demo --private && git push -u origin main"}},
-                                     PullRequests(set()), review_gate.ProtectedBranches(review_gate.HookConfig({})), "claude")
+                                     PullRequests(set()), review_gate.ProtectedBranches(review_gate.HookConfig({}), Topics()), "claude")
         self.assertEqual(refused["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_a_remote_added_in_the_line_with_an_ext_url_is_refused_without_running_it(self):
@@ -432,6 +491,17 @@ class ProtectedBranchesTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / ".codex")}):
             self.assertEqual(review_gate.running_agent(self.root / ".codex" / "hooks"), "codex")
             self.assertEqual(review_gate.running_agent(self.root / ".claude" / "hooks"), "claude")
+
+    def test_a_repository_with_the_direct_push_topic_is_exempt(self):
+        self.git("-C", str(self.work), "remote", "add", "legacy", "git@github-legacy:Acme/Legacy.git")
+        topics = Topics({"acme/legacy": {"agent-direct-push", "dataset"}})
+        self.assertIsNone(self.decide("git push legacy main", topics=topics))
+        self.assertIn("Acme/Legacy", topics.asked)
+        refused = self.decide("git push origin trunk", topics=Topics({"acme/legacy": {"agent-direct-push"}}))
+        self.assertEqual(refused["hookSpecificOutput"]["permissionDecision"], "deny")
+        listed = Topics()
+        self.assertIsNone(self.decide("git push legacy main", {"direct_push_repos": ["acme/legacy"]}, listed))
+        self.assertEqual(listed.asked, [])  # the local list answers without asking GitHub
 
     def test_an_exempt_repository_is_recognized_by_its_remote_url(self):
         self.git("-C", str(self.work), "remote", "add", "legacy", "git@github-legacy:Acme/Legacy.git")
