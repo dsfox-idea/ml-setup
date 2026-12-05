@@ -47,6 +47,17 @@ def settled(warnings: list[str]) -> bool:
     return not any(marker in warning for warning in warnings for marker in TRANSIENT)
 
 
+def carry(findings: list[dict], carried) -> list[dict]:
+    """The open P0-P1 of an earlier round join this round's findings unless reported again, without their old
+    verdict: their proofs run again on this HEAD, so a fixed one stops blocking and one still there keeps blocking.
+    Returns the ones added."""
+    seen = {(item.get("file"), item.get("title")) for item in findings}
+    added = [{key: value for key, value in item.items() if key not in ("confirmed", "proof_unchecked")}
+             for item in carried if (item.get("file"), item.get("title")) not in seen]
+    findings.extend(added)
+    return added
+
+
 def proof_label(item: dict) -> str:
     if item.get("confirmed"):
         return "подтверждена запуском"
@@ -843,7 +854,7 @@ class CodexReviewer:
     PROOF_TIME = 180
 
     def review_and_prove(self, description: str, patch: str, cwd: Path, scratch: Path | None = None,
-                         deadline: float | None = None, no_runs: str = "") -> dict:
+                         deadline: float | None = None, no_runs: str = "", carried=()) -> dict:
         """In `cwd` (a ReviewSandbox) Codex may run its reproductions; each one is then run again (ProofCheck).
         `deadline` (time.monotonic()) bounds the review and the rerun: the gate passes its own start plus TIMEOUT, so
         the time it spent on the diff and the copy counts. `no_runs` says why reproductions are not possible."""
@@ -853,7 +864,10 @@ class CodexReviewer:
             self.warnings.append(f"находки не подтверждались запуском: {reason}")
             answer = self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", cwd,
                                 timeout=self._left(deadline, 0))
+            added = carry(answer["findings"], carried)
             ProofCheck.unconfirmed(answer["findings"])
+            for item in added:
+                item["proof_unchecked"] = True  # not run again here: an earlier blocker keeps blocking
             return answer
         self.writable = scratch
         answer = self._exec(self.prompt.render(description, patch, runs=True, scratch=scratch), SCHEMA,
@@ -861,6 +875,7 @@ class CodexReviewer:
         remaining = deadline - time.monotonic()
         check = ProofCheck(lambda prompt, schema: self._exec_schema(prompt, schema, "workspace-write", cwd,
                                                                     timeout=remaining, effort="low"))
+        carry(answer["findings"], carried)
         check.confirm(answer["findings"])
         if check.problem:
             self.warnings.append(check.problem)
@@ -951,7 +966,8 @@ class ClaudeReviewer:
     def label(self) -> str:
         return f"Claude ({self.model}, {self.effort})"
 
-    def review_and_prove(self, description: str, patch: str, cwd: Path, scratch: Path | None = None) -> dict:
+    def review_and_prove(self, description: str, patch: str, cwd: Path, scratch: Path | None = None,
+                         carried=()) -> dict:
         """In `cwd` (a ReviewSandbox) the reviewer may run its reproductions under the Claude Code sandbox (writes
         only in `cwd` and the temp folder, no network); each one is then run again (ProofCheck)."""
         schema = json.dumps(json.loads(SCHEMA.read_text(encoding="utf-8")), separators=(",", ":"))
@@ -960,13 +976,18 @@ class ClaudeReviewer:
             self.warnings.append(f"находки не подтверждались запуском: {reason}")
             structured, self.cost_usd = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob", cwd).ask(
                 self.prompt.render(description, patch), schema)
-            ProofCheck.unconfirmed(structured.get("findings", []))
-            return self._checked(structured)
+            structured = self._checked(structured)
+            added = carry(structured["findings"], carried)
+            ProofCheck.unconfirmed(structured["findings"])
+            for item in added:
+                item["proof_unchecked"] = True  # not run again here: an earlier blocker keeps blocking
+            return structured
         claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob,Bash", cwd, settings=CLAUDE_SANDBOX, writable=scratch)
         structured, self.cost_usd = claude.ask(self.prompt.render(description, patch, runs=True, scratch=scratch), schema)
         structured = self._checked(structured)
         verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=900, settings=CLAUDE_SANDBOX, writable=scratch)
         check = ProofCheck(lambda prompt, answer_schema: verifier.ask(prompt, json.dumps(answer_schema))[0])
+        carry(structured["findings"], carried)
         check.confirm(structured["findings"])
         if check.problem:
             self.warnings.append(check.problem)

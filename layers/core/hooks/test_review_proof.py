@@ -405,10 +405,12 @@ class ReviewRoundsTest(HermeticTest):
         self.requirements = top / "req.md"
         self.requirements.write_text("change things\n")
         self.calls = []
+        self.carried = []
         self.answers = []
 
-        def review_and_prove(description, patch, cwd, scratch=None):
+        def review_and_prove(description, patch, cwd, scratch=None, carried=()):
             self.calls.append((description, patch))
+            self.carried.append(list(carried))
             return self.answers.pop(0) if self.answers else {"summary": "ok", "findings": []}
         reviewer = mock.Mock(label="R", cost_usd=0, warnings=[])
         reviewer.review_and_prove.side_effect = review_and_prove
@@ -463,6 +465,23 @@ class ReviewRoundsTest(HermeticTest):
         self.review()
         self.assertIn("a blocker", self.calls[2][0])
 
+    def test_an_open_blocker_of_the_first_round_is_run_again_in_the_second(self):
+        self.commit("b.py", "first = 1\n")
+        self.answers.append({"summary": "s", "findings": [finding("P1", title="a blocker", confirmed=True)]})
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.review()
+        self.assertEqual([item["title"] for item in self.carried[1]], ["a blocker"])
+
+    def test_documents_after_a_clean_second_round_need_no_third(self):
+        self.commit("b.py", "first = 1\n")
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.review()
+        self.commit("NOTES.md", "what changed\n")
+        self.assertEqual(self.review(), 0)
+        self.assertEqual(len(self.calls), 2, "a change of documents alone was reviewed again")
+
     def test_a_large_change_gets_a_warning_to_split_it(self):
         self.commit("big.py", "".join(f"value_{index} = {index}\n" for index in range(900)))
         self.review()
@@ -501,6 +520,30 @@ class SandboxSupportTest(HermeticTest):
         self.assertTrue(all(call[2] == review_common.CLAUDE_SANDBOX for call in calls))
         self.assertEqual(calls[1][0], review_common.PROOF_MODEL)
         self.assertTrue(answer["findings"][0]["confirmed"])
+
+
+class CarriedBlockerTest(HermeticTest):
+    """An open P0-P1 of the earlier round is checked again on the new HEAD by running its proof."""
+
+    def run_with(self, output: str) -> dict:
+        def ask(self, prompt, schema):
+            if "Выполни по очереди" in prompt:
+                return {"results": [{"index": 1, "exit_code": 1, "output": output}]}, None
+            return {"summary": "s", "findings": []}, None
+
+        carried = [finding("P1", command="python3 r.py", observed="boom", title="still there?", confirmed=True)]
+        with mock.patch.object(review_common.SandboxSupport, "claude", return_value=None), \
+                mock.patch.object(review_common.HeadlessClaude, "ask", ask):
+            return review_common.ClaudeReviewer(Path("/tmp")).review_and_prove("req", "diff", Path("/tmp"), carried=carried)
+
+    def test_a_blocker_that_still_shows_keeps_blocking(self):
+        answer = self.run_with("boom")
+        self.assertEqual([item["title"] for item in answer["findings"]], ["still there?"])
+        self.assertTrue(blocks(answer["findings"][0]))
+
+    def test_a_fixed_blocker_stops_blocking(self):
+        answer = self.run_with("all fine")
+        self.assertFalse(blocks(answer["findings"][0]))
 
 
 class ReviewFindingsOfProofTest(HermeticTest):

@@ -472,6 +472,14 @@ class EvidenceCommands:
         patches = self.repository.patch(base)
         if not patches.parts:
             raise EvidenceError(f"no code changes between {base} and HEAD")
+        known = self.store.review_by_digest(patches.digest())
+        if known and not known.get("proof_problem") and known.get("behavior_reason", "") == stated_reason(self.store, head):
+            known.update(head=head, base=base)
+            self.store.put_review(known)
+            log(f"review {head[:10]} reuses digest={known['digest'][:12]}")
+            print(f"the same diff was reviewed for {known['finished']}; the receipt now covers HEAD {head[:10]}")
+            return 1 if any(blocks(item) and str(index) not in known.get("disputes", {})
+                            for index, item in enumerate(known["findings"], 1)) else 0
         key = self.repository.rounds_key(base)
         previous = next((entry for entry in reversed(self.store.rounds(key)) if entry["head"] != head
                          and self.repository.is_ancestor(entry["head"])), None) if key else None
@@ -484,24 +492,18 @@ class EvidenceCommands:
                     f"третий круг ревью не нужен: круг {previous['round']} (HEAD {previous['head'][:10]}) не оставил "
                     "блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR; P2/P3 — в доработки:\n"
                     + "\n".join(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}" for item in earlier["findings"]))
-        known = self.store.review_by_digest(patches.digest())
-        if known and not known.get("proof_problem") and known.get("behavior_reason", "") == stated_reason(self.store, head):
-            known.update(head=head, base=base)
-            self.store.put_review(known)
-            log(f"review {head[:10]} reuses digest={known['digest'][:12]}")
-            print(f"the same diff was reviewed for {known['finished']}; the receipt now covers HEAD {head[:10]}")
-            return 1 if any(blocks(item) and str(index) not in known.get("disputes", {})
-                            for index, item in enumerate(known["findings"], 1)) else 0
         size = sum(1 for part in patches.parts for line in part.splitlines()
                    if line[:1] in "+-" and not line.startswith(("+++", "---")))
         reviewed, requirements_text = patches, self._requirements(requirements, head)
-        number = 1
+        number, carried = 1, []
         if previous and earlier is not None:
             delta = self.repository.patch_between(previous["head"])
             if delta.parts:
                 # Only what changed since the last round, and whether its findings are fixed.
                 reviewed, number = delta, previous["round"] + 1
                 requirements_text += self._earlier_findings(earlier, previous)
+                carried = [item for index, item in enumerate(earlier["findings"], 1)
+                           if blocks(item) and str(index) not in earlier.get("disputes", {})]
         workdir = reviewed.workdir(self.repository.root)
         reviewer = ReviewerChoice.make(workdir)
         started = time.time()
@@ -509,7 +511,7 @@ class EvidenceCommands:
             # A copy to run reproductions in: a git worktree at HEAD, or the working copy checked for changes after.
             sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter)
             with sandbox as cwd:
-                answer = reviewer.review_and_prove(requirements_text, reviewed.text(), cwd, sandbox.scratch)
+                answer = reviewer.review_and_prove(requirements_text, reviewed.text(), cwd, sandbox.scratch, carried=carried)
         except RuntimeError as error:
             if "изменил рабочую копию" in str(error):
                 raise EvidenceError(str(error)) from error
