@@ -502,7 +502,7 @@ class EvidenceCommands:
                 # Only what changed since the last round, and whether its findings are fixed.
                 reviewed, number = delta, previous["round"] + 1
                 requirements_text += self._earlier_findings(earlier, previous)
-                carried = [item for index, item in enumerate(earlier["findings"], 1)
+                carried = [{**item, "_number": index} for index, item in enumerate(earlier["findings"], 1)
                            if blocks(item) and str(index) not in earlier.get("disputes", {})]
         workdir = reviewed.workdir(self.repository.root)
         reviewer = ReviewerChoice.make(workdir)
@@ -554,7 +554,8 @@ class EvidenceCommands:
                             for index, item in enumerate(earlier["findings"], 1)) or "(находок не было)"
         return (f"\n\nЭто круг {previous['round'] + 1} ревью. Дифф ниже — только изменения после круга {previous['round']} "
                 f"(HEAD {previous['head'][:10]}). Проверь, исправлены ли его находки, и нет ли дефектов в этих изменениях. "
-                "Неисправленную находку прошлого круга верни еще раз с тем же приоритетом; исправленную не повторяй. "
+                "Номера находок, исправление которых ты проверил по этому диффу, перечисли в fixed; неисправленные "
+                "P0–P1 останутся блокирующими сами, повторять их не нужно. "
                 f"Находки круга {previous['round']}:\n{listed}")
 
     def _requirements(self, requirements: Path, head: str) -> str:

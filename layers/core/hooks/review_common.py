@@ -47,24 +47,18 @@ def settled(warnings: list[str]) -> bool:
     return not any(marker in warning for warning in warnings for marker in TRANSIENT)
 
 
-def carry(findings: list[dict], carried) -> list[dict]:
-    """The open P0-P1 of an earlier round join this round's findings unless reported again, without their old
-    verdict: their proofs run again on this HEAD, so a fixed one stops blocking and one still there keeps blocking.
-    Returns the ones added."""
+def carry(findings: list[dict], carried, fixed) -> None:
+    """The open P0-P1 of an earlier round (each with its number there, `_number`) join this round's findings, still
+    blocking, unless the reviewer listed the number as fixed or reported the finding again itself. Old proofs are not
+    run again: their scripts lived in the earlier round's copy, and their exit codes say nothing about a fix."""
     seen = {(item.get("file"), item.get("title")) for item in findings}
-    added = [{key: value for key, value in item.items() if key not in ("confirmed", "proof_unchecked")}
-             for item in carried if (item.get("file"), item.get("title")) not in seen]
-    findings.extend(added)
-    return added
-
-
-def settle_carried(added: list[dict]) -> None:
-    """A carried blocker stops blocking only when its proof ran cleanly (exit 0) without showing the defect. A proof
-    that no longer runs (its script lived in the earlier round's copy) proves no fix: it keeps blocking until the
-    defect is fixed with a proof that runs, or the finding is disputed."""
-    for item in added:
-        if not item.get("confirmed") and (item.get("proof_check") or {}).get("exit_code") != 0:
-            item["proof_unchecked"] = True
+    checked = {number for number in fixed or [] if isinstance(number, int)}
+    for item in carried:
+        if item.get("_number") in checked or (item.get("file"), item.get("title")) in seen:
+            continue
+        kept = {key: value for key, value in item.items() if key not in ("_number", "confirmed", "proof_check")}
+        kept["title"] = f"(круг ранее, не подтверждено исправление) {item.get('title', '')}"
+        findings.append({**kept, "confirmed": False, "proof_unchecked": True})
 
 
 def proof_label(item: dict) -> str:
@@ -717,7 +711,7 @@ class ReviewPrompt:
 
 {tools}
 
-Ответ — JSON по схеме: summary (1–3 предложения по-русски) и findings (priority, file, line, title, body по-русски; body — один абзац с условием, при котором дефект проявляется; proof).
+Ответ — JSON по схеме: summary (1–3 предложения по-русски), findings (priority, file, line, title, body по-русски; body — один абзац с условием, при котором дефект проявляется; proof) и fixed (номера находок прошлого круга, исправление которых ты проверил по диффу; в первом круге — пустой список).
 
 Описание PR:
 {description}
@@ -873,10 +867,8 @@ class CodexReviewer:
             self.warnings.append(f"находки не подтверждались запуском: {reason}")
             answer = self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", cwd,
                                 timeout=self._left(deadline, 0))
-            added = carry(answer["findings"], carried)
             ProofCheck.unconfirmed(answer["findings"])
-            for item in added:
-                item["proof_unchecked"] = True  # not run again here: an earlier blocker keeps blocking
+            carry(answer["findings"], carried, answer.get("fixed"))
             return answer
         self.writable = scratch
         answer = self._exec(self.prompt.render(description, patch, runs=True, scratch=scratch), SCHEMA,
@@ -884,9 +876,8 @@ class CodexReviewer:
         remaining = deadline - time.monotonic()
         check = ProofCheck(lambda prompt, schema: self._exec_schema(prompt, schema, "workspace-write", cwd,
                                                                     timeout=remaining, effort="low"))
-        added = carry(answer["findings"], carried)
         check.confirm(answer["findings"])
-        settle_carried(added)
+        carry(answer["findings"], carried, answer.get("fixed"))
         if check.problem:
             self.warnings.append(check.problem)
         return answer
@@ -987,19 +978,16 @@ class ClaudeReviewer:
             structured, self.cost_usd = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob", cwd).ask(
                 self.prompt.render(description, patch), schema)
             structured = self._checked(structured)
-            added = carry(structured["findings"], carried)
             ProofCheck.unconfirmed(structured["findings"])
-            for item in added:
-                item["proof_unchecked"] = True  # not run again here: an earlier blocker keeps blocking
+            carry(structured["findings"], carried, structured.get("fixed"))
             return structured
         claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob,Bash", cwd, settings=CLAUDE_SANDBOX, writable=scratch)
         structured, self.cost_usd = claude.ask(self.prompt.render(description, patch, runs=True, scratch=scratch), schema)
         structured = self._checked(structured)
         verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=900, settings=CLAUDE_SANDBOX, writable=scratch)
         check = ProofCheck(lambda prompt, answer_schema: verifier.ask(prompt, json.dumps(answer_schema))[0])
-        added = carry(structured["findings"], carried)
         check.confirm(structured["findings"])
-        settle_carried(added)
+        carry(structured["findings"], carried, structured.get("fixed"))
         if check.problem:
             self.warnings.append(check.problem)
         return structured

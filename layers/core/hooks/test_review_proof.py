@@ -523,32 +523,33 @@ class SandboxSupportTest(HermeticTest):
 
 
 class CarriedBlockerTest(HermeticTest):
-    """An open P0-P1 of the earlier round is checked again on the new HEAD by running its proof."""
+    """An open P0-P1 of the earlier round stays blocking unless the next round's reviewer checked it as fixed."""
 
-    def run_with(self, output: str, exit_code: int = 1) -> dict:
+    def answer_with(self, answer: dict) -> dict:
         def ask(self, prompt, schema):
             if "Выполни по очереди" in prompt:
-                return {"results": [{"index": 1, "exit_code": exit_code, "output": output}]}, None
-            return {"summary": "s", "findings": []}, None
+                return {"results": []}, None
+            return answer, None
 
-        carried = [finding("P1", command="python3 r.py", observed="boom", title="still there?", confirmed=True)]
+        carried = [{**finding("P1", command="python3 r.py", observed="boom", title="still there?", confirmed=True),
+                    "_number": 3}]
         with mock.patch.object(review_common.SandboxSupport, "claude", return_value=None), \
                 mock.patch.object(review_common.HeadlessClaude, "ask", ask):
             return review_common.ClaudeReviewer(Path("/tmp")).review_and_prove("req", "diff", Path("/tmp"), carried=carried)
 
-    def test_a_blocker_that_still_shows_keeps_blocking(self):
-        answer = self.run_with("boom")
-        self.assertEqual([item["title"] for item in answer["findings"]], ["still there?"])
+    def test_a_blocker_not_checked_as_fixed_keeps_blocking(self):
+        answer = self.answer_with({"summary": "s", "findings": [], "fixed": []})
+        self.assertEqual(len(answer["findings"]), 1)
+        self.assertIn("still there?", answer["findings"][0]["title"])
         self.assertTrue(blocks(answer["findings"][0]))
 
-    def test_a_fixed_blocker_stops_blocking(self):
-        answer = self.run_with("Ran 1 test\nOK", exit_code=0)
-        self.assertFalse(blocks(answer["findings"][0]))
+    def test_a_blocker_checked_as_fixed_goes(self):
+        self.assertEqual(self.answer_with({"summary": "s", "findings": [], "fixed": [3]})["findings"], [])
 
-    def test_a_blocker_whose_proof_no_longer_runs_keeps_blocking(self):
-        # The reviewer's script lived in the earlier round's copy: its absence proves no fix.
-        answer = self.run_with("python3: can't open file 'r.py': No such file or directory", exit_code=2)
-        self.assertTrue(blocks(answer["findings"][0]))
+    def test_a_blocker_reported_again_is_not_doubled(self):
+        again = finding("P1", title="still there?")
+        answer = self.answer_with({"summary": "s", "findings": [again], "fixed": []})
+        self.assertEqual(len(answer["findings"]), 1)
 
 
 class ReviewFindingsOfProofTest(HermeticTest):
