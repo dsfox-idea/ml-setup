@@ -356,6 +356,10 @@ class SymlinkTest(InstallerBase):
         self.uninstall()
         for name in ("settings.json", "CLAUDE.md"):
             self.assertTrue((self.home / ".claude" / name).is_symlink(), f"{name} is no longer a link")
+        self.install(self.profile(["claude"], workplace=False))
+        (dotfiles / "CLAUDE.md.part").write_text("cut short", encoding="utf-8")  # what a killed write leaves there
+        self.uninstall()
+        self.assertFalse((dotfiles / "CLAUDE.md.part").exists())
         self.assertEqual((dotfiles / "CLAUDE.md").read_text(encoding="utf-8"), FOREIGN_RULES)
 
 

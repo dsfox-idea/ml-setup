@@ -78,6 +78,9 @@ def script_interpreter(words: list[str]) -> str | None:
                 return program if glued.match(word) or word.startswith(tuple(f"{long}=" for long in longs)) else None
             if position == len(words) - 2 and (flag.match(word) or word in longs):
                 return program
+            if flag.match(word) or word in longs:
+                position += 2  # an earlier -e of several: its value, then the next option
+                continue
             if not word.startswith("-") or word == "-m":
                 return None  # a script name, or python -m module: what follows are its own arguments
             position += 2 if word in OPTION_VALUES[kind] else 1

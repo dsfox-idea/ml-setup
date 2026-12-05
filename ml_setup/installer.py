@@ -398,7 +398,9 @@ class Installer:
                     self.journal.write_bytes(backup, own.encode("utf-8"), mode)
                 self.changes.append(Change(ChangeKind.ADDED, f"твои правила сохранены: {backup}"))
         text = ManagedBlock.with_tool_blocks(ManagedBlock.alone(rules), tools) if backup else block.merged(rules)
-        self.ledger.blocks[str(path)] = {**state, "digest": None}
+        # On record before the file is written (a created file stays the setup's). Only a move to .bak is marked
+        # unfinished (digest None): an update killed midway must not be rebuilt from the .bak.
+        self.ledger.blocks[str(path)] = {**state, "digest": None if backup else state.get("digest")}
         if not path.is_file() or path.read_text(encoding="utf-8") != text:
             self._write_text(path, text, Change(ChangeKind.UPDATED, f"правила обновлены: {path}"))
         if backup is None and recorded is not None and recorded.exists() and self.continues_unfinished_run:
@@ -604,8 +606,10 @@ class Installer:
                    str(self.layout.codex_dir / "config.toml")} - {""}
         self._uninstall()
         for name in sorted(written):
-            # A write a killed run left half done: the whole file never replaced the target.
-            self.journal.remove(Path(name + ".part"))
+            # A write a killed run left half done: the whole file never replaced the target (or the file a link
+            # in its place points to).
+            for target in {Path(name), Path(name).resolve()}:
+                self.journal.remove(target.with_name(target.name + ".part"))
 
     def _uninstall(self) -> None:
         for agent in ("claude", "codex"):

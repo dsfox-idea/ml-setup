@@ -115,14 +115,16 @@ class BaseRun:
     def __init__(self, repository: "Repository"):
         self.repository = repository
 
-    def run(self, argv: list[str], directory: Path, timeout: int) -> dict:
+    def run(self, argv: list[str], directory: Path, timeout: int, base: str | None = None) -> dict:
         repository = self.repository
         if not isinstance(repository.adapter, GitAdapter):
             return {"unsupported": f"{repository.vcs}: копии на базе нет, тесты на старом коде не прогонялись"}
         default = repository.default_base()
-        base = run(["git", "merge-base", default, "HEAD"], repository.root, 60).stdout.strip()
+        base = base or run(["git", "merge-base", default, "HEAD"], repository.root, 60).stdout.strip()
         if not base:
             return {"unsupported": f"нет общей базы с {default}"}
+        if base == repository.head():
+            return {"base": base, "skipped": f"нечего публиковать: HEAD уже в {default} (после push — test --base REV)"}
         files = [name for name in run(["git", "diff", "-z", "--name-only", base, "HEAD"], repository.root, 60).stdout.split("\0")
                  if name]
         tests = [name for name in files if TEST_FILE.search(name)]
@@ -379,7 +381,8 @@ class EvidenceCommands:
         self.repository = repository
         self.store = store or ReceiptStore()
 
-    def test(self, argv: list[str], cwd: str | None, timeout: int, no_behavior_change: str | None = None) -> int:
+    def test(self, argv: list[str], cwd: str | None, timeout: int, no_behavior_change: str | None = None,
+             base: str | None = None) -> int:
         refusal = RunnerPolicy().refusal(argv)
         if refusal:
             raise EvidenceError(refusal)
@@ -403,7 +406,7 @@ class EvidenceCommands:
         base_run = None
         if exit_code == 0:
             base_run = {"reason": no_behavior_change.strip()} if no_behavior_change and no_behavior_change.strip() \
-                else BaseRun(self.repository).run(argv, directory, timeout)
+                else BaseRun(self.repository).run(argv, directory, timeout, self._base(base))
         receipt = {
             "kind": "test", "head": head, "command": argv, "cwd": str(directory), "exit_code": exit_code,
             "base_run": base_run,
@@ -418,6 +421,14 @@ class EvidenceCommands:
                   + ("" if base_run["exit_code"] else " — they do not catch the change"))
         print(f"\nexit {exit_code}; receipt {path}")
         return 0 if exit_code == 0 else 1
+
+    def _base(self, base: str | None) -> str | None:
+        """An earlier base given on the command line, checked like review's: it must hold every unpublished commit."""
+        if base is None:
+            return None
+        if not self.repository.covers(base):
+            raise EvidenceError(f"--base {base} не покрывает коммиты HEAD, которых нет в {self.repository.default_base()}")
+        return self.repository.adapter.resolve(self.repository.root, base)
 
     def review(self, requirements: Path, base: str | None = None) -> int:
         """Reviews the whole diff from the publication base. An earlier base (after a push the diff from the
@@ -524,6 +535,7 @@ def main(arguments: list[str]) -> int:
             sub.add_argument("--no-behavior-change", metavar="REASON",
                              help="the change keeps the behaviour (a refactoring): no test has to fail on the base")
             sub.add_argument("--timeout", type=int, default=3600)
+            sub.add_argument("--base", help="an earlier commit to run the tests on, e.g. after a push (see review --base)")
             sub.add_argument("argv", nargs=argparse.REMAINDER)
         if name == "review":
             sub.add_argument("--requirements", required=True, type=Path)
@@ -539,7 +551,7 @@ def main(arguments: list[str]) -> int:
         cli = EvidenceCommands(Repository(Path(options.repo)))
         if options.action == "test":
             argv = options.argv[1:] if options.argv[:1] == ["--"] else options.argv
-            return cli.test(argv, options.cwd, options.timeout, options.no_behavior_change)
+            return cli.test(argv, options.cwd, options.timeout, options.no_behavior_change, options.base)
         if options.action == "review":
             return cli.review(options.requirements.expanduser().resolve(), options.base)
         if options.action == "dispute":

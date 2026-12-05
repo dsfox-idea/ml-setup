@@ -20,9 +20,11 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
 
-from test_resilience import FaultyRunner, ResilienceBase  # noqa: E402
+from test_resilience import REPOSITORY, FaultyRunner, ResilienceBase  # noqa: E402
 
 from ml_setup.installer import Installer  # noqa: E402
+from ml_setup.layers import Layer, LayerStack  # noqa: E402
+from ml_setup.steps import SetupStopped  # noqa: E402
 from ml_setup.ledger import Ledger  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
 
@@ -165,6 +167,39 @@ class KilledRunTest(ResilienceBase):
                 wrong.update({name: "left over" for name in after
                               if name not in before and after[name] != uninstalled["files"].get(name)})
                 self.assertEqual(wrong, {}, f"uninstall right after a kill at {killed}")
+
+    def updated(self, runner, at: int | None) -> Kill:
+        """A second install whose rules differ (the address form changed), killed at write `at`."""
+        self.new_process()
+        profile = self.full_profile()
+        profile.address_form = "male"
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(Path(path)) for path in profile.layers]])
+        with Kill(at).active() as kill:
+            try:
+                Installer(self.environment(), runner, AnswersPrompter({}), self.ledger).install(profile, stack)
+            except (Killed, SetupStopped):
+                pass
+        return kill
+
+    def test_an_update_of_the_rules_killed_midway_keeps_the_persons_later_text(self):
+        def installed_with_a_note():
+            self.fresh()
+            runner = FaultyRunner(self.home)
+            self.killed_install(runner, None)
+            rules = self.home / ".claude" / "CLAUDE.md"
+            rules.write_text(rules.read_text(encoding="utf-8") + "\nmy later note\n", encoding="utf-8")
+            return runner, rules
+
+        runner, _rules = installed_with_a_note()
+        writes = self.updated(runner, None).writes
+        points = [at for at, write in enumerate(writes, 1) if "CLAUDE.md" in write]
+        self.assertTrue(points)
+        for at in points:
+            with self.subTest(write=at):
+                runner, rules = installed_with_a_note()
+                self.updated(runner, at)
+                self.updated(runner, None)
+                self.assertIn("my later note", rules.read_text(encoding="utf-8"), f"after a kill at {writes[at - 1]}")
 
     def test_an_uninstall_killed_at_any_write_is_finished_by_the_next_one(self):
         _, uninstalled, _, writes = self.reference()

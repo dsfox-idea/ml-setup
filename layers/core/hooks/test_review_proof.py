@@ -192,6 +192,18 @@ class ReviewAfterPushTest(HermeticTest):
         repository = review_evidence.Repository(self.work)
         return review_evidence.Evidence(repository, self.store).review_for(repository.head()) is not None
 
+    def test_a_pushed_head_is_tested_from_an_earlier_base(self):
+        self.commit("test_t.py", "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_t(self):\n        pass\n")
+        self.commit("b.py", "y = 2\n")
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        cli = self.cli()
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.test([sys.executable, "-m", "unittest"], None, 120)
+            self.assertIn("нечего", self.store.tests(cli.repository.head())[-1]["base_run"]["skipped"])
+            cli.test([sys.executable, "-m", "unittest"], None, 120, base=self.first)
+        self.assertEqual(self.store.tests(cli.repository.head())[-1]["base_run"]["base"], self.first)
+
     def test_a_pushed_head_is_reviewed_from_an_earlier_base(self):
         self.commit("b.py", "y = 2\n")
         git("push", "-q", "origin", "HEAD:main", cwd=self.work)

@@ -29,7 +29,8 @@ class ShellQuotingTest(HermeticTest):
                         'uv run python -c "x = `y`"', "bash -c 'python3 -c \"x = `y`\"'", 'python3 -I -c "x = `y`"',
                         'perl -ne "print `x`"', 'python3 -W ignore -c "x = `y`"', 'python3 -c"x = `y`"',
                         'python3 -E -c "x = `y`"', 'node --eval="console.log(`x`)"',
-                        'X=1; python3 -c "x = `y`"', 'perl -I lib -e "print `x`"', 'ruby -I lib -e "p `x`"', 'perl -p -e "s/a/`x`/"', 'node -r mod -e "f(`x`)"', 'ruby -r json -e "p `x`"'):
+                        'X=1; python3 -c "x = `y`"', "perl -e 'print 1' -e \"print `x`\"",
+                        'node -e "1" -e "f(`x`)"', 'perl -I lib -e "print `x`"', 'ruby -I lib -e "p `x`"', 'perl -p -e "s/a/`x`/"', 'node -r mod -e "f(`x`)"', 'ruby -r json -e "p `x`"'):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(command))
 
