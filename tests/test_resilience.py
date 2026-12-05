@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import logging
 import os
 import re
 import shlex
@@ -647,6 +648,24 @@ class DoctorTest(unittest.TestCase):
                 code, runner, output = self.run_cli(home, terminal=True, environment=signed_out)
             self.assertEqual(self.doctor_runs(runner), 0)
             self.assertIn("Запусти Claude Code и набери /doctor", output)
+
+    def test_the_log_file_is_closed_when_the_setup_ends(self):
+        """Windows keeps an open file locked: a log left open breaks moving or removing the configuration folder."""
+        from ml_setup import cli
+        with tempfile.TemporaryDirectory() as directory:
+            self.run_cli(Path(directory))
+            self.assertEqual([handler for handler in cli.log.handlers if isinstance(handler, logging.FileHandler)], [])
+            self.assertIn("INFO", (Path(directory) / ".config" / "ml-setup" / "setup.log").read_text(encoding="utf-8"))
+
+    def test_a_new_log_closes_the_previous_one(self):
+        from ml_setup import cli
+        with tempfile.TemporaryDirectory() as directory:
+            layout = OsLayout(Path(directory), "linux")
+            cli.configure_logging(layout, verbose=False, dry_run=False)
+            first = next(handler for handler in cli.log.handlers if isinstance(handler, logging.FileHandler))
+            cli.configure_logging(layout, verbose=False, dry_run=False)
+            self.assertIsNone(first.stream)
+            cli.close_logging()
 
     def test_without_a_terminal_the_report_asks_for_doctor(self):
         with tempfile.TemporaryDirectory() as directory:

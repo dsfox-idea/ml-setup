@@ -196,11 +196,12 @@ class LinuxFindingsTest(unittest.TestCase):
 
     def test_each_dry_run_writes_its_own_log(self):
         import tempfile
-        from ml_setup.cli import configure_logging
+        from ml_setup.cli import close_logging, configure_logging
         from ml_setup.oslayout import OsLayout
         layout = OsLayout(Path(tempfile.gettempdir()), "linux")
         first, second = configure_logging(layout, False, True), configure_logging(layout, False, True)
         self.assertNotEqual(first, second)
+        close_logging()  # Windows refuses to delete a file a handler still holds
         for path in (first, second):
             path.unlink(missing_ok=True)
 
