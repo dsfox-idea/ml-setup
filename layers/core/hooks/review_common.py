@@ -174,9 +174,12 @@ class ShellCommand:
         """The line without redirections (`2>&1`, `> log`, `&>/dev/null`, `<<< "x"`) outside quotes: their operands
         are not arguments of the command, and `git push 2>&1` must not read as remote `2`, refspec `1`."""
         quoted = {index for index, _char, single, double in cls.scan(text) if single or double}
+        # Matching runs on a copy with quoted text masked, so a `>` inside quotes ("a -> b", "<x@y>") neither starts
+        # a match nor lets one run past the closing quote and swallow a real redirection after it.
+        masked = "".join("x" if index in quoted and char not in "'\"" else char for index, char in enumerate(text))
         # An operand with a command substitution keeps it: the command inside still runs and must be seen.
-        cut = [match.span() for match in cls.REDIRECTION.finditer(text)
-               if match.start() not in quoted and "$(" not in match.group() and "`" not in match.group()]
+        cut = [match.span() for match in cls.REDIRECTION.finditer(masked)
+               if "$(" not in text[match.start():match.end()] and "`" not in text[match.start():match.end()]]
         for start, end in reversed(cut):
             text = text[:start] + " " + text[end:]
         return text

@@ -110,7 +110,9 @@ class ReviewGateTest(unittest.TestCase):
                                   ("git push 2>&1 | tail -5", on_main), ("git push origin 2>&1", on_main),
                                   ("git push > /tmp/log", on_main), ("git push &>/dev/null", on_main),
                                   ("git checkout main -- && git merge feature && git push", Branches()),
-                                  ("git push \\\n  origin HEAD:main", Branches()), ('grep -q x <<< "$(git push origin main 2>&1)"', Branches())):
+                                  ("git push \\\n  origin HEAD:main", Branches()),
+                                  ('git commit -m "rename a -> b" && git push 2>&1 | grep -v "remote:"', on_main),
+                                  ('git commit -m "x\n\nCo-Authored-By: A <a@b.c>" && git push 2>&1', on_main), ('grep -q x <<< "$(git push origin main 2>&1)"', Branches())):
             with self.subTest(command=command):
                 answer = self.decide(command, self.present, branches=branches)
                 self.assertTrue(self.denied(answer))
