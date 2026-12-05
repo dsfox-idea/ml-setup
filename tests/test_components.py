@@ -456,6 +456,79 @@ class WindowsInstallerTest(unittest.TestCase):
             self.assertNotIn("PSModulePath", env)
 
 
+class ClaudeFromNpmTest(TempDirTest):
+    """downloads.claude.ai answers 403 in some networks: the binary then comes from its npm platform package."""
+
+    BINARY = b"claude binary"
+
+    def package(self, integrity: str | None = None):
+        import base64
+        import hashlib
+        import io
+        import tarfile
+
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            info = tarfile.TarInfo("package/claude")
+            info.size = len(self.BINARY)
+            archive.addfile(info, io.BytesIO(self.BINARY))
+        tarball = buffer.getvalue()
+        digest = integrity or "sha512-" + base64.b64encode(hashlib.sha512(tarball).digest()).decode()
+        meta = json.dumps({"dist": {"tarball": "https://registry.example/claude.tgz", "integrity": digest}}).encode()
+        self.urls = []
+
+        def opener(url, timeout):
+            self.urls.append(url)
+            return io.BytesIO(tarball if url.endswith(".tgz") else meta)
+        return opener
+
+    def toolchain(self, official_fails: bool, opener):
+        from ml_setup.toolchain import ClaudeFromNpm, Toolchain
+
+        environment = Environment(OsLayout(self.root, "linux"))
+        environment.refresh = lambda runner: None
+        runner = CommandRunner()
+
+        def run(argv, **kwargs):
+            if official_fails:
+                raise CommandError("curl: (22) The requested URL returned error: 403", " ".join(argv), "403")
+            return ""
+        runner.run = run
+        toolchain = Toolchain(environment, runner, AnswersPrompter({}))
+        toolchain.claude_npm = ClaudeFromNpm(environment.layout, opener)
+        return toolchain
+
+    def test_the_official_installer_is_tried_first(self):
+        self.toolchain(False, self.package())._install("claude")
+        self.assertEqual(self.urls, [])
+        self.assertFalse((self.root / ".local" / "bin" / "claude").exists())
+
+    def test_a_blocked_official_installer_falls_back_to_the_npm_registry(self):
+        self.toolchain(True, self.package())._install("claude")
+        binary = self.root / ".local" / "bin" / "claude"
+        self.assertEqual(binary.read_bytes(), self.BINARY)
+        self.assertTrue(os.access(binary, os.X_OK))
+        self.assertIn("/@anthropic-ai/claude-code-linux-", self.urls[0])
+        self.assertTrue(self.urls[0].endswith("/stable"))
+
+    def test_a_package_that_does_not_match_its_checksum_is_not_installed(self):
+        from ml_setup.toolchain import ToolchainError
+
+        with self.assertRaisesRegex(ToolchainError, "контрольная сумма"):
+            self.toolchain(True, self.package(integrity="sha512-AAAA"))._install("claude")
+        self.assertFalse((self.root / ".local" / "bin" / "claude").exists())
+
+    def test_when_both_sources_fail_the_error_names_both(self):
+        from ml_setup.toolchain import ToolchainError
+
+        def offline(url, timeout):
+            raise OSError("Name or service not known")
+        with self.assertRaises(ToolchainError) as caught:
+            self.toolchain(True, offline)._install("claude")
+        self.assertIn("403", str(caught.exception))
+        self.assertIn("Name or service not known", str(caught.exception))
+
+
 class NodeTest(unittest.TestCase):
     def toolchain(self, version: str, managed: bool):
         from unittest import mock

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import logging
 import os
 import platform
@@ -10,6 +12,7 @@ import re
 import shutil
 import tarfile
 import tempfile
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -41,11 +44,66 @@ class ToolchainError(RuntimeError):
     pass
 
 
+class ClaudeFromNpm:
+    """The Claude Code binary from its npm platform package. The official installer downloads from
+    downloads.claude.ai, which some networks block (HTTP 403) while the npm registry stays reachable. The package
+    holds only the binary; the tarball is checked against the sha512 the registry publishes for it."""
+
+    REGISTRY = "https://registry.npmjs.org/@anthropic-ai/claude-code-{platform}/stable"
+    MACHINES = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
+
+    def __init__(self, layout, opener=urllib.request.urlopen):
+        self.layout, self.opener = layout, opener
+
+    def platform(self) -> str:
+        machine = self.MACHINES.get(platform.machine().lower())
+        if machine is None:
+            raise ToolchainError(f"нет сборки Claude Code для {platform.machine()}")
+        if self.layout.is_windows:
+            return f"win32-{machine}"
+        if self.layout.is_macos:
+            return f"darwin-{machine}"
+        musl = any(Path("/lib").glob("ld-musl-*"))
+        return f"linux-{machine}" + ("-musl" if musl else "")
+
+    def install(self) -> Path:
+        name = "claude.exe" if self.layout.is_windows else "claude"
+        target = self.layout.bin_dir / name
+        url = self.REGISTRY.format(platform=self.platform())
+        with self.opener(url, timeout=60) as response:
+            dist = json.load(response)["dist"]
+        algorithm, _, expected = dist["integrity"].partition("-")
+        if algorithm != "sha512":
+            raise ToolchainError(f"npm-реестр дал контрольную сумму {algorithm}, а не sha512; Claude не установлен")
+        log.info("claude from %s", dist["tarball"])
+        with tempfile.TemporaryDirectory() as temporary:
+            archive_path = Path(temporary) / "claude.tgz"
+            digest = hashlib.sha512()
+            with self.opener(dist["tarball"], timeout=DOWNLOAD) as response, archive_path.open("wb") as archive_file:
+                for chunk in iter(lambda: response.read(1 << 20), b""):
+                    digest.update(chunk)
+                    archive_file.write(chunk)
+            if base64.b64encode(digest.digest()).decode() != expected:
+                raise ToolchainError("контрольная сумма пакета Claude из npm-реестра не совпала с опубликованной; Claude не установлен")
+            with tarfile.open(archive_path) as archive:
+                member = archive.extractfile(f"package/{name}")
+                if member is None:
+                    raise ToolchainError(f"в пакете Claude из npm-реестра нет {name}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                partial = target.with_name(name + ".part")
+                with partial.open("wb") as output:
+                    shutil.copyfileobj(member, output)
+        partial.chmod(0o755)
+        os.replace(partial, target)
+        return target
+
+
 class Toolchain:
     def __init__(self, environment: Environment, runner: CommandRunner, prompter: Prompter):
         self.environment, self.runner, self.prompter = environment, runner, prompter
         self.layout = environment.layout
         self.apt_updated = False
+        self.claude_npm = ClaudeFromNpm(self.layout)
 
     def node_version(self) -> tuple[int, int] | None:
         if not self.environment.has("node"):
@@ -117,10 +175,19 @@ class Toolchain:
     def _install(self, tool: str) -> None:
         if tool == "claude":
             # The installers ask nothing: they run with the install limit and a "still running" line.
-            if self.layout.is_windows:
-                self.runner.run(CLAUDE_WINDOWS, env=windows_powershell_env())
-            else:
-                self.runner.run(CLAUDE_UNIX)
+            try:
+                if self.layout.is_windows:
+                    self.runner.run(CLAUDE_WINDOWS, env=windows_powershell_env())
+                else:
+                    self.runner.run(CLAUDE_UNIX)
+            except CommandError as official:
+                log.warning("official Claude installer failed, trying the npm registry: %s", official)
+                self.prompter.show("Официальный установщик Claude не сработал, ставлю Claude из npm-реестра…")
+                try:
+                    self.claude_npm.install()
+                except (OSError, ValueError, KeyError, tarfile.TarError) as error:
+                    raise ToolchainError(f"Claude не установлен: официальный установщик ({official.reason or official}) "
+                                         f"и npm-реестр ({error}) недоступны") from error
             return
         if self.layout.is_macos:
             self._ensure_brew()
