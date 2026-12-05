@@ -449,6 +449,12 @@ class Installer:
         state = self.ledger.blocks.get(str(path), {})
         backup = Path(state["backup"]) if state.get("backup") else None
         remaining = ManagedBlock(path).without_block(state.get("wrapped") or "")
+        if (state.get("digest") is None and remaining is None and backup is not None and backup.is_file()
+                and path.is_file() and path.read_bytes() == backup.read_bytes()):
+            # A move to .bak a killed run did not finish: the file is still the person's, the .bak only a copy.
+            self.journal.remove(backup)
+            self.ledger.blocks.pop(str(path), None)
+            return
         # Nothing of the person's would be overwritten: the file holds only the setup's block, is empty, or is gone.
         nothing_else = (not ManagedBlock.without_tool_blocks(remaining).strip()) if remaining is not None else (
             not path.is_file() or not path.read_text(encoding="utf-8").strip())
@@ -585,6 +591,16 @@ class Installer:
     # ---- uninstall -----------------------------------------------------------------------------------------------
 
     def uninstall(self) -> None:
+        written = {*self.ledger.files, *self.ledger.pending, *self.ledger.blocks,
+                   *(state.get("backup") or "" for state in self.ledger.blocks.values()),
+                   str(self.layout.claude_dir / "settings.json"), str(self.layout.codex_dir / "hooks.json"),
+                   str(self.layout.codex_dir / "config.toml")} - {""}
+        self._uninstall()
+        for name in sorted(written):
+            # A write a killed run left half done: the whole file never replaced the target.
+            self.journal.remove(Path(name + ".part"))
+
+    def _uninstall(self) -> None:
         for agent in ("claude", "codex"):
             if self.ledger.mcp.get(agent) and self.environment.has(agent):
                 McpInstaller(agent, self.environment, self.runner, self.ledger, self.prompter).remove_all()

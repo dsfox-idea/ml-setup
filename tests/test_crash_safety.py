@@ -118,8 +118,12 @@ class KilledRunTest(ResilienceBase):
     def uninstall_from_disk(self, runner, at: int | None = None) -> Kill:
         self.new_process()
         with Kill(at).active() as kill:
+            installer = Installer(self.environment(), runner, AnswersPrompter({}), self.ledger)
             try:
-                Installer(self.environment(), runner, AnswersPrompter({}), self.ledger).uninstall()
+                try:
+                    installer.uninstall()
+                finally:
+                    installer.journal.save()  # as the command line does (after a kill the save is a no-op too)
             except Killed:
                 pass
         return kill
@@ -145,6 +149,22 @@ class KilledRunTest(ResilienceBase):
                 self.assertEqual(self.state(runner), installed, f"rerun after a kill at {killed}")
                 self.uninstall_from_disk(runner)
                 self.assertEqual(self.state(runner), uninstalled, f"uninstall after a kill at {killed}")
+
+    def test_an_install_killed_at_any_write_is_undone_by_uninstall(self):
+        _, uninstalled, writes, _ = self.reference()
+        for at in range(1, writes + 1):
+            with self.subTest(write=at):
+                self.fresh()
+                runner = FaultyRunner(self.home)
+                before = self.state(runner)["files"]
+                killed = self.killed_install(runner, at).writes[at - 1]
+                self.uninstall_from_disk(runner)
+                after = self.state(runner)["files"]
+                # The person's files as they were; anything else only as an uninstall after a clean install leaves it.
+                wrong = {name: "changed" for name in before if after.get(name) != before[name]}
+                wrong.update({name: "left over" for name in after
+                              if name not in before and after[name] != uninstalled["files"].get(name)})
+                self.assertEqual(wrong, {}, f"uninstall right after a kill at {killed}")
 
     def test_an_uninstall_killed_at_any_write_is_finished_by_the_next_one(self):
         _, uninstalled, _, writes = self.reference()

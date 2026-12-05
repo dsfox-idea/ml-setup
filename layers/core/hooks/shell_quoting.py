@@ -25,14 +25,23 @@ REASON = ("Обратная кавычка внутри \"...\" у {program}: sh
 def decide(payload: dict) -> dict | None:
     if payload.get("tool_name") != "Bash":
         return None
-    line = ShellCommand(str((payload.get("tool_input") or {}).get("command", "")))
+    return refusal(str((payload.get("tool_input") or {}).get("command", "")))
+
+
+def refusal(command: str, depth: int = 0) -> dict | None:
+    line = ShellCommand(command)
+    if depth < 3:
+        for words in line.commands():
+            body = line._nested_body(line._shell_behind_wrappers(line.program(words)))
+            if body is not None and (answer := refusal(body, depth + 1)):
+                return answer  # bash -c '...': the inner shell reads its body afresh
     for start, body, quoted in line.substitutions():
         if not quoted or line.text[start] != "`":
             continue
         commands = ShellCommand(line.text[:start] + '"').commands()
         program = ShellCommand.program(commands[-1]) if commands else []
-        if program and Path(program[0]).name in ShellCommand.WRAPPERS:
-            # sudo -u x, nice -n 5, exec ...: the interpreter is the first word that names one.
+        if program and not INTERPRETERS.match(Path(program[0]).name):
+            # sudo -u x, nice -n 5, exec, uv run ...: the interpreter is the first word that names one.
             program = next((program[index:] for index, word in enumerate(program) if INTERPRETERS.match(Path(word).name)),
                            program)
         if program and INTERPRETERS.match(Path(program[0]).name):

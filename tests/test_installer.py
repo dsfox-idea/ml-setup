@@ -266,6 +266,13 @@ class ForeignBlockTest(InstallerBase):
         self.uninstall()
         self.assertEqual(path.read_text(encoding="utf-8"), original)
 
+    def test_a_tool_block_at_the_end_without_a_line_break_comes_back_as_it_was(self):
+        original = "mine\n\n" + self.TOOL.format(version=1).rstrip("\n")
+        path = self.rules_file(original)
+        self.install(self.profile(["claude"], workplace=False))
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+
     def test_a_file_of_tool_blocks_alone_needs_no_bak(self):
         original = self.TOOL.format(version=1)
         path = self.rules_file(original)

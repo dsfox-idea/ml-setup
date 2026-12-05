@@ -116,14 +116,15 @@ class FileWriter:
         Taken-over files stay. Our unchanged files go, or give way to the person's file they replaced.
         Files edited by hand stay.
         """
-        for name in list(self.ledger.files):
+        pending = [name for name in self.ledger.pending if name not in self.ledger.files and Path(name) not in keep]
+        for name in [*self.ledger.files, *pending]:
             path = Path(name)
             if path in keep:
                 continue
             backup = self.ledger.replaced_files.get(name)
             if name in self.ledger.adopted_files:
                 self.ledger.adopted_files.remove(name)
-            elif self.ledger.owns_unchanged(path):
+            elif self.ledger.owns_unchanged(path) or name in pending:
                 if backup and Path(backup).is_file():
                     self.changes.append(Change(ChangeKind.RESTORED, f"возвращен твой файл из бэкапа: {path}"))
                     self.journal.write_bytes(path, Path(backup).read_bytes(), Path(backup).stat().st_mode & 0o7777)
@@ -134,6 +135,8 @@ class FileWriter:
                 self.changes.append(Change(ChangeKind.KEPT, f"оставлен, есть твои правки: {path}"))
             self.ledger.files.pop(name, None)
             self.ledger.replaced_files.pop(name, None)
+            if name in self.ledger.pending:
+                self.ledger.pending.remove(name)
 
 
 class ManagedBlock:
@@ -189,7 +192,7 @@ class ManagedBlock:
             block = block if block.endswith("\n") else block + "\n"
             pattern = re.compile(rf"<!-- {re.escape(name)}:start -->.*?<!-- {re.escape(name)}:end -->\n?", re.S)
             if pattern.search(text):
-                text = pattern.sub(lambda _match: block, text, count=1)
+                text = pattern.sub(lambda match: block if match.group(0).endswith("\n") else block[:-1], text, count=1)
             else:
                 text = text.rstrip("\n") + "\n\n" + block if text.strip() else block
         return text
