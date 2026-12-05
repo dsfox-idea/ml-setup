@@ -43,10 +43,15 @@ def refusal(command: str, depth: int = 0) -> dict | None:
         # and an interpreter comes earlier (sudo -u x, nice, exec, uv run ... may stand before it).
         commands = ShellCommand(line.text[:start] + '"').commands()
         words = commands[-1] if commands else []
-        interpreters = [Path(word).name for word in words[:-2] if INTERPRETERS.match(Path(word).name)]
-        if len(words) >= 3 and words[-2] in SCRIPT_FLAGS and interpreters:
+        # Only the interpreter's own options may stand between it and the flag: after a script name, -c is the
+        # script's option (python3 deploy.py -c "...").
+        interpreter = next((index for index in range(len(words) - 3, -1, -1)
+                            if INTERPRETERS.match(Path(words[index]).name)), None)
+        if (len(words) >= 3 and words[-2] in SCRIPT_FLAGS and interpreter is not None
+                and all(word.startswith("-") for word in words[interpreter + 1:-2])):
+            program = Path(words[interpreter]).name
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                           "permissionDecisionReason": REASON.format(program=interpreters[-1], body=body)}}
+                                           "permissionDecisionReason": REASON.format(program=program, body=body)}}
     return None
 
 

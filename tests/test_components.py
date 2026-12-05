@@ -313,6 +313,16 @@ class FileWriterTest(TempDirTest):
     def writer(self, answers: dict, ledger: Ledger | None = None) -> FileWriter:
         return FileWriter(ledger or Ledger(), AnswersPrompter(answers), Backups(self.root / "backups"), self.root, dry_run=False)
 
+    def test_an_update_cut_short_is_still_the_setups_file_on_uninstall(self):
+        from ml_setup.ledger import digest
+
+        path = self.root / "hook.py"
+        path.write_bytes(b"new version")  # replaced on disk, the ledger not told yet
+        ledger = Ledger(files={str(path): digest(b"old version")}, pending=[str(path)])
+        self.writer({}, ledger).remove_unowned(set())
+        self.assertFalse(path.exists())
+        self.assertEqual((ledger.files, ledger.pending), ({}, []))
+
     def test_same_content_is_taken_over_and_changed_own_file_is_replaced(self):
         path = self.root / "a.md"
         path.write_text("v1", encoding="utf-8")

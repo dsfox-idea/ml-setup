@@ -137,7 +137,13 @@ class McpInstaller:
             if fresh:
                 kept.append(server.name)
                 self.journal.save()  # on record before it is added: a killed run's server is the setup's
-            if not self._add(server):
+            try:
+                added = self._add(server)
+            except BaseException:
+                if fresh:
+                    kept.remove(server.name)  # not added: it must not pass for the setup's on the next run
+                raise
+            if not added:
                 # Already in config.toml although the CLI did not list it: found, not added by the setup.
                 if server.name not in owned and server.name not in adopted:
                     adopted.append(server.name)

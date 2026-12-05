@@ -290,6 +290,14 @@ class ForeignBlockTest(InstallerBase):
         self.assertEqual(path.read_text(encoding="utf-8"), original)
 
 
+class FailedMcpAddTest(InstallerBase):
+    def test_a_server_whose_add_failed_is_not_on_record_as_the_setups(self):
+        self.runner.fail_on = ("mcp", "add", "excalidraw")
+        with self.assertRaises(SetupStopped):
+            self.install(self.profile(["claude"], workplace=False))
+        self.assertNotIn("excalidraw", self.ledger.mcp.get("claude", []))
+
+
 class KeptModeTest(InstallerBase):
     def test_a_settings_file_only_its_owner_reads_stays_so(self):
         settings = self.home / ".claude" / "settings.json"

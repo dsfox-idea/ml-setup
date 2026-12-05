@@ -116,8 +116,8 @@ class FileWriter:
         Taken-over files stay. Our unchanged files go, or give way to the person's file they replaced.
         Files edited by hand stay.
         """
-        pending = [name for name in self.ledger.pending if name not in self.ledger.files and Path(name) not in keep]
-        for name in [*self.ledger.files, *pending]:
+        pending = set(self.ledger.pending)  # writes a killed run started: the setup's, whatever the digest says
+        for name in [*self.ledger.files, *(name for name in self.ledger.pending if name not in self.ledger.files)]:
             path = Path(name)
             if path in keep:
                 continue
