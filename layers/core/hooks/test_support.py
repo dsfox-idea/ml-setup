@@ -1,0 +1,78 @@
+"""The base of every test in this repository: a test sees nothing of the machine running it.
+
+Tests that passed on the developer's machine and failed on a clean one (a program found on PATH, the real home
+folder, Ctrl+C ignored by the shell that started them, REVIEW_CHILD set by a reviewer) all read something the test
+did not set up. HermeticTest gives each test a temporary home, an empty program search path for shutil.which and
+the default Ctrl+C handler; a test that needs a real program says so with `real_programs`.
+
+Not installed with the hooks: the installer skips test_* files.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import shutil
+import signal
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HOME_VARIABLES = ("HOME", "USERPROFILE")
+FOLDER_VARIABLES = {"APPDATA": "AppData/Roaming", "LOCALAPPDATA": "AppData/Local", "XDG_CONFIG_HOME": ".config",
+                    "XDG_DATA_HOME": ".local/share", "XDG_STATE_HOME": ".local/state", "XDG_CACHE_HOME": ".cache",
+                    "CODEX_HOME": ".codex"}
+INHERITED = ("REVIEW_CHILD", "CLAUDE_CODE_ENTRYPOINT", "CLAUDECODE", "STATEM_STATE_DIR", "STATEM_RUN_ID")
+
+
+class HermeticTest(unittest.TestCase):
+    real_programs: tuple[str, ...] = ()  # found by shutil.which as on the machine: git for tests that clone
+
+    def run(self, result=None):
+        with self._hermetic():
+            return super().run(result)
+
+    @contextlib.contextmanager
+    def _hermetic(self):
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack:
+            self.test_home = Path(directory).resolve() / "home"
+            self.test_home.mkdir()
+            programs = Path(directory).resolve() / "bin"
+            programs.mkdir()
+            real_which = shutil.which
+            found = {name: real_which(name) for name in self.real_programs}
+
+            temp = Path(tempfile.gettempdir()).resolve()
+
+            def which(command, mode=os.F_OK | os.X_OK, path=None):
+                name = os.path.basename(str(command))
+                if path is None and found.get(name):
+                    return found[name]
+                if path is None:
+                    # PATH folders the test made (under the temp folder) count; the machine's do not.
+                    own = [folder for folder in os.environ.get("PATH", "").split(os.pathsep)
+                           if folder and Path(folder).resolve().is_relative_to(temp)]
+                    path = os.pathsep.join([str(programs), *own])
+                return real_which(command, mode, path=path)
+
+            # Child processes too: the system's folders and the test's own, where real_programs are linked one by one
+            # (their folder may hold the machine's agents too).
+            for name, found_path in found.items():
+                if found_path:
+                    (programs / name).symlink_to(found_path)
+            system = [folder for folder in ("/usr/bin", "/bin", "/usr/sbin", "/sbin") if Path(folder).is_dir()]
+            path = [str(programs), *system] if os.name != "nt" else [str(programs), os.environ.get("PATH", "")]
+            environment = {name: str(self.test_home) for name in HOME_VARIABLES}
+            environment["PATH"] = os.pathsep.join(path)
+            environment["PYTHONDONTWRITEBYTECODE"] = "1"  # bytecode of a file rewritten within a second can be stale
+            environment.update({name: str(self.test_home / folder) for name, folder in FOLDER_VARIABLES.items()})
+            stack.enter_context(mock.patch.dict(os.environ, environment))
+            for name in INHERITED:
+                os.environ.pop(name, None)
+            stack.enter_context(mock.patch("shutil.which", which))
+            if threading.current_thread() is threading.main_thread():
+                previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+                stack.callback(signal.signal, signal.SIGINT, previous)
+            yield

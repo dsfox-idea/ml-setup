@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -37,6 +39,8 @@ class Ledger:
     last_run: dict = field(default_factory=dict)
     # An install got through once (done or partial): later runs, stopped or not, are not first installs.
     completed: bool = False
+    # Files a write was started on and not recorded as done: a killed run's file there is the setup's, not the person's.
+    pending: list[str] = field(default_factory=list)
 
     FILE = "ledger.json"
 
@@ -64,3 +68,62 @@ class Ledger:
     def created(self, path: Path) -> None:
         if str(path) not in self.created_paths:
             self.created_paths.append(str(path))
+
+
+class Journal:
+    """The setup's writes in an order a killed run can be continued from: what is about to change is on record in
+    the ledger before the disk changes (`intend`, `save`), a file is replaced whole (a .part file renamed over it),
+    and the record is completed after (`done`). A run killed at any point leaves a ledger the next run or uninstall
+    can finish from. A dry run writes and records nothing."""
+
+    def __init__(self, ledger: Ledger, directory: Path | None, dry_run: bool):
+        self.ledger, self.directory, self.dry_run = ledger, directory, dry_run
+
+    def save(self) -> None:
+        if not self.dry_run and self.directory is not None:
+            self.ledger.save(self.directory)
+
+    def intend(self, path: Path) -> None:
+        if str(path) not in self.ledger.pending:
+            self.ledger.pending.append(str(path))
+        self.save()
+
+    def done(self, path: Path) -> None:
+        if str(path) in self.ledger.pending:
+            self.ledger.pending.remove(str(path))
+        self.save()
+
+    def remove(self, path: Path) -> None:
+        if not self.dry_run:
+            shutil.rmtree(path, ignore_errors=True) if path.is_dir() else path.unlink(missing_ok=True)
+
+    def move(self, source: Path, target: Path) -> None:
+        """In one step: the target is the source's file or still its own, never a mix. A target that is a link
+        (dotfiles) stays one: the file it points to gets the content."""
+        if self.dry_run:
+            return
+        if target.is_symlink():
+            self.write_bytes(target, source.read_bytes())
+            source.unlink()
+        else:
+            os.replace(source, target)
+
+    def write_bytes(self, path: Path, data: bytes, mode: int | None = None) -> None:
+        self._replace(path, lambda partial: partial.write_bytes(data), mode)
+
+    def write_text(self, path: Path, text: str) -> None:
+        self._replace(path, lambda partial: partial.write_text(text, encoding="utf-8"), None)
+
+    def _replace(self, path: Path, fill, mode: int | None) -> None:
+        if self.dry_run:
+            return
+        if path.is_symlink():
+            path = path.resolve()  # a link kept in a dotfiles repository stays a link
+        path.parent.mkdir(parents=True, exist_ok=True)
+        partial = path.with_name(path.name + ".part")
+        if mode is None and path.exists():
+            mode = path.stat().st_mode & 0o7777
+        fill(partial)
+        if mode is not None:
+            partial.chmod(mode)
+        os.replace(partial, path)

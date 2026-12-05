@@ -203,7 +203,10 @@ class SetupCommand:
         try:
             installer.uninstall()
         finally:
-            self.ledger.save(self.layout.config_dir)
+            installer.journal.save()
+        if self.runner.dry_run:
+            self.report("План удаления (--dry-run, ничего не изменено):", installer.changes, installer.warnings)
+            return 0
         (self.layout.config_dir / Profile.FILE).unlink(missing_ok=True)
         self.report("Сетап убран.", installer.changes, installer.warnings)
         return 0

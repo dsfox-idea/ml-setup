@@ -36,9 +36,12 @@ class CommandRunner:
     dry_run: bool = False
     planned: list[str] = field(default_factory=list)
     heartbeat: float = 30.0
+    # Programs a dry run planned to install: found from then on, as the real run finds them after installing.
+    planned_tools: set[str] = field(default_factory=set)
 
-    @staticmethod
-    def which(name: str) -> str | None:
+    def which(self, name: str) -> str | None:
+        if self.dry_run and name in self.planned_tools:
+            return name
         return shutil.which(name)
 
     def probe(self, argv: list[str], timeout: int = 30) -> subprocess.CompletedProcess | None:

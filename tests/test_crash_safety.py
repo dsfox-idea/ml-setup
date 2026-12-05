@@ -1,0 +1,218 @@
+"""A run killed at any file write leaves the machine so that the next run, and uninstall, still end clean.
+
+A closed terminal, a power cut or SIGKILL ends the process between two writes, or in the middle of one: nothing
+after that point reaches the disk, not even `finally` blocks. The test kills a full install at every write the
+setup makes in turn (the write itself left half done), then runs the setup again as a new process would (the
+ledger read from disk) and expects the state of an install that never broke; then uninstall must leave what an
+uninstall after a clean install leaves. The same for a killed uninstall.
+"""
+
+from __future__ import annotations
+
+import builtins
+import contextlib
+import os
+import shutil
+import sys
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
+
+from test_resilience import REPOSITORY, FaultyRunner, ResilienceBase  # noqa: E402
+
+from ml_setup.installer import Installer  # noqa: E402
+from ml_setup.layers import Layer, LayerStack  # noqa: E402
+from ml_setup.steps import SetupStopped  # noqa: E402
+from ml_setup.ledger import Ledger  # noqa: E402
+from ml_setup.prompter import AnswersPrompter  # noqa: E402
+
+PACKAGE = str(Path(__file__).resolve().parent.parent / "ml_setup")
+
+
+class Killed(BaseException):
+    """The process is gone: no handler of the setup may catch it."""
+
+
+class Kill:
+    """Counts the file writes the setup makes and kills the run at write number `at` (None: never)."""
+
+    PATH_WRITES = ("write_text", "write_bytes", "unlink", "replace", "rename", "chmod", "touch")
+    MODULE_WRITES = ((os, ("replace", "rename", "remove", "unlink")),
+                     (shutil, ("copy", "copy2", "copyfile", "copytree", "move", "rmtree")))
+
+    def __init__(self, at: int | None = None):
+        self.at, self.count, self.dead, self.writes = at, 0, False, []
+
+    @staticmethod
+    def by_setup() -> bool:
+        caller = sys._getframe(2).f_code.co_filename
+        return caller.startswith(PACKAGE)
+
+    def guard(self, name: str, real, halve=None):
+        def write(*args, **kwargs):
+            if not self.by_setup():
+                return real(*args, **kwargs)
+            if self.dead:
+                return None
+            self.count += 1
+            self.writes.append(f"{name} {args[0] if args else ''}")
+            if self.count == self.at:
+                self.dead = True
+                if halve is not None:
+                    halve(*args, **kwargs)
+                raise Killed(name)
+            return real(*args, **kwargs)
+        return write
+
+    @contextlib.contextmanager
+    def active(self):
+        def half_text(path, data, *args, **kwargs):
+            real_text(path, data[: len(data) // 2], *args, **kwargs)
+
+        def half_bytes(path, data):
+            real_bytes(path, data[: len(data) // 2])
+
+        def opened(file, mode="r", *args, **kwargs):
+            if any(flag in mode for flag in "wax+") and self.by_setup():
+                if self.dead:
+                    return real_open(os.devnull, mode, *args, **kwargs)
+                self.count += 1
+                self.writes.append(f"open {file}")
+                if self.count == self.at:
+                    self.dead = True
+                    raise Killed("open")
+            return real_open(file, mode, *args, **kwargs)
+
+        real_text, real_bytes, real_open = Path.write_text, Path.write_bytes, builtins.open
+        with contextlib.ExitStack() as stack:
+            for name in self.PATH_WRITES:
+                halve = {"write_text": half_text, "write_bytes": half_bytes}.get(name)
+                stack.enter_context(mock.patch.object(Path, name, self.guard(f"Path.{name}", getattr(Path, name), halve)))
+            for module, names in self.MODULE_WRITES:
+                for name in names:
+                    stack.enter_context(mock.patch.object(module, name, self.guard(f"{module.__name__}.{name}", getattr(module, name))))
+            stack.enter_context(mock.patch.object(builtins, "open", opened))
+            yield self
+
+
+class KilledRunTest(ResilienceBase):
+    def fresh(self) -> None:
+        super().fresh()
+        # A block another tool keeps in the file: it stays there, and uninstall brings the .bak back around it.
+        rules = self.home / ".claude" / "CLAUDE.md"
+        rules.write_text(rules.read_text(encoding="utf-8") + "\n<!-- tool:start -->\nThe tool's rules\n<!-- tool:end -->\n",
+                         encoding="utf-8")
+
+    def new_process(self) -> None:
+        self.ledger = Ledger.load(self.layout.config_dir)
+
+    def killed_install(self, runner, at: int | None) -> Kill:
+        self.new_process()
+        with Kill(at).active() as kill:
+            try:
+                self.run_setup(runner)
+            except Killed:
+                pass
+        return kill
+
+    def uninstall_from_disk(self, runner, at: int | None = None) -> Kill:
+        self.new_process()
+        with Kill(at).active() as kill:
+            installer = Installer(self.environment(), runner, AnswersPrompter({}), self.ledger)
+            try:
+                try:
+                    installer.uninstall()
+                finally:
+                    installer.journal.save()  # as the command line does (after a kill the save is a no-op too)
+            except Killed:
+                pass
+        return kill
+
+    def reference(self) -> tuple[dict, dict, int, int]:
+        self.fresh()
+        runner = FaultyRunner(self.home)
+        writes = self.killed_install(runner, None).count
+        installed = self.state(runner)
+        uninstall_writes = self.uninstall_from_disk(runner).count
+        return installed, self.state(runner), writes, uninstall_writes
+
+    def test_an_install_killed_at_any_write_is_repaired_by_the_next_run(self):
+        installed, uninstalled, writes, _ = self.reference()
+        self.assertGreater(writes, 20, "the setup should make a fair number of writes")
+        for at in range(1, writes + 1):
+            with self.subTest(write=at):
+                self.fresh()
+                runner = FaultyRunner(self.home)
+                killed = self.killed_install(runner, at).writes[at - 1]
+                _results, stopped, report = self.run_setup_from_disk(runner)
+                self.assertIsNone(stopped, f"after a kill at {killed}:\n{report.text()}")
+                self.assertEqual(self.state(runner), installed, f"rerun after a kill at {killed}")
+                self.uninstall_from_disk(runner)
+                self.assertEqual(self.state(runner), uninstalled, f"uninstall after a kill at {killed}")
+
+    def test_an_install_killed_at_any_write_is_undone_by_uninstall(self):
+        _, uninstalled, writes, _ = self.reference()
+        for at in range(1, writes + 1):
+            with self.subTest(write=at):
+                self.fresh()
+                runner = FaultyRunner(self.home)
+                before = self.state(runner)["files"]
+                killed = self.killed_install(runner, at).writes[at - 1]
+                self.uninstall_from_disk(runner)
+                after = self.state(runner)["files"]
+                # The person's files as they were; anything else only as an uninstall after a clean install leaves it.
+                wrong = {name: "changed" for name in before if after.get(name) != before[name]}
+                wrong.update({name: "left over" for name in after
+                              if name not in before and after[name] != uninstalled["files"].get(name)})
+                self.assertEqual(wrong, {}, f"uninstall right after a kill at {killed}")
+
+    def updated(self, runner, at: int | None) -> Kill:
+        """A second install whose rules differ (the address form changed), killed at write `at`."""
+        self.new_process()
+        profile = self.full_profile()
+        profile.address_form = "male"
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(Path(path)) for path in profile.layers]])
+        with Kill(at).active() as kill:
+            try:
+                Installer(self.environment(), runner, AnswersPrompter({}), self.ledger).install(profile, stack)
+            except (Killed, SetupStopped):
+                pass
+        return kill
+
+    def test_an_update_of_the_rules_killed_midway_keeps_the_persons_later_text(self):
+        def installed_with_a_note():
+            self.fresh()
+            runner = FaultyRunner(self.home)
+            self.killed_install(runner, None)
+            rules = self.home / ".claude" / "CLAUDE.md"
+            rules.write_text(rules.read_text(encoding="utf-8") + "\nmy later note\n", encoding="utf-8")
+            return runner, rules
+
+        runner, _rules = installed_with_a_note()
+        writes = self.updated(runner, None).writes
+        points = [at for at, write in enumerate(writes, 1) if "CLAUDE.md" in write]
+        self.assertTrue(points)
+        for at in points:
+            with self.subTest(write=at):
+                runner, rules = installed_with_a_note()
+                self.updated(runner, at)
+                self.updated(runner, None)
+                self.assertIn("my later note", rules.read_text(encoding="utf-8"), f"after a kill at {writes[at - 1]}")
+
+    def test_an_uninstall_killed_at_any_write_is_finished_by_the_next_one(self):
+        _, uninstalled, _, writes = self.reference()
+        self.assertGreater(writes, 5)
+        for at in range(1, writes + 1):
+            with self.subTest(write=at):
+                self.fresh()
+                runner = FaultyRunner(self.home)
+                self.killed_install(runner, None)
+                killed = self.uninstall_from_disk(runner, at).writes[at - 1]
+                self.uninstall_from_disk(runner)
+                self.assertEqual(self.state(runner), uninstalled, f"uninstall again after a kill at {killed}")
+
+    def run_setup_from_disk(self, runner):
+        self.new_process()
+        return self.run_setup(runner)

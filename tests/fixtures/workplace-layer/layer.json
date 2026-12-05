@@ -15,6 +15,7 @@
   "hooks": [
     {"agent": "claude", "event": "PreToolUse", "matcher": "Bash", "script": "workplace_gate.py", "timeout": 30}
   ],
+  "supersedes": ["old_workplace_guard.py"],
   "settings": {"claude": {"permissions": {"allow": ["Bash(vcsx push *)"]}}},
   "hook_config": {
     "workplace_roots": ["~/work/{{login}}"],

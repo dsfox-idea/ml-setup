@@ -7,7 +7,8 @@ import logging
 from pathlib import Path
 
 from .detect import Environment
-from .ledger import Ledger
+from .changes import Change, ChangeKind
+from .ledger import Journal, Ledger
 from .runner import QUICK, CommandError, CommandRunner
 
 log = logging.getLogger("ml_setup")
@@ -21,7 +22,8 @@ LANGUAGE_SERVERS = {"gopls-lsp": "gopls", "rust-analyzer-lsp": "rust-analyzer"}
 class PluginInstaller:
     """Plugins the person already had are taken over and never removed; removal never stops the setup."""
 
-    def __init__(self, environment: Environment, runner: CommandRunner, ledger: Ledger):
+    def __init__(self, environment: Environment, runner: CommandRunner, ledger: Ledger, journal: Journal | None = None):
+        self.journal = journal or Journal(ledger, None, runner.dry_run)
         self.environment, self.runner, self.ledger = environment, runner, ledger
         self.changes: list[str] = []
         self.warnings: list[str] = []
@@ -70,30 +72,37 @@ class PluginInstaller:
     def apply(self) -> None:
         desired = self.desired()
         if MARKETPLACE not in self._known_marketplaces():
-            self.runner.run([self._claude(), "plugin", "marketplace", "add", str(MARKETPLACE_DIR)], timeout=QUICK)
-            self.changes.append(f"маркетплейс плагинов {MARKETPLACE} подключен")
             if MARKETPLACE not in self.ledger.marketplaces:
                 self.ledger.marketplaces.append(MARKETPLACE)
+            self.journal.save()  # on record before it is added: a killed run's marketplace is the setup's
+            self.runner.run([self._claude(), "plugin", "marketplace", "add", str(MARKETPLACE_DIR)], timeout=QUICK)
+            self.changes.append(Change(ChangeKind.ADDED, f"маркетплейс плагинов {MARKETPLACE} подключен"))
         installed = self._installed()
         for plugin in [plugin for plugin in self.ledger.plugins if plugin not in desired]:
             if plugin in installed and plugin not in self.ledger.plugins_adopted:
                 if self._try([self._claude(), "plugin", "uninstall", plugin], f"удалить плагин {plugin}"):
-                    self.changes.append(f"плагин {plugin} удален")
+                    self.changes.append(Change(ChangeKind.REMOVED, f"плагин {plugin} удален"))
             self.ledger.plugins.remove(plugin)
         self.ledger.plugins_adopted = [plugin for plugin in self.ledger.plugins_adopted if plugin in desired]
         for plugin in desired:
             name = plugin.split("@", 1)[0]
             elsewhere = sorted(other for other in installed if other.split("@", 1)[0] == name and other != plugin)
             if elsewhere and plugin not in self.ledger.plugins:
-                self.changes.append(f"плагин {name} уже стоит из другого источника ({elsewhere[0]}), оставлен он")
+                self.changes.append(Change(ChangeKind.KEPT, f"плагин {name} уже стоит из другого источника ({elsewhere[0]}), оставлен он"))
                 continue
             if plugin in installed:
                 if plugin not in self.ledger.plugins and plugin not in self.ledger.plugins_adopted:
                     self.ledger.plugins_adopted.append(plugin)
-            elif self._try([self._claude(), "plugin", "install", plugin, "--scope", "user"], f"установить плагин {plugin}"):
-                self.changes.append(f"плагин {plugin} установлен")
             else:
-                continue
+                ours = plugin in self.ledger.plugins
+                if not ours:
+                    self.ledger.plugins.append(plugin)
+                    self.journal.save()  # on record before it is installed: a killed run's plugin is the setup's
+                if not self._try([self._claude(), "plugin", "install", plugin, "--scope", "user"], f"установить плагин {plugin}"):
+                    if not ours:
+                        self.ledger.plugins.remove(plugin)
+                    continue
+                self.changes.append(Change(ChangeKind.ADDED, f"плагин {plugin} установлен"))
             if plugin not in self.ledger.plugins:
                 self.ledger.plugins.append(plugin)
 

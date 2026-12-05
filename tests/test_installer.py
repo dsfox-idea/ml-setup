@@ -19,6 +19,8 @@ from unittest import mock
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPOSITORY))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
+from test_support import HermeticTest  # noqa: E402
 
 from ml_setup.detect import AgentLogin, Environment  # noqa: E402
 from ml_setup.files import BLOCK_START  # noqa: E402
@@ -32,7 +34,7 @@ from ml_setup.runner import CommandError, CommandRunner  # noqa: E402
 from ml_setup.steps import SetupStopped, Status  # noqa: E402
 
 WORKPLACE = REPOSITORY / "tests" / "fixtures" / "workplace-layer"
-FOREIGN_RULES = "<!-- other:start -->\nTheir rules\n<!-- other:end -->\n"
+FOREIGN_RULES = "# My rules\n\nTheir rules\n"
 FOREIGN_SETTINGS = {"theme": "light", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "their-stop-hook"}]}]}}
 
 
@@ -138,7 +140,7 @@ class FakeRunner(CommandRunner):
         return any(all(word in command for word in words) for command in self.commands)
 
 
-class InstallerBase(unittest.TestCase):
+class InstallerBase(HermeticTest):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -188,6 +190,209 @@ class InstallerBase(unittest.TestCase):
         return [hook["command"] for groups in data.get("hooks", {}).values() for group in groups for hook in group["hooks"]]
 
 
+class ChangeKindTest(InstallerBase):
+    """Whether a step changed anything comes from the kind of each change, never from its wording."""
+
+    def test_every_change_of_a_run_has_a_kind(self):
+        from ml_setup.changes import Change
+
+        profile = self.profile(["claude", "codex"], workplace=True)
+        recorded = [change for installer in (self.install(profile), self.install(profile), self.uninstall())
+                    for change in installer.changes + installer.writer.changes]
+        self.assertTrue(recorded)
+        self.assertEqual([change for change in recorded if not isinstance(change, Change)], [])
+
+
+class SupersededHookTest(InstallerBase):
+    """A layer names the hooks its own replace (a guard installed by hand before the layer had one): the install
+    takes them out of the agent's settings and uninstall puts them back."""
+
+    def test_a_superseded_hook_comes_back_when_its_layer_goes(self):
+        old = {"type": "command", "command": f"/usr/bin/python3 -I -S {self.home}/.claude/hooks/old_workplace_guard.py"}
+        settings = json.loads(self.read(".claude/settings.json"))
+        settings["hooks"]["PreToolUse"] = [{"matcher": "", "hooks": [old]}]
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.install(self.profile(["claude"], workplace=True))
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertIn(old["command"], self.hook_commands(self.settings()))
+
+    def test_a_superseded_hook_goes_and_comes_back(self):
+        old = {"type": "command", "command": f"/usr/bin/python3 -I -S {self.home}/.claude/hooks/old_workplace_guard.py"}
+        settings = json.loads(self.read(".claude/settings.json"))
+        settings["hooks"]["PreToolUse"] = [{"matcher": "", "hooks": [old]}]
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.install(self.profile(["claude"], workplace=True))
+        self.assertNotIn(old["command"], self.hook_commands(self.settings()))
+        self.uninstall()
+        self.assertIn(old["command"], self.hook_commands(self.settings()))
+        self.assertIn("their-stop-hook", self.hook_commands(self.settings()))
+
+
+class ForeignBlockTest(InstallerBase):
+    """Other tools keep their own blocks in CLAUDE.md between their markers (a desktop app: app-core). They
+    stay in the file through install and uninstall; only the person's own text goes to .bak and back."""
+
+    TOOL = "<!-- app-core:start -->\nThe app's rules {version}\n<!-- app-core:end -->\n"
+
+    def rules_file(self, text: str) -> Path:
+        path = self.home / ".claude" / "CLAUDE.md"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_a_tools_block_stays_and_the_persons_text_goes_to_bak(self):
+        original = "# My rules\n\nmine\n\n" + self.TOOL.format(version=1)
+        path = self.rules_file(original)
+        self.install(self.profile(["claude"], workplace=False))
+        text = path.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith(BLOCK_START))
+        self.assertIn(self.TOOL.format(version=1), text)
+        self.assertNotIn("mine", text)
+        self.assertEqual(self.read(".claude/CLAUDE.md.bak"), original)
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+        self.assertFalse((self.home / ".claude/CLAUDE.md.bak").exists())
+
+    def test_the_tools_update_of_its_block_survives_uninstall(self):
+        path = self.rules_file("mine\n\n" + self.TOOL.format(version=1))
+        self.install(self.profile(["claude"], workplace=False))
+        path.write_text(path.read_text(encoding="utf-8").replace("rules 1", "rules 2"), encoding="utf-8")
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertIn(self.TOOL.format(version=2), path.read_text(encoding="utf-8"))
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8"), "mine\n\n" + self.TOOL.format(version=2))
+
+    def test_a_block_the_tool_removed_does_not_come_back(self):
+        path = self.rules_file("mine\n\n" + self.TOOL.format(version=1))
+        self.install(self.profile(["claude"], workplace=False))
+        path.write_text(path.read_text(encoding="utf-8").replace(self.TOOL.format(version=1), ""), encoding="utf-8")
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8"), "mine\n")
+
+    def test_the_persons_own_text_comes_back_byte_for_byte(self):
+        original = "mine\n\n\n\nmore of mine\n\n\n" + self.TOOL.format(version=1) + "\n\n"
+        path = self.rules_file(original)
+        self.install(self.profile(["claude"], workplace=False))
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+    def test_a_tool_block_at_the_end_without_a_line_break_comes_back_as_it_was(self):
+        original = "mine\n\n" + self.TOOL.format(version=1).rstrip("\n")
+        path = self.rules_file(original)
+        self.install(self.profile(["claude"], workplace=False))
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+    def test_a_tool_block_removed_from_the_middle_keeps_the_lines_around_it(self):
+        path = self.rules_file("first line\n" + self.TOOL.format(version=1) + "last line\n")
+        self.install(self.profile(["claude"], workplace=False))
+        path.write_text(path.read_text(encoding="utf-8").replace(self.TOOL.format(version=1), ""), encoding="utf-8")
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8"), "first line\nlast line\n")
+
+    def test_two_blocks_of_one_tool_both_stay_and_come_back(self):
+        first = "<!-- tool:start -->\none\n<!-- tool:end -->\n"
+        second = "<!-- tool:start -->\ntwo\n<!-- tool:end -->\n"
+        original = "mine\n\n" + first + "\nmiddle\n\n" + second
+        path = self.rules_file(original)
+        self.install(self.profile(["claude"], workplace=False))
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(first, text)
+        self.assertIn(second, text)
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+    def test_one_of_two_tool_blocks_removed_is_not_brought_back(self):
+        first = "<!-- tool:start -->\none\n<!-- tool:end -->\n"
+        second = "<!-- tool:start -->\ntwo\n<!-- tool:end -->\n"
+        path = self.rules_file("mine\n\n" + first + "\n" + second)
+        self.install(self.profile(["claude"], workplace=False))
+        path.write_text(path.read_text(encoding="utf-8").replace(first, ""), encoding="utf-8")
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8").count("<!-- tool:start -->"), 1)
+
+    def test_a_file_of_tool_blocks_alone_needs_no_bak(self):
+        original = self.TOOL.format(version=1)
+        path = self.rules_file(original)
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertFalse((self.home / ".claude/CLAUDE.md.bak").exists())
+        self.assertIn(original, path.read_text(encoding="utf-8"))
+        self.uninstall()
+        self.assertEqual(path.read_text(encoding="utf-8"), original)
+
+
+class FailedMcpAddTest(InstallerBase):
+    def test_a_server_whose_add_failed_is_not_on_record_as_the_setups(self):
+        self.runner.fail_on = ("mcp", "add", "excalidraw")
+        with self.assertRaises(SetupStopped):
+            self.install(self.profile(["claude"], workplace=False))
+        self.assertNotIn("excalidraw", self.ledger.mcp.get("claude", []))
+
+
+class ForeignFolderTest(InstallerBase):
+    def test_a_folder_of_the_person_where_the_setup_would_clone_or_make_a_venv_survives_uninstall(self):
+        folders = [self.layout.statem_source, self.layout.statem_venv]
+        for folder in folders:
+            folder.mkdir(parents=True)
+            (folder / "mine.txt").write_text("mine", encoding="utf-8")
+        try:
+            self.install(self.profile(["claude"], workplace=False))
+        except SetupStopped:
+            pass
+        self.uninstall()
+        for folder in folders:
+            self.assertTrue((folder / "mine.txt").is_file(), f"{folder} was taken for the setup's and removed")
+
+
+class SymlinkTest(InstallerBase):
+    def test_settings_and_rules_kept_as_links_stay_links(self):
+        dotfiles = self.home / "dotfiles"
+        dotfiles.mkdir()
+        for name in ("settings.json", "CLAUDE.md"):
+            target = dotfiles / name
+            target.write_bytes((self.home / ".claude" / name).read_bytes())
+            (self.home / ".claude" / name).unlink()
+            (self.home / ".claude" / name).symlink_to(target)
+        self.install(self.profile(["claude"], workplace=False))
+        self.uninstall()
+        for name in ("settings.json", "CLAUDE.md"):
+            self.assertTrue((self.home / ".claude" / name).is_symlink(), f"{name} is no longer a link")
+        self.install(self.profile(["claude"], workplace=False))
+        (dotfiles / "CLAUDE.md.part").write_text("cut short", encoding="utf-8")  # what a killed write leaves there
+        self.uninstall()
+        self.assertFalse((dotfiles / "CLAUDE.md.part").exists())
+        self.assertEqual((dotfiles / "CLAUDE.md").read_text(encoding="utf-8"), FOREIGN_RULES)
+
+
+class KeptModeTest(InstallerBase):
+    def test_rules_only_their_owner_reads_stay_so_in_the_bak_and_after_uninstall(self):
+        rules = self.home / ".claude" / "CLAUDE.md"
+        rules.chmod(0o600)
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertEqual((self.home / ".claude" / "CLAUDE.md.bak").stat().st_mode & 0o777, 0o600)
+        self.uninstall()
+        self.assertEqual(rules.stat().st_mode & 0o777, 0o600)
+
+    def test_a_settings_file_only_its_owner_reads_stays_so(self):
+        settings = self.home / ".claude" / "settings.json"
+        settings.chmod(0o600)
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
+        self.uninstall()
+        self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
+
+
+class RestoredModeTest(InstallerBase):
+    def test_a_replaced_executable_of_the_person_comes_back_executable(self):
+        statem = self.home / ".local" / "bin" / "statem"
+        statem.parent.mkdir(parents=True)
+        statem.write_text("#!/bin/sh\necho mine\n", encoding="utf-8")
+        statem.chmod(0o755)
+        self.install(self.profile(["claude"], workplace=False))
+        self.uninstall()
+        self.assertEqual(statem.read_text(encoding="utf-8"), "#!/bin/sh\necho mine\n")
+        self.assertTrue(os.access(statem, os.X_OK))
+
+
 class InstallerTest(InstallerBase):
     def test_full_cycle(self):
         self.install(self.profile(["claude", "codex"], workplace=True))
@@ -203,7 +408,8 @@ class InstallerTest(InstallerBase):
         self.assertFalse((self.home / ".claude/hooks/test_phase_context.py").exists())
         commands = self.hook_commands(self.settings())
         self.assertIn("their-stop-hook", commands)
-        for script in ("phase_context.py", "codex_publish_gate.py", "statem_stop.py", "workplace_gate.py", "review_gate.py"):
+        for script in ("phase_context.py", "codex_publish_gate.py", "statem_stop.py", "workplace_gate.py", "review_gate.py",
+                       "shell_quoting.py"):
             self.assertTrue(any(script in command for command in commands), script)
         self.assertEqual(self.settings()["permissions"]["defaultMode"], "auto")
         self.assertIn("Bash(vcsx push *)", self.settings()["permissions"]["allow"])
@@ -501,7 +707,7 @@ class PartialRunTest(InstallerBase):
 class DryRunWithoutToolsTest(InstallerBase):
     def test_clean_machine_dry_run_plans_instead_of_crashing(self):
         environment = Environment(OsLayout(self.home, "win32"))
-        environment.tools = {"winget": "winget"}
+        environment.tools = {"winget": "winget", "uv": "uv"}  # setup.ps1 starts the wizard with uv
         environment.refresh = lambda runner: None
         runner = CommandRunner(dry_run=True)
         runner.which = lambda name: None

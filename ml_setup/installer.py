@@ -4,16 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import shlex
-import shutil
 from pathlib import Path
 
 from .detect import Environment
 from .files import Backups, FileWriter, ManagedBlock, ReplaceQuestion
 from .layers import LayerStack
-from .ledger import Ledger, digest
+from .ledger import Journal, Ledger, digest
 from .mcp import REPOSITORY as MCP_REPOSITORY
 from .mcp import McpCatalog, McpInstaller
 from .oslayout import OsLayout
@@ -24,6 +22,7 @@ from .runner import DOWNLOAD, CommandRunner
 from .settings import HookEntry, HookTable, JsonDocument, SettingKeys
 from .skills import ExternalSkills
 from .statem import PYTHON_VERSION, StatemInstaller
+from .changes import Change, ChangeKind
 from .steps import SetupStopped, Status, Step, StepResult, StepRunner, is_change
 from .toolchain import Toolchain, ToolchainError
 
@@ -36,8 +35,7 @@ LOGIN_TITLES = {**AGENT_TITLES, "gh": "GitHub CLI"}
 LATE_STEPS = ("logins", "github_mcp")
 
 
-MCP_CHANGE = re.compile(r"^(\w+): MCP (\S+) (.+)$")
-MCP_MARKS = {"добавлен": "+", "обновлен": "~", "удален": "−", "оставлен твой": "="}
+MCP_CHANGE = re.compile(r"^(\w+): MCP (\S+) ")
 
 
 def compact(changes: list[str]) -> str:
@@ -52,14 +50,14 @@ def compact(changes: list[str]) -> str:
     return "; ".join(f"{label}: {', '.join(names)}" if names else label for label, names in groups.items())
 
 
-def mcp_summary(changes: list[str]) -> str:
+def mcp_summary(changes: list[Change]) -> str:
     """"claude: MCP context7 добавлен" ... -> "claude: +context7 +playwright; codex: ~gopls"."""
     agents: dict[str, list[str]] = {}
     for change in changes:
         match = MCP_CHANGE.match(change)
         if match:
-            agent, name, verb = match.groups()
-            agents.setdefault(agent, []).append(MCP_MARKS.get(verb, "?") + name)
+            agent, name = match.groups()
+            agents.setdefault(agent, []).append(change.kind.value + name)
     return "; ".join(f"{agent}: {' '.join(names)}" for agent, names in agents.items())
 
 
@@ -68,8 +66,9 @@ class Installer:
         self.environment, self.runner, self.prompter, self.ledger = environment, runner, prompter, ledger
         self.layout: OsLayout = environment.layout
         self.toolchain = Toolchain(environment, runner, prompter)
-        self.backups = Backups(self.layout.config_dir / "backups")
-        self.writer = FileWriter(ledger, prompter, self.backups, self.layout.home, runner.dry_run)
+        self.backups = Backups(self.layout.config_dir / "backups", dry_run=runner.dry_run)
+        self.journal = Journal(ledger, self.layout.config_dir, runner.dry_run)
+        self.writer = FileWriter(ledger, prompter, self.backups, self.layout.home, runner.dry_run, self.journal)
         self.question = ReplaceQuestion(prompter)
         self.changes: list[str] = []
         self.warnings: list[str] = []
@@ -105,13 +104,14 @@ class Installer:
                 return action()
             finally:
                 # On disk after every step: a run killed later (a closed terminal) still knows what it did.
-                if not self.runner.dry_run:
-                    self.ledger.save(self.layout.config_dir)
+                self.journal.save()
 
         return Step(key, title, run, begin=self._mark, progress=self._progress, **options)
 
     def _short(self, text: str) -> str:
-        return text.replace(str(self.layout.home), "~")
+        """The text with the home folder as ~; a Change keeps its kind."""
+        short = text.replace(str(self.layout.home), "~")
+        return text.reworded(short) if isinstance(text, Change) else short
 
     def _result(self, changes: list[str], unchanged: str, summary: str = "") -> StepResult:
         changes = [self._short(change) for change in changes]
@@ -176,7 +176,7 @@ class Installer:
         try:
             action()
         finally:
-            self.changes += [f"поставлен {tool}" for tool in sorted(set(self.environment.tools) - before)]
+            self.changes += [Change(ChangeKind.ADDED, f"поставлен {tool}") for tool in sorted(set(self.environment.tools) - before)]
         return self._progress()
 
     def _step_programs(self, profile: Profile) -> StepResult:
@@ -186,12 +186,12 @@ class Installer:
             node_warning = self.toolchain.ensure_node()
             node_after = self.toolchain.node_version()
             if node_before is not None and node_after is not None and node_after != node_before:
-                self.changes.append(f"Node.js обновлен до {node_after[0]}.{node_after[1]}")
+                self.changes.append(Change(ChangeKind.UPDATED, f"Node.js обновлен до {node_after[0]}.{node_after[1]}"))
             if node_warning and node_warning not in self.warnings:
                 self.warnings.append(node_warning)
             for agent in profile.agents:
                 self.toolchain.ensure(agent)
-            if not self.environment.has("uv") and not self.runner.dry_run:
+            if not self.environment.has("uv"):
                 raise ToolchainError("uv не найден: запускай визард через setup.sh / setup.ps1, они его ставят")
 
         changes = self._installing(ensure)
@@ -206,7 +206,7 @@ class Installer:
     def _step_files(self, profile: Profile, stack: LayerStack) -> StepResult:
         def write() -> None:
             contents = stack.files(self.layout, self._renderer, profile.agents)
-            contents.update(ExternalSkills(self.layout, self.runner, self.ledger, self._tool("git")).contents(profile.agents))
+            contents.update(ExternalSkills(self.layout, self.runner, self.ledger, self._tool("git"), journal=self.journal).contents(profile.agents))
             wrapper = self.layout.data_dir / "mcp" / "github_mcp.py"
             contents[wrapper] = (MCP_REPOSITORY / "mcp" / "github_mcp.py").read_bytes()
             hook_config = stack.hook_config(self._renderer)
@@ -239,7 +239,7 @@ class Installer:
         return self._result(self._changes_during(apply), "уже актуальны")
 
     def _step_statem(self) -> StepResult:
-        statem = StatemInstaller(self.layout, self.runner, self.ledger, self._tool("uv"), self._tool("git"))
+        statem = StatemInstaller(self.layout, self.runner, self.ledger, self._tool("uv"), self._tool("git"), self.journal)
 
         def apply() -> None:
             try:
@@ -264,17 +264,18 @@ class Installer:
         if not profile.github_mcp:
             changes = self._changes_during(lambda: self._apply_mcp(profile, github=False, only=github))
             return self._result(changes, "не выбран", mcp_summary(changes))
-        if not self.environment.has("gh") and not self.runner.dry_run:
+        if not self.environment.has("gh"):
             return StepResult(Status.SKIPPED_BY_CHOICE, "нет GitHub CLI",
                               hint="поставь GitHub CLI (https://cli.github.com) и запусти setup снова: GitHub MCP подключится")
-        if not self.environment.gh_logged_in and not self.runner.dry_run:
+        # A dry run with a person plans the sign-in the real run would offer them at the end.
+        if not self.environment.gh_logged_in and not (self.runner.dry_run and self._ask):
             return StepResult(Status.SKIPPED_BY_CHOICE, "ждет входа в GitHub",
                               hint=f"войди в GitHub ({LOGIN_HINTS['gh']}) и запусти setup снова: GitHub MCP подключится")
         changes = self._changes_during(lambda: self._apply_mcp(profile, github=True, only=github))
         return self._result(changes, "уже подключен", mcp_summary(changes))
 
     def _step_plugins(self, profile: Profile) -> StepResult:
-        plugins = PluginInstaller(self.environment, self.runner, self.ledger)
+        plugins = PluginInstaller(self.environment, self.runner, self.ledger, self.journal)
         if not profile.uses("claude") and not ((self.ledger.plugins or self.ledger.marketplaces) and self.environment.has("claude")):
             return StepResult(Status.UNCHANGED, "Claude Code не выбран")
         try:
@@ -328,11 +329,11 @@ class Installer:
 
     def _hook_venv(self) -> None:
         if not self.hook_python.exists():
-            created = not self.layout.venv.exists()
-            self.runner.run([self._tool("uv"), "venv", "--quiet", "--python", PYTHON_VERSION, str(self.layout.venv)], timeout=DOWNLOAD)
-            self.changes.append(f"создан Python для хуков: {self.layout.venv}")
-            if created and not self.runner.dry_run:
+            if not self.layout.venv.exists():
                 self.ledger.created(self.layout.venv)
+                self.journal.save()  # on record before it exists: a killed run's venv is the setup's
+            self.runner.run([self._tool("uv"), "venv", "--quiet", "--python", PYTHON_VERSION, str(self.layout.venv)], timeout=DOWNLOAD)
+            self.changes.append(Change(ChangeKind.ADDED, f"создан Python для хуков: {self.layout.venv}"))
 
     # ---- rules blocks --------------------------------------------------------------------------------------------
 
@@ -342,7 +343,7 @@ class Installer:
             if profile.uses(agent):
                 self._put_block(agent, path, rules[agent])
             elif str(path) in self.ledger.blocks:
-                self._take_block(path, f"правила сетапа убраны из {path}")
+                self._take_block(path, Change(ChangeKind.REMOVED, f"правила сетапа убраны из {path}"))
 
     def _put_block(self, agent: str, path: Path, rules: str) -> None:
         block = ManagedBlock(path)
@@ -352,7 +353,7 @@ class Installer:
         if (state is not None and current is not None and state.get("digest") is not None
                 and digest(current.encode()) != state["digest"] and current != rules.strip()):
             if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} (ты его правил)", current, rules.strip()):
-                self.changes.append(f"блок правил оставлен с твоими правками: {path}")
+                self.changes.append(Change(ChangeKind.KEPT, f"блок правил оставлен с твоими правками: {path}"))
                 return
         recorded = Path(state["backup"]) if state and state.get("backup") else None
         # A move to .bak that a killed run did not finish: the .bak is written and on record, the file not yet.
@@ -360,45 +361,48 @@ class Installer:
         if state is not None and current is None and path.is_file() and not unfinished:
             # The person removed the setup's block from a file the setup shares with them: asked, as before.
             if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} удален тобой; вернуть его", "", rules.strip()):
-                self.changes.append(f"блок правил не возвращен: {path}")
-                if not self.runner.dry_run:
-                    keep = str(recorded) if recorded is not None and recorded.exists() else None
-                    self.ledger.blocks[str(path)] = {**state, "backup": keep}
+                self.changes.append(Change(ChangeKind.KEPT, f"блок правил не возвращен: {path}"))
+                keep = str(recorded) if recorded is not None and recorded.exists() else None
+                self.ledger.blocks[str(path)] = {**state, "backup": keep}
                 return
             # Agreed: the file is taken as on a first install (the person's text to .bak, the setup's rules in it),
             # unless the setup's .bak of it is still there.
             if recorded is None or not recorded.exists():
                 state = {key: value for key, value in state.items() if key != "backup"}
-        backup = None
+        backup, tools = None, []
         if unfinished:
             backup = recorded
+            tools = ManagedBlock.tool_blocks(recorded.read_text(encoding="utf-8", errors="replace"))
         elif state is None or "backup" not in state or (recorded is not None and not recorded.exists() and current is None):
             # The person's own text goes to .bak once, and the file becomes the setup's rules: two sets of
             # instructions in one file contradict each other. Also on a machine where an older setup put its block on
             # top of the person's rules, when the ledger was lost, and when the person moved the .bak back by hand.
             own = self._own_text(block, rules, (state or {}).get("wrapped") or "")
-            backup = self._free_backup_name(path) if own else None
+            # Blocks of other tools stay in the file; a .bak is for the person's own text.
+            tools = ManagedBlock.tool_blocks(own)
+            backup = self._free_backup_name(path) if ManagedBlock.without_tool_blocks(own).strip() else None
             if state is None:
                 state = {"created": not path.exists(), "wrapped": rules.strip() if block.wraps_existing(rules) else None}
             state = {**state, "backup": str(backup) if backup else None}
             if backup:
                 state["wrapped"] = None
                 state["created"] = False
-                if not self.runner.dry_run:
-                    # On record before the .bak and the file are written: a run killed in between still knows them.
-                    self.ledger.blocks[str(path)] = {**state, "digest": None}
-                    self.ledger.save(self.layout.config_dir)
-                    # Whole or not at all: a .bak cut short would be taken for a finished move on the next run.
-                    partial = backup.with_name(backup.name + ".part")
-                    if current is None:
-                        partial.write_bytes(path.read_bytes())  # the whole file: byte for byte, line endings too
-                    else:
-                        partial.write_text(own, encoding="utf-8")
-                    os.replace(partial, backup)
-                self.changes.append(f"твои правила сохранены: {backup}")
-        text = ManagedBlock.alone(rules) if backup else block.merged(rules)
+                # On record before the .bak and the file are written: a run killed in between still knows them.
+                self.ledger.blocks[str(path)] = {**state, "digest": None}
+                self.journal.save()
+                # Whole or not at all: a .bak cut short would be taken for a finished move on the next run.
+                mode = path.stat().st_mode & 0o7777 if path.exists() else None  # rules only the owner reads stay so
+                if current is None:
+                    self.journal.write_bytes(backup, path.read_bytes(), mode)  # the whole file: byte for byte, line endings too
+                else:
+                    self.journal.write_bytes(backup, own.encode("utf-8"), mode)
+                self.changes.append(Change(ChangeKind.ADDED, f"твои правила сохранены: {backup}"))
+        text = ManagedBlock.with_tool_blocks(ManagedBlock.alone(rules), tools) if backup else block.merged(rules)
+        # On record before the file is written (a created file stays the setup's). Only a move to .bak is marked
+        # unfinished (digest None): an update killed midway must not be rebuilt from the .bak.
+        self.ledger.blocks[str(path)] = {**state, "digest": None if backup else state.get("digest")}
         if not path.is_file() or path.read_text(encoding="utf-8") != text:
-            self._write_text(path, text, f"правила обновлены: {path}")
+            self._write_text(path, text, Change(ChangeKind.UPDATED, f"правила обновлены: {path}"))
         if backup is None and recorded is not None and recorded.exists() and self.continues_unfinished_run:
             backup = recorded  # the run that moved it did not get to its report: say it again
         if backup:
@@ -409,8 +413,7 @@ class Installer:
                 self.warnings.append(f"Твой прежний {path.name} сохранен в {self._short(str(backup))}: правила сетапа заменили "
                                      f"его. Вернуть: setup uninstall. Вручную: {self._restore_command(backup, path)} "
                                      "(тогда следующий запуск setup снова заменит файл)")
-        if not self.runner.dry_run:
-            self.ledger.blocks[str(path)] = {**state, "digest": digest(rules.strip().encode())}
+        self.ledger.blocks[str(path)] = {**state, "digest": digest(rules.strip().encode())}
 
     def _restore_command(self, backup: Path, path: Path) -> str:
         """A command that works when pasted: full paths, quoted for the shell the person uses."""
@@ -445,42 +448,56 @@ class Installer:
             candidate = path.with_name(f"{path.name}.bak.{number}")
         return candidate
 
-    def _take_block(self, path: Path, change: str) -> None:
+    def _take_block(self, path: Path, change: Change) -> None:
         state = self.ledger.blocks.get(str(path), {})
         backup = Path(state["backup"]) if state.get("backup") else None
         remaining = ManagedBlock(path).without_block(state.get("wrapped") or "")
+        if (state.get("digest") is None and remaining is None and backup is not None and backup.is_file()
+                and path.is_file() and path.read_bytes() == backup.read_bytes()):
+            # A move to .bak a killed run did not finish: the file is still the person's, the .bak only a copy.
+            self.journal.remove(backup)
+            self.ledger.blocks.pop(str(path), None)
+            return
         # Nothing of the person's would be overwritten: the file holds only the setup's block, is empty, or is gone.
-        nothing_else = (not remaining.strip()) if remaining is not None else (
+        nothing_else = (not ManagedBlock.without_tool_blocks(remaining).strip()) if remaining is not None else (
             not path.is_file() or not path.read_text(encoding="utf-8").strip())
         if backup is not None and backup.is_file() and nothing_else:
-            # The file holds only the setup's rules: the person's own file comes back from .bak.
-            self.changes.append(f"твой прежний {path.name} возвращен из {backup}")
-            if not self.runner.dry_run:
-                path.write_bytes(backup.read_bytes())
-                backup.unlink()
-                self.ledger.blocks.pop(str(path), None)
+            # The file holds only the setup's rules and other tools' blocks: the person's own file comes back from
+            # .bak, with those blocks as the tools keep them now. The .bak is brought up to date first and then
+            # becomes the file in one step, so a killed run leaves either the .bak or the restored file.
+            self.changes.append(Change(ChangeKind.RESTORED, f"твой прежний {path.name} возвращен из {backup}"))
+            try:
+                saved = backup.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                saved = ""  # not text the setup can edit: it comes back as it was
+            tools = ManagedBlock.tool_blocks(remaining or "")
+            if saved and (tools or ManagedBlock.tool_blocks(saved)):
+                current = ManagedBlock.with_tool_blocks(saved, tools, only=True)
+                if current != saved:
+                    self.journal.write_text(backup, current)
+            self.journal.move(backup, path)
+            self.ledger.blocks.pop(str(path), None)
             return
         if backup is not None and backup.is_file():
             self.warnings.append(f"В {path} после сетапа появился другой текст, поэтому прежний файл не возвращен "
                                  f"поверх него: он лежит в {backup}")
         if remaining is not None:
             if state.get("created") and not remaining.strip():
-                self.changes.append(f"удален файл, созданный сетапом: {path}")
-                if not self.runner.dry_run:
-                    path.unlink()
+                self.changes.append(Change(ChangeKind.REMOVED, f"удален файл, созданный сетапом: {path}"))
+                self.journal.remove(path)
             else:
                 self._write_text(path, remaining, change)
-        if not self.runner.dry_run:
-            self.ledger.blocks.pop(str(path), None)
+        self.ledger.blocks.pop(str(path), None)
 
-    def _write_text(self, path: Path, text: str, change: str) -> None:
+    def _write_text(self, path: Path, text: str, change: Change) -> None:
         self.changes.append(change)
-        if self.runner.dry_run:
-            return
+        if change.kind is not ChangeKind.REMOVED:
+            # What the write adds is on record before the file changes; what a removal takes off the record leaves
+            # it only after (the ledger is saved at the end), so a killed uninstall still knows what to remove.
+            self.journal.save()
         if path.is_file():
             self.backups.save(path, self.layout.home)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        self.journal.write_text(path, text)
 
     # ---- settings and hooks --------------------------------------------------------------------------------------
 
@@ -495,10 +512,18 @@ class Installer:
         """The script each hook runs: a hook installed by hand with another Python runs the same script."""
         return [entry.command.rsplit('"', 2)[-2] for entry in entries]
 
-    def _replace_hooks(self, table: HookTable, agent: str, previous: list[dict], entries: list[HookEntry]) -> None:
+    def _replace_hooks(self, table: HookTable, agent: str, previous: list[dict], entries: list[HookEntry],
+                       superseded: list[str] = ()) -> None:
         table.remove([HookEntry.from_dict(item) for item in previous])
         replaced = self.ledger.replaced_hooks.setdefault(agent, [])
-        for item in table.remove_scripts(self._script_paths(entries)):
+        scripts = self._script_paths(entries) + [f"/{name}" for name in superseded]
+        # A hook of the person's that no layer replaces any more (its layer was turned off) comes back.
+        still = [item for item in replaced
+                 if any(str(item["hook"].get("command", "")).replace("\\", "/").rstrip().rstrip("\"'").endswith(script)
+                        for script in scripts)]
+        table.restore([item for item in replaced if item not in still])
+        replaced[:] = still
+        for item in table.remove_scripts(scripts):
             if item not in replaced:
                 replaced.append(item)
         table.add(entries)
@@ -506,13 +531,13 @@ class Installer:
     def _claude_settings(self, profile: Profile, stack: LayerStack) -> None:
         document = JsonDocument(self.layout.claude_dir / "settings.json")
         entries = self._hook_entries(profile, stack, "claude")
-        self._replace_hooks(HookTable(document), "claude", self.ledger.claude_hooks, entries)
+        self._replace_hooks(HookTable(document), "claude", self.ledger.claude_hooks, entries, stack.superseded())
         self.ledger.claude_hooks = [entry.as_dict() for entry in entries]
         desired = stack.settings("claude")
         if profile.permission_mode == "auto":
             desired.setdefault("permissions", {})["defaultMode"] = "auto"
         SettingKeys(document, self.ledger.settings.setdefault("claude", {})).apply(desired)
-        self._save_json(document, "настройки Claude Code")
+        self._save_json(document, "настройки Claude Code", ChangeKind.UPDATED)
 
     def _remove_claude_settings(self) -> None:
         path = self.layout.claude_dir / "settings.json"
@@ -525,7 +550,7 @@ class Installer:
         SettingKeys(document, self.ledger.settings.setdefault("claude", {})).remove_all()
         self.ledger.claude_hooks = []
         self.ledger.settings.pop("claude", None)
-        self._save_json(document, "настройки сетапа убраны из Claude Code")
+        self._save_json(document, "настройки сетапа убраны из Claude Code", ChangeKind.REMOVED)
 
     def _codex_hooks(self, profile: Profile, stack: LayerStack) -> None:
         entries = self._hook_entries(profile, stack, "codex") if profile.uses("codex") else []
@@ -534,18 +559,18 @@ class Installer:
         document = JsonDocument(self.layout.codex_dir / "hooks.json")
         table = HookTable(document)
         if entries:
-            self._replace_hooks(table, "codex", self.ledger.codex_hooks, entries)
+            self._replace_hooks(table, "codex", self.ledger.codex_hooks, entries, stack.superseded())
         else:
             table.remove([HookEntry.from_dict(item) for item in self.ledger.codex_hooks])
             table.restore(self.ledger.replaced_hooks.pop("codex", []))
         self.ledger.codex_hooks = [entry.as_dict() for entry in entries]
-        if self._save_json(document, "хуки Codex") and entries:
+        if self._save_json(document, "хуки Codex", ChangeKind.UPDATED) and entries:
             self.warnings.append("Codex спросит подтверждение для новых хуков при первом запуске: это его защита, так и задумано")
 
-    def _save_json(self, document: JsonDocument, label: str) -> bool:
+    def _save_json(self, document: JsonDocument, label: str, kind: ChangeKind) -> bool:
         if not document.changed:
             return False
-        self._write_text(document.path, document.text(), f"{label}: {document.path}")
+        self._write_text(document.path, document.text(), Change(kind, f"{label}: {document.path}"))
         return True
 
     # ---- MCP -----------------------------------------------------------------------------------------------------
@@ -554,7 +579,7 @@ class Installer:
                    without: set[str] = frozenset()) -> None:
         """Brings the setup's servers in line. `only`: look after these names and keep the rest of the setup's
         servers as they are; `without`: leave these out of the list; `keep`: never remove these here."""
-        github_binary = self.toolchain.github_mcp_server(self.ledger) if github else None
+        github_binary = self.toolchain.github_mcp_server(self.journal) if github else None
         servers = McpCatalog().desired(self.environment, profile.optional_mcp, github, self.hook_python,
                                        github_binary, self.layout.data_dir / "mcp")
         if only is not None:
@@ -562,7 +587,7 @@ class Installer:
             servers = [server for server in servers if server.name in only]
         servers = [server for server in servers if server.name not in without]
         for agent in ("claude", "codex"):
-            installer = McpInstaller(agent, self.environment, self.runner, self.ledger, self.prompter)
+            installer = McpInstaller(agent, self.environment, self.runner, self.ledger, self.prompter, self.journal, self.backups)
             try:
                 if profile.uses(agent):
                     installer.apply(servers, keep)
@@ -575,6 +600,18 @@ class Installer:
     # ---- uninstall -----------------------------------------------------------------------------------------------
 
     def uninstall(self) -> None:
+        written = {*self.ledger.files, *self.ledger.pending, *self.ledger.blocks,
+                   *(state.get("backup") or "" for state in self.ledger.blocks.values()),
+                   str(self.layout.claude_dir / "settings.json"), str(self.layout.codex_dir / "hooks.json"),
+                   str(self.layout.codex_dir / "config.toml")} - {""}
+        self._uninstall()
+        for name in sorted(written):
+            # A write a killed run left half done: the whole file never replaced the target (or the file a link
+            # in its place points to).
+            for target in {Path(name), Path(name).resolve()}:
+                self.journal.remove(target.with_name(target.name + ".part"))
+
+    def _uninstall(self) -> None:
         for agent in ("claude", "codex"):
             if self.ledger.mcp.get(agent) and self.environment.has(agent):
                 McpInstaller(agent, self.environment, self.runner, self.ledger, self.prompter).remove_all()
@@ -589,18 +626,16 @@ class Installer:
             table.remove([HookEntry.from_dict(item) for item in self.ledger.codex_hooks])
             table.restore(self.ledger.replaced_hooks.pop("codex", []))
             self.ledger.codex_hooks = []
-            self._save_json(document, "хуки сетапа убраны из Codex")
+            self._save_json(document, "хуки сетапа убраны из Codex", ChangeKind.REMOVED)
         for name in list(self.ledger.blocks):
-            self._take_block(Path(name), f"правила сетапа убраны из {name}")
+            self._take_block(Path(name), Change(ChangeKind.REMOVED, f"правила сетапа убраны из {name}"))
         self.writer.remove_unowned(set())
         self.changes += self.writer.changes
         for name in reversed(self.ledger.created_paths):
             path = Path(name)
-            self.changes.append(f"удалено созданное сетапом: {path}")
-            if not self.runner.dry_run:
-                shutil.rmtree(path, ignore_errors=True) if path.is_dir() else path.unlink(missing_ok=True)
-        if not self.runner.dry_run:
-            self.ledger.created_paths = []
+            self.changes.append(Change(ChangeKind.REMOVED, f"удалено созданное сетапом: {path}"))
+            self.journal.remove(path)
+        self.ledger.created_paths = []
 
     # ---- status --------------------------------------------------------------------------------------------------
 

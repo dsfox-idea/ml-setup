@@ -31,7 +31,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from review_common import (  # noqa: E402
-    BLOCKING, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewSandbox, VcsRegistry, blocks, proof_label, settled,
+    BLOCKING, LEFTOVERS, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewSandbox, VcsRegistry, blocks, proof_label, settled,
     run,
 )
 
@@ -55,7 +55,12 @@ def log(message: str) -> None:
         pass
 
 
+ANSWERED = threading.Lock()  # the watchdog and the gate may both answer: only the first one is printed
+
+
 def emit(decision: str, message: str) -> None:
+    if not ANSWERED.acquire(blocking=False):
+        return
     if decision == "deny":
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                  "permissionDecisionReason": message},
@@ -65,9 +70,14 @@ def emit(decision: str, message: str) -> None:
         print(json.dumps({"systemMessage": message}, ensure_ascii=False), flush=True)
 
 
+OVERRUN = threading.Event()
+
+
 def overrun() -> None:
     """Every step has a limit, but their sum can pass the hook's: deny before the agent drops the hook."""
+    OVERRUN.set()
     emit("deny", f"Публикация PR остановлена: Codex-ревью не уложилось в {HOOK_LIMIT} с. Повтори команду.")
+    LEFTOVERS.abandon()  # os._exit skips every cleanup: the reviewer and its copy would outlive the hook
     os._exit(0)
 
 
@@ -191,6 +201,9 @@ def hook() -> int:
         log(f"gate error: {error!r}")
         print(json.dumps({"systemMessage": f"Codex-ревью перед публикацией не выполнено: {str(error)[:300]}"}, ensure_ascii=False))
         return 0
+    global ANSWERED
+    ANSWERED = threading.Lock()  # one hook call, one answer
+    OVERRUN.clear()
     watchdog = threading.Timer(HOOK_LIMIT, overrun)
     watchdog.daemon = True
     watchdog.start()
@@ -202,6 +215,8 @@ def hook() -> int:
     finally:
         watchdog.cancel()
     emit(decision, message)
+    if OVERRUN.is_set():
+        watchdog.join(LEFTOVERS.BUDGET + 5)  # the watchdog removes the review copy and then ends the process
     return 0
 
 

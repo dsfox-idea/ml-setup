@@ -20,6 +20,8 @@ import sys
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPOSITORY))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
+from test_support import HermeticTest  # noqa: E402
 
 from ml_setup.layers import Layer, LayerStack  # noqa: E402
 from ml_setup.oslayout import OsLayout  # noqa: E402
@@ -66,7 +68,7 @@ class RuleText:
         return [f"{self.path.name}:{number}: {rule_id}" for number, rule_id in self.references() if rule_id not in known]
 
 
-class ReferenceParserTest(unittest.TestCase):
+class ReferenceParserTest(HermeticTest):
     """The parser itself, so that a regex that matches nothing cannot pass the checks below."""
 
     @staticmethod
@@ -118,7 +120,7 @@ class Rendered:
         self.all_text = "\n".join([self.claude.text, self.codex.text, *[text.text for text in self.phases.values()]])
 
 
-class RuleReferencesTest(unittest.TestCase):
+class RuleReferencesTest(HermeticTest):
     @staticmethod
     def scenarios() -> list[Rendered]:
         return [Rendered(profile, extra) for profile, extra in SCENARIOS.values()]
@@ -157,6 +159,23 @@ class RuleReferencesTest(unittest.TestCase):
             self.assertEqual([rule_id for rule_id, count in Counter(mirrored).items() if count > 1], [])
             self.assertEqual(rendered.codex.dangling(set(mirrored)), [])
             self.assertEqual(sorted(set(mirrored) - self.known(rendered)), [])
+
+    # Rules whose Codex text once drifted from Claude's into the opposite behaviour: they must stay word for word.
+    SAME_TEXT = ("13", "23", "40", "PUB-2", "PUB-3")
+
+    @staticmethod
+    def rule(texts: list[RuleText], rule_id: str) -> str:
+        lines = [line for text in texts for line in text.text.splitlines() if line.startswith(f"{rule_id}. ")]
+        return lines[0] if lines else ""
+
+    def test_rules_that_drifted_say_the_same_for_codex(self):
+        for name, (profile, extra) in SCENARIOS.items():
+            rendered = Rendered(profile, extra)
+            for rule_id in self.SAME_TEXT:
+                with self.subTest(scenario=name, rule=rule_id):
+                    claude = self.rule([rendered.claude, *rendered.phases.values()], rule_id)
+                    self.assertTrue(claude)
+                    self.assertEqual(self.rule([rendered.codex], rule_id), claude)
 
     def test_identity_and_address_follow_the_profile(self):
         rendered = Rendered(*SCENARIOS["core + workplace"])

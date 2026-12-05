@@ -18,8 +18,10 @@ The review always covers the diff from the publication base (origin HEAD, or the
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -31,19 +33,21 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import shutil  # noqa: E402
 
 from review_common import (  # noqa: E402
-    BLOCKING, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewPrompt,
-    ReviewSandbox, VcsRegistry, blocks, proof_label, run, settled,
+    BLOCKING, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, PatchSet, Publication, PullRequestSource,
+    ReviewPrompt, ReviewSandbox, VcsRegistry, blocks, proof_label, run, settled,
 )
 
-RECEIPTS = Path.home() / ".claude" / "review-gate" / "receipts"
-LOG = Path.home() / ".claude" / "review-gate" / "evidence.log"
+def gate_dir() -> Path:
+    """Read at each use: a test (or a run) with another home keeps its receipts and log there."""
+    return Path.home() / ".claude" / "review-gate"
 OUTPUT_TAIL = 4000
 CLEAN_CHECK_TIMEOUT = 600
 
 
 def log(message: str) -> None:
-    LOG.parent.mkdir(parents=True, exist_ok=True)
-    with LOG.open("a", encoding="utf-8") as handle:
+    log_path = gate_dir() / "evidence.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as handle:
         handle.write(time.strftime("%Y-%m-%d %H:%M:%S ") + message + "\n")
 
 
@@ -96,6 +100,125 @@ class Repository:
     def default_base(self) -> str:
         return self.adapter.default_base(self.root)
 
+    def covers(self, base: str) -> bool:
+        return self.adapter.covers(self.root, base, self.default_base())
+
+    def patch_between(self, old: str, new: str = "HEAD") -> PatchSet:
+        publication = Publication(self.vcs, "layer", self.root, None, old, None, head=new)
+        return PatchSet(PullRequestSource(publication).patch())
+
+    def is_ancestor(self, old: str) -> bool:
+        return run(["git", "merge-base", "--is-ancestor", old, "HEAD"], self.root, 30).returncode == 0
+
+    def rounds_key(self, base: str) -> str | None:
+        """Which review rounds a review belongs to: those of this repository from the same merge base (git only)."""
+        if not isinstance(self.adapter, GitAdapter):
+            return None
+        merge = run(["git", "merge-base", base, "HEAD"], self.root, 60).stdout.strip()
+        return hashlib.sha256(f"{self.root}\n{merge}".encode()).hexdigest() if merge else None
+
+
+MAX_ROUNDS = 2  # a full review and one of the changes made after it (see review)
+SPLIT_LINES = 800  # a diff above this many changed lines of code gets a warning to split the PR
+TEST_FILE = re.compile(r"(^|/)(tests?/|__tests__/|spec/|test_[^/]*$|[^/]*_(test|spec)\.[A-Za-z]+$|[^/]*\.(test|spec)\.[A-Za-z]+$)")
+# Folders git ignores that tests need to run: the copy of the base gets them as links to HEAD's.
+DEPENDENCY_FOLDERS = ("node_modules", ".venv", "venv")
+
+
+class BaseRun:
+    """Whether the tests catch the change: HEAD's tests run on the code of the base must fail. Tests that pass there
+    as well do not check the change; a change that keeps the behaviour (a refactoring) says so with a reason."""
+
+    def __init__(self, repository: "Repository"):
+        self.repository = repository
+
+    def run(self, argv: list[str], directory: Path, timeout: int, base: str | None = None) -> dict:
+        repository = self.repository
+        if not isinstance(repository.adapter, GitAdapter):
+            return {"unsupported": f"{repository.vcs}: копии на базе нет, тесты на старом коде не прогонялись"}
+        default = repository.default_base()
+        base = base or run(["git", "merge-base", default, "HEAD"], repository.root, 60).stdout.strip()
+        if not base:
+            return {"unsupported": f"нет общей базы с {default}"}
+        if base == repository.head():
+            return {"base": base, "skipped": f"нечего публиковать: HEAD уже в {default} (после push — test --base REV)"}
+        files = [name for name in run(["git", "diff", "-z", "--name-only", base, "HEAD"], repository.root, 60).stdout.split("\0")
+                 if name]
+        tests = [name for name in files if TEST_FILE.search(name)]
+        if not [name for name in files if not TEST_FILE.search(name) and Path(name).suffix.lower() not in DOC_SUFFIXES]:
+            return {"base": base, "skipped": "изменены только тесты и документы"}
+        if "/" in argv[0] and not Path(argv[0]).is_absolute():
+            # .venv/bin/python: the copy of the base has no ignored folders, the runner of HEAD's folder serves both.
+            argv = [str((directory / argv[0]).absolute()), *argv[1:]]
+        sandbox = ReviewSandbox(repository.root, directory, repository.adapter, revision=base)
+        with sandbox:
+            inside = directory.resolve().relative_to(repository.root.resolve())
+            folder = sandbox.worktree / inside
+            existed = folder.is_dir()  # a folder new in HEAD has no tests of the base to fail on their own
+            for name in tests:
+                source, copy = repository.root / name, sandbox.worktree / name
+                if source.is_file():
+                    copy.parent.mkdir(parents=True, exist_ok=True)
+                    copy.write_bytes(source.read_bytes())
+                elif copy.is_file():
+                    copy.unlink()
+            folder.mkdir(parents=True, exist_ok=True)
+            for place in dict.fromkeys([Path("."), inside]):
+                for name in DEPENDENCY_FOLDERS:
+                    source, copy = repository.root / place / name, sandbox.worktree / place / name
+                    if source.is_dir() and not copy.exists():
+                        copy.symlink_to(source.resolve(), target_is_directory=True)
+            exit_code, output = self._run(argv, folder, timeout, sandbox.worktree)
+            outcome = {"base": base, "exit_code": exit_code, "tests": tests, "output_tail": output[-OUTPUT_TAIL:]}
+            if exit_code == 127:
+                outcome["unsupported"] = f"на базе {base[:10]} раннер не запустился: проверка на старом коде невозможна"
+                return outcome
+            if exit_code and existed:
+                # The base's own tests must pass in the copy: otherwise the copy cannot run them at all (a file
+                # git ignores, dependencies outside the repository) and the failure says nothing about the change.
+                run(["git", "checkout", "--quiet", "--", "."], sandbox.worktree, 120)
+                run(["git", "clean", "-fdq", *[option for name in DEPENDENCY_FOLDERS for option in ("-e", name)]],
+                    sandbox.worktree, 120)
+                outcome["control_exit"], _control_output = self._run(argv, folder, timeout, sandbox.worktree)
+                if outcome["control_exit"]:
+                    outcome["unsupported"] = (f"на базе {base[:10]} тесты падают и без новых тестов (копии не хватает "
+                                              "файлов вне git?): проверка на старом коде невозможна")
+        return outcome
+
+    @staticmethod
+    def _run(argv: list[str], folder: Path, timeout: int, top: Path | None = None) -> tuple[int, str]:
+        environment = None
+        if top is not None:
+            # A venv shared with HEAD may point at HEAD's code (an editable install of src/): the copy's code first.
+            first = [str(path) for path in (top, top / "src") if path.is_dir()]
+            environment = {**os.environ, "PYTHONPATH": os.pathsep.join([*first, os.environ.get("PYTHONPATH", "")]).rstrip(os.pathsep)}
+        try:
+            result = subprocess.run(argv, cwd=folder, capture_output=True, text=True, timeout=timeout, env=environment)
+            return result.returncode, result.stdout + result.stderr
+        except subprocess.TimeoutExpired:
+            return 124, f"timed out after {timeout}s"
+        except OSError as error:
+            return 127, f"the runner did not start in the copy of the base: {error}"
+
+    @staticmethod
+    def problem(receipt: dict) -> str | None:
+        """Why the run does not show that the tests check the change; None when it does or need not."""
+        base_run = receipt.get("base_run")
+        if base_run is None:
+            return "тесты не прогонялись на коде базы (квитанция старше этой проверки): запусти test снова"
+        if base_run.get("reason") or base_run.get("skipped") or base_run.get("unsupported") or base_run.get("exit_code"):
+            return None
+        return (f"тесты `{' '.join(receipt['command'])}` проходят и на базе {base_run['base'][:10]}: они не проверяют "
+                "изменение. Добавь тест, который падает на старом коде, или, если поведение не меняется, запусти test "
+                "--no-behavior-change '<почему>' -- <раннер>")
+
+
+def stated_reason(store: "ReceiptStore", head: str) -> str:
+    """The last --no-behavior-change reason of a passing test run of HEAD: the reviewer must have seen it."""
+    reasons = [receipt["base_run"]["reason"] for receipt in store.tests(head)
+               if receipt.get("exit_code") == 0 and (receipt.get("base_run") or {}).get("reason")]
+    return reasons[-1] if reasons else ""
+
 
 class ReviewerChoice:
     """A fresh headless Claude when Claude Code is installed, otherwise Codex with the same checklist."""
@@ -137,8 +260,8 @@ class RunnerPolicy:
 class ReceiptStore:
     """JSON receipts under ~/.claude/review-gate/receipts."""
 
-    def __init__(self, root: Path = RECEIPTS):
-        self.root = root
+    def __init__(self, root: Path | None = None):
+        self.root = root or gate_dir() / "receipts"
 
     def _write(self, path: Path, data: dict) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -168,6 +291,12 @@ class ReceiptStore:
     def review_pointer(self, head: str) -> dict | None:
         return self._read(self.root / "heads" / f"{head}.json")
 
+    def rounds(self, key: str) -> list[dict]:
+        return (self._read(self.root / "rounds" / f"{key}.json") or {}).get("rounds", [])
+
+    def add_round(self, key: str, entry: dict) -> None:
+        self._write(self.root / "rounds" / f"{key}.json", {"rounds": [*self.rounds(key), entry]})
+
 
 @dataclass
 class Verdict:
@@ -191,7 +320,9 @@ class Evidence:
         """The review recorded for this HEAD. No diff is computed here: the gate must stay fast, because a
         hook that runs past its timeout lets the command through. `review` reuses a receipt of the same diff."""
         pointer = self.store.review_pointer(head)
-        if not pointer or pointer.get("base") != self.repository.default_base():
+        if not pointer:
+            return None
+        if pointer.get("base") != self.repository.default_base() and not self.repository.covers(pointer.get("base", "")):
             return None
         return self.store.review_by_digest(pointer["digest"])
 
@@ -212,8 +343,18 @@ class Evidence:
                 f"--repo {self.repository.root} -- <go test ... | pytest ... | npm test>"
             )
             return
+        problems = [BaseRun.problem(receipt) for receipt in passing]
+        if all(problems):
+            verdict.problems.append(problems[-1])
+            return
+        passing = [receipt for receipt, problem in zip(passing, problems) if problem is None]
         for receipt in passing:
             verdict.summary.append(f"тесты: `{' '.join(receipt['command'])}` -> 0 за {receipt['seconds']:.0f} с")
+            base_run = receipt["base_run"]
+            if base_run.get("reason"):
+                verdict.warnings.append(f"поведение, по словам автора, не меняется: {base_run['reason']}")
+            if base_run.get("unsupported"):
+                verdict.warnings.append(base_run["unsupported"])
             if receipt.get("clean") is None:
                 verdict.warnings.append(f"чистота рабочей копии при прогоне `{' '.join(receipt['command'])}` не проверена (status не успел)")
 
@@ -224,6 +365,10 @@ class Evidence:
                 f"нет независимого ревью диффа HEAD {head[:10]}: python3 ~/.claude/hooks/review_evidence.py review "
                 f"--repo {self.repository.root} --requirements <тикет/описание PR>"
             )
+            return
+        stated = stated_reason(self.store, head)
+        if stated and receipt.get("behavior_reason") != stated:
+            verdict.problems.append(f"ревьюер не проверял довод «{stated}» (--no-behavior-change): запусти review еще раз")
             return
         if receipt.get("truncated"):
             verdict.warnings.append(f"дифф длиннее {MAX_PATCH_CHARS} символов: ревьюер видел только его начало ({len(receipt['files'])} файлов в диффе)")
@@ -259,7 +404,8 @@ class EvidenceCommands:
         self.repository = repository
         self.store = store or ReceiptStore()
 
-    def test(self, argv: list[str], cwd: str | None, timeout: int) -> int:
+    def test(self, argv: list[str], cwd: str | None, timeout: int, no_behavior_change: str | None = None,
+             base: str | None = None) -> int:
         refusal = RunnerPolicy().refusal(argv)
         if refusal:
             raise EvidenceError(refusal)
@@ -280,45 +426,92 @@ class EvidenceCommands:
             raise EvidenceError(f"runner not found: {error}") from error
         if self.repository.head() != head:
             raise EvidenceError("HEAD changed while the tests ran: the result belongs to no single commit, run again")
+        base_run = None
+        if exit_code == 0:
+            base_run = {"reason": no_behavior_change.strip()} if no_behavior_change and no_behavior_change.strip() \
+                else BaseRun(self.repository).run(argv, directory, timeout, self._base(base))
         receipt = {
             "kind": "test", "head": head, "command": argv, "cwd": str(directory), "exit_code": exit_code,
+            "base_run": base_run,
             "seconds": round(time.time() - started, 1), "clean": clean, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "output_tail": output[-OUTPUT_TAIL:],
         }
         path = self.store.add_test(head, receipt)
         log(f"test {head[:10]} exit={exit_code} clean={clean} {' '.join(argv)}")
         print(output[-OUTPUT_TAIL:])
+        if base_run and "exit_code" in base_run:
+            print(f"on the base {base_run['base'][:10]} with these tests: exit {base_run['exit_code']}"
+                  + ("" if base_run["exit_code"] else " — they do not catch the change"))
         print(f"\nexit {exit_code}; receipt {path}")
         return 0 if exit_code == 0 else 1
 
-    def review(self, requirements: Path) -> int:
-        """Reviews the whole diff from the publication base: a base chosen by the agent could hide commits."""
+    def _base(self, base: str | None) -> str | None:
+        """An earlier base given on the command line, checked like review's: it must hold every unpublished commit."""
+        if base is None:
+            return None
+        if not self.repository.covers(base):
+            raise EvidenceError(f"--base {base} не покрывает коммиты HEAD, которых нет в {self.repository.default_base()}")
+        return self.repository.adapter.resolve(self.repository.root, base)
+
+    def review(self, requirements: Path, base: str | None = None) -> int:
+        """Reviews the whole diff from the publication base. An earlier base (after a push the diff from the
+        publication base is empty) must hold every commit not yet in the publication base: a base chosen by the agent
+        could hide commits."""
         if not requirements.is_file() or requirements.stat().st_size == 0:
             raise EvidenceError(f"requirements file {requirements} is missing or empty: give the ticket or PR description")
         head = self.repository.head()
         if self.repository.is_clean(untracked=False) is False:
             raise EvidenceError("uncommitted changes: the reviewer reads the working copy, commit first")
-        base = self.repository.default_base()
+        if base is None:
+            base = self.repository.default_base()
+        elif not self.repository.covers(base):
+            raise EvidenceError(f"--base {base} не покрывает коммиты HEAD, которых нет в {self.repository.default_base()}: "
+                                "дифф от нее скрыл бы их")
+        else:
+            base = self.repository.adapter.resolve(self.repository.root, base)
         patches = self.repository.patch(base)
         if not patches.parts:
             raise EvidenceError(f"no code changes between {base} and HEAD")
         known = self.store.review_by_digest(patches.digest())
-        if known and not known.get("proof_problem"):
+        if known and not known.get("proof_problem") and known.get("behavior_reason", "") == stated_reason(self.store, head):
             known.update(head=head, base=base)
             self.store.put_review(known)
             log(f"review {head[:10]} reuses digest={known['digest'][:12]}")
             print(f"the same diff was reviewed for {known['finished']}; the receipt now covers HEAD {head[:10]}")
             return 1 if any(blocks(item) and str(index) not in known.get("disputes", {})
                             for index, item in enumerate(known["findings"], 1)) else 0
-        workdir = patches.workdir(self.repository.root)
+        key = self.repository.rounds_key(base)
+        previous = next((entry for entry in reversed(self.store.rounds(key)) if entry["head"] != head
+                         and self.repository.is_ancestor(entry["head"])), None) if key else None
+        earlier = self.store.review_by_digest(previous["digest"]) if previous else None
+        if previous and earlier is not None and previous["round"] >= MAX_ROUNDS:
+            open_blocking = [item for index, item in enumerate(earlier["findings"], 1)
+                             if blocks(item) and str(index) not in earlier.get("disputes", {})]
+            if not open_blocking:
+                raise EvidenceError(
+                    f"третий круг ревью не нужен: круг {previous['round']} (HEAD {previous['head'][:10]}) не оставил "
+                    "блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR; P2/P3 — в доработки:\n"
+                    + "\n".join(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}" for item in earlier["findings"]))
+        size = sum(1 for part in patches.parts for line in part.splitlines()
+                   if line[:1] in "+-" and not line.startswith(("+++", "---")))
+        reviewed, requirements_text = patches, self._requirements(requirements, head)
+        number, carried = 1, []
+        if previous and earlier is not None:
+            delta = self.repository.patch_between(previous["head"])
+            if delta.parts:
+                # Only what changed since the last round, and whether its findings are fixed.
+                reviewed, number = delta, previous["round"] + 1
+                requirements_text += self._earlier_findings(earlier, previous)
+                carried = [{**item, "_number": index} for index, item in enumerate(earlier["findings"], 1)
+                           if blocks(item) and str(index) not in earlier.get("disputes", {})]
+        workdir = reviewed.workdir(self.repository.root)
         reviewer = ReviewerChoice.make(workdir)
         started = time.time()
         try:
             # A copy to run reproductions in: a git worktree at HEAD, or the working copy checked for changes after.
             sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter)
             with sandbox as cwd:
-                answer = reviewer.review_and_prove(requirements.read_text(encoding="utf-8", errors="replace"),
-                                                   patches.text(), cwd, sandbox.scratch)
+                answer = reviewer.review_and_prove(requirements_text, reviewed.text(), cwd, sandbox.scratch, carried=carried)
         except RuntimeError as error:
             if "изменил рабочую копию" in str(error):
                 raise EvidenceError(str(error)) from error
@@ -328,13 +521,18 @@ class EvidenceCommands:
             "truncated": patches.truncated,
             "reviewer": reviewer.label, "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
             "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
-            "warnings": list(reviewer.warnings),
+            "warnings": list(reviewer.warnings) + ([f"дифф {size} строк кода (больше {SPLIT_LINES}): раздели PR по темам, "
+                                                    "ревью меньшего диффа сходится за 1-2 круга"] if size > SPLIT_LINES else []),
+            "round": number,
             # A rerun that failed proved nothing: the next `review` of the same diff runs again.
             "proof_problem": not settled(reviewer.warnings),
+            "behavior_reason": stated_reason(self.store, head),
             "disputes": {}, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         }
         path = self.store.put_review(receipt)
-        log(f"review {head[:10]} digest={receipt['digest'][:12]} findings={len(receipt['findings'])} cost={reviewer.cost_usd}")
+        if key:
+            self.store.add_round(key, {"head": head, "digest": receipt["digest"], "round": number})
+        log(f"review {head[:10]} round={number} digest={receipt['digest'][:12]} findings={len(receipt['findings'])} cost={reviewer.cost_usd}")
         print(f"{reviewer.label}: {receipt['summary']}")
         for warning in receipt["warnings"]:
             print(f"! {warning}")
@@ -342,8 +540,32 @@ class EvidenceCommands:
             proof = item.get("proof") or {}
             mark = f"✔ подтверждена: {proof.get('command', '')}" if item.get("confirmed") else proof_label(item)
             print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']} [{mark}]\n   {item['body']}")
-        print(f"receipt {path}")
+        follow_ups = [item for item in receipt["findings"] if not blocks(item)]
+        if number >= MAX_ROUNDS and follow_ups:
+            print("Доработки (в описание PR, отдельной задачей; новый круг ревью ради них не нужен):")
+            for item in follow_ups:
+                print(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}")
+        print(f"round {number}; receipt {path}")
         return 1 if any(blocks(item) for item in receipt["findings"]) else 0
+
+    @staticmethod
+    def _earlier_findings(earlier: dict, previous: dict) -> str:
+        listed = "\n".join(f"{index}. {item['priority']} {item['file']}:{item['line']} {item['title']}: {item['body'][:400]}"
+                            for index, item in enumerate(earlier["findings"], 1)) or "(находок не было)"
+        return (f"\n\nЭто круг {previous['round'] + 1} ревью. Дифф ниже — только изменения после круга {previous['round']} "
+                f"(HEAD {previous['head'][:10]}). Проверь, исправлены ли его находки, и нет ли дефектов в этих изменениях. "
+                "Номера находок, исправление которых ты проверил по этому диффу, перечисли в fixed; неисправленные "
+                "P0–P1 останутся блокирующими сами, повторять их не нужно. "
+                f"Находки круга {previous['round']}:\n{listed}")
+
+    def _requirements(self, requirements: Path, head: str) -> str:
+        """The description, and the author's word that the behaviour stays, for the reviewer to check."""
+        text = requirements.read_text(encoding="utf-8", errors="replace")
+        reason = stated_reason(self.store, head)
+        if reason:
+            text += ("\n\nАвтор заявил, что изменение не меняет поведение, поэтому ни один тест не падает на старом коде: "
+                     f"{reason}. Проверь это утверждение: изменение поведения без теста — находка.")
+        return text
 
     def dispute(self, number: int, reason: str) -> int:
         if not reason.strip():
@@ -375,10 +597,15 @@ def main(arguments: list[str]) -> int:
         sub.add_argument("--repo", default=os.getcwd())
         if name == "test":
             sub.add_argument("--cwd")
+            sub.add_argument("--no-behavior-change", metavar="REASON",
+                             help="the change keeps the behaviour (a refactoring): no test has to fail on the base")
             sub.add_argument("--timeout", type=int, default=3600)
+            sub.add_argument("--base", help="an earlier commit to run the tests on, e.g. after a push (see review --base)")
             sub.add_argument("argv", nargs=argparse.REMAINDER)
         if name == "review":
             sub.add_argument("--requirements", required=True, type=Path)
+            sub.add_argument("--base", help="an earlier commit to review from, e.g. after a push; it must hold every "
+                                            "commit not yet in the publication base")
         if name == "dispute":
             sub.add_argument("number", type=int)
             sub.add_argument("--reason", required=True)
@@ -389,9 +616,9 @@ def main(arguments: list[str]) -> int:
         cli = EvidenceCommands(Repository(Path(options.repo)))
         if options.action == "test":
             argv = options.argv[1:] if options.argv[:1] == ["--"] else options.argv
-            return cli.test(argv, options.cwd, options.timeout)
+            return cli.test(argv, options.cwd, options.timeout, options.no_behavior_change, options.base)
         if options.action == "review":
-            return cli.review(options.requirements.expanduser().resolve())
+            return cli.review(options.requirements.expanduser().resolve(), options.base)
         if options.action == "dispute":
             return cli.dispute(options.number, options.reason)
         return cli.check("all" if options.action == "status" else options.kind)

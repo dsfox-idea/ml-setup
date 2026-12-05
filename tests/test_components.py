@@ -14,6 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
+from test_support import HermeticTest  # noqa: E402
 
 from ml_setup.detect import AgentLogin, Environment  # noqa: E402
 from ml_setup.files import BLOCK_END, BLOCK_START, Backups, FileWriter, ManagedBlock  # noqa: E402
@@ -31,14 +33,14 @@ from ml_setup.wizard import Wizard  # noqa: E402
 REPOSITORY = Path(__file__).resolve().parent.parent
 
 
-class TempDirTest(unittest.TestCase):
+class TempDirTest(HermeticTest):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
 
 
-class CommandRunnerTest(unittest.TestCase):
+class CommandRunnerTest(HermeticTest):
     """Commands the setup runs on its own: no hidden waiting for input, a sign of life, a time limit."""
 
     def python(self, code: str) -> list[str]:
@@ -60,7 +62,7 @@ class CommandRunnerTest(unittest.TestCase):
             CommandRunner().run(self.python("import sys; print('boom'); sys.exit(3)"), timeout=20)
 
 
-class ProcessTreeTest(unittest.TestCase):
+class ProcessTreeTest(HermeticTest):
     @unittest.skipIf(os.name == "nt", "process groups are POSIX; Windows uses taskkill /T")
     def test_a_command_past_its_limit_is_stopped_with_its_children(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -84,7 +86,7 @@ class ProcessTreeTest(unittest.TestCase):
                 self.fail("the child of a stopped command is still running")
 
 
-class AgentLoginTest(unittest.TestCase):
+class AgentLoginTest(HermeticTest):
     def test_claude_status_json(self):
         logged = AgentLogin.from_claude_status(json.dumps({"loggedIn": True, "authMethod": "claude.ai", "subscriptionType": "max"}), False)
         self.assertEqual((logged.logged_in, logged.method, logged.plan), (True, "claude.ai", "max"))
@@ -162,7 +164,7 @@ class ProfileTest(TempDirTest):
             Profile.from_answers({"agents": ["claude"], "colour": "red"})
 
 
-class RendererTest(unittest.TestCase):
+class RendererTest(HermeticTest):
     def test_unknown_variable_is_an_error(self):
         self.assertEqual(Renderer({"a": "1"}).render("x{{a}}y", "t"), "x1y")
         with self.assertRaises(LayerError):
@@ -311,6 +313,43 @@ class FileWriterTest(TempDirTest):
     def writer(self, answers: dict, ledger: Ledger | None = None) -> FileWriter:
         return FileWriter(ledger or Ledger(), AnswersPrompter(answers), Backups(self.root / "backups"), self.root, dry_run=False)
 
+    def test_a_file_kept_after_a_killed_write_is_the_persons_again(self):
+        path = self.root / "a.md"
+        path.write_text("mine", encoding="utf-8")
+        ledger = Ledger(pending=[str(path)])
+        self.writer({"conflict:a.md": "keep"}, ledger).write(path, b"setup's")
+        self.assertEqual(ledger.pending, [])
+        self.writer({}, ledger).remove_unowned(set())
+        self.assertEqual(path.read_text(encoding="utf-8"), "mine")
+
+    def test_an_update_cut_short_is_still_the_setups_file_on_uninstall(self):
+        from ml_setup.ledger import digest
+
+        path = self.root / "hook.py"
+        path.write_bytes(b"new version")  # replaced on disk, the ledger not told yet
+        ledger = Ledger(files={str(path): digest(b"old version")}, pending=[str(path)])
+        self.writer({}, ledger).remove_unowned(set())
+        self.assertFalse(path.exists())
+        self.assertEqual((ledger.files, ledger.pending), ({}, []))
+
+    def test_two_runs_in_one_second_keep_their_own_backups(self):
+        path = self.root / "config.toml"
+        path.write_text("first run's", encoding="utf-8")
+        first = Backups(self.root / "backups").save(path, self.root)
+        path.write_text("second run's", encoding="utf-8")
+        second = Backups(self.root / "backups").save(path, self.root)
+        self.assertNotEqual(first, second)
+        self.assertEqual(second.read_text(encoding="utf-8"), "second run's")
+
+    def test_a_file_saved_twice_in_one_run_keeps_its_first_backup(self):
+        backups = Backups(self.root / "backups")
+        path = self.root / "config.toml"
+        path.write_text("mine", encoding="utf-8")
+        first = backups.save(path, self.root)
+        path.write_text("mine and the setup's", encoding="utf-8")
+        self.assertEqual(backups.save(path, self.root), first)
+        self.assertEqual(first.read_text(encoding="utf-8"), "mine")
+
     def test_same_content_is_taken_over_and_changed_own_file_is_replaced(self):
         path = self.root / "a.md"
         path.write_text("v1", encoding="utf-8")
@@ -357,7 +396,7 @@ class FileWriterTest(TempDirTest):
         self.assertEqual(ledger.files, {})
 
 
-class WizardTest(unittest.TestCase):
+class WizardTest(HermeticTest):
     def environment(self, claude: AgentLogin, codex: AgentLogin, gh: bool = True) -> Environment:
         environment = Environment(OsLayout(Path("/tmp"), "linux"))
         environment.claude, environment.codex, environment.gh_logged_in = claude, codex, gh
@@ -419,7 +458,7 @@ class WizardTest(unittest.TestCase):
         self.assertEqual((profile.name, profile.agents, profile.optional_mcp), ("Anna", ["claude"], ["figma"]))
 
 
-class WindowsPowershellTest(unittest.TestCase):
+class WindowsPowershellTest(HermeticTest):
     def test_inherited_module_path_is_dropped_for_the_installers(self):
         import os
         from unittest import mock
@@ -432,7 +471,7 @@ class WindowsPowershellTest(unittest.TestCase):
         self.assertEqual(environment["KEEP"], "1")
 
 
-class WindowsInstallerTest(unittest.TestCase):
+class WindowsInstallerTest(HermeticTest):
     def test_agent_installers_run_without_the_inherited_module_path(self):
         import os
         from unittest import mock
@@ -456,7 +495,93 @@ class WindowsInstallerTest(unittest.TestCase):
             self.assertNotIn("PSModulePath", env)
 
 
-class NodeTest(unittest.TestCase):
+class ClaudeFromNpmTest(TempDirTest):
+    """downloads.claude.ai answers 403 in some networks: the binary then comes from its npm platform package."""
+
+    BINARY = b"claude binary"
+
+    def package(self, integrity: str | None = None):
+        import base64
+        import hashlib
+        import io
+        import tarfile
+
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            info = tarfile.TarInfo("package/claude")
+            info.size = len(self.BINARY)
+            archive.addfile(info, io.BytesIO(self.BINARY))
+        tarball = buffer.getvalue()
+        digest = integrity or "sha512-" + base64.b64encode(hashlib.sha512(tarball).digest()).decode()
+        meta = json.dumps({"dist": {"tarball": "https://registry.example/claude.tgz", "integrity": digest}}).encode()
+        self.urls = []
+
+        def opener(url, timeout):
+            self.urls.append(url)
+            return io.BytesIO(tarball if url.endswith(".tgz") else meta)
+        return opener
+
+    def toolchain(self, official_fails: bool, opener):
+        from ml_setup.toolchain import ClaudeFromNpm, Toolchain
+
+        environment = Environment(OsLayout(self.root, "linux"))
+        environment.refresh = lambda runner: None
+        runner = CommandRunner()
+
+        def run(argv, **kwargs):
+            if official_fails:
+                raise CommandError("curl: (22) The requested URL returned error: 403", " ".join(argv), "403")
+            return ""
+        runner.run = run
+        toolchain = Toolchain(environment, runner, AnswersPrompter({}))
+        toolchain.claude_npm = ClaudeFromNpm(environment.layout, opener)
+        return toolchain
+
+    def test_the_official_installer_is_tried_first(self):
+        self.toolchain(False, self.package())._install("claude")
+        self.assertEqual(self.urls, [])
+        self.assertFalse((self.root / ".local" / "bin" / "claude").exists())
+
+    def test_a_blocked_official_installer_falls_back_to_the_npm_registry(self):
+        self.toolchain(True, self.package())._install("claude")
+        binary = self.root / ".local" / "bin" / "claude"
+        self.assertEqual(binary.read_bytes(), self.BINARY)
+        self.assertTrue(os.access(binary, os.X_OK))
+        self.assertIn("/@anthropic-ai/claude-code-linux-", self.urls[0])
+        self.assertTrue(self.urls[0].endswith("/stable"))
+
+    def test_a_package_that_does_not_match_its_checksum_is_not_installed(self):
+        from ml_setup.toolchain import ToolchainError
+
+        with self.assertRaises(ToolchainError) as caught:
+            self.toolchain(True, self.package(integrity="sha512-AAAA"))._install("claude")
+        self.assertIn("контрольная сумма", str(caught.exception))
+        self.assertIn("403", str(caught.exception), "the official installer's failure is named too")
+        self.assertFalse((self.root / ".local" / "bin" / "claude").exists())
+
+    def test_a_registry_answer_cut_short_names_both_sources(self):
+        import http.client
+
+        from ml_setup.toolchain import ToolchainError
+
+        def cut(url, timeout):
+            raise http.client.IncompleteRead(b"partial")
+        with self.assertRaises(ToolchainError) as caught:
+            self.toolchain(True, cut)._install("claude")
+        self.assertIn("403", str(caught.exception))
+
+    def test_when_both_sources_fail_the_error_names_both(self):
+        from ml_setup.toolchain import ToolchainError
+
+        def offline(url, timeout):
+            raise OSError("Name or service not known")
+        with self.assertRaises(ToolchainError) as caught:
+            self.toolchain(True, offline)._install("claude")
+        self.assertIn("403", str(caught.exception))
+        self.assertIn("Name or service not known", str(caught.exception))
+
+
+class NodeTest(HermeticTest):
     def toolchain(self, version: str, managed: bool):
         from unittest import mock
 
@@ -492,7 +617,7 @@ class NodeTest(unittest.TestCase):
         self.assertIn("PATH", warning)
 
 
-class GithubMcpWrapperTest(unittest.TestCase):
+class GithubMcpWrapperTest(HermeticTest):
     """mcp/github_mcp.py: the server starts with the gh token and without the tools that write code or merge."""
 
     WRITE_TOOLS = {"push_files", "create_or_update_file", "delete_file", "merge_pull_request"}

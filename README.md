@@ -24,7 +24,9 @@ see on the machine; run it again to change anything.
 
 You need a subscription or API key for at least one agent: Claude (Pro, Max, Team, Enterprise or Console) or
 ChatGPT for Codex. The wizard installs whatever else is missing (git, Node.js, GitHub CLI, the agent CLIs) with
-the system's usual installer: Homebrew on macOS, apt on Debian/Ubuntu, winget on Windows.
+the system's usual installer: Homebrew on macOS, apt on Debian/Ubuntu, winget on Windows. Claude Code comes
+from its official installer; where that is blocked (downloads.claude.ai answers 403 in some networks), the
+wizard takes the same binary from its npm platform package and checks it against the registry's sha512.
 
 macOS / Linux:
 
@@ -89,8 +91,9 @@ means a required one stopped the setup. Either way the report lists what to do b
 
 Your own `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` are moved to `CLAUDE.md.bak` / `AGENTS.md.bak` next to
 them (`.bak.2`, … when an older `.bak` is there), and the files get the setup's rules: two sets of instructions in
-one file contradict each other. The report says where your file went and how to get it back; `uninstall` puts it
-back. Any other file that differs from the setup's version, or a rules block you edited later, is never
+one file contradict each other. Blocks other tools keep in these files between their own markers
+(`<!-- name:start -->` … `<!-- name:end -->`) stay in them. The report says where your file went and how to get it
+back; `uninstall` puts it back, with those blocks as the tools keep them by then. Any other file that differs from the setup's version, or a rules block you edited later, is never
 overwritten silently: you choose to replace it (the old one goes to a backup), keep yours, or see the difference
 first. `uninstall` puts back the files, hooks and settings values that were there before the setup.
 
@@ -147,11 +150,11 @@ uv run --no-project --python 3.12 python -m unittest discover -s tests
 uv run --no-project --python 3.12 python -m unittest discover -s layers/core/hooks
 ```
 
-CI runs both suites on macOS, Linux and Windows runners, and on each of them, for the Claude Code and the
-Codex answers: an install with the network closed off that must stop with a report within 10 minutes, the
-install that continues it, a rerun that must change nothing, `status` and `uninstall`. The network is closed
-off with proxy variables: on Windows the PowerShell installers of the agents ignore them and still download, so
-there the run without network stops later, at the first git or uv download. `tests/test_resilience.py`
+Changes are verified locally with the `verify-ml-setup` skill (`.claude/skills/verify-ml-setup`): both suites
+and a dry run on macOS, and in a Linux VM, for a fresh user each time, an install with the network closed off
+that must stop with a report, the install that continues it, a rerun that must change nothing, `status` and
+`uninstall`. Windows is covered only by the unit tests that simulate it: no change has been run on a real
+Windows machine. `tests/test_resilience.py`
 makes every external command of a full install fail, hang or get Ctrl+C in turn and checks that a rerun brings
 the machine to the same state as an install that never failed. Codex, signed-in agents, the GitHub MCP server and the answers to conflicts are covered by the
 scenario tests with a simulated command line, not by a real install.
