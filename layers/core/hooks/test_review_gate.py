@@ -189,6 +189,8 @@ class ReviewGateTest(unittest.TestCase):
         for command in ("gh repo edit o/r --add-topic agent-direct-push", "gh repo edit --add-topic=docs,agent-direct-push",
                         "gh repo edit o/r --add-topic Agent-Direct-Push", 'gh repo edit o/r --add-topic "$T"',
                         "gh repo edit o/r --add-topic $(cat topic.txt)", "gh repo edit o/r --add-topic {agent-direct-push,docs}",
+                        "gh repo edit o/r --add-topic agent-direct-*", "gh repo edit o/r --add-topic '\"agent-direct-push\"'",
+                        "echo agent-direct-push | xargs gh repo edit o/r --add-topic", "gh repo edit o/r --add-topic docs",
                         "gh api -X PUT repos/o/r/topics -f 'names[]=agent-direct-push'", 'gh api -X PUT repos/o/r/topics -f "names[]=$T"',
                         "gh api -X PUT repos/o/r/topics --input topics.json",
                         "gh api -X PUT repos/o/r/topics --input - <<'EOF'\n{\"names\": [\"agent-direct-push\"]}\nEOF",
@@ -198,11 +200,15 @@ class ReviewGateTest(unittest.TestCase):
                 answer = self.decide(command, self.present, branches=Branches(exempt={"o/r", "origin"}))
                 self.assertTrue(self.denied(answer))
                 self.assertIn("agent-direct-push", answer["hookSpecificOutput"]["permissionDecisionReason"])
-        for command in ("gh repo edit o/r --add-topic docs", "gh repo edit o/r --remove-topic agent-direct-push",
+        for command in ("gh repo edit o/r --remove-topic agent-direct-push", "gh repo edit o/r --description x",
                         "gh api repos/o/r/topics", "gh search repos topic:agent-direct-push",
                         "gh api graphql -f query='query { search(query: \"topic:agent-direct-push\", type: REPOSITORY, first: 5) { repositoryCount } }'"):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, self.present))
+        exempt = Branches(exempt={"o/topics-site", "o/r"})
+        for command in ("gh api -X PUT repos/o/topics-site/contents/a.txt -f message=x", "gh api -X PUT repos/o/r/contents/topics/a.md -f message=x"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, self.present, branches=exempt))
 
     def test_code_and_ref_writes_through_gh_api_are_denied(self):
         for command in ("gh api repos/o/r/merges -f base=main -f head=feature", "gh api -X PATCH repos/o/r/git/refs/heads/main -f sha=x",

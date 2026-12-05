@@ -505,7 +505,7 @@ class GhApiCall:
         """"topic", "merge", "write", "unresolved" or None."""
         # A topic write replaces the whole list, and its value can come from a file, stdin or a variable: an agent
         # does not write topics through the API at all, whatever the command spells out.
-        if self.method != "GET" and re.search(r"/topics\b", self.path):
+        if self.method != "GET" and re.search(r"(?:^|/)repos/[^/\s]+/[^/\s]+/topics/?(?:\?|$)", self.path):
             return "topic"
         if self.is_graphql() and re.search(r"\bupdateTopics\b", " ".join(self.words)):
             return "topic"
@@ -525,27 +525,13 @@ class GhApiCall:
         return "unresolved" if unresolved(self.path) else None
 
 
-def added_topics(arguments: list[str]) -> set[str]:
-    """Topics `gh repo edit` adds: `--add-topic a,b`, `--add-topic=a`, repeated. A value the shell expands later
-    (`$T`, `$(...)`, `{a,b}`) stays as written, so the caller can refuse what it cannot read."""
-    topics: set[str] = set()
-    for index, word in enumerate(arguments):
-        option, equals, value = word.partition("=")
-        if option != "--add-topic":
-            continue
-        value = value if equals else (arguments[index + 1] if index + 1 < len(arguments) else "")
-        topics.update(item.strip() for item in value.split(","))
-    return topics
-
-
 def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, Path]]:
     """(action, repository slug or None for the current repository, directory) for every gh call of the line that
     merges, writes or hides what it does."""
     found: list[tuple[str, str | None, Path]] = []
     for words, directory in ShellCommand(command).launched(cwd, {"gh"}):
-        if words[1:3] == ["repo", "edit"] and any(
-                topic.lower() == DIRECT_PUSH_TOPIC or unresolved(topic) or any(mark in topic for mark in "{}@")
-                for topic in added_topics(words[3:])):
+        if words[1:3] == ["repo", "edit"] and any(word.partition("=")[0] == "--add-topic" for word in words[3:]):
+            # Values can arrive as globs, CSV quoting or through xargs: an agent adds no topics at all.
             found.append(("topic", None, directory))
         elif words[1:2] == ["pr"]:
             rest, index = words[2:], 0
@@ -637,7 +623,8 @@ def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: 
                     "Закоммить в рабочую ветку, запушь ее и открой PR (`gh pr create`).")
     actions = gh_actions(command, cwd)
     if any(action == "topic" for action, _slug, _directory in actions):
-        return deny(f"Тему {DIRECT_PUSH_TOPIC} ставит только человек: она разрешает агентам пушить прямо в main.")
+        return deny(f"Темы репозитория добавляет только человек: тема {DIRECT_PUSH_TOPIC} разрешает агентам пушить прямо "
+                    "в main, и ее нельзя отличить по тексту команды. Попроси человека добавить тему самому.")
     if any(action == "unresolved" for action, _slug, _directory in actions):
         return deny("`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он "
                     "меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`).")
