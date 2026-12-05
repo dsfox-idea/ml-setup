@@ -412,12 +412,18 @@ class ShellCommand:
             if Path(program[0]).name in names:
                 found.append((program, directory))
         if depth < 3:
-            for start, body, quoted in self.substitutions():
-                # The command the substitution belongs to is the last one of the line up to it.
-                before = ShellCommand(self.text[:start] + ('"' if quoted else "") + " x")
-                commands = before.commands()
-                directory = before.directory_of(len(commands) - 1, cwd) if commands else cwd
+            for body, directory in self.nested(cwd):
                 found += ShellCommand(body).launched(directory, names, depth + 1)
+        return found
+
+    def nested(self, cwd: Path) -> list[tuple[str, Path]]:
+        """Each `$(...)` and backtick body the shell runs, with the directory of the command it belongs to (the last
+        one of the line up to it)."""
+        found = []
+        for start, body, quoted in self.substitutions():
+            before = ShellCommand(self.text[:start] + ('"' if quoted else "") + " x")
+            commands = before.commands()
+            found.append((body, before.directory_of(len(commands) - 1, cwd) if commands else cwd))
         return found
 
     def substitutions(self) -> list[tuple[int, str, bool]]:

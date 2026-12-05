@@ -489,10 +489,12 @@ class Installer:
         """The script each hook runs: a hook installed by hand with another Python runs the same script."""
         return [entry.command.rsplit('"', 2)[-2] for entry in entries]
 
-    def _replace_hooks(self, table: HookTable, agent: str, previous: list[dict], entries: list[HookEntry]) -> None:
+    def _replace_hooks(self, table: HookTable, agent: str, previous: list[dict], entries: list[HookEntry],
+                       superseded: list[str] = ()) -> None:
         table.remove([HookEntry.from_dict(item) for item in previous])
         replaced = self.ledger.replaced_hooks.setdefault(agent, [])
-        for item in table.remove_scripts(self._script_paths(entries)):
+        scripts = self._script_paths(entries) + [f"/{name}" for name in superseded]
+        for item in table.remove_scripts(scripts):
             if item not in replaced:
                 replaced.append(item)
         table.add(entries)
@@ -500,7 +502,7 @@ class Installer:
     def _claude_settings(self, profile: Profile, stack: LayerStack) -> None:
         document = JsonDocument(self.layout.claude_dir / "settings.json")
         entries = self._hook_entries(profile, stack, "claude")
-        self._replace_hooks(HookTable(document), "claude", self.ledger.claude_hooks, entries)
+        self._replace_hooks(HookTable(document), "claude", self.ledger.claude_hooks, entries, stack.superseded())
         self.ledger.claude_hooks = [entry.as_dict() for entry in entries]
         desired = stack.settings("claude")
         if profile.permission_mode == "auto":
@@ -528,7 +530,7 @@ class Installer:
         document = JsonDocument(self.layout.codex_dir / "hooks.json")
         table = HookTable(document)
         if entries:
-            self._replace_hooks(table, "codex", self.ledger.codex_hooks, entries)
+            self._replace_hooks(table, "codex", self.ledger.codex_hooks, entries, stack.superseded())
         else:
             table.remove([HookEntry.from_dict(item) for item in self.ledger.codex_hooks])
             table.restore(self.ledger.replaced_hooks.pop("codex", []))

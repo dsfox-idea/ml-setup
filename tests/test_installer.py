@@ -203,6 +203,22 @@ class ChangeKindTest(InstallerBase):
         self.assertEqual([change for change in recorded if not isinstance(change, Change)], [])
 
 
+class SupersededHookTest(InstallerBase):
+    """A layer names the hooks its own replace (a guard installed by hand before the layer had one): the install
+    takes them out of the agent's settings and uninstall puts them back."""
+
+    def test_a_superseded_hook_goes_and_comes_back(self):
+        old = {"type": "command", "command": f"/usr/bin/python3 -I -S {self.home}/.claude/hooks/old_workplace_guard.py"}
+        settings = json.loads(self.read(".claude/settings.json"))
+        settings["hooks"]["PreToolUse"] = [{"matcher": "", "hooks": [old]}]
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.install(self.profile(["claude"], workplace=True))
+        self.assertNotIn(old["command"], self.hook_commands(self.settings()))
+        self.uninstall()
+        self.assertIn(old["command"], self.hook_commands(self.settings()))
+        self.assertIn("their-stop-hook", self.hook_commands(self.settings()))
+
+
 class InstallerTest(InstallerBase):
     def test_full_cycle(self):
         self.install(self.profile(["claude", "codex"], workplace=True))

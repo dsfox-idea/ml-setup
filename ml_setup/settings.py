@@ -92,8 +92,8 @@ class HookTable:
             for group in events[event]:
                 kept = []
                 for hook in group.get("hooks", []):
-                    command = str(hook.get("command", "")).replace("\\", "/").rstrip()
-                    if any(command.endswith((script, f'"{script}"', f"'{script}'")) for script in scripts):
+                    command = str(hook.get("command", "")).replace("\\", "/").rstrip().rstrip("\"'")
+                    if any(command.endswith(script) for script in scripts):
                         removed.append({"event": event, "matcher": group.get("matcher", ""), "hook": hook})
                     else:
                         kept.append(hook)

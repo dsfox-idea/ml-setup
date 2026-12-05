@@ -66,6 +66,8 @@ class Layer:
     hooks: list[HookSpec] = field(default_factory=list)
     settings: dict = field(default_factory=dict)
     hook_config: dict = field(default_factory=dict)
+    # Scripts of hooks this layer's hooks replace (installed by hand before): taken out on install, back on uninstall.
+    supersedes: list[str] = field(default_factory=list)
 
     MANIFEST = "layer.json"
 
@@ -78,7 +80,7 @@ class Layer:
             data = json.loads(manifest.read_text(encoding="utf-8"))
         except ValueError as error:
             raise LayerError(f"{manifest}: {error}") from error
-        known = {"name", "vars", "questions", "rules", "files", "hooks", "settings", "hook_config"}
+        known = {"name", "vars", "questions", "rules", "files", "hooks", "settings", "hook_config", "supersedes"}
         unknown = sorted(set(data) - known)
         if unknown or not isinstance(data.get("name"), str):
             raise LayerError(f"{manifest}: needs a name; unknown keys {unknown}")
@@ -93,6 +95,7 @@ class Layer:
             questions=[Question(item["key"], item["text"], item.get("default", "")) for item in data.get("questions", [])],
             rules=cls._rules(data.get("rules")), files=list(data.get("files", [])), hooks=hooks,
             settings=dict(data.get("settings", {})), hook_config=dict(data.get("hook_config", {})),
+            supersedes=[str(name) for name in data.get("supersedes", [])],
         )
         layer._check_paths()
         return layer
@@ -181,6 +184,9 @@ class LayerStack:
                 else:
                     contents[destination] = data
         return contents
+
+    def superseded(self) -> list[str]:
+        return [name for layer in self.layers for name in layer.supersedes]
 
     def hooks(self, agents: list[str]) -> list[tuple[Layer, HookSpec]]:
         return [(layer, hook) for layer in self.layers for hook in layer.hooks
