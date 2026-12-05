@@ -608,7 +608,7 @@ class NodeTest(HermeticTest):
         self.assertIn("PATH", warning)
 
 
-class GithubMcpWrapperTest(unittest.TestCase):
+class GithubMcpWrapperTest(HermeticTest):
     """mcp/github_mcp.py: the server starts with the gh token and without the tools that write code or merge."""
 
     WRITE_TOOLS = {"push_files", "create_or_update_file", "delete_file", "merge_pull_request"}
