@@ -151,7 +151,7 @@ class ReviewSandboxTest(HermeticTest):
             return real_run(command, cwd, timeout)
 
         with mock.patch.object(review_common, "run", run):
-            with ReviewSandbox(self.repo, self.repo, InPlace(), cleanup=7):
+            with ReviewSandbox(self.repo, self.repo, InPlace(), status=7):
                 timeouts.clear()
         self.assertEqual(timeouts, [7])
 
@@ -509,7 +509,7 @@ class ReviewRoundsTest(HermeticTest):
 
         class Sandbox(real):
             def __enter__(self):
-                budgets.append(self.cleanup)
+                budgets.append(self.status)
                 return super().__enter__()
 
         self.commit("b.py", "first = 1\n")
@@ -694,6 +694,16 @@ class ReviewFindingsOfProofTest(HermeticTest):
             with mock.patch.object(review_common, "run", slow):
                 sandbox.__exit__(None, None, None)
             self.assertFalse(sandbox.worktree.exists())
+        self.assertLessEqual(sum(call.args[2] for call in slow.call_args_list), ReviewSandbox.CLEANUP)
+
+    def test_a_long_status_budget_does_not_lengthen_the_removal_of_the_copy(self):
+        sandbox = ReviewSandbox(Path("/tmp"), Path("/tmp"), GitAdapter(), status=ReviewSandbox.STATUS)
+        with tempfile.TemporaryDirectory() as directory:
+            sandbox.worktree = Path(directory) / "copy"
+            sandbox.worktree.mkdir()
+            slow = mock.Mock(side_effect=subprocess.TimeoutExpired(["git"], 1))
+            with mock.patch.object(review_common, "run", slow):
+                sandbox.__exit__(None, None, None)
         self.assertLessEqual(sum(call.args[2] for call in slow.call_args_list), ReviewSandbox.CLEANUP)
 
     def test_working_in_place_the_reviewer_writes_into_a_scratch_folder_outside(self):

@@ -517,7 +517,7 @@ class EvidenceCommands:
         try:
             # A copy to run reproductions in: a git worktree at HEAD, or the working copy checked for changes after.
             sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter,
-                                    cleanup=ReviewSandbox.STATUS)
+                                    status=ReviewSandbox.STATUS)
             with sandbox as cwd:
                 answer = reviewer.review_and_prove(requirements_text, reviewed.text(), cwd, sandbox.scratch, carried=carried)
         except RuntimeError as error:
