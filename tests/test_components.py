@@ -11,12 +11,14 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from datetime import datetime
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
 from test_support import HermeticTest  # noqa: E402
 
+from ml_setup import files  # noqa: E402
 from ml_setup.detect import AgentLogin, Environment  # noqa: E402
 from ml_setup.files import BLOCK_END, BLOCK_START, Backups, FileWriter, ManagedBlock  # noqa: E402
 from ml_setup.layers import Layer, LayerError, LayerStack, Renderer  # noqa: E402
@@ -339,6 +341,19 @@ class FileWriterTest(TempDirTest):
         path.write_text("second run's", encoding="utf-8")
         second = Backups(self.root / "backups").save(path, self.root)
         self.assertNotEqual(first, second)
+        self.assertEqual(second.read_text(encoding="utf-8"), "second run's")
+
+    def test_two_runs_on_one_tick_of_a_coarse_clock_keep_their_own_backups(self):
+        # The Windows clock can give two runs the same microseconds.
+        path = self.root / "config.toml"
+        path.write_text("first run's", encoding="utf-8")
+        with mock.patch.object(files, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 12, 6, 7, 3, 16, 467828)
+            first = Backups(self.root / "backups").save(path, self.root)
+            path.write_text("second run's", encoding="utf-8")
+            second = Backups(self.root / "backups").save(path, self.root)
+        self.assertNotEqual(first, second)
+        self.assertEqual(first.read_text(encoding="utf-8"), "first run's")
         self.assertEqual(second.read_text(encoding="utf-8"), "second run's")
 
     def test_a_file_saved_twice_in_one_run_keeps_its_first_backup(self):
