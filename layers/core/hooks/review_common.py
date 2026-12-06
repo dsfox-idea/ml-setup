@@ -1121,9 +1121,13 @@ class ReviewSandbox:
 
     CLEANUP = 90  # seconds after the review: removing the copy, or the status check of a working copy used in place
     STALE = 6 * 3600  # a review copy this old belongs to no running review: its run ended without cleanup
+    STATUS = 900  # seconds for the status of a working copy used in place: a large arc one takes minutes
 
-    def __init__(self, root: Path, workdir: Path, adapter: "VcsAdapter", revision: str = "HEAD"):
+    def __init__(self, root: Path, workdir: Path, adapter: "VcsAdapter", revision: str = "HEAD",
+                 cleanup: int = CLEANUP):
         self.root, self.workdir, self.adapter, self.revision = root, workdir, adapter, revision
+        # A hook stays inside its own limit with the default; a review run from the command line can wait longer.
+        self.cleanup = cleanup
         self.worktree: Path | None = None
         self.common: Path | None = None  # the repository's git directory, shared by its linked worktrees
         self.before: str | None = None
@@ -1209,12 +1213,12 @@ class ReviewSandbox:
             LEFTOVERS.sandboxes.remove(self)
         if self.worktree is not None:
             try:
-                run(["git", "worktree", "remove", "--force", str(self.worktree)], self.root, self.CLEANUP * 2 // 3)
+                run(["git", "worktree", "remove", "--force", str(self.worktree)], self.root, self.cleanup * 2 // 3)
             except subprocess.TimeoutExpired:
                 pass  # the folder goes below; a later prune forgets the worktree
             shutil.rmtree(self.worktree, ignore_errors=True)
             try:
-                run(["git", "worktree", "prune"], self.root, self.CLEANUP // 3)
+                run(["git", "worktree", "prune"], self.root, self.cleanup // 3)
             except subprocess.TimeoutExpired:
                 pass
             return
@@ -1222,14 +1226,14 @@ class ReviewSandbox:
             shutil.rmtree(self.scratch, ignore_errors=True)
         if kind is None:
             try:
-                after = self._snapshot(self.CLEANUP)
+                after = self._snapshot(self.cleanup)
             except subprocess.TimeoutExpired as timeout:
-                raise RuntimeError(f"status рабочей копии после ревью не уложился в {self.CLEANUP} с, ревью не засчитано") from timeout
+                raise RuntimeError(f"status рабочей копии после ревью не уложился в {self.cleanup} с, ревью не засчитано") from timeout
             if after != self.before:
                 raise RuntimeError("ревьюер изменил рабочую копию, ревью не засчитано; проверь status и верни файлы:\n"
                                    + after[-1500:])
 
-    def _snapshot(self, timeout: int = 900) -> str:
+    def _snapshot(self, timeout: int = STATUS) -> str:
         """The status plus the content of every file it lists: a further edit to a file that was already modified
         before the review keeps the status line the same but changes the content."""
         status = self._status(timeout)
@@ -1242,7 +1246,7 @@ class ReviewSandbox:
                 digests.append(f"{name} {hashlib.sha256(path.read_bytes()).hexdigest()}")
         return status + "\n" + "\n".join(digests)
 
-    def _status(self, timeout: int = 900) -> str:
+    def _status(self, timeout: int = STATUS) -> str:
         result = run(self.adapter.status_command(True), self.root, timeout)
         if result.returncode != 0:
             raise RuntimeError(f"{' '.join(self.adapter.status_command(True))}: {result.stderr.strip()[:300]}")

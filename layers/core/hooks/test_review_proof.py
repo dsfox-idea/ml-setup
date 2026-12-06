@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -134,6 +135,25 @@ class ReviewSandboxTest(HermeticTest):
         with self.assertRaisesRegex(RuntimeError, "изменил рабочую копию"):
             with ReviewSandbox(self.repo, self.repo, InPlace()):
                 status.write_text("M some/file\n")
+
+    def test_the_status_after_a_review_in_place_gets_the_budget_it_was_given(self):
+        class InPlace(VcsAdapter):
+            names = ("inplace",)
+
+            def status_command(self, untracked):
+                return [sys.executable, "-c", "print('clean')"]
+
+        timeouts = []
+        real_run = review_common.run
+
+        def run(command, cwd, timeout):
+            timeouts.append(timeout)
+            return real_run(command, cwd, timeout)
+
+        with mock.patch.object(review_common, "run", run):
+            with ReviewSandbox(self.repo, self.repo, InPlace(), cleanup=7):
+                timeouts.clear()
+        self.assertEqual(timeouts, [7])
 
 
 class EvidenceVerdictTest(HermeticTest):
@@ -482,6 +502,22 @@ class ReviewRoundsTest(HermeticTest):
         self.commit("NOTES.md", "what changed\n")
         self.assertEqual(self.review(), 0)
         self.assertEqual(len(self.calls), 2, "a change of documents alone was reviewed again")
+
+    def test_a_review_from_the_command_line_waits_for_the_status_as_long_as_before_it(self):
+        budgets = []
+        real = review_evidence.ReviewSandbox
+
+        class Sandbox(real):
+            def __enter__(self):
+                budgets.append(self.cleanup)
+                return super().__enter__()
+
+        self.commit("b.py", "first = 1\n")
+        with mock.patch.object(review_evidence, "ReviewSandbox", Sandbox):
+            self.review()
+        # A full status of a large arc working copy takes minutes; outside a hook nothing limits the review to 90 s.
+        before = inspect.signature(real._snapshot).parameters["timeout"].default
+        self.assertEqual(budgets, [before])
 
     def two_clean_rounds(self) -> None:
         self.commit("b.py", "first = 1\n")
