@@ -9,12 +9,15 @@ from pathlib import Path
 AGENTS = ("claude", "codex")
 SKIPPABLE_STEPS = ("plugins", "logins", "gh")
 ADDRESS_FORMS = ("male", "female", "neutral")
+LANGUAGES = ("ru", "en")
 PERMISSION_MODES = ("auto", "default")
 
 
 @dataclass
 class Profile:
     agents: list[str] = field(default_factory=list)
+    # The language of the wizard and of the installed rules; a profile saved before the choice existed is Russian.
+    language: str = "ru"
     name: str = ""
     personal_email: str = ""
     work_email: str = ""
@@ -33,6 +36,8 @@ class Profile:
         unknown = [agent for agent in self.agents if agent not in AGENTS]
         if unknown or not self.agents:
             raise ValueError(f"agents must be a non-empty subset of {AGENTS}, got {self.agents}")
+        if self.language not in LANGUAGES:
+            raise ValueError(f"language must be one of {LANGUAGES}")
         if self.address_form not in ADDRESS_FORMS:
             raise ValueError(f"address_form must be one of {ADDRESS_FORMS}")
         if self.permission_mode not in PERMISSION_MODES:
@@ -80,6 +85,6 @@ class Profile:
             "male": "# D. О пользователе\n\n42. Пользователь — мужчина. В русском обращайся к нему в мужском роде («ты прав», «ты сделал»).\n\n",
             "female": "# D. О пользователе\n\n42. Пользователь — женщина. В русском обращайся к ней в женском роде («ты права», «ты сделала»).\n\n",
             "neutral": "",
-        }[self.address_form]
+        }[self.address_form] if self.language == "ru" else ""  # the address form is a matter of Russian grammar
         return {"git_identity_rule": identity, "about_user_section": about, "name": self.name,
                 "personal_email": self.personal_email, "work_email": self.work_email}

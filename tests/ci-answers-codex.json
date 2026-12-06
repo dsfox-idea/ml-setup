@@ -1,4 +1,5 @@
 {
+  "language": "en",
   "agents": ["codex"],
   "name": "CI Runner",
   "personal_email": "ci@example.org",

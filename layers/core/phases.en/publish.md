@@ -1,0 +1,7 @@
+# Phase: commit, push and PR
+
+Loaded: the first commit, push, PR creation or publishing in a session: the command is rejected once with these rules, repeat it.{{corporate_publish_note}}
+
+PUB-1. {{git_identity_rule}} Configure identity per repository; preserve personal-project and global Git defaults. If a project's classification is unclear, ask before committing. Do not rewrite existing commit history without explicit authorization.
+PUB-2. Git rollback. Roll back only with `git revert`. `git reset --hard`, `git checkout --`, `git commit --amend`, `git push --force` only at my explicit request. Do not revert others' edits. On unexpected changes in files you did not make, stop and ask.
+PUB-3. Branches, push and PR. Code reaches the main branch (main, master, the remote's default branch) only through a PR: the review_gate hook rejects a direct push there. On the main branch, create a working branch before the first commit without asking; in a repository without a remote, commit to the current branch. In personal projects, push a verified commit to the working branch right away and open or update the PR (REV-2), without asking. Merge a PR only at my request (`gh pr merge` always asks for confirmation). Work projects: push and PR only on an explicit assignment{{corporate_push_note}}. Exceptions: the first push to an empty remote; old projects from `direct_push_repos` (hooks.json in the ml-setup settings folder): there, commit to the current branch and push as before.

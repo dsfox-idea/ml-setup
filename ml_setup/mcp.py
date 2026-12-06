@@ -10,6 +10,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from .i18n import tr
 from .detect import Environment
 from .changes import Change, ChangeKind
 from .ledger import Journal, Ledger
@@ -109,7 +110,7 @@ class McpInstaller:
         for name in sorted(owned - wanted - set(keep)):
             if name in existing and name not in adopted:
                 self._remove(name)
-                self.changes.append(Change(ChangeKind.REMOVED, f"{self.agent}: MCP {name} удален"))
+                self.changes.append(Change(ChangeKind.REMOVED, tr("{agent}: MCP {name} удален", agent=self.agent, name=name)))
         adopted[:] = [name for name in adopted if name in wanted or name in keep]
         # Recorded as each command succeeds: a failed run must not leave added servers looking like the person's.
         kept = self.ledger.mcp[self.agent] = [name for name in owned if name in wanted or name in keep]
@@ -126,9 +127,8 @@ class McpInstaller:
                 shown = current if current.startswith("http") else (current.split() or ["?"])[0]
                 if server.name not in owned and not self.prompter.confirm(
                         f"mcp_conflict:{server.name}",
-                        f"У {self.agent} уже есть свой MCP-сервер {server.name} ({shown}). Заменить версией сетапа? "
-                        "При удалении сетапа твой вариант не вернется.", False):
-                    self.changes.append(Change(ChangeKind.KEPT, f"{self.agent}: MCP {server.name} оставлен твой"))
+                        tr("У {agent} уже есть свой MCP-сервер {name} ({shown}). Заменить версией сетапа? При удалении сетапа твой вариант не вернется.", agent=self.agent, name=server.name, shown=shown), False):
+                    self.changes.append(Change(ChangeKind.KEPT, tr("{agent}: MCP {name} оставлен твой", agent=self.agent, name=server.name)))
                     continue
                 self._remove(server.name)
                 if server.name in adopted:
@@ -153,7 +153,8 @@ class McpInstaller:
             if server.name not in kept:
                 kept.append(server.name)
             self.changes.append(Change(ChangeKind.UPDATED if current else ChangeKind.ADDED,
-                                       f"{self.agent}: MCP {server.name} {'обновлен' if current else 'добавлен'}"))
+                                       (tr("{agent}: MCP {name} обновлен", agent=self.agent, name=server.name) if current
+                                        else tr("{agent}: MCP {name} добавлен", agent=self.agent, name=server.name))))
 
     def remove_all(self) -> None:
         existing = self.existing()
@@ -191,7 +192,7 @@ class McpInstaller:
         try:
             tables = tomllib.loads(text).get("mcp_servers", {})
         except tomllib.TOMLDecodeError as error:
-            raise ValueError(f"{path} не разбирается как TOML ({error}): исправь его или убери и запусти setup снова") from error
+            raise ValueError(tr("{path} не разбирается как TOML ({error}): исправь его или убери и запусти setup снова", path=path, error=error)) from error
         if isinstance(tables, dict) and isinstance(tables.get(server.name), dict) and tables[server.name].get("url") == server.url:
             log.info("codex: [mcp_servers.%s] is already in %s", server.name, path)
             return False

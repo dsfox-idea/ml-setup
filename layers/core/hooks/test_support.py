@@ -14,6 +14,7 @@ import contextlib
 import os
 import shutil
 import signal
+import sys
 import tempfile
 import threading
 import unittest
@@ -70,6 +71,8 @@ class HermeticTest(unittest.TestCase):
             environment = {name: str(self.test_home) for name in HOME_VARIABLES}
             environment["PATH"] = os.pathsep.join(path)
             environment["PYTHONDONTWRITEBYTECODE"] = "1"  # bytecode of a file rewritten within a second can be stale
+            # The wizard's language comes from the machine's locale otherwise; a test that wants English says so.
+            environment["ML_SETUP_LANGUAGE"] = "ru"
             environment.update({name: str(self.test_home / folder) for name, folder in FOLDER_VARIABLES.items()})
             for name in self.real_variables:
                 if name in os.environ:
@@ -82,6 +85,10 @@ class HermeticTest(unittest.TestCase):
             for name in [name for name in os.environ if name.startswith("GIT_")]:
                 os.environ.pop(name)
             stack.enter_context(mock.patch("shutil.which", which))
+            # The language a run chose stays for the process: each test starts from the code's own.
+            i18n = sys.modules.get("ml_setup.i18n")
+            if i18n is not None:
+                stack.enter_context(mock.patch.object(i18n.Language, "current", i18n.SOURCE))
             if threading.current_thread() is threading.main_thread():
                 previous = signal.signal(signal.SIGINT, signal.default_int_handler)
                 stack.callback(signal.signal, signal.SIGINT, previous)

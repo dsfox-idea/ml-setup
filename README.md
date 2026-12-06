@@ -47,14 +47,18 @@ update the checkout with `git pull --ff-only` and start the wizard.
 
 The wizard:
 
-1. Finds Claude Code and Codex and whether you are signed in. Both signed in: both are set up without a
+1. Asks the language ("Global env setup language": English or Russian). The wizard speaks it, and the rules
+   and phase rules it installs are written in it. The default is the saved choice, or your system's language;
+   `ML_SETUP_LANGUAGE=en|ru` sets it for a run. A layer without an English version keeps its own texts.
+2. Finds Claude Code and Codex and whether you are signed in. Both signed in: both are set up without a
    question. Otherwise it asks which agents you use.
-2. Asks your name and emails (used in the git identity rule) and how the agent should address you in Russian.
-3. Asks which optional MCP servers you want and whether to connect the GitHub server.
-4. Asks the permission mode: `auto` (recommended) or the usual confirmations.
-5. Asks which optional steps to run: Claude Code plugins, the sign-ins, the GitHub CLI install. All are on by
+3. Asks your name and emails (used in the git identity rule); in Russian also how the agent should address you
+   (the masculine or feminine form).
+4. Asks which optional MCP servers you want and whether to connect the GitHub server.
+5. Asks the permission mode: `auto` (recommended) or the usual confirmations.
+6. Asks which optional steps to run: Claude Code plugins, the sign-ins, the GitHub CLI install. All are on by
    default; an unticked one is skipped on this and later runs until you tick it again.
-6. Shows the summary and applies it after your confirmation, step by step, with a line before each step.
+7. Shows the summary and applies it after your confirmation, step by step, with a line before each step.
 
 Sign-ins (Claude Code, Codex, GitHub CLI) come last, after everything else is in place: each one asks first,
 and Ctrl+C during a browser sign-in skips it. The GitHub MCP server is connected after the GitHub sign-in; without

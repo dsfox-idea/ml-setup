@@ -29,16 +29,18 @@ from ml_setup.profile import Profile  # noqa: E402
 
 PHASE_PREFIXES = {"plan": "PLAN", "build": "BUILD", "review": "REV", "publish": "PUB", "corporate": "CORP"}
 
-# The texts are Russian: the stem of "rule" ("pravil-", then any case ending), "and", "...".
+# The texts are Russian or English: the stem of "rule" ("pravil-", then any case ending; "rule", "rules"), "and",
+# "...".
 STEM = "\u043f\u0440\u0430\u0432\u0438\u043b"
 ENDINGS = {"o": "\u043e", "u": "\u0443", "om": "\u043e\u043c", "a": "\u0430"}
-RULE_STEM = "[\u041f" + STEM[0] + "]" + STEM[1:] + "[\u0430-\u044f\u0451]*"
+RULE_STEM = "(?:[\u041f" + STEM[0] + "]" + STEM[1:] + "[\u0430-\u044f\u0451]*|[Rr]ules?)"
 AND = "\u0438"
 ELLIPSIS = "\u2026"
+CYRILLIC = "[\u0400-\u04ff]"
 
 PHASE_ID = r"(?:PLAN|BUILD|REV|PUB|CORP)-\d+"
 RULE_ID = rf"(?:{PHASE_ID}|\d+)"
-SEPARATOR = rf"(?:\s*,\s*|\s+{AND}\s+|\s*(?:{ELLIPSIS}|\.\.\.)\s*)"
+SEPARATOR = rf"(?:\s*,\s*|\s+(?:{AND}|and)\s+|\s*(?:{ELLIPSIS}|\.\.\.)\s*)"
 NUMBERED_REFERENCE = re.compile(rf"{RULE_STEM}\s+({RULE_ID}(?:{SEPARATOR}{RULE_ID})*)\b")
 STANDALONE_PHASE_ID = re.compile(rf"\b{PHASE_ID}\b")
 DEFINITION = re.compile(rf"^\s*({RULE_ID})\.\s", re.M)
@@ -88,6 +90,12 @@ class ReferenceParserTest(HermeticTest):
         self.assertEqual(self.references(f"{self.rule('a')} PUB-1, 9, PUB-3 {AND} 37."), ["PUB-1", "9", "PUB-3", "37"])
         self.assertEqual(self.references(f"(PUB-4{ELLIPSIS}PUB-12)"), ["PUB-4", "PUB-12"])
 
+    def test_english_forms(self):
+        self.assertEqual(self.references("(rule 23)"), ["23"])
+        self.assertEqual(self.references("Rule 16 takes precedence"), ["16"])
+        self.assertEqual(self.references("rules PUB-1, 9, PUB-3 and 37."), ["PUB-1", "9", "PUB-3", "37"])
+        self.assertEqual(self.references("the rule of the system prompt"), [])
+
     def test_definitions_and_words_without_numbers_are_not_references(self):
         self.assertEqual(self.references(f"38. {self.rule('o')}"), [])
         self.assertEqual(self.references(f"BUILD-4. {self.rule('a')} code"), [])
@@ -102,6 +110,14 @@ SCENARIOS = {
                 address_form="female", layer_answers={"sample-workplace": {"login": "ann"}}),
         [REPOSITORY / "tests" / "fixtures" / "workplace-layer"],
     ),
+    "core, English, male": (Profile(agents=["claude", "codex"], name="Ann", personal_email="a@example.org",
+                                    address_form="male", language="en"), []),
+    # A layer without an English version keeps its Russian texts next to the English core.
+    "core + workplace, English": (
+        Profile(agents=["claude", "codex"], name="Ann", personal_email="a@example.org", work_email="a@work.example",
+                address_form="female", language="en", layer_answers={"sample-workplace": {"login": "ann"}}),
+        [REPOSITORY / "tests" / "fixtures" / "workplace-layer"],
+    ),
 }
 
 
@@ -109,7 +125,8 @@ class Rendered:
     """What the layers write for one profile: the rules of each agent and the phase files."""
 
     def __init__(self, profile: Profile, extra: list[Path]):
-        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(path) for path in extra]])
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(path) for path in extra]],
+                           profile.language)
         renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
         layout = OsLayout(Path(tempfile.gettempdir()).resolve() / "rule-references-home", "linux")
         self.claude = RuleText(Path("CLAUDE.md"), stack.rules_text(renderer, "claude"))
@@ -185,6 +202,34 @@ class RuleReferencesTest(HermeticTest):
         neutral = Rendered(*SCENARIOS["core, neutral, no work email"])
         self.assertNotIn("О пользователе", neutral.claude.text)
         self.assertIn("the email a@example.org", neutral.phases["publish"].text)
+
+    def test_english_rules_are_english_and_leave_out_the_russian_address(self):
+        english = Rendered(*SCENARIOS["core, English, male"])
+        for text in (english.claude, english.codex, *english.phases.values()):
+            self.assertIsNone(re.search(CYRILLIC, text.text), text.path.name)
+        self.assertNotIn("42", english.claude.definitions())
+        self.assertIn("the email a@example.org", english.phases["publish"].text)
+
+    def test_english_rules_say_what_the_russian_ones_say(self):
+        """The same rules, numbers and references in both languages: a rule added to one must reach the other."""
+        russian, english = Rendered(*SCENARIOS["core, male"]), Rendered(*SCENARIOS["core, English, male"])
+        self.assertEqual([rule for rule in russian.claude.definitions() if rule != "42"], english.claude.definitions())
+        self.assertEqual([rule for rule in russian.codex.definitions() if rule != "42"], english.codex.definitions())
+        self.assertEqual(russian.phases.keys(), english.phases.keys())
+        for name in russian.phases:
+            self.assertEqual(russian.phases[name].definitions(), english.phases[name].definitions(), name)
+        for ru_text, en_text in [(russian.claude, english.claude), (russian.codex, english.codex),
+                                 *[(russian.phases[name], english.phases[name]) for name in russian.phases]]:
+            references = {}
+            for text in (ru_text, en_text):
+                found = {}
+                for line in text.text.splitlines():
+                    rule = re.match(rf"^\s*({RULE_ID})\.\s", line)
+                    if rule:
+                        holder = RuleText(text.path, line)
+                        found[rule.group(1)] = sorted({rule_id for _number, rule_id in holder.references()})
+                references[text is en_text] = {rule: ids for rule, ids in found.items() if rule != "42"}
+            self.assertEqual(references[False], references[True], ru_text.path.name)
 
 
 if __name__ == "__main__":

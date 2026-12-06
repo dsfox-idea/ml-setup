@@ -8,6 +8,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .i18n import tr
 from .oslayout import OsLayout
 from .runner import CommandRunner
 
@@ -52,11 +53,12 @@ class AgentLogin:
 
     def describe(self) -> str:
         if not self.installed:
-            return "не установлен"
+            return tr("не установлен")
         if not self.logged_in:
-            return "установлен, вход не выполнен"
-        details = ", ".join(part for part in (self.method, self.plan) if part)
-        return f"вход выполнен ({details})" if details else "вход выполнен"
+            return tr("установлен, вход не выполнен")
+        # The method is kept in the setup's own language and shown in the one chosen since.
+        details = ", ".join(tr(part) for part in (self.method, self.plan) if part)
+        return tr("вход выполнен ({details})", details=details) if details else tr("вход выполнен")
 
     @classmethod
     def from_claude_status(cls, output: str | None, credential_env: bool) -> "AgentLogin":

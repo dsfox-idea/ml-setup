@@ -441,7 +441,8 @@ class InstallerTest(InstallerBase):
         self.assertFalse((self.home / ".codex/skills/use-statem/SKILL.md").exists())
         self.assertFalse((self.home / ".claude/phases/corporate.md").exists())
         self.assertNotIn("PUB-4.", self.read(".claude/phases/publish.md"))
-        self.assertFalse((self.home / ".config/ml-setup/hooks.json").exists())
+        # The workplace layer's hook settings left with it; the hooks keep reading the setup's language.
+        self.assertEqual(json.loads(self.read(".config/ml-setup/hooks.json")), {"language": "ru"})
         commands = self.hook_commands(self.settings())
         self.assertFalse(any("codex_publish_gate.py" in command or "workplace_gate.py" in command for command in commands))
         self.assertNotIn("Bash(vcsx push *)", self.settings()["permissions"]["allow"])

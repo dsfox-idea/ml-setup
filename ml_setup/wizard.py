@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .detect import AgentLogin, Environment
+from .i18n import CHOICES, QUESTION, Language, tr
 from .layers import TEMPLATE, Layer
 from .mcp import McpCatalog
 from .profile import AGENTS, SKIPPABLE_STEPS, Profile
@@ -33,24 +34,36 @@ class Wizard:
     def __init__(self, environment: Environment, prompter: Prompter, catalog: McpCatalog, previous: Profile | None):
         self.environment, self.prompter, self.catalog, self.previous = environment, prompter, catalog, previous
 
+    def language(self) -> str:
+        """The first question of every run: the language of the wizard and of the rules it installs."""
+        chosen = self.prompter.choose("language", QUESTION, CHOICES, Language.current)
+        Language.use(chosen)
+        return chosen
+
     def sections(self) -> set[str]:
         """Everything on the first run; on a later run only what the person wants to change."""
         if self.previous is None:
             return {key for key, _label in SECTIONS}
         self.prompter.show(self.summary(self.previous))
-        chosen = self.prompter.choose_many("change", "Что поменять? (ничего — просто обновить сетап)", SECTIONS, [])
+        chosen = self.prompter.choose_many("change", tr("Что поменять? (ничего — просто обновить сетап)"),
+                                           [(key, tr(label)) for key, label in SECTIONS], [])
         return set(chosen)
 
     def summary(self, profile: Profile) -> str:
         agents = ", ".join(f"{AGENT_TITLES[agent]} — {self._login(agent).describe()}" for agent in profile.agents)
         return "\n".join([
-            "Текущий сетап:",
-            f"  агенты: {agents}",
-            f"  имя: {profile.name}, почта: {profile.personal_email}" + (f", рабочая: {profile.work_email}" if profile.work_email else ""),
-            f"  дополнительные MCP: {', '.join(profile.optional_mcp) or 'нет'}; GitHub MCP: {'да' if profile.github_mcp else 'нет'}",
-            f"  режим подтверждений: {profile.permission_mode}",
-            f"  слои: {', '.join(profile.layers) or 'только ядро'}",
-            f"  пропускаются: {', '.join(STEP_LABELS[key] for key in profile.skipped_steps) or 'ничего'}",
+            tr("Текущий сетап:"),
+            tr("  язык: {language}", language=dict(CHOICES)[profile.language]),
+            tr("  агенты: {agents}", agents=agents),
+            tr("  имя: {name}, почта: {email}", name=profile.name, email=profile.personal_email)
+            + (tr(", рабочая: {email}", email=profile.work_email) if profile.work_email else ""),
+            tr("  дополнительные MCP: {servers}; GitHub MCP: {github}",
+               servers=", ".join(profile.optional_mcp) or tr("нет"),
+               github=tr("подключается") if profile.github_mcp else tr("не подключается")),
+            tr("  режим подтверждений: {mode}", mode=profile.permission_mode),
+            tr("  слои: {layers}", layers=", ".join(profile.layers) or tr("только ядро")),
+            tr("  пропускаются: {steps}",
+               steps=", ".join(tr(STEP_LABELS[key]) for key in profile.skipped_steps) or tr("ничего")),
         ])
 
     def _login(self, agent: str) -> AgentLogin:
@@ -58,6 +71,7 @@ class Wizard:
 
     def build(self, sections: set[str], extra_layers: list[Path]) -> Profile:
         profile = replace(self.previous) if self.previous else Profile()
+        profile.language = Language.current
         if "agents" in sections:
             profile.agents = self.agents(always_ask=self.previous is not None)
         if "personal" in sections:
@@ -67,14 +81,14 @@ class Wizard:
         if "permissions" in sections:
             profile.permission_mode = self.prompter.choose(
                 "permission_mode",
-                "Как подтверждать действия агента? auto — классификатор сам пропускает безопасное и спрашивает о рискованном.",
-                [("auto", "auto (рекомендуется)"), ("default", "Спрашивать подтверждение как обычно")],
+                tr("Как подтверждать действия агента? auto — классификатор сам пропускает безопасное и спрашивает о рискованном."),
+                [("auto", tr("auto (рекомендуется)")), ("default", tr("Спрашивать подтверждение как обычно"))],
                 profile.permission_mode or "auto",
             )
         if "steps" in sections:
             profile.skipped_steps = self.optional_steps(profile)
         if "layers" in sections and profile.layers:
-            keep = self.prompter.choose_many("layers", "Какие подключенные слои оставить?",
+            keep = self.prompter.choose_many("layers", tr("Какие подключенные слои оставить?"),
                                              [(path, path) for path in profile.layers], list(profile.layers))
             profile.layers = keep
         for path in extra_layers:
@@ -90,8 +104,8 @@ class Wizard:
                    if (key != "plugins" or profile.uses("claude")) and (key != "gh" or profile.github_mcp)]
         chosen = self.prompter.choose_many(
             "optional_steps",
-            "Какие необязательные шаги выполнить? Снятые будут пропущены, поменять можно при следующем запуске.",
-            [(key, STEP_LABELS[key]) for key in offered], [key for key in offered if key not in profile.skipped_steps])
+            tr("Какие необязательные шаги выполнить? Снятые будут пропущены, поменять можно при следующем запуске."),
+            [(key, tr(STEP_LABELS[key])) for key in offered], [key for key in offered if key not in profile.skipped_steps])
         return [key for key in offered if key not in chosen]
 
     def agents(self, always_ask: bool = False) -> list[str]:
@@ -104,23 +118,27 @@ class Wizard:
             defaults = list(self.previous.agents)
         else:
             defaults = [agent for agent, login in logins.items() if login.logged_in] or ["claude"]
-        options = [(agent, f"{AGENT_TITLES[agent]}: {logins[agent].describe()}; нужна {AGENT_NEEDS[agent]}") for agent in AGENTS]
+        options = [(agent, tr("{title}: {login}; нужна {needs}", title=AGENT_TITLES[agent], login=logins[agent].describe(),
+                              needs=tr(AGENT_NEEDS[agent]))) for agent in AGENTS]
         while True:
-            chosen = self.prompter.choose_many("agents", "Какими агентами пользуешься? Сетап настроит выбранные.", options, defaults)
+            chosen = self.prompter.choose_many("agents", tr("Какими агентами пользуешься? Сетап настроит выбранные."), options, defaults)
             if chosen:
                 return chosen
-            self.prompter.show("Нужен хотя бы один агент.")
+            self.prompter.show(tr("Нужен хотя бы один агент."))
 
     def personal(self, profile: Profile) -> None:
-        profile.name = self.prompter.ask_text("name", "Имя для git и правил (как в коммитах)",
+        profile.name = self.prompter.ask_text("name", tr("Имя для git и правил (как в коммитах)"),
                                               profile.name or self.environment.git_name)
-        profile.personal_email = self.prompter.ask_text("personal_email", "Почта для личных проектов",
+        profile.personal_email = self.prompter.ask_text("personal_email", tr("Почта для личных проектов"),
                                                         profile.personal_email or self.environment.git_email)
-        profile.work_email = self.prompter.ask_text("work_email", "Рабочая почта для рабочих проектов (пусто — нет)",
+        profile.work_email = self.prompter.ask_text("work_email", tr("Рабочая почта для рабочих проектов (пусто — нет)"),
                                                     profile.work_email, required=False)
+        if profile.language != "ru":
+            return  # the grammatical gender of the address is a question of Russian only
         profile.address_form = self.prompter.choose(
-            "address_form", "Как агенту обращаться к тебе по-русски?",
-            [("male", "В мужском роде («ты сделал»)"), ("female", "В женском роде («ты сделала»)"), ("neutral", "Не указывать")],
+            "address_form", tr("Как агенту обращаться к тебе по-русски?"),
+            [("male", tr("В мужском роде («ты сделал»)")), ("female", tr("В женском роде («ты сделала»)")),
+             ("neutral", tr("Не указывать"))],
             profile.address_form or "neutral",
         )
 
@@ -128,15 +146,15 @@ class Wizard:
         optional = self.catalog.optional()
         defaults = profile.optional_mcp if self.previous else [entry["name"] for entry in optional if entry.get("default")]
         profile.optional_mcp = self.prompter.choose_many(
-            "optional_mcp", "Какие дополнительные MCP-серверы подключить? (context7, playwright, chrome-devtools ставятся всегда)",
-            [(entry["name"], entry["label"]) for entry in optional], defaults,
+            "optional_mcp", tr("Какие дополнительные MCP-серверы подключить? (context7, playwright, chrome-devtools ставятся всегда)"),
+            [(entry["name"], tr(entry["label"])) for entry in optional], defaults,
         )
         if self.environment.gh_logged_in:
             profile.github_mcp = True
             return
         choice = self.prompter.choose(
-            "github", "Подключить GitHub MCP? Ему нужен вход в GitHub CLI (gh): сетап предложит войти в конце.",
-            [("login", "Подключить, войти в GitHub в конце сетапа"), ("skip", "Без GitHub MCP")],
+            "github", tr("Подключить GitHub MCP? Ему нужен вход в GitHub CLI (gh): сетап предложит войти в конце."),
+            [("login", tr("Подключить, войти в GitHub в конце сетапа")), ("skip", tr("Без GitHub MCP"))],
             "login" if profile.github_mcp else "skip",
         )
         profile.github_mcp = choice == "login"
