@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
 from .detect import Environment
-from .ledger import Ledger
+from .changes import Change, ChangeKind
+from .ledger import Journal, Ledger
 from .prompter import Prompter
 from .runner import QUICK, CommandRunner
 
@@ -65,7 +67,9 @@ class McpCatalog:
 class McpInstaller:
     """Keeps the setup's servers of one agent in line with the desired list; other servers are the person's."""
 
-    def __init__(self, agent: str, environment: Environment, runner: CommandRunner, ledger: Ledger, prompter: Prompter):
+    def __init__(self, agent: str, environment: Environment, runner: CommandRunner, ledger: Ledger, prompter: Prompter,
+                 journal: Journal | None = None, backups=None):
+        self.journal, self.backups = journal or Journal(ledger, None, runner.dry_run), backups
         self.agent, self.environment, self.runner, self.ledger, self.prompter = agent, environment, runner, ledger, prompter
         self.changes: list[str] = []
 
@@ -105,7 +109,7 @@ class McpInstaller:
         for name in sorted(owned - wanted - set(keep)):
             if name in existing and name not in adopted:
                 self._remove(name)
-                self.changes.append(f"{self.agent}: MCP {name} удален")
+                self.changes.append(Change(ChangeKind.REMOVED, f"{self.agent}: MCP {name} удален"))
         adopted[:] = [name for name in adopted if name in wanted or name in keep]
         # Recorded as each command succeeds: a failed run must not leave added servers looking like the person's.
         kept = self.ledger.mcp[self.agent] = [name for name in owned if name in wanted or name in keep]
@@ -124,12 +128,22 @@ class McpInstaller:
                         f"mcp_conflict:{server.name}",
                         f"У {self.agent} уже есть свой MCP-сервер {server.name} ({shown}). Заменить версией сетапа? "
                         "При удалении сетапа твой вариант не вернется.", False):
-                    self.changes.append(f"{self.agent}: MCP {server.name} оставлен твой")
+                    self.changes.append(Change(ChangeKind.KEPT, f"{self.agent}: MCP {server.name} оставлен твой"))
                     continue
                 self._remove(server.name)
                 if server.name in adopted:
                     adopted.remove(server.name)
-            if not self._add(server):
+            fresh = server.name not in kept
+            if fresh:
+                kept.append(server.name)
+                self.journal.save()  # on record before it is added: a killed run's server is the setup's
+            try:
+                added = self._add(server)
+            except BaseException:
+                if fresh:
+                    kept.remove(server.name)  # not added: it must not pass for the setup's on the next run
+                raise
+            if not added:
                 # Already in config.toml although the CLI did not list it: found, not added by the setup.
                 if server.name not in owned and server.name not in adopted:
                     adopted.append(server.name)
@@ -138,7 +152,8 @@ class McpInstaller:
                 continue
             if server.name not in kept:
                 kept.append(server.name)
-            self.changes.append(f"{self.agent}: MCP {server.name} {'обновлен' if current else 'добавлен'}")
+            self.changes.append(Change(ChangeKind.UPDATED if current else ChangeKind.ADDED,
+                                       f"{self.agent}: MCP {server.name} {'обновлен' if current else 'добавлен'}"))
 
     def remove_all(self) -> None:
         existing = self.existing()
@@ -183,8 +198,9 @@ class McpInstaller:
         if text and not text.endswith("\n"):
             text += "\n"
         text += f"\n[mcp_servers.{server.name}]\nurl = {json.dumps(server.url)}\n"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        if path.is_file() and self.backups is not None:
+            self.backups.save(path, self.environment.layout.home)
+        self.journal.write_text(path, text)
         log.info("codex: wrote [mcp_servers.%s] to %s", server.name, path)
         return True
 

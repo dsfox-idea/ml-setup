@@ -3,7 +3,8 @@
   "additionalProperties": false,
   "required": [
     "summary",
-    "findings"
+    "findings",
+    "fixed"
   ],
   "properties": {
     "summary": {
@@ -66,6 +67,13 @@
           }
         }
       }
+    },
+    "fixed": {
+      "type": "array",
+      "items": {
+        "type": "integer"
+      },
+      "description": "numbers of the earlier round's findings checked as fixed; empty in a first round"
     }
   }
 }

@@ -15,11 +15,13 @@ plugins (Claude Code), sign-ins last.
 
 ## Driving it with linux.sh
 
-`VERIFY_LIMA_VM=<vm> scripts/linux.sh install tests/ci-answers-codex.json`. Proof: `install: exit 0` in the
+`VERIFY_LIMA_VM=<vm> scripts/linux.sh install tests/ci-answers-codex.json` (or `tests/ci-answers.json` for Claude Code). Proof: `install: exit 0` in the
 summary, `✔ Сетап установлен` in `install.log`, `ci_e2e (codex): ok`.
 
 ## Gotchas
 
-- The Claude Code installer needs `claude.ai`; a VM without it stops at `Программы` with the curl error. That is
-  the right behaviour, not a pass of the Claude path.
+- Where `claude.ai` does not answer (the Lima VM cannot resolve it), the official installer fails and the wizard
+  takes Claude Code from the npm registry: `install.log` has `official Claude installer failed, trying the npm
+  registry` and `claude from https://registry.npmjs.org/...`. Signing in to Claude still needs claude.ai, so a VM
+  run checks the install, not the login.
 - A user without passwordless sudo stops at Node.js (NodeSource asks for a password).

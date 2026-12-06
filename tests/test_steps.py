@@ -7,7 +7,10 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
+from test_support import HermeticTest  # noqa: E402
 
+from ml_setup.changes import Change, ChangeKind  # noqa: E402
 from ml_setup.prompter import Prompter  # noqa: E402
 from ml_setup.report import EXIT_DONE, EXIT_INTERRUPTED, EXIT_PARTIAL, EXIT_STOPPED, Report  # noqa: E402
 from ml_setup.runner import CommandError  # noqa: E402
@@ -39,14 +42,14 @@ class Flaky:
         self.calls += 1
         if self.calls <= self.failures:
             raise self.error
-        return StepResult(Status.DONE, "сделано", ["файл записан"])
+        return StepResult(Status.DONE, "сделано", [Change(ChangeKind.ADDED, "файл записан")])
 
 
 def steps(first: Flaky, optional: bool = False) -> list[Step]:
     return [Step("first", "Первый", first, optional=optional), Step("second", "Второй", Flaky(0))]
 
 
-class StepRunnerTest(unittest.TestCase):
+class StepRunnerTest(HermeticTest):
     def test_a_retried_step_goes_on_and_a_required_one_offers_no_skip(self):
         prompter, first = ScriptedPrompter(["retry"]), Flaky(1)
         results = StepRunner(prompter, ask=True).run_all(steps(first))
@@ -111,7 +114,7 @@ class StepRunnerTest(unittest.TestCase):
         self.assertNotIn("retry", prompter.asked[-1][1])
 
 
-class ReportTest(unittest.TestCase):
+class ReportTest(HermeticTest):
     def test_reasons_are_one_readable_line(self):
         self.assertEqual(describe(PermissionError(13, "Permission denied", "/home/ann/.claude")),
                          "Permission denied: /home/ann/.claude")
@@ -126,20 +129,22 @@ class ReportTest(unittest.TestCase):
 
     def test_changes_are_counted_by_kind_and_kept_items_are_not_changes(self):
         results = [
-            (Step("files", "Файлы", Flaky(0)), StepResult(Status.DONE, "", ["a", "b"])),
-            (Step("mcp", "MCP", Flaky(0), kind="mcp"), StepResult(Status.DONE, "", ["claude: MCP x добавлен", "claude: MCP y оставлен твой"])),
+            (Step("files", "Файлы", Flaky(0)), StepResult(Status.DONE, "", [Change(ChangeKind.ADDED, "a"), Change(ChangeKind.UPDATED, "b")])),
+            (Step("mcp", "MCP", Flaky(0), kind="mcp"), StepResult(Status.DONE, "", [Change(ChangeKind.ADDED, "claude: MCP x добавлен"),
+                                                                     Change(ChangeKind.KEPT, "claude: MCP y оставлен твой")])),
         ]
         self.assertIn("Изменено: 2 файла, 1 MCP", Report(results, Path("setup.log")).text())
 
 
-class ReviewFindingsTest(unittest.TestCase):
+class ReviewFindingsTest(HermeticTest):
     def test_a_command_failure_shows_the_reason_before_the_command(self):
         error = CommandError("full message", f"/usr/bin/git clone https://example.org/x {Path.home()}/y",
                              "код 128: fatal: could not resolve host")
         self.assertEqual(describe(error), "код 128: fatal: could not resolve host (git clone https://example.org/x)")
 
     def test_a_note_alone_leaves_the_step_unchanged_and_is_not_counted(self):
-        result = StepResult.from_changes(["блок правил оставлен с твоими правками: ~/.claude/CLAUDE.md"], "уже актуальны")
+        result = StepResult.from_changes([Change(ChangeKind.KEPT, "блок правил оставлен с твоими правками: ~/.claude/CLAUDE.md")],
+                                         "уже актуальны")
         self.assertEqual(result.status, Status.UNCHANGED)
         report = Report([(Step("rules", "Правила", Flaky(0)), result)], Path("setup.log"))
         self.assertIn("Изменено: ничего", report.text())
@@ -152,7 +157,7 @@ class ReviewFindingsTest(unittest.TestCase):
         self.assertEqual(first.calls, 2)
 
 
-class SecondReviewStepsTest(unittest.TestCase):
+class SecondReviewStepsTest(HermeticTest):
     def test_an_answer_the_question_does_not_offer_falls_back_instead_of_crashing(self):
         from ml_setup.prompter import AnswersPrompter
         for answers in ({"failure:first": "retry"}, {"failure": "skip"}):
@@ -160,7 +165,7 @@ class SecondReviewStepsTest(unittest.TestCase):
                 StepRunner(AnswersPrompter(answers), ask=False).run_all(steps(Flaky(100)))
 
 
-class ThirdReviewStepsTest(unittest.TestCase):
+class ThirdReviewStepsTest(HermeticTest):
     def test_ctrl_c_keeps_what_the_step_did_before_it(self):
         step = Step("mcp", "MCP", Flaky(1, KeyboardInterrupt()), progress=lambda: ["claude: MCP context7 добавлен"], kind="mcp")
         with self.assertRaises(SetupStopped) as caught:
@@ -168,15 +173,24 @@ class ThirdReviewStepsTest(unittest.TestCase):
         self.assertEqual(caught.exception.results[0][1].changes, ["claude: MCP context7 добавлен"])
 
 
-class FourthReviewStepsTest(unittest.TestCase):
+class FourthReviewStepsTest(HermeticTest):
     def test_an_installed_program_is_a_change_and_a_kept_one_is_not(self):
+        from ml_setup.changes import Change, ChangeKind
         from ml_setup.steps import is_change
-        self.assertTrue(is_change("поставлен gh"))
-        self.assertFalse(is_change("claude: MCP x оставлен твой"))
-        self.assertEqual(StepResult.from_changes(["поставлен gh"], "уже стоит").status, Status.DONE)
+        installed = Change(ChangeKind.ADDED, "поставлен gh")  # "поставлен" contains "оставлен": words cannot decide
+        self.assertTrue(is_change(installed))
+        self.assertFalse(is_change(Change(ChangeKind.KEPT, "claude: MCP x оставлен твой")))
+        self.assertEqual(StepResult.from_changes([installed], "уже стоит").status, Status.DONE)
+
+    def test_a_change_without_a_kind_is_refused(self):
+        from ml_setup.steps import is_change
+        with self.assertRaisesRegex(TypeError, "Change"):
+            is_change("поставлен gh")
 
 
-class LinuxFindingsTest(unittest.TestCase):
+class LinuxFindingsTest(HermeticTest):
+    real_programs = ("bash",)
+
     def test_a_failed_piped_installer_shows_curl_and_its_url(self):
         error = CommandError("x", "bash -c set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash",
                              "код 6: curl: (6) Could not resolve host: claude.ai")

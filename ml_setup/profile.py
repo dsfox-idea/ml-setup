@@ -65,7 +65,9 @@ class Profile:
 
     def save(self, directory: Path) -> None:
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / self.FILE).write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        partial = directory / (self.FILE + ".part")  # whole or not at all: a cut profile would not load
+        partial.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        partial.replace(directory / self.FILE)
 
     def template_vars(self) -> dict[str, str]:
         """Values the rule templates of the layers use."""

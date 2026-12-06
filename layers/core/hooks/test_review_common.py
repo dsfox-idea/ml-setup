@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_support import HermeticTest  # noqa: E402
 
 import review_common  # noqa: E402
 import review_evidence  # noqa: E402
@@ -38,7 +39,7 @@ def workplace_module():
     return module
 
 
-class GitPublicationTest(unittest.TestCase):
+class GitPublicationTest(HermeticTest):
     def parse(self, command):
         return Publication.parse(command, Path("/tmp/repo"))
 
@@ -63,7 +64,7 @@ class GitPublicationTest(unittest.TestCase):
                 self.assertIsNone(self.parse(command))
 
 
-class WorkplaceAdapterTest(unittest.TestCase):
+class WorkplaceAdapterTest(HermeticTest):
     def setUp(self):
         patcher = mock.patch.dict(sys.modules, {"vcs_workplace": workplace_module()})
         patcher.start()
@@ -85,7 +86,7 @@ class WorkplaceAdapterTest(unittest.TestCase):
         self.assertIsNotNone(policy.refusal(["vcsx", "build"]))
 
 
-class ReviewerTest(unittest.TestCase):
+class ReviewerTest(HermeticTest):
     def test_codex_review_model_comes_from_the_codex_config(self):
         import tempfile
 
@@ -382,7 +383,7 @@ class ReviewerTest(unittest.TestCase):
                 review_evidence.ReviewerChoice.make(Path("/tmp"))
 
 
-class CoreRunnerPolicyTest(unittest.TestCase):
+class CoreRunnerPolicyTest(HermeticTest):
     def test_core_runners_and_refusals(self):
         policy = review_evidence.RunnerPolicy()
         for argv in (["pytest"], ["python3", "-m", "unittest"], ["go", "test", "./..."], ["cargo", "test"], ["npm", "run", "test"]):

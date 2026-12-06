@@ -47,6 +47,20 @@ def settled(warnings: list[str]) -> bool:
     return not any(marker in warning for warning in warnings for marker in TRANSIENT)
 
 
+def carry(findings: list[dict], carried, fixed) -> None:
+    """The open P0-P1 of an earlier round (each with its number there, `_number`) join this round's findings, still
+    blocking, unless the reviewer listed the number as fixed or reported the finding again itself. Old proofs are not
+    run again: their scripts lived in the earlier round's copy, and their exit codes say nothing about a fix."""
+    seen = {(item.get("file"), item.get("title")) for item in findings}
+    checked = {number for number in fixed or [] if isinstance(number, int)}
+    for item in carried:
+        if item.get("_number") in checked or (item.get("file"), item.get("title")) in seen:
+            continue
+        kept = {key: value for key, value in item.items() if key not in ("_number", "confirmed", "proof_check")}
+        kept["title"] = f"(круг ранее, не подтверждено исправление) {item.get('title', '')}"
+        findings.append({**kept, "confirmed": False, "proof_unchecked": True})
+
+
 def proof_label(item: dict) -> str:
     if item.get("confirmed"):
         return "подтверждена запуском"
@@ -65,6 +79,50 @@ def windows_drive_path(text: str) -> str:
         if drive:
             return f"{drive.group(1)}:/{normalized[drive.end():]}"
     return text
+
+
+class Leftovers:
+    """What a review leaves behind when its process ends without cleanup (the Codex gate ends itself with os._exit
+    before its hook times out): the process groups of running reviewers and the review copies."""
+
+    BUDGET = 10  # seconds
+
+    def __init__(self):
+        self.groups: set[int] = set()
+        self.sandboxes: list[ReviewSandbox] = []
+
+    def abandon(self, budget: float = BUDGET) -> None:
+        import signal
+
+        deadline = time.monotonic() + budget
+        # The copies first: renaming takes no time, and nothing may see them once the reviewer is gone.
+        doomed = [folder for sandbox in list(self.sandboxes) for folder in sandbox.detach()]
+        for pid in list(self.groups):
+            try:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False,
+                                   timeout=max(0.5, min(5.0, deadline - time.monotonic())))
+                else:
+                    os.killpg(pid, signal.SIGKILL)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        import threading
+
+        # Out of the repository at once, then deleted side by side for the rest of the budget.
+        for root in {sandbox.root for sandbox in self.sandboxes if sandbox.worktree is not None}:
+            try:
+                run(["git", "worktree", "prune"], root, max(0.5, deadline - time.monotonic()))
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        removers = [threading.Thread(target=shutil.rmtree, args=(folder,), kwargs={"ignore_errors": True}, daemon=True)
+                    for folder in doomed]
+        for remover in removers:
+            remover.start()
+        for remover in removers:
+            remover.join(max(0.0, deadline - time.monotonic()))
+
+
+LEFTOVERS = Leftovers()
 
 
 def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, str] | None = None,
@@ -102,6 +160,7 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
                     previous[signum] = signal.signal(signum, stop)
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    text=True, env=env, cwd=cwd, start_new_session=posix)
+        LEFTOVERS.groups.add(process.pid)
         if deferred:
             stop(deferred[0], None)
         stdout, stderr = process.communicate(input_text, timeout=timeout)
@@ -129,6 +188,8 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
+        if process is not None:
+            LEFTOVERS.groups.discard(process.pid)
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
@@ -380,12 +441,18 @@ class ShellCommand:
             if Path(program[0]).name in names:
                 found.append((program, directory))
         if depth < 3:
-            for start, body, quoted in self.substitutions():
-                # The command the substitution belongs to is the last one of the line up to it.
-                before = ShellCommand(self.text[:start] + ('"' if quoted else "") + " x")
-                commands = before.commands()
-                directory = before.directory_of(len(commands) - 1, cwd) if commands else cwd
+            for body, directory in self.nested(cwd):
                 found += ShellCommand(body).launched(directory, names, depth + 1)
+        return found
+
+    def nested(self, cwd: Path) -> list[tuple[str, Path]]:
+        """Each `$(...)` and backtick body the shell runs, with the directory of the command it belongs to (the last
+        one of the line up to it)."""
+        found = []
+        for start, body, quoted in self.substitutions():
+            before = ShellCommand(self.text[:start] + ('"' if quoted else "") + " x")
+            commands = before.commands()
+            found.append((body, before.directory_of(len(commands) - 1, cwd) if commands else cwd))
         return found
 
     def substitutions(self) -> list[tuple[int, str, bool]]:
@@ -488,6 +555,14 @@ class VcsAdapter:
     def default_base(self, root: Path) -> str:
         raise NotImplementedError
 
+    def covers(self, root: Path, base: str, default: str) -> bool:
+        """Whether the diff from `base` to HEAD holds every commit HEAD has beyond `default`: then a review of it
+        stands for a review from `default` (after a push the diff from `default` is empty)."""
+        return False
+
+    def resolve(self, root: Path, revision: str) -> str:
+        return revision
+
     def patch(self, publication: Publication) -> str:
         raise NotImplementedError
 
@@ -520,6 +595,13 @@ class GitAdapter(VcsAdapter):
     def default_base(self, root: Path) -> str:
         result = run(["git", "rev-parse", "--abbrev-ref", "origin/HEAD"], root)
         return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else "main"
+
+    def covers(self, root: Path, base: str, default: str) -> bool:
+        return all(run(["git", "merge-base", "--is-ancestor", base, tip], root, 30).returncode == 0 for tip in (default, "HEAD"))
+
+    def resolve(self, root: Path, revision: str) -> str:
+        result = run(["git", "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"], root, 30)
+        return result.stdout.strip() or revision
 
     def patch(self, publication: Publication) -> str:
         p = publication
@@ -629,7 +711,7 @@ class ReviewPrompt:
 
 {tools}
 
-Ответ — JSON по схеме: summary (1–3 предложения по-русски) и findings (priority, file, line, title, body по-русски; body — один абзац с условием, при котором дефект проявляется; proof).
+Ответ — JSON по схеме: summary (1–3 предложения по-русски), findings (priority, file, line, title, body по-русски; body — один абзац с условием, при котором дефект проявляется; proof) и fixed (номера находок прошлого круга, исправление которых ты проверил по диффу; в первом круге — пустой список).
 
 Описание PR:
 {description}
@@ -775,7 +857,7 @@ class CodexReviewer:
     PROOF_TIME = 180
 
     def review_and_prove(self, description: str, patch: str, cwd: Path, scratch: Path | None = None,
-                         deadline: float | None = None, no_runs: str = "") -> dict:
+                         deadline: float | None = None, no_runs: str = "", carried=()) -> dict:
         """In `cwd` (a ReviewSandbox) Codex may run its reproductions; each one is then run again (ProofCheck).
         `deadline` (time.monotonic()) bounds the review and the rerun: the gate passes its own start plus TIMEOUT, so
         the time it spent on the diff and the copy counts. `no_runs` says why reproductions are not possible."""
@@ -786,6 +868,7 @@ class CodexReviewer:
             answer = self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", cwd,
                                 timeout=self._left(deadline, 0))
             ProofCheck.unconfirmed(answer["findings"])
+            carry(answer["findings"], carried, answer.get("fixed"))
             return answer
         self.writable = scratch
         answer = self._exec(self.prompt.render(description, patch, runs=True, scratch=scratch), SCHEMA,
@@ -794,6 +877,7 @@ class CodexReviewer:
         check = ProofCheck(lambda prompt, schema: self._exec_schema(prompt, schema, "workspace-write", cwd,
                                                                     timeout=remaining, effort="low"))
         check.confirm(answer["findings"])
+        carry(answer["findings"], carried, answer.get("fixed"))
         if check.problem:
             self.warnings.append(check.problem)
         return answer
@@ -883,7 +967,8 @@ class ClaudeReviewer:
     def label(self) -> str:
         return f"Claude ({self.model}, {self.effort})"
 
-    def review_and_prove(self, description: str, patch: str, cwd: Path, scratch: Path | None = None) -> dict:
+    def review_and_prove(self, description: str, patch: str, cwd: Path, scratch: Path | None = None,
+                         carried=()) -> dict:
         """In `cwd` (a ReviewSandbox) the reviewer may run its reproductions under the Claude Code sandbox (writes
         only in `cwd` and the temp folder, no network); each one is then run again (ProofCheck)."""
         schema = json.dumps(json.loads(SCHEMA.read_text(encoding="utf-8")), separators=(",", ":"))
@@ -892,14 +977,17 @@ class ClaudeReviewer:
             self.warnings.append(f"находки не подтверждались запуском: {reason}")
             structured, self.cost_usd = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob", cwd).ask(
                 self.prompt.render(description, patch), schema)
-            ProofCheck.unconfirmed(structured.get("findings", []))
-            return self._checked(structured)
+            structured = self._checked(structured)
+            ProofCheck.unconfirmed(structured["findings"])
+            carry(structured["findings"], carried, structured.get("fixed"))
+            return structured
         claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob,Bash", cwd, settings=CLAUDE_SANDBOX, writable=scratch)
         structured, self.cost_usd = claude.ask(self.prompt.render(description, patch, runs=True, scratch=scratch), schema)
         structured = self._checked(structured)
         verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=900, settings=CLAUDE_SANDBOX, writable=scratch)
         check = ProofCheck(lambda prompt, answer_schema: verifier.ask(prompt, json.dumps(answer_schema))[0])
         check.confirm(structured["findings"])
+        carry(structured["findings"], carried, structured.get("fixed"))
         if check.problem:
             self.warnings.append(check.problem)
         return structured
@@ -1032,10 +1120,12 @@ class ReviewSandbox:
     status compared before and after, and a reviewer that changed it voids the review."""
 
     CLEANUP = 90  # seconds after the review: removing the copy, or the status check of a working copy used in place
+    STALE = 6 * 3600  # a review copy this old belongs to no running review: its run ended without cleanup
 
     def __init__(self, root: Path, workdir: Path, adapter: "VcsAdapter", revision: str = "HEAD"):
         self.root, self.workdir, self.adapter, self.revision = root, workdir, adapter, revision
         self.worktree: Path | None = None
+        self.common: Path | None = None  # the repository's git directory, shared by its linked worktrees
         self.before: str | None = None
         # Where the reviewer puts its own files when it works in place: outside the working copy, so they do not
         # change its status (the sandboxes allow writes in the temp folder).
@@ -1044,6 +1134,7 @@ class ReviewSandbox:
     def __enter__(self) -> Path:
         if isinstance(self.adapter, GitAdapter):
             self.worktree = Path(tempfile.mkdtemp(prefix="review-worktree-"))
+            LEFTOVERS.sandboxes.append(self)
             try:
                 return self._enter_worktree()
             except BaseException:
@@ -1051,10 +1142,56 @@ class ReviewSandbox:
                 raise
         self.before = self._snapshot()
         self.scratch = Path(tempfile.mkdtemp(prefix="review-scratch-"))
+        LEFTOVERS.sandboxes.append(self)
         return self.workdir
 
+    def detach(self) -> list[Path]:
+        """Takes the copy out of the repository at once, for a run that is about to end (Leftovers.abandon): the
+        folder is renamed to *.discarded (deleted by the caller, or by the next review if the time ran out) and the
+        lock a killed `worktree add` leaves ("initializing", which prune respects) is lifted. Returns the renamed
+        folders."""
+        if self.worktree is not None and self.common is not None:
+            lock = self.common / "worktrees" / self.worktree.name / "locked"
+            if lock.parent.is_dir():
+                lock.unlink(missing_ok=True)
+        doomed = []
+        for folder in (self.worktree, self.scratch):
+            if folder is not None and folder.exists():
+                target = folder.with_name(folder.name + ".discarded")
+                try:
+                    os.rename(folder, target)
+                except OSError:
+                    target = folder
+                doomed.append(target)
+        return doomed
+
+    def _sweep(self) -> None:
+        """Removes the review copies of ended runs (see Leftovers) from the repository and the temp folder."""
+        temp = Path(tempfile.gettempdir()).resolve()
+        for leftover in [*temp.glob("review-worktree-*.discarded"), *temp.glob("review-scratch-*.discarded")]:
+            shutil.rmtree(leftover, ignore_errors=True)
+        gone = False
+        for line in run(["git", "worktree", "list", "--porcelain"], self.root, 60).stdout.splitlines():
+            folder = Path(line[len("worktree "):]) if line.startswith("worktree ") else None
+            if folder is None or not folder.name.startswith("review-worktree-") or folder.parent.resolve() != temp:
+                continue
+            if not folder.exists():
+                # Its folder is gone; a lock left by a killed `worktree add` would keep prune from forgetting it.
+                run(["git", "worktree", "unlock", str(folder)], self.root, 60)
+                gone = True
+            elif time.time() - folder.stat().st_mtime > self.STALE:
+                run(["git", "worktree", "remove", "--force", "--force", str(folder)], self.root, 60)
+                shutil.rmtree(folder, ignore_errors=True)
+        if gone:
+            run(["git", "worktree", "prune"], self.root, 60)
+
     def _enter_worktree(self) -> Path:
-        result = run(["git", "worktree", "add", "--detach", "--quiet", str(self.worktree), self.revision], self.root, 300)
+        self._sweep()
+        common = run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], self.root, 60).stdout.strip()
+        self.common = Path(common) if common else self.root / ".git"
+        # As a registered process group: a watchdog that ends the run kills the checkout before removing the copy.
+        result = run_tree(["git", "worktree", "add", "--detach", "--quiet", str(self.worktree), self.revision], "", 300,
+                          cwd=self.root)
         if result.returncode != 0:
             shutil.rmtree(self.worktree, ignore_errors=True)
             raise RuntimeError(f"git worktree add: {result.stderr.strip()[:300]}")
@@ -1068,6 +1205,8 @@ class ReviewSandbox:
         return folder
 
     def __exit__(self, kind, error, trace) -> None:
+        if self in LEFTOVERS.sandboxes:
+            LEFTOVERS.sandboxes.remove(self)
         if self.worktree is not None:
             try:
                 run(["git", "worktree", "remove", "--force", str(self.worktree)], self.root, self.CLEANUP * 2 // 3)

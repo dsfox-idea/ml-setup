@@ -9,12 +9,18 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
+from test_support import HermeticTest  # noqa: E402
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 
 
 @unittest.skipUnless(shutil.which("git") and shutil.which("uv"), "needs git and uv")
-class StandaloneLauncherTest(unittest.TestCase):
+class StandaloneLauncherTest(HermeticTest):
+    real_programs = ("git", "uv", "python3.12", "python3")
+    # On Windows uv and git keep their caches and installs under the user's folders.
+    real_variables = ("USERPROFILE", "APPDATA", "LOCALAPPDATA")
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

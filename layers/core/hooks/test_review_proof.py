@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_support import HermeticTest  # noqa: E402
 
 import review_common  # noqa: E402
 import review_evidence  # noqa: E402
@@ -31,7 +33,7 @@ def git(*argv: str, cwd: Path) -> str:
                           capture_output=True, text=True).stdout
 
 
-class BlocksTest(unittest.TestCase):
+class BlocksTest(HermeticTest):
     def test_only_a_confirmed_p0_p1_blocks_and_old_receipts_still_do(self):
         self.assertTrue(blocks(finding(confirmed=True)))
         self.assertFalse(blocks(finding(confirmed=False)))
@@ -39,7 +41,7 @@ class BlocksTest(unittest.TestCase):
         self.assertTrue(blocks({"priority": "P0"}), "a receipt from before confirmation keeps blocking")
 
 
-class ProofCheckTest(unittest.TestCase):
+class ProofCheckTest(HermeticTest):
     def test_a_finding_is_confirmed_only_when_the_rerun_prints_what_was_quoted(self):
         calls = []
 
@@ -69,7 +71,7 @@ class ProofCheckTest(unittest.TestCase):
         self.assertFalse(findings[0]["confirmed"])
 
 
-class ReviewSandboxTest(unittest.TestCase):
+class ReviewSandboxTest(HermeticTest):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -101,6 +103,22 @@ class ReviewSandboxTest(unittest.TestCase):
         self.assertFalse(cwd.exists())
         self.assertEqual(self.worktrees(), 1)
 
+    def test_a_copy_left_by_an_ended_run_goes_away_with_the_next_review(self):
+        def leftover(age: float) -> Path:
+            folder = Path(tempfile.mkdtemp(prefix="review-worktree-"))
+            git("worktree", "add", "--detach", "--quiet", str(folder), "HEAD", cwd=self.repo)
+            os.utime(folder, (time.time() - age, time.time() - age))
+            self.addCleanup(lambda: subprocess.run(["git", "worktree", "remove", "--force", str(folder)], cwd=self.repo,
+                                                   capture_output=True, timeout=60))
+            return folder
+
+        stale, running = leftover(ReviewSandbox.STALE + 60), leftover(60)
+        with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()):
+            pass
+        self.assertFalse(stale.exists())
+        self.assertTrue(running.exists(), "a copy of a review that may still run stays")
+        self.assertEqual(self.worktrees(), 2)
+
     def test_a_reviewer_that_changes_a_working_copy_in_place_voids_the_review(self):
         status = self.repo / "status.txt"
         status.write_text("clean\n")
@@ -118,10 +136,10 @@ class ReviewSandboxTest(unittest.TestCase):
                 status.write_text("M some/file\n")
 
 
-class EvidenceVerdictTest(unittest.TestCase):
+class EvidenceVerdictTest(HermeticTest):
     def verdict(self, findings: list[dict]) -> review_evidence.Verdict:
         repository = mock.Mock(root=Path("/r"), default_base=lambda: "main")
-        store = mock.Mock(review_pointer=lambda head: {"digest": "d", "base": "main"},
+        store = mock.Mock(review_pointer=lambda head: {"digest": "d", "base": "main"}, tests=lambda head: [],
                           review_by_digest=lambda digest: {"reviewer": "R", "findings": findings, "disputes": {}, "files": []})
         evidence = review_evidence.Evidence(repository, store)
         verdict = review_evidence.Verdict([], [], [])
@@ -137,7 +155,365 @@ class EvidenceVerdictTest(unittest.TestCase):
         self.assertFalse(self.verdict([finding(confirmed=True)]).passed)
 
 
-class SandboxSupportTest(unittest.TestCase):
+class ReviewAfterPushTest(HermeticTest):
+    """A push moves origin/HEAD to HEAD: the diff from it is empty, and only an earlier base can be reviewed."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        top = Path(directory.name).resolve()
+        git("init", "--bare", "-q", "-b", "main", str(top / "origin.git"), cwd=top)
+        git("clone", "-q", str(top / "origin.git"), "work", cwd=top)
+        self.work = top / "work"
+        git("config", "user.email", "t@example.com", cwd=self.work)
+        git("config", "user.name", "T", cwd=self.work)
+        self.first = self.commit("a.py", "x = 1\n")
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("remote", "set-head", "origin", "main", cwd=self.work)
+        self.store = review_evidence.ReceiptStore(top / "receipts")
+        self.requirements = top / "req.md"
+        self.requirements.write_text("change x\n")
+        reviewer = mock.Mock(label="R", cost_usd=0, warnings=[])
+        reviewer.review_and_prove.return_value = {"summary": "ok", "findings": []}
+        patcher = mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=reviewer)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def commit(self, name: str, content: str) -> str:
+        (self.work / name).write_text(content)
+        git("add", "-A", cwd=self.work)
+        git("commit", "-qm", name, cwd=self.work)
+        return git("rev-parse", "HEAD", cwd=self.work).strip()
+
+    def cli(self) -> review_evidence.EvidenceCommands:
+        return review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+
+    def covered(self) -> bool:
+        repository = review_evidence.Repository(self.work)
+        return review_evidence.Evidence(repository, self.store).review_for(repository.head()) is not None
+
+    def test_a_pushed_head_is_tested_from_an_earlier_base(self):
+        self.commit("test_t.py", "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_t(self):\n        pass\n")
+        self.commit("b.py", "y = 2\n")
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        cli = self.cli()
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.test([sys.executable, "-m", "unittest"], None, 120)
+            self.assertIn("нечего", self.store.tests(cli.repository.head())[-1]["base_run"]["skipped"])
+            cli.test([sys.executable, "-m", "unittest"], None, 120, base=self.first)
+        self.assertEqual(self.store.tests(cli.repository.head())[-1]["base_run"]["base"], self.first)
+
+    def test_a_pushed_head_is_reviewed_from_an_earlier_base(self):
+        self.commit("b.py", "y = 2\n")
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "no code changes"):
+            self.cli().review(self.requirements)
+        self.assertEqual(self.cli().review(self.requirements, base=self.first), 0)
+        self.assertTrue(self.covered())
+
+    def test_a_base_that_leaves_out_an_unpublished_commit_is_refused(self):
+        hidden = self.commit("b.py", "y = 2\n")
+        self.commit("c.py", "z = 3\n")
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "не покрывает"):
+            self.cli().review(self.requirements, base=hidden)
+        self.assertFalse(self.covered())
+        self.store.put_review({"kind": "review", "head": git("rev-parse", "HEAD", cwd=self.work).strip(), "base": hidden,
+                               "digest": "d", "files": [], "findings": [], "disputes": {}})
+        self.assertFalse(self.covered(), "a receipt from such a base does not open the gate")
+
+
+class TestsFailOnBaseTest(HermeticTest):
+    """A change of the code needs a test that fails on the code before it: run with HEAD's tests on the base."""
+
+    real_programs = ("git",)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        top = Path(directory.name).resolve()
+        git("init", "--bare", "-q", "-b", "main", str(top / "origin.git"), cwd=top)
+        git("clone", "-q", str(top / "origin.git"), "work", cwd=top)
+        self.work = top / "work"
+        git("config", "user.email", "t@example.com", cwd=self.work)
+        git("config", "user.name", "T", cwd=self.work)
+        self.commit({"m.py": "def f():\n    return 1\n", "test_m.py": self.unit_test(1)})
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("remote", "set-head", "origin", "main", cwd=self.work)
+        self.store = review_evidence.ReceiptStore(top / "receipts")
+
+    @staticmethod
+    def unit_test(value: int) -> str:
+        return f"import unittest\nfrom m import f\n\n\nclass T(unittest.TestCase):\n    def test_f(self):\n        self.assertEqual(f(), {value})\n"
+
+    def commit(self, files: dict[str, str]) -> None:
+        for name, content in files.items():
+            (self.work / name).write_text(content)
+        git("add", "-A", cwd=self.work)
+        git("commit", "-qm", "change", cwd=self.work)
+
+    def run_tests(self, **options) -> review_evidence.Verdict:
+        repository = review_evidence.Repository(self.work)
+        cli = review_evidence.EvidenceCommands(repository, self.store)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.test([sys.executable, "-m", "unittest", "discover", "-s", "."], None, 120, **options)
+        return review_evidence.Evidence(repository, self.store).verdict(("test",))
+
+    def test_a_change_with_a_test_that_fails_on_the_base_passes(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        verdict = self.run_tests()
+        self.assertEqual(verdict.problems, [])
+
+    def test_a_change_whose_tests_also_pass_on_the_base_is_stopped(self):
+        self.commit({"m.py": "def f():\n    return 2 - 1\n"})
+        verdict = self.run_tests()
+        self.assertTrue(any("проходят и на базе" in problem for problem in verdict.problems), verdict.problems)
+
+    def test_a_change_said_to_keep_the_behaviour_passes_with_its_reason_on_record(self):
+        self.commit({"m.py": "def f():\n    return 2 - 1\n"})
+        verdict = self.run_tests(no_behavior_change="refactoring: the same value, written differently")
+        self.assertEqual(verdict.problems, [])
+        receipt = self.store.tests(review_evidence.Repository(self.work).head())[-1]
+        self.assertEqual(receipt["base_run"]["reason"], "refactoring: the same value, written differently")
+
+    def test_a_base_that_fails_without_the_new_tests_proves_nothing(self):
+        # The tests need a file git ignores: the copy at the base has none and fails whatever the tests are.
+        (self.work / ".gitignore").write_text("local_settings.py\n")
+        (self.work / "local_settings.py").write_text("VALUE = 1\n")
+        self.commit({"test_m.py": "import local_settings\n" + self.unit_test(1)})
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        self.commit({"m.py": "def f():\n    return 2 - 1\n"})
+        verdict = self.run_tests()
+        self.assertEqual(verdict.problems, [])
+        self.assertTrue(any("невозможна" in warning for warning in verdict.warnings), verdict.warnings)
+        receipt = self.store.tests(review_evidence.Repository(self.work).head())[-1]
+        self.assertNotEqual(receipt["base_run"]["control_exit"], 0)
+
+    def test_the_suggested_exception_command_parses(self):
+        self.commit({"m.py": "def f():\n    return 2 - 1\n"})
+        problem = next(p for p in self.run_tests().problems if "проходят и на базе" in p)
+        suggested = problem[problem.index("test --no-behavior-change"):].split(" -- ")[0].split()
+        with mock.patch.object(review_evidence.EvidenceCommands, "test", return_value=0) as test:
+            review_evidence.main([*suggested, "--repo", str(self.work), "--", sys.executable, "-m", "unittest"])
+        self.assertTrue(test.call_args.args[3])
+
+    def test_a_new_test_with_a_non_ascii_name_is_run_on_the_base(self):
+        test_g = "import unittest\nfrom m import g\n\n\nclass G(unittest.TestCase):\n    def test_g(self):\n        self.assertEqual(g(), 3)\n"
+        self.commit({"m.py": "def f():\n    return 1\n\n\ndef g():\n    return 3\n", "test_ëm.py": test_g})
+        verdict = self.run_tests()
+        self.assertEqual(verdict.problems, [], "the new test fails on the base, so the change is tested")
+
+    def test_tests_of_a_new_folder_run_in_that_folder_on_the_base(self):
+        (self.work / "pkg").mkdir()
+        self.commit({"pkg/n.py": "def n():\n    return 5\n",
+                     "pkg/test_n.py": "import unittest\nfrom n import n\n\n\nclass N(unittest.TestCase):\n"
+                                      "    def test_n(self):\n        self.assertEqual(n(), 5)\n"})
+        repository = review_evidence.Repository(self.work)
+        with contextlib.redirect_stdout(io.StringIO()):
+            review_evidence.EvidenceCommands(repository, self.store).test(
+                [sys.executable, "-m", "unittest", "discover", "-s", "."], "pkg", 120)
+        verdict = review_evidence.Evidence(repository, self.store).verdict(("test",))
+        self.assertEqual(verdict.problems, [])
+
+    @unittest.skipIf(os.name == "nt", "a venv keeps its Python in Scripts\\python.exe there")
+    def test_a_runner_given_by_a_relative_path_runs_on_the_base_too(self):
+        venv = self.work / ".venv" / "bin"
+        venv.mkdir(parents=True)
+        (self.work / ".gitignore").write_text(".venv/\n")
+        (venv / "python").symlink_to(sys.executable)
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        repository = review_evidence.Repository(self.work)
+        with contextlib.redirect_stdout(io.StringIO()):
+            review_evidence.EvidenceCommands(repository, self.store).test(
+                [".venv/bin/python", "-m", "unittest", "discover", "-s", "."], None, 120)
+        self.assertEqual(review_evidence.Evidence(repository, self.store).verdict(("test",)).problems, [])
+
+    def test_a_review_made_before_the_behaviour_claim_does_not_count(self):
+        self.commit({"m.py": "def f():\n    return 2 - 1\n"})
+        repository = review_evidence.Repository(self.work)
+        head = repository.head()
+        self.store.put_review({"kind": "review", "head": head, "base": repository.default_base(), "digest": "d",
+                               "files": [], "findings": [], "disputes": {}, "reviewer": "R", "warnings": []})
+        self.run_tests(no_behavior_change="refactoring")
+        verdict = review_evidence.Evidence(repository, self.store).verdict()
+        self.assertTrue(any("refactoring" in problem for problem in verdict.problems), verdict.problems)
+
+    def test_dependencies_git_ignores_reach_the_copy_of_the_base(self):
+        # npm runners and their packages live in node_modules, which git ignores: the copy of the base needs it.
+        (self.work / ".gitignore").write_text("node_modules/\n__pycache__/\n")
+        (self.work / "node_modules").mkdir()
+        (self.work / "node_modules" / "dep.py").write_text("VALUE = 1\n")
+        self.commit({"test_m.py": "import sys\nsys.path.insert(0, 'node_modules')\nimport dep\n" + self.unit_test(1)})
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        self.commit({"m.py": "def f():\n    return 2 - 1\n"})
+        repository = review_evidence.Repository(self.work)
+        verdict = self.run_tests()
+        receipt = self.store.tests(repository.head())[-1]
+        self.assertNotIn("unsupported", receipt["base_run"], receipt["base_run"])
+        self.assertTrue(any("проходят и на базе" in problem for problem in verdict.problems), verdict.problems)
+        # A new test that fails on the base starts the control run: it must keep the links too.
+        self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": "import sys\nsys.path.insert(0, 'node_modules')\n"
+                                                                     "import dep\n" + self.unit_test(3)})
+        verdict = self.run_tests()
+        receipt = self.store.tests(repository.head())[-1]
+        self.assertEqual((verdict.problems, receipt["base_run"].get("unsupported")), ([], None), receipt["base_run"])
+
+    def test_the_base_runs_its_own_code_also_where_the_environment_points_at_heads(self):
+        # An editable install puts HEAD's src/ on every path of the shared venv; the copy of the base must win.
+        (self.work / "src").mkdir()
+        self.commit({"src/k.py": "def k():\n    return 1\n"})
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        site = self.work.parent / "site"
+        site.mkdir()
+        (site / "head.pth").write_text(str(self.work / "src") + "\n")
+        self.commit({"src/k.py": "def k():\n    return 2\n",
+                     "test_k.py": "import site, unittest\nsite.addsitedir(" + repr(str(site)) + ")\nfrom k import k\n\n\n"
+                                  "class K(unittest.TestCase):\n    def test_k(self):\n        self.assertEqual(k(), 2)\n"})
+        self.assertEqual(self.run_tests().problems, [])
+
+    def test_tests_in_a_jest_folder_count_as_tests(self):
+        self.assertTrue(review_evidence.TEST_FILE.search("src/__tests__/x.js"))
+        self.assertTrue(review_evidence.TEST_FILE.search("spec/models/user_spec.rb"))
+
+    def test_a_change_of_tests_alone_needs_no_run_on_the_base(self):
+        self.commit({"test_m.py": self.unit_test(1) + "\n# one more note\n"})
+        self.assertEqual(self.run_tests().problems, [])
+
+
+class ReviewRoundsTest(HermeticTest):
+    """Two rounds: a full review, then one of the changes since it with the earlier findings to check. A third one
+    only when the second left a P0-P1 open; otherwise the rest goes to follow-ups."""
+
+    real_programs = ("git",)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        top = Path(directory.name).resolve()
+        git("init", "--bare", "-q", "-b", "main", str(top / "origin.git"), cwd=top)
+        git("clone", "-q", str(top / "origin.git"), "work", cwd=top)
+        self.work = top / "work"
+        git("config", "user.email", "t@example.com", cwd=self.work)
+        git("config", "user.name", "T", cwd=self.work)
+        self.commit("a.py", "x = 1\n")
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("remote", "set-head", "origin", "main", cwd=self.work)
+        self.store = review_evidence.ReceiptStore(top / "receipts")
+        self.requirements = top / "req.md"
+        self.requirements.write_text("change things\n")
+        self.calls = []
+        self.carried = []
+        self.answers = []
+
+        def review_and_prove(description, patch, cwd, scratch=None, carried=()):
+            self.calls.append((description, patch))
+            self.carried.append(list(carried))
+            return self.answers.pop(0) if self.answers else {"summary": "ok", "findings": []}
+        reviewer = mock.Mock(label="R", cost_usd=0, warnings=[])
+        reviewer.review_and_prove.side_effect = review_and_prove
+        patcher = mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=reviewer)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def commit(self, name: str, content: str) -> None:
+        (self.work / name).write_text(content)
+        git("add", "-A", cwd=self.work)
+        git("commit", "-qm", name, cwd=self.work)
+
+    def review(self, extra_round: str | None = None) -> int:
+        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = cli.review(self.requirements, extra_round=extra_round)
+        self.output = out.getvalue()
+        return code
+
+    def test_the_second_round_sees_only_what_changed_and_the_earlier_findings(self):
+        self.commit("b.py", "first = 1\n")
+        self.answers.append({"summary": "s", "findings": [finding("P2", title="b.py is wrong")]})
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.review()
+        description, patch = self.calls[1]
+        self.assertIn("c.py", patch)
+        self.assertNotIn("b.py", patch)
+        self.assertIn("b.py is wrong", description)
+        receipt = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).review_for(
+            review_evidence.Repository(self.work).head())
+        self.assertEqual(receipt["round"], 2)
+
+    def test_a_third_round_is_refused_when_the_second_left_nothing_blocking(self):
+        self.commit("b.py", "first = 1\n")
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.answers.append({"summary": "s", "findings": [finding("P3", title="a nit")]})
+        self.review()
+        self.assertIn("a nit", self.output, "the second round lists what goes to follow-ups")
+        self.commit("d.py", "third = 3\n")
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "третий круг"):
+            self.review()
+
+    def test_a_third_round_checks_the_fix_of_a_blocker_the_second_found(self):
+        self.commit("b.py", "first = 1\n")
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.answers.append({"summary": "s", "findings": [finding("P1", title="a blocker", confirmed=True)]})
+        self.review()
+        self.commit("c.py", "second = 3\n")
+        self.review()
+        self.assertIn("a blocker", self.calls[2][0])
+
+    def test_an_open_blocker_of_the_first_round_is_run_again_in_the_second(self):
+        self.commit("b.py", "first = 1\n")
+        self.answers.append({"summary": "s", "findings": [finding("P1", title="a blocker", confirmed=True)]})
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.review()
+        self.assertEqual([item["title"] for item in self.carried[1]], ["a blocker"])
+
+    def test_documents_after_a_clean_second_round_need_no_third(self):
+        self.commit("b.py", "first = 1\n")
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.review()
+        self.commit("NOTES.md", "what changed\n")
+        self.assertEqual(self.review(), 0)
+        self.assertEqual(len(self.calls), 2, "a change of documents alone was reviewed again")
+
+    def two_clean_rounds(self) -> None:
+        self.commit("b.py", "first = 1\n")
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.review()
+
+    def test_tests_alone_after_the_last_round_reuse_its_receipt(self):
+        self.two_clean_rounds()
+        self.commit("test_c.py", "import unittest\n")
+        self.assertEqual(self.review(), 0)
+        self.assertEqual(len(self.calls), 2)
+        repository = review_evidence.Repository(self.work)
+        receipt = review_evidence.Evidence(repository, self.store).review_for(repository.head())
+        self.assertTrue(any("только тесты" in warning for warning in receipt["warnings"]))
+
+    def test_an_extra_round_runs_with_its_reason_on_record(self):
+        self.two_clean_rounds()
+        self.commit("d.py", "third = 3\n")
+        self.review(extra_round="required CI failed on Windows")
+        self.assertEqual(len(self.calls), 3)
+        repository = review_evidence.Repository(self.work)
+        verdict = review_evidence.Evidence(repository, self.store).verdict(("review",))
+        self.assertTrue(any("required CI failed on Windows" in warning for warning in verdict.warnings), verdict.warnings)
+
+    def test_a_large_change_gets_a_warning_to_split_it(self):
+        self.commit("big.py", "".join(f"value_{index} = {index}\n" for index in range(900)))
+        self.review()
+        self.assertIn("раздели", self.output)
+
+
+class SandboxSupportTest(HermeticTest):
     def test_without_a_sandbox_the_review_reads_only_and_says_why(self):
         calls = []
 
@@ -171,7 +547,37 @@ class SandboxSupportTest(unittest.TestCase):
         self.assertTrue(answer["findings"][0]["confirmed"])
 
 
-class ReviewFindingsOfProofTest(unittest.TestCase):
+class CarriedBlockerTest(HermeticTest):
+    """An open P0-P1 of the earlier round stays blocking unless the next round's reviewer checked it as fixed."""
+
+    def answer_with(self, answer: dict) -> dict:
+        def ask(self, prompt, schema):
+            if "Выполни по очереди" in prompt:
+                return {"results": []}, None
+            return answer, None
+
+        carried = [{**finding("P1", command="python3 r.py", observed="boom", title="still there?", confirmed=True),
+                    "_number": 3}]
+        with mock.patch.object(review_common.SandboxSupport, "claude", return_value=None), \
+                mock.patch.object(review_common.HeadlessClaude, "ask", ask):
+            return review_common.ClaudeReviewer(Path("/tmp")).review_and_prove("req", "diff", Path("/tmp"), carried=carried)
+
+    def test_a_blocker_not_checked_as_fixed_keeps_blocking(self):
+        answer = self.answer_with({"summary": "s", "findings": [], "fixed": []})
+        self.assertEqual(len(answer["findings"]), 1)
+        self.assertIn("still there?", answer["findings"][0]["title"])
+        self.assertTrue(blocks(answer["findings"][0]))
+
+    def test_a_blocker_checked_as_fixed_goes(self):
+        self.assertEqual(self.answer_with({"summary": "s", "findings": [], "fixed": [3]})["findings"], [])
+
+    def test_a_blocker_reported_again_is_not_doubled(self):
+        again = finding("P1", title="still there?")
+        answer = self.answer_with({"summary": "s", "findings": [again], "fixed": []})
+        self.assertEqual(len(answer["findings"]), 1)
+
+
+class ReviewFindingsOfProofTest(HermeticTest):
     def test_the_codex_rerun_gets_the_rest_of_the_hook_budget_with_low_effort(self):
         calls = []
 
@@ -278,7 +684,7 @@ class ReviewFindingsOfProofTest(unittest.TestCase):
         self.assertIn("первые 4000", review_common.PROOF_PROMPT)
 
 
-class SecondReviewOfProofTest(unittest.TestCase):
+class SecondReviewOfProofTest(HermeticTest):
     def test_a_filter_for_the_quoted_text_still_confirms(self):
         def rerun(output):
             return lambda prompt, schema: {"results": [{"index": 1, "exit_code": 0, "output": output}]}
@@ -354,9 +760,11 @@ class SecondReviewOfProofTest(unittest.TestCase):
         self.assertEqual(command[command.index("--add-dir") + 1], str(Path("/tmp/scratch")))  # \\tmp\\scratch on Windows
 
 
-class CodexHookFailureTest(unittest.TestCase):
+class CodexHookFailureTest(HermeticTest):
     """A failure of the Codex gate itself: before a publication is recognised it lets the command through,
     after that it denies."""
+
+    real_programs = ("git",)
 
     def hook(self, parse=None, check=None, log=None) -> dict:
         import codex_publish_gate
@@ -371,6 +779,13 @@ class CodexHookFailureTest(unittest.TestCase):
                 mock.patch.object(sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(stdout):
             self.assertEqual(codex_publish_gate.hook(), 0)
         return json.loads(stdout.getvalue() or "{}")
+
+    @staticmethod
+    def wait_for(leave: mock.Mock) -> None:
+        """The watchdog runs in its own thread: it must reach os._exit while that is still replaced."""
+        deadline = time.monotonic() + 20
+        while not leave.called and time.monotonic() < deadline:
+            time.sleep(0.05)
 
     def test_a_crash_while_recognising_the_command_lets_it_through_with_a_warning(self):
         answer = self.hook(parse={"side_effect": ValueError("parser bug")})
@@ -397,6 +812,165 @@ class CodexHookFailureTest(unittest.TestCase):
         self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
         leave.assert_called_once_with(0)
 
+    @unittest.skipIf(os.name == "nt", "process groups and a sleeping child are POSIX here")
+    def test_a_gate_past_its_hook_limit_ends_its_reviewer_and_removes_its_copy(self):
+        import codex_publish_gate
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            git("init", "-q", cwd=repo)
+            (repo / "a.py").write_text("x = 1\n")
+            git("add", "-A", cwd=repo)
+            git("commit", "-qm", "base", cwd=repo)
+            seen = {}
+
+            def slow_check():
+                with ReviewSandbox(repo, repo, GitAdapter()) as copy:
+                    started = time.monotonic()
+                    review_common.run_tree([sys.executable, "-c", "import time; time.sleep(5)"], "", 60, cwd=copy)
+                    seen.update(seconds=time.monotonic() - started, copy=copy.exists())
+                return "allow", ""
+
+            slow = mock.Mock(**{"return_value.check.side_effect": slow_check})
+            with mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.5), \
+                    mock.patch.object(codex_publish_gate.os, "_exit") as leave:
+                self.hook(parse={"return_value": mock.Mock()}, check={"new": slow})
+                self.wait_for(leave)
+            self.assertLess(seen["seconds"], 4, "the reviewer outlived the hook")
+            self.assertFalse(seen["copy"], "the review copy outlived the hook")
+            self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1)
+
+    @unittest.skipIf(os.name == "nt", "the slow git stand-in is a POSIX shell script")
+    def test_a_gate_past_its_hook_limit_while_making_the_copy_leaves_no_copy(self):
+        import codex_publish_gate
+
+        real_git = shutil.which("git")
+        with tempfile.TemporaryDirectory() as directory:
+            top = Path(directory).resolve()
+            repo, programs = top / "repo", top / "bin"
+            repo.mkdir()
+            programs.mkdir()
+            git("init", "-q", cwd=repo)
+            (repo / "a.py").write_text("x = 1\n")
+            git("add", "-A", cwd=repo)
+            git("commit", "-qm", "base", cwd=repo)
+            slow = programs / "git"  # a checkout of a big repository: `worktree add` takes its time
+            slow.write_text(f'#!/bin/sh\n[ "$1 $2" = "worktree add" ] && sleep 2\nexec "{real_git}" "$@"\n')
+            slow.chmod(0o755)
+
+            def slow_check():
+                try:
+                    ReviewSandbox(repo, repo, GitAdapter()).__enter__()
+                except Exception:  # noqa: BLE001 - the add was killed; what is left on disk is what counts
+                    pass
+                return "allow", ""
+
+            gate = mock.Mock(**{"return_value.check.side_effect": slow_check})
+            self.addCleanup(review_common.LEFTOVERS.sandboxes.clear)
+            # After os._exit nothing of the gate runs: its own cleanup must not hide what the watchdog left.
+            with mock.patch.dict(os.environ, {"PATH": f"{programs}{os.pathsep}{os.environ['PATH']}"}), \
+                    mock.patch.object(ReviewSandbox, "__exit__", lambda *args: None), \
+                    mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.5), \
+                    mock.patch.object(codex_publish_gate.os, "_exit") as leave:
+                self.hook(parse={"return_value": mock.Mock()}, check={"new": gate})
+                self.wait_for(leave)
+            time.sleep(2.5)  # an add that outlived the hook would have finished by now
+            self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1, "a review copy outlived the hook")
+
+    def test_a_copy_locked_by_a_killed_add_goes_with_the_watchdog_and_with_the_next_review(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            git("init", "-q", cwd=repo)
+            (repo / "a.py").write_text("x = 1\n")
+            git("add", "-A", cwd=repo)
+            git("commit", "-qm", "base", cwd=repo)
+            sandbox = ReviewSandbox(repo, repo, GitAdapter())
+            self.addCleanup(review_common.LEFTOVERS.sandboxes.clear)
+            sandbox.__enter__()
+            # What git leaves when it is killed in the middle of `worktree add`.
+            git("worktree", "lock", "--reason", "initializing", str(sandbox.worktree), cwd=repo)
+            review_common.LEFTOVERS.abandon(budget=5)
+            self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1)
+            stale = Path(tempfile.mkdtemp(prefix="review-worktree-"))
+            git("worktree", "add", "--detach", "--quiet", str(stale), "HEAD", cwd=repo)
+            git("worktree", "lock", "--reason", "initializing", str(stale), cwd=repo)
+            shutil.rmtree(stale)
+            with ReviewSandbox(repo, repo, GitAdapter()):
+                pass
+            self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1, "a locked copy with no folder stays")
+
+    def test_a_locked_copy_of_a_linked_worktree_goes_with_the_watchdog(self):
+        with tempfile.TemporaryDirectory() as directory:
+            main = Path(directory).resolve() / "main"
+            main.mkdir()
+            git("init", "-q", cwd=main)
+            (main / "a.py").write_text("x = 1\n")
+            git("add", "-A", cwd=main)
+            git("commit", "-qm", "base", cwd=main)
+            linked = main.parent / "linked"
+            git("worktree", "add", "-q", "--detach", str(linked), "HEAD", cwd=main)
+            self.addCleanup(review_common.LEFTOVERS.sandboxes.clear)
+            sandbox = ReviewSandbox(linked, linked, GitAdapter())
+            sandbox.__enter__()
+            git("worktree", "lock", "--reason", "initializing", str(sandbox.worktree), cwd=main)
+            review_common.LEFTOVERS.abandon(budget=5)
+            self.assertEqual(git("worktree", "list", cwd=main).count("\n"), 2, "the locked review copy stays registered")
+
+    def test_the_watchdog_cleanup_keeps_to_its_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory).resolve()
+            git("init", "-q", cwd=repo)
+            (repo / "a.py").write_text("x = 1\n")
+            git("add", "-A", cwd=repo)
+            git("commit", "-qm", "base", cwd=repo)
+            self.addCleanup(review_common.LEFTOVERS.sandboxes.clear)
+            sandboxes = [ReviewSandbox(repo, repo, GitAdapter()) for _ in range(3)]
+            for sandbox in sandboxes:
+                sandbox.__enter__()
+            real_rmtree = shutil.rmtree
+            with mock.patch.object(review_common.shutil, "rmtree", lambda *args, **kwargs: time.sleep(3)):
+                started = time.monotonic()
+                review_common.LEFTOVERS.abandon(budget=0.5)
+                seconds = time.monotonic() - started
+            self.assertLess(seconds, 1.5, "a slow delete of the copy ran past the watchdog's budget")
+            self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1)
+            for sandbox in sandboxes:
+                for leftover in Path(tempfile.gettempdir()).glob(f"{sandbox.worktree.name}*"):
+                    real_rmtree(leftover, ignore_errors=True)
+
+    def test_a_gate_that_answers_during_the_watchdog_cleanup_waits_for_it(self):
+        import codex_publish_gate
+
+        cleaned = []
+        gate = mock.Mock(**{"return_value.check.side_effect": lambda: time.sleep(0.4) or ("allow", "")})
+        with mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.2), \
+                mock.patch.object(codex_publish_gate.os, "_exit") as leave, \
+                mock.patch.object(review_common.LEFTOVERS, "abandon", lambda *args, **kwargs: time.sleep(1) or cleaned.append(1)):
+            self.hook(parse={"return_value": mock.Mock()}, check={"new": gate})
+            self.assertEqual(cleaned, [1], "the hook ended while the watchdog was still removing the copy")
+            self.wait_for(leave)
+
+    def test_a_gate_that_answers_after_the_watchdog_prints_one_answer(self):
+        import codex_publish_gate
+
+        def late():
+            time.sleep(0.6)
+            return "deny", "Публикация PR остановлена:\nнаходка"
+
+        gate = mock.Mock(**{"return_value.check.side_effect": late})
+        stdout = io.StringIO()
+        with mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.2), \
+                mock.patch.object(codex_publish_gate.os, "_exit") as leave, \
+                mock.patch.object(review_common.LEFTOVERS, "abandon", lambda *args, **kwargs: time.sleep(1)), \
+                contextlib.redirect_stdout(stdout):
+            payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr create"}, "cwd": "/tmp"})
+            with mock.patch.object(codex_publish_gate.Publication, "parse", return_value=mock.Mock()), \
+                    mock.patch.object(codex_publish_gate, "PublishGate", gate), \
+                    mock.patch.object(sys, "stdin", io.StringIO(payload)):
+                codex_publish_gate.hook()
+            self.wait_for(leave)
+        self.assertEqual(len([line for line in stdout.getvalue().splitlines() if line.strip()]), 1, stdout.getvalue())
+
     def test_a_crash_of_the_review_denies_the_publication(self):
         failing = mock.Mock(**{"return_value.check.side_effect": RuntimeError("codex: not logged in")})
         answer = self.hook(parse={"return_value": mock.Mock()}, check={"new": failing})
@@ -404,7 +978,7 @@ class CodexHookFailureTest(unittest.TestCase):
         self.assertIn("not logged in", answer["hookSpecificOutput"]["permissionDecisionReason"])
 
 
-class GateOfProofTest(unittest.TestCase):
+class GateOfProofTest(HermeticTest):
     """The publish gate with the reviewer and the sandbox stubbed: what it decides and what it remembers."""
 
     def gate(self, directory: Path, review, pr=None, revision="HEAD"):

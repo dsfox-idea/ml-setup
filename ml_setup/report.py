@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from .changes import ChangeKind
 from .steps import SetupStopped, Status, Step, StepResult, is_change
 
 log = logging.getLogger("ml_setup")
@@ -15,6 +16,10 @@ ICONS = {
 }
 KINDS = {"programs": ("программа", "программы", "программ"), "files": ("файл", "файла", "файлов"),
          "mcp": ("MCP", "MCP", "MCP"), "plugins": ("плагин", "плагина", "плагинов")}
+
+# A dry run tells what the real run will do: its step lines count the changes by kind, in the future tense.
+FUTURE = {ChangeKind.ADDED: "добавит", ChangeKind.UPDATED: "обновит", ChangeKind.REMOVED: "уберет",
+          ChangeKind.RESTORED: "вернет", ChangeKind.KEPT: "оставит как есть"}
 
 SUMMARY_WIDTH = 100
 EXIT_DONE, EXIT_DECLINED, EXIT_STOPPED, EXIT_PARTIAL, EXIT_INTERRUPTED = 0, 1, 2, 3, 130
@@ -67,6 +72,13 @@ class Report:
             return "Изменится: " + (", ".join(parts) if parts else "ничего, все уже настроено")
         return "Изменено: " + (", ".join(parts) + " (список — в логе)" if parts else "ничего, все уже было настроено")
 
+    @staticmethod
+    def future(result: StepResult) -> str:
+        counts: dict[ChangeKind, int] = {}
+        for change in result.changes:
+            counts[change.kind] = counts.get(change.kind, 0) + 1
+        return ", ".join(f"{FUTURE[kind]} {count}" for kind, count in counts.items())
+
     def hints(self) -> list[str]:
         found: list[str] = []
         for _step, result in self.results:
@@ -84,6 +96,8 @@ class Report:
         lines = [self.verdict(), ""]
         for step, result in self.results:
             summary = result.summary or ("не запускался" if result.status is Status.NOT_RUN else "")
+            if self.dry_run and result.changes and step.kind != "mcp":  # MCP lines are marks (+name), no tense
+                summary = self.future(result)
             if len(summary) > SUMMARY_WIDTH and result.status not in (Status.FAILED, Status.SKIPPED_AFTER_FAILURE):
                 summary = summary[:SUMMARY_WIDTH - 1].rstrip() + "…"
             lines.append(f"  {ICONS[result.status]} {step.title:<{width}}  {summary}".rstrip())

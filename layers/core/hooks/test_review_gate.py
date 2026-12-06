@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_support import HermeticTest  # noqa: E402
 
 import review_gate  # noqa: E402
 from review_evidence import EvidenceError  # noqa: E402
@@ -90,7 +91,7 @@ class Branches:
         return slug in self.exempted
 
 
-class ReviewGateTest(unittest.TestCase):
+class ReviewGateTest(HermeticTest):
     def decide(self, command, evidence, open_in=(), tool="Bash", key="command", branches=None, agent=None) -> dict | None:
         payload = {"tool_name": tool, "tool_input": {key: command}, "cwd": "/tmp/repo"}
         with mock.patch.object(review_gate, "Repository"), mock.patch.object(review_gate, "Evidence", return_value=evidence):
@@ -357,7 +358,7 @@ class ReviewGateTest(unittest.TestCase):
         self.assertEqual(pull_requests.asked, [])
 
 
-class RepositoryTopicsTest(unittest.TestCase):
+class RepositoryTopicsTest(HermeticTest):
     """Topics come from GitHub at most once an hour; without an answer, an old answer or none."""
 
     def setUp(self):
@@ -392,7 +393,7 @@ class RepositoryTopicsTest(unittest.TestCase):
                 self.assertEqual(self.topics.of("o/r"), {"agent-direct-push"})
 
 
-class ProtectedBranchesTest(unittest.TestCase):
+class ProtectedBranchesTest(HermeticTest):
     """The real git queries behind the gate, on throwaway repositories."""
 
     def setUp(self):

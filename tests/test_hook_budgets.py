@@ -13,17 +13,18 @@ from pathlib import Path
 
 HOOKS = Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"
 sys.path.insert(0, str(HOOKS))
+from test_support import HermeticTest  # noqa: E402
 
 import codex_publish_gate  # noqa: E402
 import review_gate  # noqa: E402
-from review_common import CodexReviewer, ReviewSandbox  # noqa: E402
+from review_common import CodexReviewer, Leftovers, ReviewSandbox  # noqa: E402
 
 # Seconds a gate needs beyond its main budget, which already counts the diff and the review copy: removing the copy
 # (ReviewSandbox.CLEANUP) and writing the report.
 MARGIN = {"review_gate.py": 5, "codex_publish_gate.py": ReviewSandbox.CLEANUP + 30}
 
 
-class HookBudgetTest(unittest.TestCase):
+class HookBudgetTest(HermeticTest):
     def registered(self, script: str) -> list[int]:
         layer = json.loads((HOOKS.parent / "layer.json").read_text(encoding="utf-8"))
         return [hook["timeout"] for hook in layer["hooks"] if hook["script"] == script]
@@ -41,7 +42,7 @@ class HookBudgetTest(unittest.TestCase):
 
     def test_the_codex_gate_denies_by_itself_before_its_hook_is_dropped(self):
         for timeout in self.registered("codex_publish_gate.py"):
-            self.assertGreaterEqual(timeout, codex_publish_gate.HOOK_LIMIT + 10)
+            self.assertGreaterEqual(timeout, codex_publish_gate.HOOK_LIMIT + Leftovers.BUDGET + 5)
         self.assertGreaterEqual(codex_publish_gate.HOOK_LIMIT, CodexReviewer.TIMEOUT + ReviewSandbox.CLEANUP)
 
 
