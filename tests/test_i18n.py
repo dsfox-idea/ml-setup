@@ -15,6 +15,7 @@ import os
 import re
 import string
 import sys
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -156,6 +157,7 @@ class EnglishRunTest(ResilienceBase):
         self.assertEqual(json.loads((config / "hooks.json").read_text(encoding="utf-8"))["language"], "en")
         self.assertEqual(json.loads((config / "profile.json").read_text(encoding="utf-8"))["language"], "en")
 
+    @unittest.skipIf(os.name == "nt", "the install is simulated with the Linux layout; a hook on Windows reads %APPDATA%")
     def test_the_installed_hooks_answer_in_english(self):
         import subprocess
 
