@@ -61,7 +61,9 @@ class HermeticTest(unittest.TestCase):
             # Child processes too: the system's folders and the test's own, where real_programs are linked one by one
             # (their folder may hold the machine's agents too).
             for name, found_path in found.items():
-                if found_path:
+                # Windows keeps the machine's PATH for child processes, and a link without .exe first on PATH would
+                # be opened as a document instead of run.
+                if found_path and os.name != "nt":
                     (programs / name).symlink_to(found_path)
             system = [folder for folder in ("/usr/bin", "/bin", "/usr/sbin", "/sbin") if Path(folder).is_dir()]
             path = [str(programs), *system] if os.name != "nt" else [str(programs), os.environ.get("PATH", "")]
