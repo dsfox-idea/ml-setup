@@ -29,6 +29,7 @@ INHERITED = ("REVIEW_CHILD", "CLAUDE_CODE_ENTRYPOINT", "CLAUDECODE", "STATEM_STA
 
 class HermeticTest(unittest.TestCase):
     real_programs: tuple[str, ...] = ()  # found by shutil.which as on the machine: git for tests that clone
+    real_variables: tuple[str, ...] = ()  # kept as on the machine: the folders a real installer works in
 
     def run(self, result=None):
         with self._hermetic():
@@ -68,6 +69,9 @@ class HermeticTest(unittest.TestCase):
             environment["PATH"] = os.pathsep.join(path)
             environment["PYTHONDONTWRITEBYTECODE"] = "1"  # bytecode of a file rewritten within a second can be stale
             environment.update({name: str(self.test_home / folder) for name, folder in FOLDER_VARIABLES.items()})
+            for name in self.real_variables:
+                if name in os.environ:
+                    environment[name] = os.environ[name]
             stack.enter_context(mock.patch.dict(os.environ, environment))
             for name in INHERITED:
                 os.environ.pop(name, None)

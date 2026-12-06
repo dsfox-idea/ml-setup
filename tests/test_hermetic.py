@@ -36,6 +36,7 @@ class HermeticTestTest(HermeticTest):
         self.assertNotIn("REVIEW_CHILD", os.environ)
         self.assertIs(signal.getsignal(signal.SIGINT), signal.default_int_handler)
 
+    @unittest.skipIf(os.name == "nt", "a POSIX shell looks the programs up")
     def test_programs_a_test_starts_do_not_come_from_the_machine(self):
         import subprocess
 
@@ -43,6 +44,7 @@ class HermeticTestTest(HermeticTest):
                                timeout=30).stdout.strip()
         self.assertEqual(found, "", "a child process of a test found the machine's agents")
 
+    @unittest.skipIf(os.name == "nt", "a POSIX shell looks the programs up")
     def test_a_real_program_does_not_bring_its_neighbours(self):
         import subprocess
 

@@ -363,6 +363,7 @@ class SymlinkTest(InstallerBase):
         self.assertEqual((dotfiles / "CLAUDE.md").read_text(encoding="utf-8"), FOREIGN_RULES)
 
 
+@unittest.skipIf(os.name == "nt", "POSIX modes")
 class KeptModeTest(InstallerBase):
     def test_rules_only_their_owner_reads_stay_so_in_the_bak_and_after_uninstall(self):
         rules = self.home / ".claude" / "CLAUDE.md"

@@ -366,6 +366,8 @@ class Evidence:
                 f"--repo {self.repository.root} --requirements <тикет/описание PR>"
             )
             return
+        if receipt.get("extra_round"):
+            verdict.warnings.append(f"дополнительный круг ревью {receipt.get('round')}: {receipt['extra_round']}")
         stated = stated_reason(self.store, head)
         if stated and receipt.get("behavior_reason") != stated:
             verdict.problems.append(f"ревьюер не проверял довод «{stated}» (--no-behavior-change): запусти review еще раз")
@@ -453,7 +455,7 @@ class EvidenceCommands:
             raise EvidenceError(f"--base {base} не покрывает коммиты HEAD, которых нет в {self.repository.default_base()}")
         return self.repository.adapter.resolve(self.repository.root, base)
 
-    def review(self, requirements: Path, base: str | None = None) -> int:
+    def review(self, requirements: Path, base: str | None = None, extra_round: str | None = None) -> int:
         """Reviews the whole diff from the publication base. An earlier base (after a push the diff from the
         publication base is empty) must hold every commit not yet in the publication base: a base chosen by the agent
         could hide commits."""
@@ -487,10 +489,15 @@ class EvidenceCommands:
         if previous and earlier is not None and previous["round"] >= MAX_ROUNDS:
             open_blocking = [item for index, item in enumerate(earlier["findings"], 1)
                              if blocks(item) and str(index) not in earlier.get("disputes", {})]
-            if not open_blocking:
+            delta = self.repository.patch_between(previous["head"])
+            if delta.parts and all(TEST_FILE.search(name) for name in delta.files):
+                # Tests alone changed since: the round that reviewed the code stands for this HEAD too.
+                return self._reuse(earlier, head, base, f"после круга {previous['round']} менялись только тесты и документы")
+            if not open_blocking and not (extra_round and extra_round.strip()):
                 raise EvidenceError(
                     f"третий круг ревью не нужен: круг {previous['round']} (HEAD {previous['head'][:10]}) не оставил "
-                    "блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR; P2/P3 — в доработки:\n"
+                    "блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR, или, если без них "
+                    "нельзя (например, упал обязательный CI), запусти review --extra-round '<почему>'; P2/P3 — в доработки:\n"
                     + "\n".join(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}" for item in earlier["findings"]))
         size = sum(1 for part in patches.parts for line in part.splitlines()
                    if line[:1] in "+-" and not line.startswith(("+++", "---")))
@@ -524,6 +531,7 @@ class EvidenceCommands:
             "warnings": list(reviewer.warnings) + ([f"дифф {size} строк кода (больше {SPLIT_LINES}): раздели PR по темам, "
                                                     "ревью меньшего диффа сходится за 1-2 круга"] if size > SPLIT_LINES else []),
             "round": number,
+            "extra_round": (extra_round or "").strip() if number > MAX_ROUNDS else "",
             # A rerun that failed proved nothing: the next `review` of the same diff runs again.
             "proof_problem": not settled(reviewer.warnings),
             "behavior_reason": stated_reason(self.store, head),
@@ -547,6 +555,16 @@ class EvidenceCommands:
                 print(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}")
         print(f"round {number}; receipt {path}")
         return 1 if any(blocks(item) for item in receipt["findings"]) else 0
+
+    def _reuse(self, earlier: dict, head: str, base: str, note: str) -> int:
+        receipt = {**earlier, "head": head, "base": base, "warnings": [*earlier.get("warnings", []), note]}
+        self.store.put_review(receipt)
+        key = self.repository.rounds_key(base)
+        if key:
+            self.store.add_round(key, {"head": head, "digest": receipt["digest"], "round": receipt.get("round", 1)})
+        print(f"{note}; the receipt of that round now covers HEAD {head[:10]}")
+        return 1 if any(blocks(item) and str(index) not in receipt.get("disputes", {})
+                        for index, item in enumerate(receipt["findings"], 1)) else 0
 
     @staticmethod
     def _earlier_findings(earlier: dict, previous: dict) -> str:
@@ -606,6 +624,9 @@ def main(arguments: list[str]) -> int:
             sub.add_argument("--requirements", required=True, type=Path)
             sub.add_argument("--base", help="an earlier commit to review from, e.g. after a push; it must hold every "
                                             "commit not yet in the publication base")
+            sub.add_argument("--extra-round", metavar="REASON",
+                             help="one more round after the last one left no blocker, when the change cannot wait "
+                                  "(a required CI failed); the reason is shown at the gate")
         if name == "dispute":
             sub.add_argument("number", type=int)
             sub.add_argument("--reason", required=True)
@@ -618,7 +639,7 @@ def main(arguments: list[str]) -> int:
             argv = options.argv[1:] if options.argv[:1] == ["--"] else options.argv
             return cli.test(argv, options.cwd, options.timeout, options.no_behavior_change, options.base)
         if options.action == "review":
-            return cli.review(options.requirements.expanduser().resolve(), options.base)
+            return cli.review(options.requirements.expanduser().resolve(), options.base, options.extra_round)
         if options.action == "dispute":
             return cli.dispute(options.number, options.reason)
         return cli.check("all" if options.action == "status" else options.kind)

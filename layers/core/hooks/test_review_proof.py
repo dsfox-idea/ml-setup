@@ -423,10 +423,10 @@ class ReviewRoundsTest(HermeticTest):
         git("add", "-A", cwd=self.work)
         git("commit", "-qm", name, cwd=self.work)
 
-    def review(self) -> int:
+    def review(self, extra_round: str | None = None) -> int:
         cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            code = cli.review(self.requirements)
+            code = cli.review(self.requirements, extra_round=extra_round)
         self.output = out.getvalue()
         return code
 
@@ -481,6 +481,30 @@ class ReviewRoundsTest(HermeticTest):
         self.commit("NOTES.md", "what changed\n")
         self.assertEqual(self.review(), 0)
         self.assertEqual(len(self.calls), 2, "a change of documents alone was reviewed again")
+
+    def two_clean_rounds(self) -> None:
+        self.commit("b.py", "first = 1\n")
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.review()
+
+    def test_tests_alone_after_the_last_round_reuse_its_receipt(self):
+        self.two_clean_rounds()
+        self.commit("test_c.py", "import unittest\n")
+        self.assertEqual(self.review(), 0)
+        self.assertEqual(len(self.calls), 2)
+        repository = review_evidence.Repository(self.work)
+        receipt = review_evidence.Evidence(repository, self.store).review_for(repository.head())
+        self.assertTrue(any("только тесты" in warning for warning in receipt["warnings"]))
+
+    def test_an_extra_round_runs_with_its_reason_on_record(self):
+        self.two_clean_rounds()
+        self.commit("d.py", "third = 3\n")
+        self.review(extra_round="required CI failed on Windows")
+        self.assertEqual(len(self.calls), 3)
+        repository = review_evidence.Repository(self.work)
+        verdict = review_evidence.Evidence(repository, self.store).verdict(("review",))
+        self.assertTrue(any("required CI failed on Windows" in warning for warning in verdict.warnings), verdict.warnings)
 
     def test_a_large_change_gets_a_warning_to_split_it(self):
         self.commit("big.py", "".join(f"value_{index} = {index}\n" for index in range(900)))
