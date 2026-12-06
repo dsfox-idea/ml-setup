@@ -166,6 +166,22 @@ class EnglishRunTest(ResilienceBase):
         self.assertEqual(code, 0, text)
         self.assertIsNone(CYRILLIC.search(text), text)
 
+    def test_a_run_stopped_in_russian_is_named_in_english_by_the_next_one(self):
+        self.fresh()
+        self.run_cli("install", dry_run=False, answers_extra={"language": "ru"})
+        ledger_path = self.home / ".config" / "ml-setup" / "ledger.json"
+        # The key this version keeps, and the Russian title an older one kept.
+        for stopped_at in ("programs", "Программы"):
+            with self.subTest(stopped_at=stopped_at):
+                ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+                ledger["last_run"] = {"status": "stopped", "step": stopped_at}
+                ledger_path.write_text(json.dumps(ledger), encoding="utf-8")
+                code, _steps, text = self.run_cli("install", dry_run=False)
+                self.assertEqual(code, 0, text)
+                self.assertIn('at the step "Programs"', text)
+                # The summary of the earlier, Russian run names its language in that language.
+                self.assertIsNone(CYRILLIC.search(text.replace("Русский", "")), text)
+
     def test_switching_the_language_replaces_the_rules_and_the_phases(self):
         self.fresh()
         self.run_cli("install", dry_run=False, answers_extra={"language": "ru"})

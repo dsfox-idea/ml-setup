@@ -62,6 +62,22 @@ def mcp_summary(changes: list[Change]) -> str:
     return "; ".join(f"{agent}: {' '.join(names)}" for agent, names in agents.items())
 
 
+# The steps' titles by key, in the code's language: a stopped run keeps the key and is named in the language of
+# the run that continues it.
+STEP_TITLES = {
+    "programs": "Программы",
+    "gh": "GitHub CLI",
+    "hook_python": "Python для хуков",
+    "files": "Файлы, хуки и скиллы",
+    "rules": "Правила",
+    "settings": "Настройки агентов",
+    "statem": "StateM",
+    "mcp": "MCP-серверы",
+    "plugins": "Плагины Claude",
+    "logins": "Входы",
+    "github_mcp": "GitHub MCP",
+}
+
 class Installer:
     def __init__(self, environment: Environment, runner: CommandRunner, prompter: Prompter, ledger: Ledger):
         self.environment, self.runner, self.prompter, self.ledger = environment, runner, prompter, ledger
@@ -99,7 +115,7 @@ class Installer:
         action()
         return self._progress()
 
-    def _step(self, key: str, title: str, action, **options) -> Step:
+    def _step(self, key: str, action, **options) -> Step:
         def run() -> StepResult:
             try:
                 return action()
@@ -107,7 +123,7 @@ class Installer:
                 # On disk after every step: a run killed later (a closed terminal) still knows what it did.
                 self.journal.save()
 
-        return Step(key, title, run, begin=self._mark, progress=self._progress, **options)
+        return Step(key, tr(STEP_TITLES[key]), run, begin=self._mark, progress=self._progress, **options)
 
     def _short(self, text: str) -> str:
         """The text with the home folder as ~; a Change keeps its kind."""
@@ -125,24 +141,24 @@ class Installer:
 
     def steps(self, profile: Profile, stack: LayerStack) -> list[Step]:
         """The setup in order. Programs first: the rest calls them; logins last: nothing before them needs one."""
-        steps = [self._step("programs", tr("Программы"), lambda: self._step_programs(profile), kind="programs",
+        steps = [self._step("programs", lambda: self._step_programs(profile), kind="programs",
                       hint=tr("поставь недостающую программу сам (или открой новый терминал) и запусти setup снова"))]
         if profile.github_mcp:
-            steps.append(self._step("gh", "GitHub CLI", self._step_gh, optional=True, kind="programs",
+            steps.append(self._step("gh", self._step_gh, optional=True, kind="programs",
                               hint=tr("поставь GitHub CLI (https://cli.github.com) и запусти setup снова")))
         steps += [
-            self._step("hook_python", tr("Python для хуков"), self._step_hook_python, kind="programs"),
-            self._step("files", tr("Файлы, хуки и скиллы"), lambda: self._step_files(profile, stack)),
-            self._step("rules", tr("Правила"), lambda: self._step_rules(profile, stack)),
-            self._step("settings", tr("Настройки агентов"), lambda: self._step_settings(profile, stack),
+            self._step("hook_python", self._step_hook_python, kind="programs"),
+            self._step("files", lambda: self._step_files(profile, stack)),
+            self._step("rules", lambda: self._step_rules(profile, stack)),
+            self._step("settings", lambda: self._step_settings(profile, stack),
                  hint=tr("исправь или убери файл из сообщения и запусти setup снова")),
-            self._step("statem", "StateM", self._step_statem, kind="programs"),
-            self._step("mcp", tr("MCP-серверы"), lambda: self._step_mcp(profile), kind="mcp"),
-            self._step("plugins", tr("Плагины Claude"), lambda: self._step_plugins(profile), optional=profile.uses("claude"),
+            self._step("statem", self._step_statem, kind="programs"),
+            self._step("mcp", lambda: self._step_mcp(profile), kind="mcp"),
+            self._step("plugins", lambda: self._step_plugins(profile), optional=profile.uses("claude"),
                        kind="plugins"),
-            self._step("logins", tr("Входы"), lambda: self._step_logins(profile), optional=True, kind="logins",
+            self._step("logins", lambda: self._step_logins(profile), optional=True, kind="logins",
                        hint=tr("войди позже: ") + ", ".join(LOGIN_HINTS[tool] for tool in self._pending_logins(profile))),
-            self._step("github_mcp", "GitHub MCP", lambda: self._step_github_mcp(profile), kind="mcp"),
+            self._step("github_mcp", lambda: self._step_github_mcp(profile), kind="mcp"),
         ]
         return steps
 

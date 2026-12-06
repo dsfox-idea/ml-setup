@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .detect import Environment
 from .i18n import Language, tr
-from .installer import Installer
+from .installer import STEP_TITLES, Installer
 from .layers import Layer, LayerError, LayerStack
 from .ledger import Ledger
 from .mcp import McpCatalog
@@ -108,7 +108,9 @@ class SetupCommand:
         wizard = Wizard(environment, self.prompter, McpCatalog(), self.previous)
         wizard.language()
         if self.previous is not None and unfinished_before:
-            where = tr(" на шаге «{step}»", step=self.ledger.last_run["step"]) if self.ledger.last_run.get("step") else ""
+            # A key, or the title an older run kept (Russian): named in this run's language.
+            stopped_at = self.ledger.last_run.get("step", "")
+            where = tr(" на шаге «{step}»", step=tr(STEP_TITLES.get(stopped_at, stopped_at))) if stopped_at else ""
             self.prompter.show(tr("Прошлый запуск не дошел до конца{where}: сделанное сохранено, продолжаю. "
                                   "Ничего не меняй — Enter.", where=where))
         sections = wizard.sections()
@@ -142,7 +144,7 @@ class SetupCommand:
         report = Report(results, self.log_path, stopped, self.runner.dry_run, self.runner.planned, installer.warnings)
         if not self.runner.dry_run:
             status = {EXIT_DONE: "done", EXIT_PARTIAL: "partial"}.get(report.exit_code, "stopped")
-            self.ledger.last_run = {"status": status, "step": stopped.step.title if stopped else ""}
+            self.ledger.last_run = {"status": status, "step": stopped.step.key if stopped else ""}
             self.ledger.completed = self.ledger.completed or status in ("done", "partial")
             self.ledger.save(self.layout.config_dir)
         doctor = (not completed_before and profile.uses("claude") and not self.runner.dry_run
