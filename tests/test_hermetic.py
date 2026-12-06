@@ -59,6 +59,41 @@ class HermeticTestTest(HermeticTest):
         probe.run()
         self.assertEqual(len(probe.found), 1, probe.found)
 
+    @unittest.skipIf(os.name == "nt", "the probe repositories are made with POSIX paths")
+    def test_git_variables_of_a_hook_do_not_send_a_test_to_the_real_repository(self):
+        # A push from a linked worktree runs the pre-push hook with GIT_DIR set; the tests it ran then made
+        # commits, a bare init and an upstream in the real repository instead of their own.
+        import subprocess
+        import tempfile
+        from unittest import mock
+
+        def git(*arguments, cwd=None):
+            return subprocess.run(["git", *arguments], cwd=cwd, capture_output=True, text=True, timeout=30)
+
+        with tempfile.TemporaryDirectory() as directory:
+            real = Path(directory) / "real"
+            git("init", "-q", "-b", "work", str(real))
+            git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "mine", cwd=real)
+            before = git("rev-parse", "HEAD", cwd=real).stdout
+
+            class InnerGit(HermeticTest):
+                real_programs = ("git",)
+
+                def runTest(self):
+                    work = self.test_home / "fixture"
+                    git("init", "-q", "--bare", str(self.test_home / "origin.git"))
+                    git("init", "-q", str(work))
+                    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "one",
+                        cwd=work)
+
+            hook = {"GIT_DIR": str(real / ".git"), "GIT_WORK_TREE": str(real), "GIT_INDEX_FILE": str(real / ".git" / "index")}
+            with mock.patch.dict(os.environ, hook):
+                result = unittest.TestResult()
+                InnerGit().run(result)
+            self.assertEqual(result.errors + result.failures, [])
+            self.assertEqual(git("rev-parse", "HEAD", cwd=real).stdout, before, "a test committed into the real repository")
+            self.assertNotEqual(git("config", "core.bare", cwd=real).stdout.strip(), "true")
+
     def test_every_test_class_is_hermetic(self):
         loose = sorted(f"{cls.__module__}.{cls.__name__}" for start in (REPOSITORY / "tests", HOOKS)
                        for cls in test_classes(start) if not issubclass(cls, HermeticTest))
