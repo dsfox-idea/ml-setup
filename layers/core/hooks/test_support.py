@@ -77,6 +77,10 @@ class HermeticTest(unittest.TestCase):
             stack.enter_context(mock.patch.dict(os.environ, environment))
             for name in INHERITED:
                 os.environ.pop(name, None)
+            # A git hook (pre-push from a linked worktree) passes GIT_DIR and its kin: a test's git commands would
+            # then work on the repository being pushed instead of the test's own.
+            for name in [name for name in os.environ if name.startswith("GIT_")]:
+                os.environ.pop(name)
             stack.enter_context(mock.patch("shutil.which", which))
             if threading.current_thread() is threading.main_thread():
                 previous = signal.signal(signal.SIGINT, signal.default_int_handler)
