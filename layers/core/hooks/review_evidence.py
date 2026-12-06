@@ -34,8 +34,9 @@ import shutil  # noqa: E402
 
 from review_common import (  # noqa: E402
     BLOCKING, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, PatchSet, Publication, PullRequestSource,
-    ReviewPrompt, ReviewSandbox, VcsRegistry, blocks, proof_label, run, settled,
+    ReviewPrompt, ReviewSandbox, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
+from hook_text import tr  # noqa: E402
 
 def gate_dir() -> Path:
     """Read at each use: a test (or a run) with another home keeps its receipts and log there."""
@@ -135,18 +136,18 @@ class BaseRun:
     def run(self, argv: list[str], directory: Path, timeout: int, base: str | None = None) -> dict:
         repository = self.repository
         if not isinstance(repository.adapter, GitAdapter):
-            return {"unsupported": f"{repository.vcs}: копии на базе нет, тесты на старом коде не прогонялись"}
+            return {"unsupported": tr("{vcs}: копии на базе нет, тесты на старом коде не прогонялись", vcs=repository.vcs)}
         default = repository.default_base()
         base = base or run(["git", "merge-base", default, "HEAD"], repository.root, 60).stdout.strip()
         if not base:
-            return {"unsupported": f"нет общей базы с {default}"}
+            return {"unsupported": tr("нет общей базы с {default}", default=default)}
         if base == repository.head():
-            return {"base": base, "skipped": f"нечего публиковать: HEAD уже в {default} (после push — test --base REV)"}
+            return {"base": base, "skipped": tr("нечего публиковать: HEAD уже в {default} (после push — test --base REV)", default=default)}
         files = [name for name in run(["git", "diff", "-z", "--name-only", base, "HEAD"], repository.root, 60).stdout.split("\0")
                  if name]
         tests = [name for name in files if TEST_FILE.search(name)]
         if not [name for name in files if not TEST_FILE.search(name) and Path(name).suffix.lower() not in DOC_SUFFIXES]:
-            return {"base": base, "skipped": "изменены только тесты и документы"}
+            return {"base": base, "skipped": tr("изменены только тесты и документы")}
         if "/" in argv[0] and not Path(argv[0]).is_absolute():
             # .venv/bin/python: the copy of the base has no ignored folders, the runner of HEAD's folder serves both.
             argv = [str((directory / argv[0]).absolute()), *argv[1:]]
@@ -171,7 +172,7 @@ class BaseRun:
             exit_code, output = self._run(argv, folder, timeout, sandbox.worktree)
             outcome = {"base": base, "exit_code": exit_code, "tests": tests, "output_tail": output[-OUTPUT_TAIL:]}
             if exit_code == 127:
-                outcome["unsupported"] = f"на базе {base[:10]} раннер не запустился: проверка на старом коде невозможна"
+                outcome["unsupported"] = tr("на базе {base} раннер не запустился: проверка на старом коде невозможна", base=base[:10])
                 return outcome
             if exit_code and existed:
                 # The base's own tests must pass in the copy: otherwise the copy cannot run them at all (a file
@@ -181,8 +182,8 @@ class BaseRun:
                     sandbox.worktree, 120)
                 outcome["control_exit"], _control_output = self._run(argv, folder, timeout, sandbox.worktree)
                 if outcome["control_exit"]:
-                    outcome["unsupported"] = (f"на базе {base[:10]} тесты падают и без новых тестов (копии не хватает "
-                                              "файлов вне git?): проверка на старом коде невозможна")
+                    outcome["unsupported"] = (tr("на базе {base} тесты падают и без новых тестов (копии не хватает файлов вне git?): проверка на "
+                           "старом коде невозможна", base=base[:10]))
         return outcome
 
     @staticmethod
@@ -205,12 +206,12 @@ class BaseRun:
         """Why the run does not show that the tests check the change; None when it does or need not."""
         base_run = receipt.get("base_run")
         if base_run is None:
-            return "тесты не прогонялись на коде базы (квитанция старше этой проверки): запусти test снова"
+            return tr("тесты не прогонялись на коде базы (квитанция старше этой проверки): запусти test снова")
         if base_run.get("reason") or base_run.get("skipped") or base_run.get("unsupported") or base_run.get("exit_code"):
             return None
-        return (f"тесты `{' '.join(receipt['command'])}` проходят и на базе {base_run['base'][:10]}: они не проверяют "
-                "изменение. Добавь тест, который падает на старом коде, или, если поведение не меняется, запусти test "
-                "--no-behavior-change '<почему>' -- <раннер>")
+        return (tr("тесты `{command}` проходят и на базе {base}: они не проверяют изменение. Добавь тест, который падает на "
+                   "старом коде, или, если поведение не меняется, запусти test --no-behavior-change '<почему>' -- <раннер>",
+                   command=" ".join(receipt["command"]), base=base_run["base"][:10]))
 
 
 def stated_reason(store: "ReceiptStore", head: str) -> str:
@@ -339,8 +340,8 @@ class Evidence:
         passing = [receipt for receipt in self.store.tests(head) if receipt["exit_code"] == 0 and receipt.get("clean") is not False]
         if not passing:
             verdict.problems.append(
-                f"нет успешного прогона тестов на HEAD {head[:10]}: python3 ~/.claude/hooks/review_evidence.py test "
-                f"--repo {self.repository.root} -- <go test ... | pytest ... | npm test>"
+                tr("нет успешного прогона тестов на HEAD {head}: python3 ~/.claude/hooks/review_evidence.py test --repo {root} "
+                   "-- <go test ... | pytest ... | npm test>", head=head[:10], root=self.repository.root)
             )
             return
         problems = [BaseRun.problem(receipt) for receipt in passing]
@@ -349,54 +350,57 @@ class Evidence:
             return
         passing = [receipt for receipt, problem in zip(passing, problems) if problem is None]
         for receipt in passing:
-            verdict.summary.append(f"тесты: `{' '.join(receipt['command'])}` -> 0 за {receipt['seconds']:.0f} с")
+            verdict.summary.append(tr("тесты: `{command}` -> 0 за {seconds} с", command=" ".join(receipt["command"]),
+                                  seconds=f"{receipt['seconds']:.0f}"))
             base_run = receipt["base_run"]
             if base_run.get("reason"):
-                verdict.warnings.append(f"поведение, по словам автора, не меняется: {base_run['reason']}")
+                verdict.warnings.append(tr("поведение, по словам автора, не меняется: {reason}", reason=base_run['reason']))
             if base_run.get("unsupported"):
                 verdict.warnings.append(base_run["unsupported"])
             if receipt.get("clean") is None:
-                verdict.warnings.append(f"чистота рабочей копии при прогоне `{' '.join(receipt['command'])}` не проверена (status не успел)")
+                verdict.warnings.append(tr("чистота рабочей копии при прогоне `{command}` не проверена (status не успел)",
+                                           command=" ".join(receipt["command"])))
 
     def _judge_review(self, head: str, verdict: Verdict) -> None:
         receipt = self.review_for(head)
         if receipt is None:
             verdict.problems.append(
-                f"нет независимого ревью диффа HEAD {head[:10]}: python3 ~/.claude/hooks/review_evidence.py review "
-                f"--repo {self.repository.root} --requirements <тикет/описание PR>"
+                tr("нет независимого ревью диффа HEAD {head}: python3 ~/.claude/hooks/review_evidence.py review --repo {root} "
+                   "--requirements <тикет/описание PR>", head=head[:10], root=self.repository.root)
             )
             return
         if receipt.get("extra_round"):
-            verdict.warnings.append(f"дополнительный круг ревью {receipt.get('round')}: {receipt['extra_round']}")
+            verdict.warnings.append(tr("дополнительный круг ревью {round}: {reason}", round=receipt.get("round"),
+                                       reason=receipt["extra_round"]))
         stated = stated_reason(self.store, head)
         if stated and receipt.get("behavior_reason") != stated:
-            verdict.problems.append(f"ревьюер не проверял довод «{stated}» (--no-behavior-change): запусти review еще раз")
+            verdict.problems.append(tr("ревьюер не проверял довод «{stated}» (--no-behavior-change): запусти review еще раз", stated=stated))
             return
         if receipt.get("truncated"):
-            verdict.warnings.append(f"дифф длиннее {MAX_PATCH_CHARS} символов: ревьюер видел только его начало ({len(receipt['files'])} файлов в диффе)")
+            verdict.warnings.append(tr("дифф длиннее {limit} символов: ревьюер видел только его начало ({files} файлов в диффе)",
+                                       limit=MAX_PATCH_CHARS, files=len(receipt["files"])))
         findings = receipt["findings"]
         disputes = receipt.get("disputes", {})
         open_blocking = [index for index, item in enumerate(findings, 1) if blocks(item) and str(index) not in disputes]
         unconfirmed = [index for index, item in enumerate(findings, 1) if item["priority"] in BLOCKING and not blocks(item)]
         verdict.summary.append(
-            f"ревью {receipt['reviewer']}: {len(findings)} находок, P0–P1 блокируют: "
-            f"{sum(blocks(item) for item in findings)}, не подтверждено: {len(unconfirmed)}, оспорено: {len(disputes)}"
+            tr("ревью {reviewer}: {findings} находок, P0–P1 блокируют: {blocking}, не подтверждено: {unconfirmed}, "
+               "оспорено: {disputes}", reviewer=receipt["reviewer"], findings=len(findings),
+               blocking=sum(blocks(item) for item in findings), unconfirmed=len(unconfirmed), disputes=len(disputes))
         )
         for index in unconfirmed:
             item = findings[index - 1]
-            verdict.warnings.append(f"не подтверждена запуском, публикацию не останавливает: #{index} {item['priority']} "
-                                    f"{item['file']}:{item['line']} — {item['title']}")
+            verdict.warnings.append(tr("не подтверждена запуском, публикацию не останавливает: #{index} {priority} {file}:{line} — {title}", index=index, priority=item['priority'], file=item['file'], line=item['line'], title=item['title']))
         for warning in receipt.get("warnings", []):
             verdict.warnings.append(warning)
         for index in open_blocking:
             item = findings[index - 1]
             verdict.problems.append(
-                f"находка #{index} {item['priority']} {item['file']}:{item['line']} — {item['title']}. Исправь (новый коммит, "
-                f"новое ревью) или оспорь: review_evidence.py dispute {index} --reason '...'"
+                tr("находка #{index} {priority} {file}:{line} — {title}. Исправь (новый коммит, новое ревью) или оспорь: review_evidence.py dispute {index} --reason '...'", index=index, priority=item['priority'], file=item['file'], line=item['line'], title=item['title'])
             )
         for index, reason in disputes.items():
             item = findings[int(index) - 1]
-            verdict.warnings.append(f"оспорена #{index} {item['priority']} {item['title']}: {reason}")
+            verdict.warnings.append(tr("оспорена #{index} {priority} {title}: {reason}", index=index, priority=item['priority'], title=item['title'], reason=reason))
 
 
 class EvidenceCommands:
@@ -452,7 +456,8 @@ class EvidenceCommands:
         if base is None:
             return None
         if not self.repository.covers(base):
-            raise EvidenceError(f"--base {base} не покрывает коммиты HEAD, которых нет в {self.repository.default_base()}")
+            raise EvidenceError(tr("--base {base} не покрывает коммиты HEAD, которых нет в {default}", base=base,
+                                    default=self.repository.default_base()))
         return self.repository.adapter.resolve(self.repository.root, base)
 
     def review(self, requirements: Path, base: str | None = None, extra_round: str | None = None) -> int:
@@ -467,8 +472,8 @@ class EvidenceCommands:
         if base is None:
             base = self.repository.default_base()
         elif not self.repository.covers(base):
-            raise EvidenceError(f"--base {base} не покрывает коммиты HEAD, которых нет в {self.repository.default_base()}: "
-                                "дифф от нее скрыл бы их")
+            raise EvidenceError(tr("--base {base} не покрывает коммиты HEAD, которых нет в {default}: дифф от нее скрыл бы их",
+                                    base=base, default=self.repository.default_base()))
         else:
             base = self.repository.adapter.resolve(self.repository.root, base)
         patches = self.repository.patch(base)
@@ -492,12 +497,11 @@ class EvidenceCommands:
             delta = self.repository.patch_between(previous["head"])
             if delta.parts and all(TEST_FILE.search(name) for name in delta.files):
                 # Tests alone changed since: the round that reviewed the code stands for this HEAD too.
-                return self._reuse(earlier, head, base, f"после круга {previous['round']} менялись только тесты и документы")
+                return self._reuse(earlier, head, base, tr("после круга {round} менялись только тесты и документы", round=previous['round']))
             if not open_blocking and not (extra_round and extra_round.strip()):
                 raise EvidenceError(
-                    f"третий круг ревью не нужен: круг {previous['round']} (HEAD {previous['head'][:10]}) не оставил "
-                    "блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR, или, если без них "
-                    "нельзя (например, упал обязательный CI), запусти review --extra-round '<почему>'; P2/P3 — в доработки:\n"
+                    tr("третий круг ревью не нужен: круг {round} (HEAD {head}) не оставил блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR, или, если без них нельзя (например, упал обязательный CI), запусти review --extra-round '<почему>'; P2/P3 — в доработки:\n", round=previous["round"],
+                       head=previous["head"][:10])
                     + "\n".join(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}" for item in earlier["findings"]))
         size = sum(1 for part in patches.parts for line in part.splitlines()
                    if line[:1] in "+-" and not line.startswith(("+++", "---")))
@@ -521,7 +525,7 @@ class EvidenceCommands:
             with sandbox as cwd:
                 answer = reviewer.review_and_prove(requirements_text, reviewed.text(), cwd, sandbox.scratch, carried=carried)
         except RuntimeError as error:
-            if "изменил рабочую копию" in str(error):
+            if isinstance(error, WorkingCopyChanged):
                 raise EvidenceError(str(error)) from error
             raise
         receipt = {
@@ -529,8 +533,7 @@ class EvidenceCommands:
             "truncated": patches.truncated,
             "reviewer": reviewer.label, "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
             "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
-            "warnings": list(reviewer.warnings) + ([f"дифф {size} строк кода (больше {SPLIT_LINES}): раздели PR по темам, "
-                                                    "ревью меньшего диффа сходится за 1-2 круга"] if size > SPLIT_LINES else []),
+            "warnings": list(reviewer.warnings) + ([tr("дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа сходится за 1-2 круга", size=size, split_lines=SPLIT_LINES)] if size > SPLIT_LINES else []),
             "round": number,
             "extra_round": (extra_round or "").strip() if number > MAX_ROUNDS else "",
             # A rerun that failed proved nothing: the next `review` of the same diff runs again.
@@ -547,11 +550,11 @@ class EvidenceCommands:
             print(f"! {warning}")
         for index, item in enumerate(receipt["findings"], 1):
             proof = item.get("proof") or {}
-            mark = f"✔ подтверждена: {proof.get('command', '')}" if item.get("confirmed") else proof_label(item)
+            mark = tr("✔ подтверждена: {command}", command=proof.get("command", "")) if item.get("confirmed") else proof_label(item)
             print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']} [{mark}]\n   {item['body']}")
         follow_ups = [item for item in receipt["findings"] if not blocks(item)]
         if number >= MAX_ROUNDS and follow_ups:
-            print("Доработки (в описание PR, отдельной задачей; новый круг ревью ради них не нужен):")
+            print(tr("Доработки (в описание PR, отдельной задачей; новый круг ревью ради них не нужен):"))
             for item in follow_ups:
                 print(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}")
         print(f"round {number}; receipt {path}")
@@ -570,20 +573,16 @@ class EvidenceCommands:
     @staticmethod
     def _earlier_findings(earlier: dict, previous: dict) -> str:
         listed = "\n".join(f"{index}. {item['priority']} {item['file']}:{item['line']} {item['title']}: {item['body'][:400]}"
-                            for index, item in enumerate(earlier["findings"], 1)) or "(находок не было)"
-        return (f"\n\nЭто круг {previous['round'] + 1} ревью. Дифф ниже — только изменения после круга {previous['round']} "
-                f"(HEAD {previous['head'][:10]}). Проверь, исправлены ли его находки, и нет ли дефектов в этих изменениях. "
-                "Номера находок, исправление которых ты проверил по этому диффу, перечисли в fixed; неисправленные "
-                "P0–P1 останутся блокирующими сами, повторять их не нужно. "
-                f"Находки круга {previous['round']}:\n{listed}")
+                            for index, item in enumerate(earlier["findings"], 1)) or tr("(находок не было)")
+        return (tr("\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}). Проверь, исправлены ли его находки, и нет ли дефектов в этих изменениях. Номера находок, исправление которых ты проверил по этому диффу, перечисли в fixed; неисправленные P0–P1 останутся блокирующими сами, повторять их не нужно. Находки круга {round}:\n{listed}", number=previous["round"] + 1, round=previous["round"], head=previous["head"][:10],
+                   listed=listed))
 
     def _requirements(self, requirements: Path, head: str) -> str:
         """The description, and the author's word that the behaviour stays, for the reviewer to check."""
         text = requirements.read_text(encoding="utf-8", errors="replace")
         reason = stated_reason(self.store, head)
         if reason:
-            text += ("\n\nАвтор заявил, что изменение не меняет поведение, поэтому ни один тест не падает на старом коде: "
-                     f"{reason}. Проверь это утверждение: изменение поведения без теста — находка.")
+            text += (tr("\n\nАвтор заявил, что изменение не меняет поведение, поэтому ни один тест не падает на старом коде: {reason}. Проверь это утверждение: изменение поведения без теста — находка.", reason=reason))
         return text
 
     def dispute(self, number: int, reason: str) -> int:

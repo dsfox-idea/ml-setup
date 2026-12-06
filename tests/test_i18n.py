@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import string
 import sys
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -154,6 +156,24 @@ class EnglishRunTest(ResilienceBase):
         config = self.home / ".config" / "ml-setup"
         self.assertEqual(json.loads((config / "hooks.json").read_text(encoding="utf-8"))["language"], "en")
         self.assertEqual(json.loads((config / "profile.json").read_text(encoding="utf-8"))["language"], "en")
+
+    @unittest.skipIf(os.name == "nt", "the install is simulated with the Linux layout; a hook on Windows reads %APPDATA%")
+    def test_the_installed_hooks_answer_in_english(self):
+        import subprocess
+
+        self.fresh()
+        self.run_cli("install", dry_run=False)
+        hook = self.home / ".claude" / "hooks" / "shell_quoting.py"
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash",
+                   "tool_input": {"command": 'python3 -c "print(`date`)"'}}
+        result = subprocess.run([sys.executable, "-I", str(hook)], input=json.dumps(payload), capture_output=True,
+                                text=True, timeout=60, env={**os.environ, "HOME": str(self.home)})
+        reason = json.loads(result.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("backtick", reason)
+        self.assertIsNone(CYRILLIC.search(reason), reason)
+        phases = sorted((self.home / ".claude" / "phases").glob("*.md"))
+        self.assertTrue(phases)
+        self.assertFalse(any(CYRILLIC.search(path.read_text(encoding="utf-8")) for path in phases))
 
     def test_a_later_run_keeps_english_and_uninstall_speaks_it(self):
         self.fresh()

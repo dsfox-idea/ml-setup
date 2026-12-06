@@ -1104,7 +1104,7 @@ class GateOfProofTest(HermeticTest):
 
     def test_a_review_voided_by_a_changed_working_copy_denies_the_publication(self):
         def review(reviewer):
-            raise RuntimeError("ревьюер изменил рабочую копию, ревью не засчитано")
+            raise review_common.WorkingCopyChanged("ревьюер изменил рабочую копию, ревью не засчитано")
 
         with tempfile.TemporaryDirectory() as directory:
             decision, message = self.gate(Path(directory), review)

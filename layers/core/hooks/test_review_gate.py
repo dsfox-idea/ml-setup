@@ -17,6 +17,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_support import HermeticTest  # noqa: E402
 
+import hook_config  # noqa: E402
 import review_gate  # noqa: E402
 from review_evidence import EvidenceError  # noqa: E402
 
@@ -437,6 +438,13 @@ class ProtectedBranchesTest(HermeticTest):
     def decide(self, command, config=None, topics=None):
         payload = {"tool_name": "Bash", "cwd": str(self.work), "tool_input": {"command": command}}
         return review_gate.decide(payload, PullRequests(set()), review_gate.ProtectedBranches(review_gate.HookConfig(config or {}), topics or Topics()))
+
+    def test_a_refusal_speaks_the_language_the_setup_was_installed_in(self):
+        directory = hook_config.config_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "hooks.json").write_text('{"language": "en"}', encoding="utf-8")
+        reason = self.decide("git push origin trunk")["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("code reaches the main branch only through a PR", reason)
 
     def test_the_gate_refuses_a_push_of_the_default_branch_and_allows_a_first_push(self):
         for command in ("git push origin trunk", "git push origin HEAD:main", "git switch -q trunk && git push origin HEAD"):

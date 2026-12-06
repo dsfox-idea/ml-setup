@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from hook_text import tr  # noqa: E402
 from review_common import ShellCommand  # noqa: E402
 
 INTERPRETERS = re.compile(r"^(python[0-9.]*|node|ruby|perl|php)$")
@@ -59,7 +60,7 @@ def refusal(command: str, depth: int = 0) -> dict | None:
         program = script_interpreter(words)
         if program:
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                           "permissionDecisionReason": REASON.format(program=program, body=body)}}
+                                           "permissionDecisionReason": tr(REASON, program=program, body=body)}}
     return None
 
 

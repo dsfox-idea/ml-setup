@@ -1,0 +1,229 @@
+"""English texts of the hooks, keyed by the Russian ones in the code (see hook_text.tr)."""
+
+ENGLISH = {
+    # codex_publish_gate
+    "Публикация PR остановлена: Codex-ревью не уложилось в {hook_limit} с. Повтори команду.":
+        "PR publication stopped: the Codex review did not fit into {hook_limit} s. Repeat the command.",
+    "{label}: {findings} находок, P0–P1 блокируют: {blocking}, не подтверждено: {unconfirmed}. Отчет: {report}{notes}":
+        "{label}: {findings} findings, P0–P1 blocking: {blocking}, unconfirmed: {unconfirmed}. Report: {report}{notes}",
+    "Публикация PR остановлена: независимое ревью Codex нашло P0–P1. Исправь (с тестом, где это поведение) или "
+    "объясни пользователю, почему это не дефект; повторная публикация того же диффа пройдет с предупреждением."
+    "\n{summary}\n{review}\n{listing}":
+        "PR publication stopped: the independent Codex review found P0–P1. Fix it (with a test where it is "
+        "behaviour) or explain to the user why it is not a defect; publishing the same diff again passes with a "
+        "warning.\n{summary}\n{review}\n{listing}",
+    "\n  Подтверждена запуском: `{command}` (код {code})": "\n  Confirmed by a run: `{command}` (code {code})",
+    "Публикация PR остановлена: Codex-ревью не выполнено ({kind}: {error})":
+        "PR publication stopped: the Codex review did not run ({kind}: {error})",
+    "Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. Отчет: {report}":
+        "Publishing the same diff over Codex P0–P1 findings without code changes. Report: {report}",
+    "коммита PR нет в этом клоне (git fetch)": "the PR's commit is not in this clone (git fetch)",
+    "Публикация PR остановлена: {error}": "PR publication stopped: {error}",
+    "Codex-ревью перед публикацией не выполнено: {error}": "The Codex review before publication did not run: {error}",
+    # phase_context
+    "План утвержден. Если задача многошаговая, веди ее через StateM: `statem start ~/.claude/statem/dev-task.yaml "
+    "--run-id <id> --json`, сохрани план в $STATEM_STATE_DIR/runs/<id>/plan.md (путь покажет `statem cur --json`), "
+    "переходы — `statem goto <узел> --yes --json`.":
+        "The plan is approved. If the task has several steps, run it through StateM: `statem start "
+        "~/.claude/statem/dev-task.yaml --run-id <id> --json`, save the plan to $STATEM_STATE_DIR/runs/<id>/plan.md "
+        "(`statem cur --json` shows the path), transitions: `statem goto <node> --yes --json`.",
+    "Правила фазы из {path}:\n\n{rules}": "Phase rules from {path}:\n\n{rules}",
+    "Первая публикующая команда в сессии: сначала прочитай правила фазы ниже, проверь команду по ним и повтори ее, "
+    "если она им соответствует.\n\n":
+        "The first publishing command of the session: read the phase rules below first, check the command against "
+        "them and repeat it if it follows them.\n\n",
+    # review_common
+    "Выполни по очереди каждую команду ниже, дословно, в текущем каталоге, инструментом для shell. Ничего не "
+    "исправляй, не добавляй и не пропускай. Верни JSON: для каждой команды index (номер из списка), exit_code и "
+    "output — ее stdout и stderr дословно: весь вывод, если он короче 12000 символов, иначе первые 4000 и последние "
+    "8000 символов.\n\n{commands}\n":
+        "Run each command below in turn, word for word, in the current directory, with the shell tool. Fix, add and "
+        "skip nothing. Return JSON: for each command its index (the number in the list), exit_code and output: its "
+        "stdout and stderr word for word: the whole output if it is shorter than 12000 characters, otherwise the "
+        "first 4000 and the last 8000 characters.\n\n{commands}\n",
+    "перепроверка не прошла": "the rerun failed",
+    "коммита PR нет": "the PR's commit is not in",
+    "Ты независимый ревьюер кода. Ниже дифф pull request перед публикацией ревьюерам и его описание — это источник "
+    "требований. Найди реальные дефекты.\n\nНаходка — реальный дефект: дискретный и исправимый, внесенный этим "
+    "изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо "
+    "затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. Перечисли все "
+    "подходящие находки. Без похвал и пересказа диффа.\n\n{checklist}\n\n{tools}\n\nОтвет — JSON по схеме: summary "
+    "(1–3 предложения по-русски), findings (priority, file, line, title, body по-русски; body — один абзац с условием, "
+    "при котором дефект проявляется; proof) и fixed (номера находок прошлого круга, исправление которых ты проверил по "
+    "диффу; в первом круге — пустой список).\n\nОписание PR:\n{description}\n\nДифф (без документации):\n{patch}\n":
+        "You are an independent code reviewer. Below is the diff of a pull request before it is published to "
+        "reviewers, and its description: the source of the requirements. Find real defects.\n\nA finding is a real "
+        "defect: discrete and fixable, introduced by this change, affecting correctness, performance, security or "
+        "maintainability, with provably affected code rather than a guess. Levels: P0 blocks, P1 urgent, P2 normal, "
+        "P3 nice to have. List every finding that qualifies. No praise and no retelling of the diff.\n\n{checklist}"
+        "\n\n{tools}\n\nThe answer is JSON by the schema: summary (1–3 sentences in English), findings (priority, "
+        "file, line, title, body in English; body is one paragraph with the condition under which the defect shows; "
+        "proof) and fixed (the numbers of the previous round's findings whose fix you checked in the diff; an empty "
+        "list in the first round).\n\nPR description:\n{description}\n\nDiff (without documentation):\n{patch}\n",
+    "Проверь классы ошибок: полный внешний контракт; что на самом деле принимает библиотека; равные значения времени; "
+    "повторная доставка; постоянные и временные сбои; параллельность; все пути записи; NULL с двумя смыслами; порядок "
+    "выкладки; утверждения в описании и комментариях без тестов; соответствие описанию PR; тесты, которые проверяют "
+    "реализацию, а не поведение.":
+        "Check these failure classes: the full external contract; what a library actually accepts; equal time "
+        "values; redelivery; permanent and transient failures; concurrency; every write path; NULL with two "
+        "meanings; deployment order; claims in the description and comments without tests; match with the PR "
+        "description; tests that check the implementation instead of the behaviour.",
+    "Ты работаешь в {where}: можно читать файлы, запускать тесты и писать свои скрипты воспроизведения {files}. "
+    "Исходники проекта не исправляй. Сети нет. Не запускай рекурсивный поиск от корня большого монорепозитория: читай "
+    "файлы из диффа и соседние каталоги.\n\nКаждую находку подтверди запуском. В proof: command — одна строка для shell "
+    "из текущего каталога, которая показывает дефект (тест, скрипт воспроизведения, вызов); observed — дословный кусок "
+    "ее вывода, который показывает дефект; expected — что должно было получиться. Команду потом выполнят заново и "
+    "сверят вывод с observed. Не смог воспроизвести — оставь command, observed и expected пустыми строками: находку "
+    "покажут как неподтвержденную, публикацию она не остановит.":
+        "You work in {where}: you may read files, run tests and write your own reproduction scripts {files}. Do not "
+        "fix the project's sources. There is no network. Do not run a recursive search from the root of a large "
+        "monorepo: read the files of the diff and the directories next to them.\n\nConfirm every finding with a "
+        "run. In proof: command is one shell line from the current directory that shows the defect (a test, a "
+        "reproduction script, a call); observed is a verbatim piece of its output that shows the defect; expected "
+        "is what should have come out. The command is run again later and its output compared with observed. If "
+        "you could not reproduce it, leave command, observed and expected as empty strings: the finding is shown "
+        "as unconfirmed and does not stop the publication.",
+    "Можно читать файлы рабочей копии, чтобы проверить контекст. Ничего не изменяй и не запускай. Не запускай "
+    "рекурсивный поиск от корня большого монорепозитория: читай файлы из диффа и соседние каталоги. В proof у каждой "
+    "находки оставь command, observed и expected пустыми строками.":
+        "You may read the files of the working copy to check the context. Change and run nothing. Do not run a "
+        "recursive search from the root of a large monorepo: read the files of the diff and the directories next to "
+        "them. In proof, leave command, observed and expected as empty strings for every finding.",
+    "не подтверждена": "unconfirmed",
+    "(круг ранее, не подтверждено исправление) {title}": "(earlier round, fix not confirmed) {title}",
+    "подтверждена запуском": "confirmed by a run",
+    "на Windows у Claude Code нет песочницы для команд": "Claude Code has no command sandbox on Windows",
+    "для песочницы Claude Code на Linux нужны bubblewrap и socat: sudo apt-get install bubblewrap socat":
+        "the Claude Code sandbox on Linux needs bubblewrap and socat: sudo apt-get install bubblewrap socat",
+    "песочница Codex на Windows не проверена": "the Codex sandbox on Windows is not verified",
+    "Проверь каждый класс ошибок из чек-листа (каждый пункт уже находил реальные дефекты):\n":
+        "Check every failure class of the checklist (each item has found real defects before):\n",
+    "находки не подтверждались запуском: {reason}": "findings were not confirmed by a run: {reason}",
+    "на ревью Codex не осталось времени ({left} с до предела хука)":
+        "no time left for the Codex review ({left} s to the hook's limit)",
+    "перепроверка не прошла ({name}), находки с доказательством P0–P1 блокируют":
+        "the rerun failed ({name}), P0–P1 findings with a proof block",
+    "временной копии репозитория с изменением (ее удалят после ревью)":
+        "a temporary copy of the repository with the change (it is removed after the review)",
+    "в этом каталоге": "in this directory",
+    "рабочей копии репозитория с изменением": "the working copy of the repository with the change",
+    "только в каталоге {scratch}: в рабочей копии не создавай и не меняй ни одного файла, иначе ревью не засчитают; "
+    "тесты запускай так, чтобы они не писали в рабочую копию":
+        "only in the directory {scratch}: do not create or change any file in the working copy, or the review does "
+        "not count; run tests so that they do not write into the working copy",
+    "status рабочей копии после ревью не уложился в {status} с, ревью не засчитано":
+        "the working copy's status after the review did not fit into {status} s, the review does not count",
+    "ревьюер изменил рабочую копию, ревью не засчитано; проверь status и верни файлы:\n":
+        "the reviewer changed the working copy, the review does not count; check the status and restore the files:\n",
+    # review_evidence
+    "тесты `{command}` проходят и на базе {base}: они не проверяют изменение. Добавь тест, который падает на старом "
+    "коде, или, если поведение не меняется, запусти test --no-behavior-change '<почему>' -- <раннер>":
+        "the tests `{command}` pass on the base {base} too: they do not check the change. Add a test that fails on "
+        "the old code, or, if the behaviour does not change, run test --no-behavior-change '<why>' -- <runner>",
+    "\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}). Проверь, исправлены "
+    "ли его находки, и нет ли дефектов в этих изменениях. Номера находок, исправление которых ты проверил по этому "
+    "диффу, перечисли в fixed; неисправленные P0–P1 останутся блокирующими сами, повторять их не нужно. Находки круга "
+    "{round}:\n{listed}":
+        "\n\nThis is review round {number}. The diff below holds only the changes after round {round} (HEAD {head}). "
+        "Check whether its findings are fixed and whether these changes have defects. List in fixed the numbers of "
+        "the findings whose fix you checked in this diff; unfixed P0–P1 stay blocking by themselves, no need to "
+        "repeat them. Findings of round {round}:\n{listed}",
+    "тесты не прогонялись на коде базы (квитанция старше этой проверки): запусти test снова":
+        "the tests did not run on the base's code (the receipt is older than this check): run test again",
+    "ревью {reviewer}: {findings} находок, P0–P1 блокируют: {blocking}, не подтверждено: {unconfirmed}, оспорено: "
+    "{disputes}":
+        "review {reviewer}: {findings} findings, P0–P1 blocking: {blocking}, unconfirmed: {unconfirmed}, disputed: "
+        "{disputes}",
+    "(находок не было)": "(there were no findings)",
+    "\n\nАвтор заявил, что изменение не меняет поведение, поэтому ни один тест не падает на старом коде: {reason}. "
+    "Проверь это утверждение: изменение поведения без теста — находка.":
+        "\n\nThe author states that the change keeps the behaviour, so no test fails on the old code: {reason}. "
+        "Check this claim: a change of behaviour without a test is a finding.",
+    "{vcs}: копии на базе нет, тесты на старом коде не прогонялись": "{vcs}: no copy at the base, the tests did not run on the old code",
+    "нет общей базы с {default}": "no common base with {default}",
+    "нечего публиковать: HEAD уже в {default} (после push — test --base REV)":
+        "nothing to publish: HEAD is in {default} already (after a push: test --base REV)",
+    "изменены только тесты и документы": "only tests and documents changed",
+    "на базе {base} раннер не запустился: проверка на старом коде невозможна":
+        "the runner did not start on the base {base}: the check on the old code is impossible",
+    "нет успешного прогона тестов на HEAD {head}: python3 ~/.claude/hooks/review_evidence.py test --repo {root} -- "
+    "<go test ... | pytest ... | npm test>":
+        "no passing test run on HEAD {head}: python3 ~/.claude/hooks/review_evidence.py test --repo {root} -- "
+        "<go test ... | pytest ... | npm test>",
+    "тесты: `{command}` -> 0 за {seconds} с": "tests: `{command}` -> 0 in {seconds} s",
+    "нет независимого ревью диффа HEAD {head}: python3 ~/.claude/hooks/review_evidence.py review --repo {root} "
+    "--requirements <тикет/описание PR>":
+        "no independent review of the diff of HEAD {head}: python3 ~/.claude/hooks/review_evidence.py review --repo "
+        "{root} --requirements <ticket/PR description>",
+    "дополнительный круг ревью {round}: {reason}": "extra review round {round}: {reason}",
+    "ревьюер не проверял довод «{stated}» (--no-behavior-change): запусти review еще раз":
+        "the reviewer did not check the claim \"{stated}\" (--no-behavior-change): run review again",
+    "дифф длиннее {limit} символов: ревьюер видел только его начало ({files} файлов в диффе)":
+        "the diff is longer than {limit} characters: the reviewer saw only its beginning ({files} files in the diff)",
+    "не подтверждена запуском, публикацию не останавливает: #{index} {priority} {file}:{line} — {title}":
+        "not confirmed by a run, does not stop the publication: #{index} {priority} {file}:{line} — {title}",
+    "находка #{index} {priority} {file}:{line} — {title}. Исправь (новый коммит, новое ревью) или оспорь: "
+    "review_evidence.py dispute {index} --reason '...'":
+        "finding #{index} {priority} {file}:{line} — {title}. Fix it (a new commit, a new review) or dispute it: "
+        "review_evidence.py dispute {index} --reason '...'",
+    "оспорена #{index} {priority} {title}: {reason}": "disputed #{index} {priority} {title}: {reason}",
+    "--base {base} не покрывает коммиты HEAD, которых нет в {default}":
+        "--base {base} does not cover the commits of HEAD that are not in {default}",
+    "✔ подтверждена: {command}": "✔ confirmed: {command}",
+    "Доработки (в описание PR, отдельной задачей; новый круг ревью ради них не нужен):":
+        "Follow-ups (into the PR description, as a separate task; they need no new review round):",
+    "на базе {base} тесты падают и без новых тестов (копии не хватает файлов вне git?): проверка на старом коде "
+    "невозможна":
+        "on the base {base} the tests fail without the new tests too (the copy lacks files outside git?): the check "
+        "on the old code is impossible",
+    "поведение, по словам автора, не меняется: {reason}": "the behaviour does not change, says the author: {reason}",
+    "чистота рабочей копии при прогоне `{command}` не проверена (status не успел)":
+        "whether the working copy stayed clean during `{command}` is not checked (the status ran out of time)",
+    "--base {base} не покрывает коммиты HEAD, которых нет в {default}: дифф от нее скрыл бы их":
+        "--base {base} does not cover the commits of HEAD that are not in {default}: a diff from it would hide them",
+    "после круга {round} менялись только тесты и документы": "only tests and documents changed after round {round}",
+    "третий круг ревью не нужен: круг {round} (HEAD {head}) не оставил блокирующих находок. Публикуй его HEAD, а новые "
+    "изменения вынеси в отдельный PR, или, если без них нельзя (например, упал обязательный CI), запусти review "
+    "--extra-round '<почему>'; P2/P3 — в доработки:\n":
+        "a third review round is not needed: round {round} (HEAD {head}) left no blocking findings. Publish its HEAD "
+        "and move new changes into a separate PR, or, if they cannot wait (a required CI failed, for example), run "
+        "review --extra-round '<why>'; P2/P3 go to the follow-ups:\n",
+    "дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа сходится за 1-2 круга":
+        "the diff has {size} lines of code (more than {split_lines}): split the PR by topic, a smaller diff's review "
+        "converges in 1-2 rounds",
+    # review_gate
+    "Мерж PR — только по просьбе человека.": "A PR is merged only at a person's request.",
+    "Push заблокирован: не удалось заранее определить ветку (переменная, подстановка или неизвестная текущая ветка), а "
+    "в основную ветку код попадает только через PR. Назови ветку явно: `git push -u origin <ветка>`.":
+        "Push blocked: the branch could not be told in advance (a variable, a substitution or an unknown current "
+        "branch), and code reaches the main branch only through a PR. Name the branch: `git push -u origin <branch>`.",
+    "Push в {branch} заблокирован: код попадает в основную ветку только через PR. Закоммить в рабочую ветку, запушь ее "
+    "и открой PR (`gh pr create`).":
+        "Push to {branch} blocked: code reaches the main branch only through a PR. Commit to a working branch, push "
+        "it and open a PR (`gh pr create`).",
+    "Темы репозитория добавляет только человек: тема {direct_push_topic} разрешает агентам пушить прямо в main, и ее "
+    "нельзя отличить по тексту команды. Попроси человека добавить тему самому.":
+        "Only a person adds repository topics: the topic {direct_push_topic} lets agents push straight to main, and "
+        "the command text cannot tell it apart. Ask the person to add the topic themselves.",
+    "`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь "
+    "путь и текст запроса прямо в команду (`-f query='...'`).":
+        "`gh api` with a path or query from a variable, a file or stdin is blocked: the gate cannot see what it "
+        "changes. Put the path and the query text into the command itself (`-f query='...'`).",
+    "Запись кода или веток через `gh api` заблокирована: код попадает в репозиторий через push рабочей ветки и PR.":
+        "Writing code or branches through `gh api` is blocked: code reaches the repository through a push of a "
+        "working branch and a PR.",
+    "Команда остановлена: гейт публикации не проверил ее за {deadline} с. Повтори команду.":
+        "Command stopped: the publication gate did not check it within {deadline} s. Repeat the command.",
+    "Публикация PR заблокирована: доказательства не проверены за {deadline} с. Повтори команду.":
+        "PR publication blocked: the evidence was not checked within {deadline} s. Repeat the command.",
+    "Публикация PR заблокирована, не хватает доказательств:\n- ": "PR publication blocked, evidence is missing:\n- ",
+    " Попроси его смержить PR самому.": " Ask them to merge the PR themselves.",
+    "Публикация PR заблокирована: доказательства не проверены ({name}: {error})":
+        "PR publication blocked: the evidence was not checked ({name}: {error})",
+    "\nПредупреждения:\n- ": "\nWarnings:\n- ",
+    # shell_quoting
+    "Обратная кавычка внутри \"...\" у {program}: shell выполнит `{body}` как команду раньше, чем скрипт запустится. "
+    "Запиши скрипт в файл (Write) и запусти {program} -I ФАЙЛ, или возьми его в одинарные кавычки.":
+        "A backtick inside \"...\" of {program}: the shell runs `{body}` as a command before the script starts. "
+        "Write the script to a file (Write) and run {program} -I FILE, or put it in single quotes.",
+}
