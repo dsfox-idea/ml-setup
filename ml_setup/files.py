@@ -27,19 +27,35 @@ TOOL_BLOCK = re.compile(r"<!-- ([\w.-]+):start -->.*?<!-- \1:end -->\n?", re.S)
 @dataclass
 class Backups:
     root: Path
-    # One folder per run: two runs within a second must not share it (microseconds).
+    # One folder per run, named by its start; claimed on the first copy (see _folder).
     stamp: str = field(default_factory=lambda: datetime.now().strftime("%Y%m%d-%H%M%S-%f"))
     dry_run: bool = False
     saved: dict = field(default_factory=dict)  # path -> its copy made in this run
+    claimed: bool = False
+
+    def _folder(self) -> Path:
+        """The run's own folder: a clock too coarse to tell two runs apart (Windows) gives the later one a suffix."""
+        if not self.claimed:
+            self.root.mkdir(parents=True, exist_ok=True)
+            base, number = self.stamp, 1
+            while True:
+                try:
+                    (self.root / self.stamp).mkdir()
+                    break
+                except FileExistsError:
+                    number += 1
+                    self.stamp = f"{base}-{number}"
+            self.claimed = True
+        return self.root / self.stamp
 
     def save(self, path: Path, home: Path) -> Path:
         """Where the copy of `path` goes; made there unless this is a dry run."""
         relative = path.relative_to(home) if path.is_relative_to(home) else Path(path.name)
-        target = self.root / self.stamp / relative
         if self.dry_run:
-            return target
+            return self.root / self.stamp / relative
         if path in self.saved:
             return self.saved[path]  # saved already in this run: that copy is the one from before the setup
+        target = self._folder() / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         partial = target.with_name(target.name + ".part")  # a backup cut short must not pass for a whole one
         shutil.copy2(path, partial)
