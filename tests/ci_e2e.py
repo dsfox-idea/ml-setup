@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -26,6 +27,20 @@ MARKER = "<!-- ml-setup:start -->"
 # Every download goes to a closed local port: git, uv, npm, curl and gh fail at once instead of reaching the net.
 OFFLINE = {name: "http://127.0.0.1:9" for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy")}
 OFFLINE_LIMIT = 600
+# What the report says, in the language of the answers file.
+SAYS = {
+    "stopped": {"ru": "✖ Сетап остановлен на шаге", "en": "✖ The setup stopped at the step"},
+    "partial": {"ru": "⚠ Сетап установлен частично", "en": "⚠ The setup is installed in part"},
+    "hints": {"ru": "Сделай вручную:", "en": "Do by hand:"},
+    "installed": {"ru": "✔ Сетап установлен", "en": "✔ The setup is installed"},
+    "nothing changed": {"ru": "Изменено: ничего, все уже было настроено", "en": "Changed: nothing, everything was set up already"},
+    "no hand edits": {"ru": "Сетап вручную не менялся.", "en": "Nobody changed the setup by hand."},
+}
+LANGUAGE = "ru"
+
+
+def says(what: str) -> str:
+    return SAYS[what][LANGUAGE]
 
 
 def wizard(*arguments: str, expect: tuple[int, ...] = (0,), extra_env: dict[str, str] | None = None) -> str:
@@ -46,8 +61,8 @@ def install_without_network(answers: Path) -> None:
     output = wizard("install", "--answers", str(answers), "--yes", expect=(2, 3), extra_env=OFFLINE)
     elapsed = time.monotonic() - started
     assert elapsed < OFFLINE_LIMIT, f"the setup without network took {elapsed:.0f} s"
-    assert "✖ Сетап остановлен на шаге" in output or "⚠ Сетап установлен частично" in output, "no verdict"
-    assert "Сделай вручную:" in output, "no hint what to do"
+    assert says("stopped") in output or says("partial") in output, "no verdict"
+    assert says("hints") in output, "no hint what to do"
 
 
 def text(path: Path) -> str:
@@ -108,18 +123,22 @@ def main() -> int:
     offline = bool(arguments) and arguments[0] == "offline"
     arguments = arguments[1:] if offline else arguments
     answers = Path(arguments[0]) if arguments else REPOSITORY / "tests" / "ci-answers.json"
-    agents = json.loads(answers.read_text(encoding="utf-8"))["agents"]
+    global LANGUAGE
+    data = json.loads(answers.read_text(encoding="utf-8"))
+    agents, LANGUAGE = data["agents"], data.get("language", "ru")
     if offline:
         install_without_network(answers)
         print(f"ci_e2e offline ({', '.join(agents)}): ok")
         return 0
     first = wizard("install", "--answers", str(answers), "--yes", "--verbose")
-    assert "✔ Сетап установлен" in first, "no success verdict after the continued install"
+    assert says("installed") in first, "no success verdict after the continued install"
     check_installed(agents)
+    rules = text(HOME / ".claude" / "CLAUDE.md") + text(CODEX / "AGENTS.md")
+    assert (re.search("[\u0400-\u04ff]", rules) is not None) == (LANGUAGE == "ru"), f"rules not in {LANGUAGE}"
     second = wizard("install", "--answers", str(answers), "--yes")
-    assert "Изменено: ничего, все уже было настроено" in second, "the second run changed something"
+    assert says("nothing changed") in second, "the second run changed something"
     status = wizard("status")
-    assert "Сетап вручную не менялся." in status, "status reports hand edits right after an install"
+    assert says("no hand edits") in status, "status reports hand edits right after an install"
     wizard("uninstall", "--yes")
     check_removed()
     print(f"ci_e2e ({', '.join(agents)}): ok")

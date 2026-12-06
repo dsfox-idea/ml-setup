@@ -8,6 +8,7 @@ import re
 import shlex
 from pathlib import Path
 
+from .i18n import tr
 from .detect import Environment
 from .files import Backups, FileWriter, ManagedBlock, ReplaceQuestion
 from .layers import LayerStack
@@ -124,23 +125,23 @@ class Installer:
 
     def steps(self, profile: Profile, stack: LayerStack) -> list[Step]:
         """The setup in order. Programs first: the rest calls them; logins last: nothing before them needs one."""
-        steps = [self._step("programs", "Программы", lambda: self._step_programs(profile), kind="programs",
-                      hint="поставь недостающую программу сам (или открой новый терминал) и запусти setup снова")]
+        steps = [self._step("programs", tr("Программы"), lambda: self._step_programs(profile), kind="programs",
+                      hint=tr("поставь недостающую программу сам (или открой новый терминал) и запусти setup снова"))]
         if profile.github_mcp:
             steps.append(self._step("gh", "GitHub CLI", self._step_gh, optional=True, kind="programs",
-                              hint="поставь GitHub CLI (https://cli.github.com) и запусти setup снова"))
+                              hint=tr("поставь GitHub CLI (https://cli.github.com) и запусти setup снова")))
         steps += [
-            self._step("hook_python", "Python для хуков", self._step_hook_python, kind="programs"),
-            self._step("files", "Файлы, хуки и скиллы", lambda: self._step_files(profile, stack)),
-            self._step("rules", "Правила", lambda: self._step_rules(profile, stack)),
-            self._step("settings", "Настройки агентов", lambda: self._step_settings(profile, stack),
-                 hint="исправь или убери файл из сообщения и запусти setup снова"),
+            self._step("hook_python", tr("Python для хуков"), self._step_hook_python, kind="programs"),
+            self._step("files", tr("Файлы, хуки и скиллы"), lambda: self._step_files(profile, stack)),
+            self._step("rules", tr("Правила"), lambda: self._step_rules(profile, stack)),
+            self._step("settings", tr("Настройки агентов"), lambda: self._step_settings(profile, stack),
+                 hint=tr("исправь или убери файл из сообщения и запусти setup снова")),
             self._step("statem", "StateM", self._step_statem, kind="programs"),
-            self._step("mcp", "MCP-серверы", lambda: self._step_mcp(profile), kind="mcp"),
-            self._step("plugins", "Плагины Claude", lambda: self._step_plugins(profile), optional=profile.uses("claude"),
+            self._step("mcp", tr("MCP-серверы"), lambda: self._step_mcp(profile), kind="mcp"),
+            self._step("plugins", tr("Плагины Claude"), lambda: self._step_plugins(profile), optional=profile.uses("claude"),
                        kind="plugins"),
-            self._step("logins", "Входы", lambda: self._step_logins(profile), optional=True, kind="logins",
-                       hint="войди позже: " + ", ".join(LOGIN_HINTS[tool] for tool in self._pending_logins(profile))),
+            self._step("logins", tr("Входы"), lambda: self._step_logins(profile), optional=True, kind="logins",
+                       hint=tr("войди позже: ") + ", ".join(LOGIN_HINTS[tool] for tool in self._pending_logins(profile))),
             self._step("github_mcp", "GitHub MCP", lambda: self._step_github_mcp(profile), kind="mcp"),
         ]
         return steps
@@ -176,7 +177,7 @@ class Installer:
         try:
             action()
         finally:
-            self.changes += [Change(ChangeKind.ADDED, f"поставлен {tool}") for tool in sorted(set(self.environment.tools) - before)]
+            self.changes += [Change(ChangeKind.ADDED, tr("поставлен {tool}", tool=tool)) for tool in sorted(set(self.environment.tools) - before)]
         return self._progress()
 
     def _step_programs(self, profile: Profile) -> StepResult:
@@ -186,22 +187,22 @@ class Installer:
             node_warning = self.toolchain.ensure_node()
             node_after = self.toolchain.node_version()
             if node_before is not None and node_after is not None and node_after != node_before:
-                self.changes.append(Change(ChangeKind.UPDATED, f"Node.js обновлен до {node_after[0]}.{node_after[1]}"))
+                self.changes.append(Change(ChangeKind.UPDATED, tr("Node.js обновлен до {major}.{minor}", major=node_after[0], minor=node_after[1])))
             if node_warning and node_warning not in self.warnings:
                 self.warnings.append(node_warning)
             for agent in profile.agents:
                 self.toolchain.ensure(agent)
             if not self.environment.has("uv"):
-                raise ToolchainError("uv не найден: запускай визард через setup.sh / setup.ps1, они его ставят")
+                raise ToolchainError(tr("uv не найден: запускай визард через setup.sh / setup.ps1, они его ставят"))
 
         changes = self._installing(ensure)
-        return self._result(changes, "все уже стояли")
+        return self._result(changes, tr("все уже стояли"))
 
     def _step_gh(self) -> StepResult:
-        return self._result(self._installing(lambda: self.toolchain.ensure("gh")), "уже стоит")
+        return self._result(self._installing(lambda: self.toolchain.ensure("gh")), tr("уже стоит"))
 
     def _step_hook_python(self) -> StepResult:
-        return self._result(self._changes_during(self._hook_venv), "уже есть", "создан")
+        return self._result(self._changes_during(self._hook_venv), tr("уже есть"), tr("создан"))
 
     def _step_files(self, profile: Profile, stack: LayerStack) -> StepResult:
         def write() -> None:
@@ -209,7 +210,8 @@ class Installer:
             contents.update(ExternalSkills(self.layout, self.runner, self.ledger, self._tool("git"), journal=self.journal).contents(profile.agents))
             wrapper = self.layout.data_dir / "mcp" / "github_mcp.py"
             contents[wrapper] = (MCP_REPOSITORY / "mcp" / "github_mcp.py").read_bytes()
-            hook_config = stack.hook_config(self._renderer)
+            # The hooks answer in the setup's language: they read it here, as they cannot import the wizard.
+            hook_config = {**stack.hook_config(self._renderer), "language": profile.language}
             if hook_config:
                 contents[self.layout.config_dir / "hooks.json"] = (json.dumps(hook_config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
             for path, data in sorted(contents.items()):
@@ -220,13 +222,13 @@ class Installer:
 
         self._file_count = 0
         changes = self._changes_during(write)
-        return self._result(changes, f"{self._file_count} на месте, без изменений",
-                            f"изменено {sum(map(is_change, changes))}, без изменений "
-                            f"{max(self._file_count - sum(map(is_change, changes)), 0)}")
+        return self._result(changes, tr("{file_count} на месте, без изменений", file_count=self._file_count),
+                            tr("изменено {changed}, без изменений {unchanged}", changed=sum(map(is_change, changes)),
+                               unchanged=max(self._file_count - sum(map(is_change, changes)), 0)))
 
     def _step_rules(self, profile: Profile, stack: LayerStack) -> StepResult:
         rules = {agent: stack.rules_text(self._renderer, agent) for agent in ("claude", "codex")}
-        return self._result(self._changes_during(lambda: self._blocks(profile, rules)), "уже актуальны")
+        return self._result(self._changes_during(lambda: self._blocks(profile, rules)), tr("уже актуальны"))
 
     def _step_settings(self, profile: Profile, stack: LayerStack) -> StepResult:
         def apply() -> None:
@@ -236,7 +238,7 @@ class Installer:
                 self._remove_claude_settings()
             self._codex_hooks(profile, stack)
 
-        return self._result(self._changes_during(apply), "уже актуальны")
+        return self._result(self._changes_during(apply), tr("уже актуальны"))
 
     def _step_statem(self) -> StepResult:
         statem = StatemInstaller(self.layout, self.runner, self.ledger, self._tool("uv"), self._tool("git"), self.journal)
@@ -247,7 +249,7 @@ class Installer:
             finally:
                 self.changes += statem.changes
 
-        return self._result(self._changes_during(apply), "уже стоит")
+        return self._result(self._changes_during(apply), tr("уже стоит"))
 
     def _github_names(self) -> set[str]:
         return {entry["name"] for entry in McpCatalog().entries if entry["choice"] == "github"}
@@ -257,33 +259,33 @@ class Installer:
         github = self._github_names()
         changes = self._changes_during(lambda: self._apply_mcp(profile, github=False, without=github,
                                                                keep=github if profile.github_mcp else set()))
-        return self._result(changes, "уже подключены", mcp_summary(changes))
+        return self._result(changes, tr("уже подключены"), mcp_summary(changes))
 
     def _step_github_mcp(self, profile: Profile) -> StepResult:
         github = self._github_names()
         if not profile.github_mcp:
             changes = self._changes_during(lambda: self._apply_mcp(profile, github=False, only=github))
-            return self._result(changes, "не выбран", mcp_summary(changes))
+            return self._result(changes, tr("не выбран"), mcp_summary(changes))
         if not self.environment.has("gh"):
-            return StepResult(Status.SKIPPED_BY_CHOICE, "нет GitHub CLI",
-                              hint="поставь GitHub CLI (https://cli.github.com) и запусти setup снова: GitHub MCP подключится")
+            return StepResult(Status.SKIPPED_BY_CHOICE, tr("нет GitHub CLI"),
+                              hint=tr("поставь GitHub CLI (https://cli.github.com) и запусти setup снова: GitHub MCP подключится"))
         # A dry run with a person plans the sign-in the real run would offer them at the end.
         if not self.environment.gh_logged_in and not (self.runner.dry_run and self._ask):
-            return StepResult(Status.SKIPPED_BY_CHOICE, "ждет входа в GitHub",
-                              hint=f"войди в GitHub ({LOGIN_HINTS['gh']}) и запусти setup снова: GitHub MCP подключится")
+            return StepResult(Status.SKIPPED_BY_CHOICE, tr("ждет входа в GitHub"),
+                              hint=tr("войди в GitHub ({gh}) и запусти setup снова: GitHub MCP подключится", gh=LOGIN_HINTS['gh']))
         changes = self._changes_during(lambda: self._apply_mcp(profile, github=True, only=github))
-        return self._result(changes, "уже подключен", mcp_summary(changes))
+        return self._result(changes, tr("уже подключен"), mcp_summary(changes))
 
     def _step_plugins(self, profile: Profile) -> StepResult:
         plugins = PluginInstaller(self.environment, self.runner, self.ledger, self.journal)
         if not profile.uses("claude") and not ((self.ledger.plugins or self.ledger.marketplaces) and self.environment.has("claude")):
-            return StepResult(Status.UNCHANGED, "Claude Code не выбран")
+            return StepResult(Status.UNCHANGED, tr("Claude Code не выбран"))
         try:
             plugins.apply() if profile.uses("claude") else plugins.remove_all()
         finally:
             self.changes += plugins.changes
             self.warnings += [warning for warning in plugins.warnings if warning not in self.warnings]
-        return self._result(self._progress(), "уже стоят")
+        return self._result(self._progress(), tr("уже стоят"))
 
     def _pending_logins(self, profile: Profile) -> list[str]:
         pending = [agent for agent in profile.agents if not self._logged_in(agent)]
@@ -294,20 +296,19 @@ class Installer:
     def _step_logins(self, profile: Profile) -> StepResult:
         pending = self._pending_logins(profile)
         if not pending:
-            return StepResult(Status.UNCHANGED, "все входы уже выполнены")
+            return StepResult(Status.UNCHANGED, tr("все входы уже выполнены"))
         # Every sign-in is offered in turn; one that fails does not cancel the others. The failures then fail the
         # step (retry, skip or stop), and a retry offers only the sign-ins still missing.
         outcomes, later, failures = [], [], []
         for tool in pending:
             title = LOGIN_TITLES[tool]
             try:
-                if self.prompter.choose(f"login:{tool}", f"{title}: вход не выполнен. Войти сейчас? Откроется браузер; "
-                                        "Ctrl+C — пропустить вход", [("login", "Войти сейчас"), ("later", "Позже")],
+                if self.prompter.choose(f"login:{tool}", tr("{title}: вход не выполнен. Войти сейчас? Откроется браузер; Ctrl+C — пропустить вход", title=title), [("login", tr("Войти сейчас")), ("later", tr("Позже"))],
                                         "login" if self._ask else "later") == "login":
                     self._login(tool, title)
             except KeyboardInterrupt:
                 log.info("login %s: skipped with Ctrl+C at the question", tool)
-                self.prompter.show(f"\n{title}: вход пропущен.")
+                self.prompter.show(tr("\n{title}: вход пропущен.", title=title))
             except ToolchainError as error:
                 failures.append(f"{tool}: {error}")
             done = self._logged_in(tool)
@@ -317,7 +318,7 @@ class Installer:
         if failures:
             raise ToolchainError("; ".join(failures))
         status = Status.DONE if not later else Status.SKIPPED_BY_CHOICE
-        return StepResult(status, "  ".join(outcomes), hint="войди позже: " + ", ".join(later) if later else "")
+        return StepResult(status, "  ".join(outcomes), hint=tr("войди позже: ") + ", ".join(later) if later else "")
 
     def _login(self, tool: str, title: str) -> None:
         """A sign-in cancelled with Ctrl+C is skipped; one that failed fails the step (retry, skip or stop)."""
@@ -325,7 +326,7 @@ class Installer:
             self.toolchain.login(tool)
         except KeyboardInterrupt:
             log.warning("login %s: cancelled", tool)
-            self.prompter.show(f"\n{title}: вход пропущен, продолжаю.")
+            self.prompter.show(tr("\n{title}: вход пропущен, продолжаю.", title=title))
 
     def _hook_venv(self) -> None:
         if not self.hook_python.exists():
@@ -333,7 +334,7 @@ class Installer:
                 self.ledger.created(self.layout.venv)
                 self.journal.save()  # on record before it exists: a killed run's venv is the setup's
             self.runner.run([self._tool("uv"), "venv", "--quiet", "--python", PYTHON_VERSION, str(self.layout.venv)], timeout=DOWNLOAD)
-            self.changes.append(Change(ChangeKind.ADDED, f"создан Python для хуков: {self.layout.venv}"))
+            self.changes.append(Change(ChangeKind.ADDED, tr("создан Python для хуков: {venv}", venv=self.layout.venv)))
 
     # ---- rules blocks --------------------------------------------------------------------------------------------
 
@@ -343,7 +344,7 @@ class Installer:
             if profile.uses(agent):
                 self._put_block(agent, path, rules[agent])
             elif str(path) in self.ledger.blocks:
-                self._take_block(path, Change(ChangeKind.REMOVED, f"правила сетапа убраны из {path}"))
+                self._take_block(path, Change(ChangeKind.REMOVED, tr("правила сетапа убраны из {path}", path=path)))
 
     def _put_block(self, agent: str, path: Path, rules: str) -> None:
         block = ManagedBlock(path)
@@ -352,16 +353,16 @@ class Installer:
         # An edited block is asked about first, also when the person's text is about to move to .bak.
         if (state is not None and current is not None and state.get("digest") is not None
                 and digest(current.encode()) != state["digest"] and current != rules.strip()):
-            if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} (ты его правил)", current, rules.strip()):
-                self.changes.append(Change(ChangeKind.KEPT, f"блок правил оставлен с твоими правками: {path}"))
+            if not self.question.allows(f"rules:{agent}", tr("Блок правил сетапа в {path} (ты его правил)", path=path), current, rules.strip()):
+                self.changes.append(Change(ChangeKind.KEPT, tr("блок правил оставлен с твоими правками: {path}", path=path)))
                 return
         recorded = Path(state["backup"]) if state and state.get("backup") else None
         # A move to .bak that a killed run did not finish: the .bak is written and on record, the file not yet.
         unfinished = state is not None and recorded is not None and recorded.exists() and state.get("digest") is None
         if state is not None and current is None and path.is_file() and not unfinished:
             # The person removed the setup's block from a file the setup shares with them: asked, as before.
-            if not self.question.allows(f"rules:{agent}", f"Блок правил сетапа в {path} удален тобой; вернуть его", "", rules.strip()):
-                self.changes.append(Change(ChangeKind.KEPT, f"блок правил не возвращен: {path}"))
+            if not self.question.allows(f"rules:{agent}", tr("Блок правил сетапа в {path} удален тобой; вернуть его", path=path), "", rules.strip()):
+                self.changes.append(Change(ChangeKind.KEPT, tr("блок правил не возвращен: {path}", path=path)))
                 keep = str(recorded) if recorded is not None and recorded.exists() else None
                 self.ledger.blocks[str(path)] = {**state, "backup": keep}
                 return
@@ -396,23 +397,23 @@ class Installer:
                     self.journal.write_bytes(backup, path.read_bytes(), mode)  # the whole file: byte for byte, line endings too
                 else:
                     self.journal.write_bytes(backup, own.encode("utf-8"), mode)
-                self.changes.append(Change(ChangeKind.ADDED, f"твои правила сохранены: {backup}"))
+                self.changes.append(Change(ChangeKind.ADDED, tr("твои правила сохранены: {backup}", backup=backup)))
         text = ManagedBlock.with_tool_blocks(ManagedBlock.alone(rules), tools) if backup else block.merged(rules)
         # On record before the file is written (a created file stays the setup's). Only a move to .bak is marked
         # unfinished (digest None): an update killed midway must not be rebuilt from the .bak.
         self.ledger.blocks[str(path)] = {**state, "digest": None if backup else state.get("digest")}
         if not path.is_file() or path.read_text(encoding="utf-8") != text:
-            self._write_text(path, text, Change(ChangeKind.UPDATED, f"правила обновлены: {path}"))
+            self._write_text(path, text, Change(ChangeKind.UPDATED, tr("правила обновлены: {path}", path=path)))
         if backup is None and recorded is not None and recorded.exists() and self.continues_unfinished_run:
             backup = recorded  # the run that moved it did not get to its report: say it again
         if backup:
             if self.runner.dry_run:
-                self.warnings.append(f"Твой {path.name} будет сохранен в {self._short(str(backup))}, а файл получит правила "
-                                     "сетапа; вернуть его можно будет через setup uninstall")
+                self.warnings.append(tr("Твой {name} будет сохранен в {backup}, а файл получит правила сетапа; вернуть его можно будет через "
+                                        "setup uninstall", name=path.name, backup=self._short(str(backup))))
             else:
-                self.warnings.append(f"Твой прежний {path.name} сохранен в {self._short(str(backup))}: правила сетапа заменили "
-                                     f"его. Вернуть: setup uninstall. Вручную: {self._restore_command(backup, path)} "
-                                     "(тогда следующий запуск setup снова заменит файл)")
+                self.warnings.append(tr("Твой прежний {name} сохранен в {backup}: правила сетапа заменили его. Вернуть: setup uninstall. "
+                                        "Вручную: {command} (тогда следующий запуск setup снова заменит файл)",
+                                        name=path.name, backup=self._short(str(backup)), command=self._restore_command(backup, path)))
         self.ledger.blocks[str(path)] = {**state, "digest": digest(rules.strip().encode())}
 
     def _restore_command(self, backup: Path, path: Path) -> str:
@@ -465,7 +466,7 @@ class Installer:
             # The file holds only the setup's rules and other tools' blocks: the person's own file comes back from
             # .bak, with those blocks as the tools keep them now. The .bak is brought up to date first and then
             # becomes the file in one step, so a killed run leaves either the .bak or the restored file.
-            self.changes.append(Change(ChangeKind.RESTORED, f"твой прежний {path.name} возвращен из {backup}"))
+            self.changes.append(Change(ChangeKind.RESTORED, tr("твой прежний {name} возвращен из {backup}", name=path.name, backup=backup)))
             try:
                 saved = backup.read_text(encoding="utf-8")
             except UnicodeDecodeError:
@@ -479,11 +480,10 @@ class Installer:
             self.ledger.blocks.pop(str(path), None)
             return
         if backup is not None and backup.is_file():
-            self.warnings.append(f"В {path} после сетапа появился другой текст, поэтому прежний файл не возвращен "
-                                 f"поверх него: он лежит в {backup}")
+            self.warnings.append(tr("В {path} после сетапа появился другой текст, поэтому прежний файл не возвращен поверх него: он лежит в {backup}", path=path, backup=backup))
         if remaining is not None:
             if state.get("created") and not remaining.strip():
-                self.changes.append(Change(ChangeKind.REMOVED, f"удален файл, созданный сетапом: {path}"))
+                self.changes.append(Change(ChangeKind.REMOVED, tr("удален файл, созданный сетапом: {path}", path=path)))
                 self.journal.remove(path)
             else:
                 self._write_text(path, remaining, change)
@@ -537,7 +537,7 @@ class Installer:
         if profile.permission_mode == "auto":
             desired.setdefault("permissions", {})["defaultMode"] = "auto"
         SettingKeys(document, self.ledger.settings.setdefault("claude", {})).apply(desired)
-        self._save_json(document, "настройки Claude Code", ChangeKind.UPDATED)
+        self._save_json(document, tr("настройки Claude Code"), ChangeKind.UPDATED)
 
     def _remove_claude_settings(self) -> None:
         path = self.layout.claude_dir / "settings.json"
@@ -550,7 +550,7 @@ class Installer:
         SettingKeys(document, self.ledger.settings.setdefault("claude", {})).remove_all()
         self.ledger.claude_hooks = []
         self.ledger.settings.pop("claude", None)
-        self._save_json(document, "настройки сетапа убраны из Claude Code", ChangeKind.REMOVED)
+        self._save_json(document, tr("настройки сетапа убраны из Claude Code"), ChangeKind.REMOVED)
 
     def _codex_hooks(self, profile: Profile, stack: LayerStack) -> None:
         entries = self._hook_entries(profile, stack, "codex") if profile.uses("codex") else []
@@ -564,8 +564,8 @@ class Installer:
             table.remove([HookEntry.from_dict(item) for item in self.ledger.codex_hooks])
             table.restore(self.ledger.replaced_hooks.pop("codex", []))
         self.ledger.codex_hooks = [entry.as_dict() for entry in entries]
-        if self._save_json(document, "хуки Codex", ChangeKind.UPDATED) and entries:
-            self.warnings.append("Codex спросит подтверждение для новых хуков при первом запуске: это его защита, так и задумано")
+        if self._save_json(document, tr("хуки Codex"), ChangeKind.UPDATED) and entries:
+            self.warnings.append(tr("Codex спросит подтверждение для новых хуков при первом запуске: это его защита, так и задумано"))
 
     def _save_json(self, document: JsonDocument, label: str, kind: ChangeKind) -> bool:
         if not document.changed:
@@ -626,14 +626,14 @@ class Installer:
             table.remove([HookEntry.from_dict(item) for item in self.ledger.codex_hooks])
             table.restore(self.ledger.replaced_hooks.pop("codex", []))
             self.ledger.codex_hooks = []
-            self._save_json(document, "хуки сетапа убраны из Codex", ChangeKind.REMOVED)
+            self._save_json(document, tr("хуки сетапа убраны из Codex"), ChangeKind.REMOVED)
         for name in list(self.ledger.blocks):
-            self._take_block(Path(name), Change(ChangeKind.REMOVED, f"правила сетапа убраны из {name}"))
+            self._take_block(Path(name), Change(ChangeKind.REMOVED, tr("правила сетапа убраны из {name}", name=name)))
         self.writer.remove_unowned(set())
         self.changes += self.writer.changes
         for name in reversed(self.ledger.created_paths):
             path = Path(name)
-            self.changes.append(Change(ChangeKind.REMOVED, f"удалено созданное сетапом: {path}"))
+            self.changes.append(Change(ChangeKind.REMOVED, tr("удалено созданное сетапом: {path}", path=path)))
             self.journal.remove(path)
         self.ledger.created_paths = []
 
@@ -645,15 +645,15 @@ class Installer:
         for name, recorded in sorted(self.ledger.files.items()):
             path = Path(name)
             if not path.is_file():
-                found.append(f"удален: {path}")
+                found.append(tr("удален: {path}", path=path))
             elif digest(path.read_bytes()) != recorded:
-                found.append(f"изменен вручную: {path}")
+                found.append(tr("изменен вручную: {path}", path=path))
         for name, state in sorted(self.ledger.blocks.items()):
             content = ManagedBlock(Path(name)).content()
             if content is None:
-                found.append(f"блок правил удален: {name}")
+                found.append(tr("блок правил удален: {name}", name=name))
             elif state.get("digest") is not None and digest(content.encode()) != state["digest"]:
-                found.append(f"блок правил изменен вручную: {name}")
+                found.append(tr("блок правил изменен вручную: {name}", name=name))
         for path, hooks, keys in ((self.layout.claude_dir / "settings.json", self.ledger.claude_hooks,
                                    self.ledger.settings.get("claude")),
                                   (self.layout.codex_dir / "hooks.json", self.ledger.codex_hooks, None)):
@@ -664,10 +664,11 @@ class Installer:
                 missing = HookTable(document).missing([HookEntry.from_dict(item) for item in hooks])
                 changed = SettingKeys(document, json.loads(json.dumps(keys))).drift() if keys else []
             except (ValueError, OSError, AttributeError, TypeError):
-                found.append(f"не читается: {path}")
+                found.append(tr("не читается: {path}", path=path))
                 continue
             for entry in missing:
-                found.append(f"хук удален или изменен вручную: {entry.event} {self._script_paths([entry])[0]} в {path}")
+                found.append(tr("хук удален или изменен вручную: {event} {script} в {path}", event=entry.event,
+                                 script=self._script_paths([entry])[0], path=path))
             for key in changed:
-                found.append(f"настройка изменена вручную: {key} в {path}")
+                found.append(tr("настройка изменена вручную: {key} в {path}", key=key, path=path))
         return found

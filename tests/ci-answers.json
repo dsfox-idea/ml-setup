@@ -1,4 +1,5 @@
 {
+  "language": "ru",
   "agents": ["claude"],
   "name": "CI Runner",
   "personal_email": "ci@example.org",

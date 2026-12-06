@@ -17,6 +17,7 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+from .i18n import tr
 from .detect import Environment, extend_path
 from .prompter import Prompter
 from .runner import DOWNLOAD, CommandError, CommandRunner
@@ -59,7 +60,7 @@ class ClaudeFromNpm:
     def platform(self) -> str:
         machine = self.MACHINES.get(platform.machine().lower())
         if machine is None:
-            raise ToolchainError(f"нет сборки Claude Code для {platform.machine()}")
+            raise ToolchainError(tr("нет сборки Claude Code для {machine}", machine=platform.machine()))
         if self.layout.is_windows:
             return f"win32-{machine}"
         if self.layout.is_macos:
@@ -75,7 +76,7 @@ class ClaudeFromNpm:
             dist = json.load(response)["dist"]
         algorithm, _, expected = dist["integrity"].partition("-")
         if algorithm != "sha512":
-            raise ToolchainError(f"npm-реестр дал контрольную сумму {algorithm}, а не sha512; Claude не установлен")
+            raise ToolchainError(tr("npm-реестр дал контрольную сумму {algorithm}, а не sha512; Claude не установлен", algorithm=algorithm))
         log.info("claude from %s", dist["tarball"])
         with tempfile.TemporaryDirectory() as temporary:
             archive_path = Path(temporary) / "claude.tgz"
@@ -85,11 +86,11 @@ class ClaudeFromNpm:
                     digest.update(chunk)
                     archive_file.write(chunk)
             if base64.b64encode(digest.digest()).decode() != expected:
-                raise ToolchainError("контрольная сумма пакета Claude из npm-реестра не совпала с опубликованной; Claude не установлен")
+                raise ToolchainError(tr("контрольная сумма пакета Claude из npm-реестра не совпала с опубликованной; Claude не установлен"))
             with tarfile.open(archive_path) as archive:
                 member = archive.extractfile(f"package/{name}")
                 if member is None:
-                    raise ToolchainError(f"в пакете Claude из npm-реестра нет {name}")
+                    raise ToolchainError(tr("в пакете Claude из npm-реестра нет {name}", name=name))
                 target.parent.mkdir(parents=True, exist_ok=True)
                 partial = target.with_name(name + ".part")
                 with partial.open("wb") as output:
@@ -138,10 +139,11 @@ class Toolchain:
             return None
         shown = ".".join(map(str, NODE_MINIMUM))
         if version is not None and not self._managed_node():
-            return (f"Node.js {version[0]}.{version[1]} на PATH старше {shown} и поставлен не системным установщиком "
-                    f"(nvm или вручную): обнови его сам (например, nvm install 22), иначе MCP-серверы через npx не запустятся")
+            return (tr("Node.js {major}.{minor} на PATH старше {shown} и поставлен не системным установщиком (nvm или вручную): "
+                       "обнови его сам (например, nvm install 22), иначе MCP-серверы через npx не запустятся",
+                       major=version[0], minor=version[1], shown=shown))
         log.info("node %s is missing or older than %s", version, shown)
-        self.prompter.show(f"Ставлю Node.js {shown}+…" if version is None else f"Node.js {version[0]} устарел, обновляю…")
+        self.prompter.show(tr("Ставлю Node.js {shown}+…", shown=shown) if version is None else tr("Node.js {major} устарел, обновляю…", major=version[0]))
         if self.layout.is_macos:
             self._ensure_brew()
             self.runner.run([self.environment.tools.get("brew", "brew"), "upgrade" if version else "install", "node"])
@@ -151,29 +153,29 @@ class Toolchain:
             self.runner.run(NODESOURCE, interactive=True)
             self.runner.run(["sudo", "apt-get", "install", "-y", "nodejs"], interactive=True)
         else:
-            raise ToolchainError(f"нужен Node.js {shown}+: поставь его сам и запусти setup еще раз")
+            raise ToolchainError(tr("нужен Node.js {shown}+: поставь его сам и запусти setup еще раз", shown=shown))
         self.refresh_path()
         self.environment.refresh(self.runner)
         version = self.node_version()
         if self.runner.dry_run or (version is not None and version >= NODE_MINIMUM):
             return None
         if version is None:
-            raise ToolchainError("Node.js установлен, но не найден в PATH; открой новый терминал и запусти setup еще раз")
-        return (f"Node.js {version[0]}.{version[1]} все еще первый на PATH (другой источник, например nvm): "
-                f"переключи его на {shown}+, иначе MCP-серверы через npx не запустятся")
+            raise ToolchainError(tr("Node.js установлен, но не найден в PATH; открой новый терминал и запусти setup еще раз"))
+        return (tr("Node.js {major}.{minor} все еще первый на PATH (другой источник, например nvm): переключи его на "
+                   "{shown}+, иначе MCP-серверы через npx не запустятся", major=version[0], minor=version[1], shown=shown))
 
     def ensure(self, tool: str) -> None:
         if self.environment.has(tool):
             return
         log.info("installing %s", tool)
-        self.prompter.show(f"Ставлю {tool}…")
+        self.prompter.show(tr("Ставлю {tool}…", tool=tool))
         self._install(tool)
         if self.runner.dry_run:
             self.runner.planned_tools.add(tool)
         self.refresh_path()
         self.environment.refresh(self.runner)
         if not self.environment.has(tool) and not self.runner.dry_run:
-            raise ToolchainError(f"{tool} установлен, но не найден в PATH; открой новый терминал и запусти setup еще раз")
+            raise ToolchainError(tr("{tool} установлен, но не найден в PATH; открой новый терминал и запусти setup еще раз", tool=tool))
 
     def _install(self, tool: str) -> None:
         if tool == "claude":
@@ -185,12 +187,12 @@ class Toolchain:
                     self.runner.run(CLAUDE_UNIX)
             except CommandError as official:
                 log.warning("official Claude installer failed, trying the npm registry: %s", official)
-                self.prompter.show("Официальный установщик Claude не сработал, ставлю Claude из npm-реестра…")
+                self.prompter.show(tr("Официальный установщик Claude не сработал, ставлю Claude из npm-реестра…"))
                 try:
                     self.claude_npm.install()
                 except (OSError, ValueError, KeyError, tarfile.TarError, http.client.HTTPException, ToolchainError) as error:
-                    raise ToolchainError(f"Claude не установлен: официальный установщик ({official.reason or official}) "
-                                         f"и npm-реестр ({error}) недоступны") from error
+                    raise ToolchainError(tr("Claude не установлен: официальный установщик ({official}) и npm-реестр ({error}) недоступны",
+                                            official=official.reason or official, error=error)) from error
             return
         if self.layout.is_macos:
             self._ensure_brew()
@@ -211,20 +213,20 @@ class Toolchain:
                     self.apt_updated = True
                 self.runner.run(["sudo", "apt-get", "install", "-y", *APT_NAMES[tool].split()], interactive=True)
             else:
-                raise ToolchainError(f"не умею ставить {tool} на этом Linux без apt-get: поставь его сам и запусти setup еще раз")
+                raise ToolchainError(tr("не умею ставить {tool} на этом Linux без apt-get: поставь его сам и запусти setup еще раз", tool=tool))
 
     def _ensure_brew(self) -> None:
         if self.environment.has("brew"):
             return
-        if not self.prompter.confirm("install_homebrew", "Для установки программ на macOS нужен Homebrew. Поставить его сейчас (спросит пароль)?", True):
-            raise ToolchainError("без Homebrew не поставить недостающие программы")
+        if not self.prompter.confirm("install_homebrew", tr("Для установки программ на macOS нужен Homebrew. Поставить его сейчас (спросит пароль)?"), True):
+            raise ToolchainError(tr("без Homebrew не поставить недостающие программы"))
         self.runner.run(BREW_INSTALL, interactive=True)
         self.refresh_path()
         self.environment.refresh(self.runner)
 
     def _winget(self, package: str, upgrade: bool = False) -> None:
         if not self.environment.has("winget"):
-            raise ToolchainError("нужен winget (App Installer из Microsoft Store), чтобы поставить недостающие программы")
+            raise ToolchainError(tr("нужен winget (App Installer из Microsoft Store), чтобы поставить недостающие программы"))
         self.runner.run([self.environment.tools["winget"], "upgrade" if upgrade else "install", "--id", package, "-e",
                          "--source", "winget", "--accept-package-agreements", "--accept-source-agreements"])
 
@@ -253,7 +255,7 @@ class Toolchain:
         system = "Windows" if self.layout.is_windows else "Linux"
         machine = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine().lower())
         if machine is None:
-            raise ToolchainError(f"нет сборки github-mcp-server для {platform.machine()}")
+            raise ToolchainError(tr("нет сборки github-mcp-server для {machine}", machine=platform.machine()))
         asset = f"github-mcp-server_{system}_{machine}.{'zip' if self.layout.is_windows else 'tar.gz'}"
         target = self._github_mcp_target()
         if self.runner.dry_run:
@@ -266,12 +268,12 @@ class Toolchain:
                              "--pattern", "*checksums.txt", "--dir", str(directory)], timeout=DOWNLOAD)
             listed = next(directory.glob("*checksums.txt"), None)
             if listed is None or not (directory / asset).is_file():
-                raise ToolchainError(f"релиз {GITHUB_MCP_REPO} не дал {asset} и контрольные суммы; файл не установлен")
+                raise ToolchainError(tr("релиз {github_mcp_repo} не дал {asset} и контрольные суммы; файл не установлен", github_mcp_repo=GITHUB_MCP_REPO, asset=asset))
             checksums = listed.read_text(encoding="utf-8")
             expected = next((line.split()[0] for line in checksums.splitlines() if line.endswith(asset)), None)
             actual = hashlib.sha256((directory / asset).read_bytes()).hexdigest()
             if expected != actual:
-                raise ToolchainError(f"контрольная сумма {asset} не совпала с опубликованной; файл не установлен")
+                raise ToolchainError(tr("контрольная сумма {asset} не совпала с опубликованной; файл не установлен", asset=asset))
             name = target.name
             if asset.endswith(".zip"):
                 with zipfile.ZipFile(directory / asset) as archive:
@@ -280,7 +282,7 @@ class Toolchain:
                 with tarfile.open(directory / asset) as archive:
                     member = archive.extractfile(name)
                     if member is None:
-                        raise ToolchainError(f"в {asset} нет {name}")
+                        raise ToolchainError(tr("в {asset} нет {name}", asset=asset, name=name))
                     data = member.read()
             target.parent.mkdir(parents=True, exist_ok=True)
             partial = target.with_name(target.name + ".part")  # a binary cut short must not pass for a whole one
@@ -296,5 +298,5 @@ class Toolchain:
         try:
             self.runner.run(commands[agent], interactive=True)
         except CommandError as error:
-            raise ToolchainError(f"вход в {agent} не выполнен: {error}") from error
+            raise ToolchainError(tr("вход в {agent} не выполнен: {error}", agent=agent, error=error)) from error
         self.environment.refresh(self.runner)

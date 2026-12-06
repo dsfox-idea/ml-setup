@@ -13,6 +13,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable
 
+from .i18n import tr
 from .changes import Change, ChangeKind
 from .prompter import Prompter
 from .runner import CommandError
@@ -115,14 +116,14 @@ class StepRunner:
         results: list[tuple[Step, StepResult]] = []
         for index, step in enumerate(steps):
             if step.optional and step.key in self.skipped:
-                results.append((step, StepResult(Status.SKIPPED_BY_CHOICE, "пропущен тобой")))
+                results.append((step, StepResult(Status.SKIPPED_BY_CHOICE, tr("пропущен тобой"))))
                 continue
             try:
                 result = self._run(step)
             except KeyboardInterrupt:
                 log.info("step %s interrupted", step.key)
                 done = step.progress() if step.progress else []
-                results.append((step, StepResult(Status.FAILED, "прерван (Ctrl+C)", done, hint=step.hint)))
+                results.append((step, StepResult(Status.FAILED, tr("прерван (Ctrl+C)"), done, hint=step.hint)))
                 results += [(rest, StepResult(Status.NOT_RUN)) for rest in steps[index + 1:]]
                 raise SetupStopped(step, results, interrupted=True) from None
             results.append((step, result))
@@ -153,22 +154,22 @@ class StepRunner:
                 log.debug("traceback of step %s", step.key, exc_info=True)
                 choice = self._decide(step, reason, attempt)
             if choice == "skip":
-                return StepResult(Status.SKIPPED_AFTER_FAILURE, f"не удался, пропущен: {reason}", hint=step.hint)
+                return StepResult(Status.SKIPPED_AFTER_FAILURE, tr("не удался, пропущен: {reason}", reason=reason), hint=step.hint)
             if choice == "stop":
                 return StepResult(Status.FAILED, reason, hint=step.hint)
 
     def _decide(self, step: Step, reason: str, attempt: int) -> str:
         fallback = "skip" if step.optional else "stop"
-        options = [("retry", "Повторить")] if attempt < MAX_ATTEMPTS else []
+        options = [("retry", tr("Повторить"))] if attempt < MAX_ATTEMPTS else []
         if step.optional:
-            options.append(("skip", "Пропустить этот шаг (он необязательный)"))
-        options.append(("stop", "Остановить сетап (сделанное сохранится, повторный запуск продолжит)"))
+            options.append(("skip", tr("Пропустить этот шаг (он необязательный)")))
+        options.append(("stop", tr("Остановить сетап (сделанное сохранится, повторный запуск продолжит)")))
         answer_for = getattr(self.prompter, "answer_for", None)
         if not self.ask and not (answer_for and answer_for(f"failure:{step.key}") is not None):
             self.prompter.show(f"  ✖ {step.title}: {reason}")
             return fallback
         try:
-            choice = self.prompter.choose(f"failure:{step.key}", f"Шаг «{step.title}» не удался: {reason}\nЧто делать?",
+            choice = self.prompter.choose(f"failure:{step.key}", tr("Шаг «{title}» не удался: {reason}\nЧто делать?", title=step.title, reason=reason),
                                           options, "retry" if attempt < MAX_ATTEMPTS else fallback)
         except ValueError as error:
             # An answers file with an answer this question does not offer (retry after the last attempt, skip

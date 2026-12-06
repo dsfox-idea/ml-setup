@@ -1,0 +1,314 @@
+"""English texts of the wizard, keyed by the Russian ones in the code (see i18n.tr). tests/test_i18n.py keeps
+every Russian text of ml_setup here, with the same {fields}."""
+
+ENGLISH = {
+    # cli
+    "\nОткрываю Claude Code с /doctor. Выход из сессии — /exit или Ctrl+D.":
+        "\nOpening Claude Code with /doctor. Leave the session with /exit or Ctrl+D.",
+    "Сетап убран.": "The setup is removed.",
+    " на шаге «{step}»": " at the step \"{step}\"",
+    "Прошлый запуск не дошел до конца{where}: сделанное сохранено, продолжаю. Ничего не меняй — Enter.":
+        "The last run did not finish{where}: what it did is kept, continuing. To change nothing, press Enter.",
+    "Ничего не изменено.": "Nothing changed.",
+    "Сетап на этой машине еще не ставился.": "The setup has not been installed on this machine yet.",
+    "Файлов сетапа: {count}; MCP: ": "Setup files: {count}; MCP: ",
+    "Сетап вручную не менялся.": "Nobody changed the setup by hand.",
+    "План удаления (--dry-run, ничего не изменено):": "Removal plan (--dry-run, nothing changed):",
+    "Обрати внимание:": "Note:",
+    "Остановлено: {error}": "Stopped: {error}",
+    "\nПрервано; уже сделанное останется, повторный запуск продолжит.":
+        "\nInterrupted; what is done stays, the next run continues.",
+    "\nОстановлено: вопрос без ответа, ввод закрыт. Запусти setup в терминале или с --answers ФАЙЛ.":
+        "\nStopped: a question got no answer, the input is closed. Run setup in a terminal or with --answers FILE.",
+    " Сделанное сохранено.": " What was done is kept.",
+    "Внутренняя ошибка сетапа: {kind}: {error}.{saved} Лог: {log}": "Internal error of the setup: {kind}: {error}.{saved} Log: {log}",
+    "Применить?": "Apply?",
+    ": разовая проверка установки и чистка лишнего (неиспользуемые MCP, плагины, скиллы, дубли в инструкциях)":
+        ": a one-time check of the installation and cleanup of what is not needed (unused MCP servers, plugins, "
+        "skills, duplicates in the instructions)",
+    "Claude Code не запустился; запусти сам: claude /doctor": "Claude Code did not start; run it yourself: claude /doctor",
+    "Ручные правки сетапа:\n  ": "Changes made to the setup by hand:\n  ",
+    "Убрать сетап: правила, хуки, настройки, MCP и плагины, которые ставил визард? Твои файлы и правки останутся.":
+        "Remove the setup: the rules, hooks, settings, MCP servers and plugins the wizard installed? "
+        "Your own files and edits stay.",
+    "Сейчас откроется Claude Code с /doctor": "Claude Code opens now with /doctor",
+    "Запусти Claude Code и набери /doctor": "Start Claude Code and type /doctor",
+    "нет": "none",
+    # detect
+    "не установлен": "not installed",
+    "установлен, вход не выполнен": "installed, not signed in",
+    "вход выполнен ({details})": "signed in ({details})",
+    "вход выполнен": "signed in",
+    "ключ в переменных окружения": "key in the environment variables",
+    "API-ключ": "API key",
+    # files
+    "{what} отличается от версии сетапа. Что сделать?": "{what} differs from the setup's version. What to do?",
+    "сейчас": "now",
+    "сетап": "setup",
+    "обновлен: {path}": "updated: {path}",
+    "создан: {path}": "created: {path}",
+    "Заменить, старое сохранить в бэкап": "Replace it, keep the old one in a backup",
+    "Оставить мое": "Keep mine",
+    "Показать разницу": "Show the difference",
+    "Файл {path}": "File {path}",
+    "оставлен как есть: {path}": "left as it is: {path}",
+    "возвращен твой файл из бэкапа: {path}": "your file restored from the backup: {path}",
+    "удален (больше не входит в сетап): {path}": "removed (no longer part of the setup): {path}",
+    "оставлен, есть твои правки: {path}": "kept, it has your edits: {path}",
+    # installer
+    "все уже стояли": "all were installed already",
+    "уже стоит": "installed already",
+    "уже есть": "exists already",
+    "создан": "created",
+    "{file_count} на месте, без изменений": "{file_count} in place, unchanged",
+    "изменено {changed}, без изменений {unchanged}": "changed {changed}, unchanged {unchanged}",
+    "уже актуальны": "up to date already",
+    "уже подключены": "connected already",
+    "уже подключен": "connected already",
+    "уже стоят": "installed already",
+    "настройки Claude Code": "Claude Code settings",
+    "настройки сетапа убраны из Claude Code": "the setup's settings removed from Claude Code",
+    "Программы": "Programs",
+    "Python для хуков": "Python for hooks",
+    "Файлы, хуки и скиллы": "Files, hooks and skills",
+    "Правила": "Rules",
+    "Настройки агентов": "Agent settings",
+    "MCP-серверы": "MCP servers",
+    "Плагины Claude": "Claude plugins",
+    "Входы": "Sign-ins",
+    "не выбран": "not chosen",
+    "нет GitHub CLI": "no GitHub CLI",
+    "ждет входа в GitHub": "waits for a GitHub sign-in",
+    "Claude Code не выбран": "Claude Code not chosen",
+    "все входы уже выполнены": "all signed in already",
+    "В {path} после сетапа появился другой текст, поэтому прежний файл не возвращен поверх него: он лежит в {backup}":
+        "{path} got other text after the setup, so the earlier file was not put back over it: it is in {backup}",
+    "хуки Codex": "Codex hooks",
+    "Codex спросит подтверждение для новых хуков при первом запуске: это его защита, так и задумано":
+        "Codex asks to confirm new hooks on its first start: that is its protection, as intended",
+    "хуки сетапа убраны из Codex": "the setup's hooks removed from Codex",
+    "поставь недостающую программу сам (или открой новый терминал) и запусти setup снова":
+        "install the missing program yourself (or open a new terminal) and run setup again",
+    "исправь или убери файл из сообщения и запусти setup снова": "fix or remove the file from the message and run setup again",
+    "поставлен {tool}": "installed {tool}",
+    "uv не найден: запускай визард через setup.sh / setup.ps1, они его ставят":
+        "uv not found: start the wizard with setup.sh / setup.ps1, they install it",
+    "поставь GitHub CLI (https://cli.github.com) и запусти setup снова: GitHub MCP подключится":
+        "install GitHub CLI (https://cli.github.com) and run setup again: GitHub MCP gets connected",
+    "войди в GitHub ({gh}) и запусти setup снова: GitHub MCP подключится":
+        "sign in to GitHub ({gh}) and run setup again: GitHub MCP gets connected",
+    "\n{title}: вход пропущен, продолжаю.": "\n{title}: sign-in skipped, continuing.",
+    "создан Python для хуков: {venv}": "created Python for hooks: {venv}",
+    "Блок правил сетапа в {path} (ты его правил)": "The setup's rules block in {path} (you edited it)",
+    "Блок правил сетапа в {path} удален тобой; вернуть его": "The setup's rules block in {path} was removed by you; put it back",
+    "правила обновлены: {path}": "rules updated: {path}",
+    "Твой {name} будет сохранен в {backup}, а файл получит правила сетапа; вернуть его можно будет через setup uninstall":
+        "Your {name} will be kept in {backup}, and the file gets the setup's rules; setup uninstall brings it back",
+    "Твой прежний {name} сохранен в {backup}: правила сетапа заменили его. Вернуть: setup uninstall. Вручную: {command} "
+    "(тогда следующий запуск setup снова заменит файл)":
+        "Your earlier {name} is kept in {backup}: the setup's rules replaced it. To bring it back: setup uninstall. "
+        "By hand: {command} (then the next setup run replaces the file again)",
+    "твой прежний {name} возвращен из {backup}": "your earlier {name} restored from {backup}",
+    "правила сетапа убраны из {name}": "the setup's rules removed from {name}",
+    "удалено созданное сетапом: {path}": "removed what the setup created: {path}",
+    "удален: {path}": "removed: {path}",
+    "блок правил удален: {name}": "rules block removed: {name}",
+    "хук удален или изменен вручную: {event} {script} в {path}": "hook removed or changed by hand: {event} {script} in {path}",
+    "настройка изменена вручную: {key} в {path}": "setting changed by hand: {key} in {path}",
+    "поставь GitHub CLI (https://cli.github.com) и запусти setup снова":
+        "install GitHub CLI (https://cli.github.com) and run setup again",
+    "войди позже: ": "sign in later: ",
+    "Node.js обновлен до {major}.{minor}": "Node.js updated to {major}.{minor}",
+    "{title}: вход не выполнен. Войти сейчас? Откроется браузер; Ctrl+C — пропустить вход":
+        "{title}: not signed in. Sign in now? A browser opens; Ctrl+C skips the sign-in",
+    "\n{title}: вход пропущен.": "\n{title}: sign-in skipped.",
+    "блок правил оставлен с твоими правками: {path}": "rules block kept with your edits: {path}",
+    "блок правил не возвращен: {path}": "rules block not put back: {path}",
+    "удален файл, созданный сетапом: {path}": "removed a file the setup created: {path}",
+    "изменен вручную: {path}": "changed by hand: {path}",
+    "блок правил изменен вручную: {name}": "rules block changed by hand: {name}",
+    "не читается: {path}": "cannot be read: {path}",
+    "правила сетапа убраны из {path}": "the setup's rules removed from {path}",
+    "твои правила сохранены: {backup}": "your rules kept: {backup}",
+    "Войти сейчас": "Sign in now",
+    "Позже": "Later",
+    # mcp
+    "{path} не разбирается как TOML ({error}): исправь его или убери и запусти setup снова":
+        "{path} does not parse as TOML ({error}): fix or remove it and run setup again",
+    "{agent}: MCP {name} удален": "{agent}: MCP {name} removed",
+    "{agent}: MCP {name} обновлен": "{agent}: MCP {name} updated",
+    "{agent}: MCP {name} добавлен": "{agent}: MCP {name} added",
+    "У {agent} уже есть свой MCP-сервер {name} ({shown}). Заменить версией сетапа? При удалении сетапа твой вариант "
+    "не вернется.":
+        "{agent} already has its own MCP server {name} ({shown}). Replace it with the setup's version? Removing the "
+        "setup will not bring yours back.",
+    "{agent}: MCP {name} оставлен твой": "{agent}: MCP {name} kept as yours",
+    "Excalidraw: схемы и диаграммы": "Excalidraw: sketches and diagrams",
+    "Figma: дизайн-макеты (нужен аккаунт Figma)": "Figma: design mockups (needs a Figma account)",
+    # plugins
+    "не удалось {what}; сделай это вручную, если нужно": "could not {what}; do it by hand if needed",
+    "маркетплейс плагинов {marketplace} подключен": "plugin marketplace {marketplace} connected",
+    "удалить плагин {plugin}": "remove plugin {plugin}",
+    "убрать маркетплейс {marketplace}": "remove marketplace {marketplace}",
+    "плагин {name} уже стоит из другого источника ({source}), оставлен он":
+        "plugin {name} is installed from another source already ({source}), that one is kept",
+    "установить плагин {plugin}": "install plugin {plugin}",
+    "плагин {plugin} установлен": "plugin {plugin} installed",
+    "плагин {plugin} удален": "plugin {plugin} removed",
+    # prompter
+    " (по умолчанию)": " (default)",
+    "Номер варианта [Enter — по умолчанию]: ": "Option number [Enter for the default]: ",
+    "Нужен номер из списка.\n": "A number from the list is needed.\n",
+    "Номера через пробел, 0 — ничего [Enter — отмеченные]: ": "Numbers separated by spaces, 0 for none [Enter for the marked ones]: ",
+    "Нужны номера из списка.\n": "Numbers from the list are needed.\n",
+    "Ответ обязателен.\n": "An answer is required.\n",
+    "Да": "Yes",
+    "Нет": "No",
+    # report
+    "добавит": "will add",
+    "обновит": "will update",
+    "уберет": "will remove",
+    "вернет": "will restore",
+    "оставит как есть": "will leave as is",
+    "программа": "program",
+    "программы": "programs",
+    "программ": "programs",
+    "файл": "file",
+    "файла": "files",
+    "файлов": "files",
+    "плагин": "plugin",
+    "плагина": "plugins",
+    "плагинов": "plugins",
+    "План (--dry-run, ничего не изменено):": "Plan (--dry-run, nothing changed):",
+    "✖ Сетап {how} на шаге «{title}»: сделанное сохранено, повторный запуск продолжит":
+        "✖ The setup {how} at the step \"{title}\": what was done is kept, the next run continues",
+    "⚠ Сетап установлен частично: {passed} из {total} шагов; не удалось: {failed}":
+        "⚠ The setup is installed in part: {passed} of {total} steps; failed: {failed}",
+    "✔ Сетап установлен: {passed} из {total} шагов": "✔ The setup is installed: {passed} of {total} steps",
+    "Изменено: ": "Changed: ",
+    "\nОсновная часть готова: {passed} из {total} шагов. {changed}\nДальше — входы в аккаунты; полный итог — после них.":
+        "\nThe main part is done: {passed} of {total} steps. {changed}\nNext come the sign-ins; the full report "
+        "follows them.",
+    "Лог: {log_path}": "Log: {log_path}",
+    "прерван": "was interrupted",
+    "остановлен": "stopped",
+    ", пропущено: {skipped}": ", skipped: {skipped}",
+    "Изменится: ": "Will change: ",
+    "ничего, все уже было настроено": "nothing, everything was set up already",
+    "Сделай вручную:": "Do by hand:",
+    "Команды, которые выполнит сетап:": "Commands the setup will run:",
+    "ничего, все уже настроено": "nothing, everything is set up already",
+    " (список — в логе)": " (the list is in the log)",
+    "не запускался": "did not run",
+    # runner
+    "(вывод скрыт)": "(output hidden)",
+    "{shown} завершилась с кодом {returncode}: {tail}": "{shown} exited with code {returncode}: {tail}",
+    "код {returncode}: {tail}": "code {returncode}: {tail}",
+    "код {returncode}": "code {returncode}",
+    "не ответила за {timeout} с, остановлена": "did not answer within {timeout} s, stopped",
+    "  еще идет: {command}, {elapsed} с": "  still running: {command}, {elapsed} s",
+    # statem
+    "StateM скачан: {source}": "StateM downloaded: {source}",
+    "StateM переключен на {commit}": "StateM switched to {commit}",
+    "StateM установлен в {statem_venv}": "StateM installed in {statem_venv}",
+    # steps
+    "проверь сеть и запусти setup снова: сделанное сохранится, сетап продолжит":
+        "check the network and run setup again: what is done stays, the setup continues",
+    "Остановить сетап (сделанное сохранится, повторный запуск продолжит)":
+        "Stop the setup (what is done stays, the next run continues)",
+    "Шаг «{title}» не удался: {reason}\nЧто делать?": "The step \"{title}\" failed: {reason}\nWhat to do?",
+    "не удался, пропущен: {reason}": "failed, skipped: {reason}",
+    "Повторить": "Retry",
+    "Пропустить этот шаг (он необязательный)": "Skip this step (it is optional)",
+    "пропущен тобой": "skipped by you",
+    "прерван (Ctrl+C)": "interrupted (Ctrl+C)",
+    # toolchain
+    "Node.js {major}.{minor} все еще первый на PATH (другой источник, например nvm): переключи его на {shown}+, иначе "
+    "MCP-серверы через npx не запустятся":
+        "Node.js {major}.{minor} is still first on PATH (another source, nvm for example): switch it to {shown}+, "
+        "or MCP servers run through npx will not start",
+    "Node.js {major}.{minor} на PATH старше {shown} и поставлен не системным установщиком (nvm или вручную): обнови его "
+    "сам (например, nvm install 22), иначе MCP-серверы через npx не запустятся":
+        "Node.js {major}.{minor} on PATH is older than {shown} and was not installed by the system installer (nvm or by "
+        "hand): update it yourself (nvm install 22, for example), or MCP servers run through npx will not start",
+    "Ставлю {tool}…": "Installing {tool}…",
+    "нет сборки Claude Code для {machine}": "no Claude Code build for {machine}",
+    "npm-реестр дал контрольную сумму {algorithm}, а не sha512; Claude не установлен":
+        "the npm registry gave a {algorithm} checksum instead of sha512; Claude not installed",
+    "Ставлю Node.js {shown}+…": "Installing Node.js {shown}+…",
+    "Node.js {major} устарел, обновляю…": "Node.js {major} is outdated, updating…",
+    "Node.js установлен, но не найден в PATH; открой новый терминал и запусти setup еще раз":
+        "Node.js is installed but not found on PATH; open a new terminal and run setup again",
+    "{tool} установлен, но не найден в PATH; открой новый терминал и запусти setup еще раз":
+        "{tool} is installed but not found on PATH; open a new terminal and run setup again",
+    "Для установки программ на macOS нужен Homebrew. Поставить его сейчас (спросит пароль)?":
+        "Installing programs on macOS needs Homebrew. Install it now (it asks for your password)?",
+    "без Homebrew не поставить недостающие программы": "without Homebrew the missing programs cannot be installed",
+    "нужен winget (App Installer из Microsoft Store), чтобы поставить недостающие программы":
+        "winget (App Installer from the Microsoft Store) is needed to install the missing programs",
+    "нет сборки github-mcp-server для {machine}": "no github-mcp-server build for {machine}",
+    "контрольная сумма пакета Claude из npm-реестра не совпала с опубликованной; Claude не установлен":
+        "the checksum of the Claude package from the npm registry did not match the published one; Claude not installed",
+    "релиз {github_mcp_repo} не дал {asset} и контрольные суммы; файл не установлен":
+        "the {github_mcp_repo} release did not give {asset} and its checksums; the file is not installed",
+    "контрольная сумма {asset} не совпала с опубликованной; файл не установлен":
+        "the checksum of {asset} did not match the published one; the file is not installed",
+    "вход в {agent} не выполнен: {error}": "sign-in to {agent} failed: {error}",
+    "в пакете Claude из npm-реестра нет {name}": "the Claude package from the npm registry has no {name}",
+    "нужен Node.js {shown}+: поставь его сам и запусти setup еще раз": "Node.js {shown}+ is needed: install it yourself and run setup again",
+    "Официальный установщик Claude не сработал, ставлю Claude из npm-реестра…":
+        "The official Claude installer did not work, installing Claude from the npm registry…",
+    "не умею ставить {tool} на этом Linux без apt-get: поставь его сам и запусти setup еще раз":
+        "cannot install {tool} on this Linux without apt-get: install it yourself and run setup again",
+    "в {asset} нет {name}": "{asset} has no {name}",
+    "Claude не установлен: официальный установщик ({official}) и npm-реестр ({error}) недоступны":
+        "Claude not installed: neither the official installer ({official}) nor the npm registry ({error}) is available",
+    # wizard
+    "подписка Claude Pro/Max/Team или API-ключ": "a Claude Pro/Max/Team subscription or an API key",
+    "подписка ChatGPT или API-ключ": "a ChatGPT subscription or an API key",
+    "Плагины Claude Code (bg-watch, plan-pane, LSP)": "Claude Code plugins (bg-watch, plan-pane, LSP)",
+    "Входы в аккаунты (в конце сетапа, через браузер)": "Sign-ins to the accounts (at the end of the setup, in a browser)",
+    "Установка GitHub CLI (без нее GitHub MCP не подключится)": "GitHub CLI installation (GitHub MCP needs it)",
+    "Агенты (Claude Code / Codex)": "Agents (Claude Code / Codex)",
+    "Имя, почты, обращение": "Name, emails, form of address",
+    "Режим подтверждений": "Confirmation mode",
+    "Необязательные шаги (плагины, входы, GitHub CLI)": "Optional steps (plugins, sign-ins, GitHub CLI)",
+    "Дополнительные слои": "Extra layers",
+    "Что поменять? (ничего — просто обновить сетап)": "What to change? (nothing: just update the setup)",
+    "Какие необязательные шаги выполнить? Снятые будут пропущены, поменять можно при следующем запуске.":
+        "Which optional steps to run? Unticked ones are skipped; you can change this on the next run.",
+    "Имя для git и правил (как в коммитах)": "Name for git and the rules (as in your commits)",
+    "Почта для личных проектов": "Email for personal projects",
+    "Рабочая почта для рабочих проектов (пусто — нет)": "Work email for work projects (empty: none)",
+    "Как агенту обращаться к тебе по-русски?": "How should the agent address you in Russian?",
+    "Какие дополнительные MCP-серверы подключить? (context7, playwright, chrome-devtools ставятся всегда)":
+        "Which extra MCP servers to connect? (context7, playwright, chrome-devtools are always installed)",
+    "Подключить GitHub MCP? Ему нужен вход в GitHub CLI (gh): сетап предложит войти в конце.":
+        "Connect GitHub MCP? It needs a GitHub CLI (gh) sign-in: the setup offers it at the end.",
+    "Текущий сетап:": "Current setup:",
+    "  язык: {language}": "  language: {language}",
+    "  агенты: {agents}": "  agents: {agents}",
+    "  дополнительные MCP: {servers}; GitHub MCP: {github}": "  extra MCP: {servers}; GitHub MCP: {github}",
+    "  режим подтверждений: {mode}": "  confirmation mode: {mode}",
+    "  слои: {layers}": "  layers: {layers}",
+    "  пропускаются: {steps}": "  skipped: {steps}",
+    "Как подтверждать действия агента? auto — классификатор сам пропускает безопасное и спрашивает о рискованном.":
+        "How to confirm the agent's actions? auto: a classifier lets safe actions through and asks about risky ones.",
+    "Какие подключенные слои оставить?": "Which connected layers to keep?",
+    "{title}: {login}; нужна {needs}": "{title}: {login}; needs {needs}",
+    "Какими агентами пользуешься? Сетап настроит выбранные.": "Which agents do you use? The setup configures the chosen ones.",
+    "Нужен хотя бы один агент.": "At least one agent is needed.",
+    "  имя: {name}, почта: {email}": "  name: {name}, email: {email}",
+    "В мужском роде («ты сделал»)": "Masculine (\"ты сделал\")",
+    "В женском роде («ты сделала»)": "Feminine (\"ты сделала\")",
+    "Не указывать": "Do not specify",
+    "Подключить, войти в GitHub в конце сетапа": "Connect it, sign in to GitHub at the end of the setup",
+    "Без GitHub MCP": "Without GitHub MCP",
+    ", рабочая: {email}": ", work: {email}",
+    "auto (рекомендуется)": "auto (recommended)",
+    "Спрашивать подтверждение как обычно": "Ask for confirmation as usual",
+    "подключается": "connected",
+    "не подключается": "not connected",
+    "только ядро": "the core only",
+    "ничего": "nothing",
+}

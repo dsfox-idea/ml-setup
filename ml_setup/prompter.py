@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import sys
 
+from .i18n import tr
+
 log = logging.getLogger("ml_setup")
 
 Option = tuple[str, str]
@@ -23,7 +25,7 @@ class Prompter:
         raise NotImplementedError
 
     def confirm(self, key: str, question: str, default: bool) -> bool:
-        return self.choose(key, question, [("yes", "Да"), ("no", "Нет")], "yes" if default else "no") == "yes"
+        return self.choose(key, question, [("yes", tr("Да")), ("no", tr("Нет"))], "yes" if default else "no") == "yes"
 
     def show(self, text: str) -> None:
         print(text)
@@ -45,15 +47,15 @@ class ConsolePrompter(Prompter):
     def choose(self, key: str, question: str, options: list[Option], default: str) -> str:
         self.output.write(f"\n{question}\n")
         for index, (value, label) in enumerate(options, 1):
-            mark = " (по умолчанию)" if value == default else ""
+            mark = tr(" (по умолчанию)") if value == default else ""
             self.output.write(f"  {index}. {label}{mark}\n")
         while True:
-            answer = self._line("Номер варианта [Enter — по умолчанию]: ")
+            answer = self._line(tr("Номер варианта [Enter — по умолчанию]: "))
             if not answer:
                 return default
             if answer.isdigit() and 1 <= int(answer) <= len(options):
                 return options[int(answer) - 1][0]
-            self.output.write("Нужен номер из списка.\n")
+            self.output.write(tr("Нужен номер из списка.\n"))
 
     def choose_many(self, key: str, question: str, options: list[Option], defaults: list[str]) -> list[str]:
         self.output.write(f"\n{question}\n")
@@ -61,7 +63,7 @@ class ConsolePrompter(Prompter):
             mark = "x" if value in defaults else " "
             self.output.write(f"  [{mark}] {index}. {label}\n")
         while True:
-            answer = self._line("Номера через пробел, 0 — ничего [Enter — отмеченные]: ")
+            answer = self._line(tr("Номера через пробел, 0 — ничего [Enter — отмеченные]: "))
             if not answer:
                 return list(defaults)
             if answer == "0":
@@ -69,7 +71,7 @@ class ConsolePrompter(Prompter):
             parts = answer.replace(",", " ").split()
             if all(part.isdigit() and 1 <= int(part) <= len(options) for part in parts):
                 return [options[int(part) - 1][0] for part in dict.fromkeys(parts)]
-            self.output.write("Нужны номера из списка.\n")
+            self.output.write(tr("Нужны номера из списка.\n"))
 
     def ask_text(self, key: str, question: str, default: str = "", required: bool = True) -> str:
         suffix = f" [{default}]" if default else ""
@@ -77,7 +79,7 @@ class ConsolePrompter(Prompter):
             answer = self._line(f"\n{question}{suffix}: ") or default
             if answer or not required:
                 return answer
-            self.output.write("Ответ обязателен.\n")
+            self.output.write(tr("Ответ обязателен.\n"))
 
 
 class AnswersPrompter(Prompter):

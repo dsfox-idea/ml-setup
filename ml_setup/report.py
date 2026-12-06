@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from .i18n import plural, tr
 from .changes import ChangeKind
 from .steps import SetupStopped, Status, Step, StepResult, is_change
 
@@ -23,14 +24,6 @@ FUTURE = {ChangeKind.ADDED: "добавит", ChangeKind.UPDATED: "обнови�
 
 SUMMARY_WIDTH = 100
 EXIT_DONE, EXIT_DECLINED, EXIT_STOPPED, EXIT_PARTIAL, EXIT_INTERRUPTED = 0, 1, 2, 3, 130
-
-
-def plural(count: int, forms: tuple[str, str, str]) -> str:
-    if count % 10 == 1 and count % 100 != 11:
-        return forms[0]
-    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
-        return forms[1]
-    return forms[2]
 
 
 class Report:
@@ -52,15 +45,16 @@ class Report:
         total = len(self.results)
         passed = self._count(Status.DONE, Status.UNCHANGED)
         if self.dry_run:
-            return "План (--dry-run, ничего не изменено):"
+            return tr("План (--dry-run, ничего не изменено):")
         if self.stopped is not None:
-            how = "прерван" if self.stopped.interrupted else "остановлен"
-            return f"✖ Сетап {how} на шаге «{self.stopped.step.title}»: сделанное сохранено, повторный запуск продолжит"
+            how = tr("прерван") if self.stopped.interrupted else tr("остановлен")
+            return tr("✖ Сетап {how} на шаге «{title}»: сделанное сохранено, повторный запуск продолжит", how=how, title=self.stopped.step.title)
         failed = [step.title for step, result in self.results if result.status is Status.SKIPPED_AFTER_FAILURE]
         if failed:
-            return f"⚠ Сетап установлен частично: {passed} из {total} шагов; не удалось: {', '.join(failed)}"
+            return tr("⚠ Сетап установлен частично: {passed} из {total} шагов; не удалось: {failed}", passed=passed, total=total,
+                      failed=", ".join(failed))
         skipped = self._count(Status.SKIPPED_BY_CHOICE)
-        return f"✔ Сетап установлен: {passed} из {total} шагов" + (f", пропущено: {skipped}" if skipped else "")
+        return tr("✔ Сетап установлен: {passed} из {total} шагов", passed=passed, total=total) + (tr(", пропущено: {skipped}", skipped=skipped) if skipped else "")
 
     def changed(self) -> str:
         counts = {kind: 0 for kind in KINDS}
@@ -69,15 +63,15 @@ class Report:
                 counts[step.kind] += sum(1 for change in result.changes if is_change(change))
         parts = [f"{count} {plural(count, KINDS[kind])}" for kind, count in counts.items() if count]
         if self.dry_run:
-            return "Изменится: " + (", ".join(parts) if parts else "ничего, все уже настроено")
-        return "Изменено: " + (", ".join(parts) + " (список — в логе)" if parts else "ничего, все уже было настроено")
+            return tr("Изменится: ") + (", ".join(parts) if parts else tr("ничего, все уже настроено"))
+        return tr("Изменено: ") + (", ".join(parts) + tr(" (список — в логе)") if parts else tr("ничего, все уже было настроено"))
 
     @staticmethod
     def future(result: StepResult) -> str:
         counts: dict[ChangeKind, int] = {}
         for change in result.changes:
             counts[change.kind] = counts.get(change.kind, 0) + 1
-        return ", ".join(f"{FUTURE[kind]} {count}" for kind, count in counts.items())
+        return ", ".join(f"{tr(FUTURE[kind])} {count}" for kind, count in counts.items())
 
     def hints(self) -> list[str]:
         found: list[str] = []
@@ -91,11 +85,11 @@ class Report:
         width = max((len(step.title) for step, _result in self.results), default=0)
         if main_part:
             passed = self._count(Status.DONE, Status.UNCHANGED)
-            return (f"\nОсновная часть готова: {passed} из {len(self.results)} шагов. {self.changed()}\n"
-                    "Дальше — входы в аккаунты; полный итог — после них.")
+            return (tr("\nОсновная часть готова: {passed} из {total} шагов. {changed}\nДальше — входы в аккаунты; полный итог — "
+                       "после них.", passed=passed, total=len(self.results), changed=self.changed()))
         lines = [self.verdict(), ""]
         for step, result in self.results:
-            summary = result.summary or ("не запускался" if result.status is Status.NOT_RUN else "")
+            summary = result.summary or (tr("не запускался") if result.status is Status.NOT_RUN else "")
             if self.dry_run and result.changes and step.kind != "mcp":  # MCP lines are marks (+name), no tense
                 summary = self.future(result)
             if len(summary) > SUMMARY_WIDTH and result.status not in (Status.FAILED, Status.SKIPPED_AFTER_FAILURE):
@@ -104,12 +98,13 @@ class Report:
         lines += ["", self.changed()]
         hints = self.hints()
         if hints:
-            lines += ["Сделай вручную:", *[f"  - {hint}" for hint in hints]]
+            # A step's default hint is kept in the code's language; the ones built for this run are translated.
+            lines += [tr("Сделай вручную:"), *[f"  - {tr(hint)}" for hint in hints]]
         if self.warnings:
-            lines += ["Обрати внимание:", *[f"  ! {warning}" for warning in self.warnings]]
+            lines += [tr("Обрати внимание:"), *[f"  ! {warning}" for warning in self.warnings]]
         if self.dry_run and self.planned:
-            lines += ["Команды, которые выполнит сетап:", *[f"  $ {command}" for command in self.planned]]
-        lines.append(f"Лог: {self.log_path}")
+            lines += [tr("Команды, которые выполнит сетап:"), *[f"  $ {command}" for command in self.planned]]
+        lines.append(tr("Лог: {log_path}", log_path=self.log_path))
         return "\n".join(lines)
 
     def log_changes(self) -> None:
