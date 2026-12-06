@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from hook_config import HookConfig
+from hook_text import both, tr
 
 HOOKS = Path(__file__).resolve().parent
 SCHEMA = HOOKS / "codex_review_schema.json"
@@ -39,12 +40,13 @@ def blocks(item: dict) -> bool:
 
 # Why findings were not run that the next attempt can change: a rerun that failed, a PR commit not fetched yet.
 # A machine without a sandbox is not among them: it will not run findings next time either.
-TRANSIENT = ("перепроверка не прошла", "коммита PR нет")
+TRANSIENT = ("перепроверка не прошла", "коммита PR нет")  # in the language the warning was written in: both()
 
 
 def settled(warnings: list[str]) -> bool:
     """Whether the next review of the same diff would see the same: False when it could run what this one could not."""
-    return not any(marker in warning for warning in warnings for marker in TRANSIENT)
+    markers = [form for marker in TRANSIENT for form in both(marker)]
+    return not any(marker in warning for warning in warnings for marker in markers)
 
 
 def carry(findings: list[dict], carried, fixed) -> None:
@@ -57,16 +59,16 @@ def carry(findings: list[dict], carried, fixed) -> None:
         if item.get("_number") in checked or (item.get("file"), item.get("title")) in seen:
             continue
         kept = {key: value for key, value in item.items() if key not in ("_number", "confirmed", "proof_check")}
-        kept["title"] = f"(круг ранее, не подтверждено исправление) {item.get('title', '')}"
+        kept["title"] = tr("(круг ранее, не подтверждено исправление) {title}", title=item.get("title", ""))
         findings.append({**kept, "confirmed": False, "proof_unchecked": True})
 
 
 def proof_label(item: dict) -> str:
     if item.get("confirmed"):
-        return "подтверждена запуском"
+        return tr("подтверждена запуском")
     if item.get("proof_unchecked"):
-        return "перепроверка не прошла"
-    return "не подтверждена"
+        return tr("перепроверка не прошла")
+    return tr("не подтверждена")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 HEADER = re.compile(r'^diff --git (?:"a/.+?"|a/\S+) (?:"b/(?P<quoted>.+?)"|b/(?P<plain>\S+))\s*$')
 
@@ -732,13 +734,13 @@ class ReviewPrompt:
 
     @classmethod
     def inline(cls) -> "ReviewPrompt":
-        return cls(cls.INLINE_CHECKLIST)
+        return cls(tr(cls.INLINE_CHECKLIST))
 
     @classmethod
     def from_checklist(cls, path: Path = CHECKLIST) -> "ReviewPrompt":
         """The failure-class checklist (review_checklist.md beside this file), items 1..N."""
         text = path.read_text(encoding="utf-8")
-        return cls("Проверь каждый класс ошибок из чек-листа (каждый пункт уже находил реальные дефекты):\n" + text.strip())
+        return cls(tr("Проверь каждый класс ошибок из чек-листа (каждый пункт уже находил реальные дефекты):\n") + text.strip())
 
     RUNS = (
         "Ты работаешь в {where}: можно читать файлы, запускать тесты и писать свои скрипты воспроизведения {files}. "
@@ -758,14 +760,13 @@ class ReviewPrompt:
 
     def render(self, description: str, patch: str, runs: bool = False, scratch: Path | None = None) -> str:
         if scratch is None:
-            tools = self.RUNS.format(where="временной копии репозитория с изменением (ее удалят после ревью)",
-                                     files="в этом каталоге")
+            tools = tr(self.RUNS).format(where=tr("временной копии репозитория с изменением (ее удалят после ревью)"),
+                                     files=tr("в этом каталоге"))
         else:
-            tools = self.RUNS.format(
-                where="рабочей копии репозитория с изменением",
-                files=f"только в каталоге {scratch}: в рабочей копии не создавай и не меняй ни одного файла, иначе ревью "
-                      "не засчитают; тесты запускай так, чтобы они не писали в рабочую копию")
-        return self.TEMPLATE.format(checklist=self.checklist, tools=tools if runs else self.READS,
+            tools = tr(self.RUNS).format(
+                where=tr("рабочей копии репозитория с изменением"),
+                files=tr("только в каталоге {scratch}: в рабочей копии не создавай и не меняй ни одного файла, иначе ревью не засчитают; тесты запускай так, чтобы они не писали в рабочую копию", scratch=scratch))
+        return tr(self.TEMPLATE).format(checklist=self.checklist, tools=tools if runs else tr(self.READS),
                                     description=description[:8000], patch=patch)
 
 
@@ -864,7 +865,7 @@ class CodexReviewer:
         deadline = deadline or time.monotonic() + self.TIMEOUT
         reason = no_runs or SandboxSupport.codex()
         if reason:
-            self.warnings.append(f"находки не подтверждались запуском: {reason}")
+            self.warnings.append(tr("находки не подтверждались запуском: {reason}", reason=reason))
             answer = self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", cwd,
                                 timeout=self._left(deadline, 0))
             ProofCheck.unconfirmed(answer["findings"])
@@ -887,7 +888,7 @@ class CodexReviewer:
         """Seconds the review may take before `deadline`, keeping `reserve` for the rerun."""
         left = deadline - reserve - time.monotonic()
         if left < 60:
-            raise RuntimeError(f"на ревью Codex не осталось времени ({left:.0f} с до предела хука)")
+            raise RuntimeError(tr("на ревью Codex не осталось времени ({left} с до предела хука)", left=f"{left:.0f}"))
         return left
 
     def _exec_schema(self, prompt: str, schema: dict, sandbox: str, cwd: Path, timeout: float | None = None,
@@ -974,7 +975,7 @@ class ClaudeReviewer:
         schema = json.dumps(json.loads(SCHEMA.read_text(encoding="utf-8")), separators=(",", ":"))
         reason = SandboxSupport.claude()
         if reason:
-            self.warnings.append(f"находки не подтверждались запуском: {reason}")
+            self.warnings.append(tr("находки не подтверждались запуском: {reason}", reason=reason))
             structured, self.cost_usd = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob", cwd).ask(
                 self.prompt.render(description, patch), schema)
             structured = self._checked(structured)
@@ -1034,15 +1035,15 @@ class SandboxSupport:
     @staticmethod
     def claude() -> str | None:
         if os.name == "nt":
-            return "на Windows у Claude Code нет песочницы для команд"
+            return tr("на Windows у Claude Code нет песочницы для команд")
         if sys.platform.startswith("linux") and not (shutil.which("bwrap") and shutil.which("socat")):
-            return "для песочницы Claude Code на Linux нужны bubblewrap и socat: sudo apt-get install bubblewrap socat"
+            return tr("для песочницы Claude Code на Linux нужны bubblewrap и socat: sudo apt-get install bubblewrap socat")
         return None
 
     @staticmethod
     def codex() -> str | None:
         if os.name == "nt":
-            return "песочница Codex на Windows не проверена"
+            return tr("песочница Codex на Windows не проверена")
         return None
 
 
@@ -1097,9 +1098,9 @@ class ProofCheck:
             return
         commands = "\n".join(f"{number}. {item['proof']['command'].strip()}" for number, item in enumerate(pending, 1))
         try:
-            answer = self.rerun(PROOF_PROMPT.format(commands=commands), PROOF_SCHEMA)
+            answer = self.rerun(tr(PROOF_PROMPT).format(commands=commands), PROOF_SCHEMA)
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
-            self.problem = f"перепроверка не прошла ({type(error).__name__}), находки с доказательством P0–P1 блокируют"
+            self.problem = tr("перепроверка не прошла ({name}), находки с доказательством P0–P1 блокируют", name=type(error).__name__)
             for item in pending:
                 item["proof_unchecked"] = True
             return
@@ -1112,6 +1113,10 @@ class ProofCheck:
             prints_itself = observed in self._flat(self._echoed(item["proof"]["command"]))
             item["confirmed"] = bool(result) and not prints_itself and observed in self._flat(output)
             item["proof_check"] = {"exit_code": result.get("exit_code"), "output_tail": output[-1500:]}
+
+
+class WorkingCopyChanged(RuntimeError):
+    """A reviewer working in place changed the working copy: its review does not count."""
 
 
 class ReviewSandbox:
@@ -1229,9 +1234,9 @@ class ReviewSandbox:
             try:
                 after = self._snapshot(self.status)
             except subprocess.TimeoutExpired as timeout:
-                raise RuntimeError(f"status рабочей копии после ревью не уложился в {self.status} с, ревью не засчитано") from timeout
+                raise RuntimeError(tr("status рабочей копии после ревью не уложился в {status} с, ревью не засчитано", status=self.status)) from timeout
             if after != self.before:
-                raise RuntimeError("ревьюер изменил рабочую копию, ревью не засчитано; проверь status и верни файлы:\n"
+                raise WorkingCopyChanged(tr("ревьюер изменил рабочую копию, ревью не засчитано; проверь status и верни файлы:\n")
                                    + after[-1500:])
 
     def _snapshot(self, timeout: int = STATUS) -> str:

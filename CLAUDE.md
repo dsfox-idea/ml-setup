@@ -17,5 +17,6 @@ stronger wording.
 | Before a PR is published: tests on HEAD, a test that fails on the base, an independent review | `layers/core/hooks/review_gate.py` with the receipts of `review_evidence.py` |
 | Shell commands are read with `review_common.ShellCommand` only | `layers/core/hooks/test_one_shell_parser.py` |
 | No backtick inside a double-quoted interpreter script | `layers/core/hooks/shell_quoting.py` |
+| Every Russian text of the hooks has an English one with the same fields; marks the hooks search for are found in either language | `layers/core/hooks/test_hook_text.py` |
 
 Verification runs locally: `.claude/skills/verify-ml-setup` (both suites, a dry run on macOS, a Linux VM).

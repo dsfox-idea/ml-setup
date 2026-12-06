@@ -31,9 +31,10 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from review_common import (  # noqa: E402
-    BLOCKING, LEFTOVERS, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewSandbox, VcsRegistry, blocks, proof_label, settled,
-    run,
+    BLOCKING, LEFTOVERS, CodexReviewer, PatchSet, Publication, PullRequestSource, ReviewSandbox, VcsRegistry,
+    WorkingCopyChanged, blocks, proof_label, settled, run,
 )
+from hook_text import tr  # noqa: E402
 
 HOME = Path.home()
 STATE_DIR = HOME / ".claude" / "codex-review"
@@ -76,7 +77,7 @@ OVERRUN = threading.Event()
 def overrun() -> None:
     """Every step has a limit, but their sum can pass the hook's: deny before the agent drops the hook."""
     OVERRUN.set()
-    emit("deny", f"Публикация PR остановлена: Codex-ревью не уложилось в {HOOK_LIMIT} с. Повтори команду.")
+    emit("deny", tr("Публикация PR остановлена: Codex-ревью не уложилось в {hook_limit} с. Повтори команду.", hook_limit=HOOK_LIMIT))
     LEFTOVERS.abandon()  # os._exit skips every cleanup: the reviewer and its copy would outlive the hook
     os._exit(0)
 
@@ -119,8 +120,7 @@ class PublishGate:
             previous = json.loads(mark.read_text(encoding="utf-8"))
             if previous["blocking"]:
                 return "warn", (
-                    "Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. "
-                    f"Отчет: {previous['report']}"
+                    tr("Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. Отчет: {report}", report=previous['report'])
                 )
             if not previous.get("retry"):
                 return "allow", ""
@@ -133,7 +133,7 @@ class PublishGate:
             if revision is None:
                 # The PR's commit is not in this clone: a copy at HEAD would hold other code, so nothing is run.
                 verdict = reviewer.review_and_prove(source.description(), patches.text(), workdir, None, self.deadline,
-                                                    no_runs="коммита PR нет в этом клоне (git fetch)")
+                                                    no_runs=tr("коммита PR нет в этом клоне (git fetch)"))
             else:
                 # A copy to run reproductions in (git worktree at the PR's commit, or the working copy checked after).
                 sandbox = ReviewSandbox(self.publication.repo, workdir, VcsRegistry.for_name(self.publication.vcs), revision)
@@ -141,9 +141,9 @@ class PublishGate:
                     verdict = reviewer.review_and_prove(source.description(), patches.text(), cwd, sandbox.scratch,
                                                         self.deadline)
         except RuntimeError as error:
-            if "изменил рабочую копию" in str(error):
+            if isinstance(error, WorkingCopyChanged):
                 # A voided review is not a failure of the gate: the publication waits, like one with findings.
-                return "deny", f"Публикация PR остановлена: {error}"
+                return "deny", tr("Публикация PR остановлена: {error}", error=error)
             raise
         findings = verdict.get("findings", [])
         blocking = [item for item in findings if blocks(item)]
@@ -159,13 +159,11 @@ class PublishGate:
             f"[{proof_label(item)}]. {item['body']}" for item in findings
         )
         notes = "".join(f"\n! {warning}" for warning in reviewer.warnings)
-        summary = (f"{reviewer.label}: {len(findings)} находок, P0–P1 блокируют: {len(blocking)}, "
-                   f"не подтверждено: {len(unconfirmed)}. Отчет: {report}{notes}")
+        summary = (tr("{label}: {findings} находок, P0–P1 блокируют: {blocking}, не подтверждено: {unconfirmed}. Отчет: {report}{notes}", label=reviewer.label, findings=len(findings), blocking=len(blocking), unconfirmed=len(unconfirmed), report=report, notes=notes))
         if blocking:
             return "deny", (
-                "Публикация PR остановлена: независимое ревью Codex нашло P0–P1. Исправь (с тестом, где это "
-                "поведение) или объясни пользователю, почему это не дефект; повторная публикация того же "
-                f"диффа пройдет с предупреждением.\n{summary}\n{verdict.get('summary', '')}\n{listing}"
+                tr("Публикация PR остановлена: независимое ревью Codex нашло P0–P1. Исправь (с тестом, где это поведение) или объясни пользователю, почему это не дефект; повторная публикация того же диффа пройдет с предупреждением.\n{summary}\n{review}\n{listing}", summary=summary,
+                   review=verdict.get("summary", ""), listing=listing)
             )
         if findings:
             return "warn", summary + "\n" + listing
@@ -182,7 +180,8 @@ class PublishGate:
         for item in verdict.get("findings", []):
             proof = item.get("proof") or {}
             check = item.get("proof_check") or {}
-            evidence = (f"\n  Подтверждена запуском: `{proof.get('command', '')}` (код {check.get('exit_code')})"
+            evidence = (tr("\n  Подтверждена запуском: `{command}` (код {code})", command=proof.get('command', ''),
+                         code=check.get('exit_code'))
                         if item.get("confirmed") else f"\n  {proof_label(item).capitalize()}.")
             lines.append(f"- **{item['priority']}** `{item['file']}:{item['line']}` {item['title']}\n  {item['body']}{evidence}")
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -199,7 +198,7 @@ def hook() -> int:
             return 0
     except Exception as error:  # a crash before a publication is recognised must not stop ordinary work
         log(f"gate error: {error!r}")
-        print(json.dumps({"systemMessage": f"Codex-ревью перед публикацией не выполнено: {str(error)[:300]}"}, ensure_ascii=False))
+        print(json.dumps({"systemMessage": tr("Codex-ревью перед публикацией не выполнено: {error}", error=str(error)[:300])}, ensure_ascii=False))
         return 0
     global ANSWERED
     ANSWERED = threading.Lock()  # one hook call, one answer
@@ -210,7 +209,8 @@ def hook() -> int:
     try:
         decision, message = PublishGate(publication).check()
     except Exception as error:  # a publication that was not reviewed does not go out
-        decision, message = "deny", f"Публикация PR остановлена: Codex-ревью не выполнено ({type(error).__name__}: {str(error)[:300]})"
+        decision, message = "deny", tr("Публикация PR остановлена: Codex-ревью не выполнено ({kind}: {error})",
+                                     kind=type(error).__name__, error=str(error)[:300])
         log(f"gate error: {error!r}")
     finally:
         watchdog.cancel()

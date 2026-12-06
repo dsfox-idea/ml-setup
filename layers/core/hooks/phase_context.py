@@ -23,6 +23,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
+from hook_text import tr  # noqa: E402
 from review_common import ShellCommand, windows_drive_path  # noqa: E402
 
 HOME = Path.home()
@@ -161,15 +162,14 @@ class PhaseContext:
             return None
         phases, deny_once = self.router.phases()
         new = [phase for phase in phases if phase not in self.ledger.shown() and (PHASES / f"{phase}.md").is_file()]
-        hint = STATEM_HINT if event == "PostToolUse" and self.router.tool == "ExitPlanMode" else ""
+        hint = tr(STATEM_HINT) if event == "PostToolUse" and self.router.tool == "ExitPlanMode" else ""
         if not new and not hint:
             return None
         text = "\n\n".join([self._render(phase) for phase in new] + ([hint] if hint else []))
         self.ledger.add(new)
         if deny_once and "publish" in new:
             reason = (
-                "Первая публикующая команда в сессии: сначала прочитай правила фазы ниже, проверь команду по ним "
-                "и повтори ее, если она им соответствует.\n\n" + text
+                tr("Первая публикующая команда в сессии: сначала прочитай правила фазы ниже, проверь команду по ним и повтори ее, если она им соответствует.\n\n") + text
             )
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}
         return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
@@ -177,7 +177,8 @@ class PhaseContext:
     @staticmethod
     def _render(phase: str) -> str:
         path = PHASES / f"{phase}.md"
-        return f"Правила фазы из {path.as_posix()}:\n\n{path.read_text(encoding='utf-8').strip()}"
+        return tr("Правила фазы из {path}:\n\n{rules}", path=path.as_posix(),
+                  rules=path.read_text(encoding="utf-8").strip())
 
 
 def main() -> int:

@@ -14,6 +14,7 @@ import contextlib
 import os
 import shutil
 import signal
+import sys
 import tempfile
 import threading
 import unittest
@@ -78,6 +79,10 @@ class HermeticTest(unittest.TestCase):
             for name in INHERITED:
                 os.environ.pop(name, None)
             stack.enter_context(mock.patch("shutil.which", which))
+            # The hooks read their language once per process: each test reads it from its own home again.
+            hook_text = sys.modules.get("hook_text")
+            if hook_text is not None:
+                stack.enter_context(mock.patch.object(hook_text.HookLanguage, "current", None))
             if threading.current_thread() is threading.main_thread():
                 previous = signal.signal(signal.SIGINT, signal.default_int_handler)
                 stack.callback(signal.signal, signal.SIGINT, previous)

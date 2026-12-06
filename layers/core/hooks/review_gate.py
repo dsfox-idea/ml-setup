@@ -29,6 +29,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
+from hook_text import tr  # noqa: E402
 from review_common import ShellCommand, run, windows_drive_path  # noqa: E402
 from review_evidence import Evidence, EvidenceError, Repository  # noqa: E402
 
@@ -615,45 +616,39 @@ def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: 
     command = command_of(tool_input)
     branch = protected_push(command, cwd, protected)
     if branch == UNRESOLVED_PUSH:
-        return deny("Push заблокирован: не удалось заранее определить ветку (переменная, подстановка или неизвестная "
-                    "текущая ветка), а в основную ветку код попадает только через PR. Назови ветку явно: "
-                    "`git push -u origin <ветка>`.")
+        return deny(tr("Push заблокирован: не удалось заранее определить ветку (переменная, подстановка или неизвестная текущая ветка), а в основную ветку код попадает только через PR. Назови ветку явно: `git push -u origin <ветка>`."))
     if branch:
-        return deny(f"Push в {branch} заблокирован: код попадает в основную ветку только через PR. "
-                    "Закоммить в рабочую ветку, запушь ее и открой PR (`gh pr create`).")
+        return deny(tr("Push в {branch} заблокирован: код попадает в основную ветку только через PR. Закоммить в рабочую ветку, запушь ее и открой PR (`gh pr create`).", branch=branch))
     actions = gh_actions(command, cwd)
     if any(action == "topic" for action, _slug, _directory in actions):
-        return deny(f"Темы репозитория добавляет только человек: тема {DIRECT_PUSH_TOPIC} разрешает агентам пушить прямо "
-                    "в main, и ее нельзя отличить по тексту команды. Попроси человека добавить тему самому.")
+        return deny(tr("Темы репозитория добавляет только человек: тема {direct_push_topic} разрешает агентам пушить прямо в main, и ее нельзя отличить по тексту команды. Попроси человека добавить тему самому.", direct_push_topic=DIRECT_PUSH_TOPIC))
     if any(action == "unresolved" for action, _slug, _directory in actions):
-        return deny("`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он "
-                    "меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`).")
+        return deny(tr("`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`)."))
 
     def exempt(slug: str | None, directory: Path) -> bool:
         return protected.exempt_slug(slug) if slug else protected.exempt(directory, "origin")
 
     if any(action == "write" and not exempt(slug, directory) for action, slug, directory in actions):
-        return deny("Запись кода или веток через `gh api` заблокирована: код попадает в репозиторий через push "
-                    "рабочей ветки и PR.")
+        return deny(tr("Запись кода или веток через `gh api` заблокирована: код попадает в репозиторий через push рабочей ветки и PR."))
     directory = gated_directory(command, cwd, pull_requests)
     if directory is not None and not protected.exempt(directory, "origin"):
         try:
             finished, verdict = within(DEADLINE - (time.monotonic() - started), lambda: Evidence(Repository(directory)).verdict())
         except Exception as error:  # noqa: BLE001 - a publication whose evidence was not checked does not go out
-            return deny(f"Публикация PR заблокирована: доказательства не проверены ({type(error).__name__}: {error})")
+            return deny(tr("Публикация PR заблокирована: доказательства не проверены ({name}: {error})", name=type(error).__name__, error=error))
         if not finished:
-            return deny(f"Публикация PR заблокирована: доказательства не проверены за {DEADLINE} с. Повтори команду.")
+            return deny(tr("Публикация PR заблокирована: доказательства не проверены за {deadline} с. Повтори команду.", deadline=DEADLINE))
         if not verdict.passed:
-            reason = "Публикация PR заблокирована, не хватает доказательств:\n- " + "\n- ".join(verdict.problems)
+            reason = tr("Публикация PR заблокирована, не хватает доказательств:\n- ") + "\n- ".join(verdict.problems)
             if verdict.warnings:
-                reason += "\nПредупреждения:\n- " + "\n- ".join(verdict.warnings)
+                reason += tr("\nПредупреждения:\n- ") + "\n- ".join(verdict.warnings)
             return deny(reason)
     if any(action == "merge" for action, _slug, _directory in actions):
-        reason = "Мерж PR — только по просьбе человека."
+        reason = tr("Мерж PR — только по просьбе человека.")
         agent = agent or ("codex" if payload.get("tool_name") == "exec_command" else running_agent())
         if agent == "claude":
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": reason}}
-        return deny(reason + " Попроси его смержить PR самому.")
+        return deny(reason + tr(" Попроси его смержить PR самому."))
     return None
 
 
@@ -662,7 +657,8 @@ def decide_in_time(payload: dict, deadline: float = DEADLINE, judge=None) -> dic
     for a gate whose recognition is only parsing. Its exceptions are raised here."""
     finished, decision = within(deadline, lambda: (judge or decide)(payload))
     if not finished:
-        return deny(f"Команда остановлена: гейт публикации не проверил ее за {deadline:.0f} с. Повтори команду.")
+        return deny(tr("Команда остановлена: гейт публикации не проверил ее за {deadline} с. Повтори команду.",
+                       deadline=f"{deadline:.0f}"))
     return decision
 
 

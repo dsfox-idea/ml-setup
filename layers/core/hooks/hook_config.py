@@ -81,6 +81,10 @@ class HookConfig:
         value = self.data.get("review_effort")
         return value.strip() if isinstance(value, str) and value.strip() in self.REVIEW_EFFORTS else None
 
+    def language(self) -> str:
+        """The language the setup was installed in: "en" or "ru" (also for a setup installed before the choice)."""
+        return "en" if self.data.get("language") == "en" else "ru"
+
     def direct_push_repos(self) -> set[str]:
         """`owner/name` of repositories that keep pushing to their default branch; the review gate leaves their
         pushes and PRs alone. The GitHub topic agent-direct-push does the same from the repository's side. Lowercase."""
