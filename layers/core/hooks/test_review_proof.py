@@ -317,6 +317,7 @@ class TestsFailOnBaseTest(HermeticTest):
         verdict = review_evidence.Evidence(repository, self.store).verdict(("test",))
         self.assertEqual(verdict.problems, [])
 
+    @unittest.skipIf(os.name == "nt", "a venv keeps its Python in Scripts\\python.exe there")
     def test_a_runner_given_by_a_relative_path_runs_on_the_base_too(self):
         venv = self.work / ".venv" / "bin"
         venv.mkdir(parents=True)
@@ -811,6 +812,7 @@ class CodexHookFailureTest(HermeticTest):
         self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
         leave.assert_called_once_with(0)
 
+    @unittest.skipIf(os.name == "nt", "process groups and a sleeping child are POSIX here")
     def test_a_gate_past_its_hook_limit_ends_its_reviewer_and_removes_its_copy(self):
         import codex_publish_gate
 
@@ -838,6 +840,7 @@ class CodexHookFailureTest(HermeticTest):
             self.assertFalse(seen["copy"], "the review copy outlived the hook")
             self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1)
 
+    @unittest.skipIf(os.name == "nt", "the slow git stand-in is a POSIX shell script")
     def test_a_gate_past_its_hook_limit_while_making_the_copy_leaves_no_copy(self):
         import codex_publish_gate
 
