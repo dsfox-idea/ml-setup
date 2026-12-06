@@ -21,7 +21,8 @@ import tempfile
 from pathlib import Path
 
 from .detect import Environment
-from .installer import Installer
+from .i18n import Language, tr
+from .installer import STEP_TITLES, Installer
 from .layers import Layer, LayerError, LayerStack
 from .ledger import Ledger
 from .mcp import McpCatalog
@@ -83,6 +84,7 @@ class SetupCommand:
         self.prompter = self._prompter()
         self.ledger = Ledger.load(self.layout.config_dir)
         self.previous = Profile.load(self.layout.config_dir)
+        Language.use(self.previous.language if self.previous else Language.detect())
 
     def _prompter(self) -> Prompter:
         answers = getattr(self.options, "answers", None)
@@ -91,7 +93,8 @@ class SetupCommand:
         return ConsolePrompter()
 
     def stack(self, profile: Profile) -> LayerStack:
-        return LayerStack([Layer.load(CORE_LAYER), *[Layer.load(Path(path)) for path in profile.layers]])
+        return LayerStack([Layer.load(CORE_LAYER), *[Layer.load(Path(path)) for path in profile.layers]],
+                          profile.language)
 
     def install(self) -> int:
         environment = Environment.detect(self.layout, self.runner)
@@ -102,18 +105,21 @@ class SetupCommand:
         if completed_before and not self.ledger.completed and not self.runner.dry_run:
             self.ledger.completed = True  # kept from now on, whatever later runs end with
         unfinished_before = self.ledger.last_run.get("status") in ("stopped", "running")
-        if self.previous is not None and unfinished_before:
-            where = f" на шаге «{self.ledger.last_run['step']}»" if self.ledger.last_run.get("step") else ""
-            self.prompter.show(f"Прошлый запуск не дошел до конца{where}: сделанное сохранено, продолжаю. "
-                               "Ничего не меняй — Enter.")
         wizard = Wizard(environment, self.prompter, McpCatalog(), self.previous)
+        wizard.language()
+        if self.previous is not None and unfinished_before:
+            # A key, or the title an older run kept (Russian): named in this run's language.
+            stopped_at = self.ledger.last_run.get("step", "")
+            where = tr(" на шаге «{step}»", step=tr(STEP_TITLES.get(stopped_at, stopped_at))) if stopped_at else ""
+            self.prompter.show(tr("Прошлый запуск не дошел до конца{where}: сделанное сохранено, продолжаю. "
+                                  "Ничего не меняй — Enter.", where=where))
         sections = wizard.sections()
         profile = wizard.build(sections, [Path(path) for path in self.options.layer])
         stack = self.stack(profile)
         wizard.layer_answers(profile, stack.layers[1:], sections)
         self.prompter.show(wizard.summary(profile))
-        if not self.options.yes and not self.options.dry_run and not self.prompter.confirm("apply", "Применить?", True):
-            self.prompter.show("Ничего не изменено.")
+        if not self.options.yes and not self.options.dry_run and not self.prompter.confirm("apply", tr("Применить?"), True):
+            self.prompter.show(tr("Ничего не изменено."))
             return EXIT_DECLINED
         if not self.runner.dry_run:
             # The answers are kept before anything changes: a run that stops halfway is continued, not asked again.
@@ -138,7 +144,7 @@ class SetupCommand:
         report = Report(results, self.log_path, stopped, self.runner.dry_run, self.runner.planned, installer.warnings)
         if not self.runner.dry_run:
             status = {EXIT_DONE: "done", EXIT_PARTIAL: "partial"}.get(report.exit_code, "stopped")
-            self.ledger.last_run = {"status": status, "step": stopped.step.title if stopped else ""}
+            self.ledger.last_run = {"status": status, "step": stopped.step.key if stopped else ""}
             self.ledger.completed = self.ledger.completed or status in ("done", "partial")
             self.ledger.save(self.layout.config_dir)
         doctor = (not completed_before and profile.uses("claude") and not self.runner.dry_run
@@ -146,8 +152,8 @@ class SetupCommand:
         opens = doctor and self._terminal() and environment.claude.logged_in and environment.has("claude")
         if doctor:
             installer.warnings.append(
-                ("Сейчас откроется Claude Code с /doctor" if opens else "Запусти Claude Code и набери /doctor")
-                + ": разовая проверка установки и чистка лишнего (неиспользуемые MCP, плагины, скиллы, дубли в инструкциях)")
+                tr("Сейчас откроется Claude Code с /doctor" if opens else "Запусти Claude Code и набери /doctor")
+                + tr(": разовая проверка установки и чистка лишнего (неиспользуемые MCP, плагины, скиллы, дубли в инструкциях)"))
             report = Report(results, self.log_path, stopped, self.runner.dry_run, self.runner.planned, installer.warnings)
         report.log_changes()
         self.prompter.show(report.text())
@@ -160,14 +166,14 @@ class SetupCommand:
 
     def _open_doctor(self, environment: Environment) -> None:
         """After the first install: a Claude Code session in this terminal that starts with /doctor."""
-        self.prompter.show("\nОткрываю Claude Code с /doctor. Выход из сессии — /exit или Ctrl+D.")
+        self.prompter.show(tr("\nОткрываю Claude Code с /doctor. Выход из сессии — /exit или Ctrl+D."))
         argv = [environment.tools["claude"], "/doctor"]
         log.info("run: %s (interactive)", " ".join(argv))
         try:
             session = subprocess.Popen(argv, cwd=self.layout.home)
         except OSError as error:
             log.info("doctor session: %s", error)
-            self.prompter.show("Claude Code не запустился; запусти сам: claude /doctor")
+            self.prompter.show(tr("Claude Code не запустился; запусти сам: claude /doctor"))
             return
         # Ctrl+C in the session belongs to Claude Code (it stops a reply there); the wizard only waits.
         previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -182,21 +188,21 @@ class SetupCommand:
 
     def status(self) -> int:
         if self.previous is None:
-            self.prompter.show("Сетап на этой машине еще не ставился.")
+            self.prompter.show(tr("Сетап на этой машине еще не ставился."))
             return 1
         environment = Environment.detect(self.layout, self.runner)
         wizard = Wizard(environment, self.prompter, McpCatalog(), self.previous)
         self.prompter.show(wizard.summary(self.previous))
         installer = Installer(environment, self.runner, self.prompter, self.ledger)
         drift = installer.drift()
-        self.prompter.show(f"Файлов сетапа: {len(self.ledger.files)}; MCP: "
+        self.prompter.show(tr("Файлов сетапа: {count}; MCP: ", count=len(self.ledger.files))
                            + ", ".join(f"{agent}: {len(names)}" for agent, names in self.ledger.mcp.items()))
-        self.prompter.show("Ручные правки сетапа:\n  " + "\n  ".join(drift) if drift else "Сетап вручную не менялся.")
+        self.prompter.show(tr("Ручные правки сетапа:\n  ") + "\n  ".join(drift) if drift else tr("Сетап вручную не менялся."))
         return 0
 
     def uninstall(self) -> int:
         if not self.options.yes and not self.prompter.confirm(
-                "uninstall", "Убрать сетап: правила, хуки, настройки, MCP и плагины, которые ставил визард? Твои файлы и правки останутся.", False):
+                "uninstall", tr("Убрать сетап: правила, хуки, настройки, MCP и плагины, которые ставил визард? Твои файлы и правки останутся."), False):
             return 1
         environment = Environment.detect(self.layout, self.runner)
         installer = Installer(environment, self.runner, self.prompter, self.ledger)
@@ -205,16 +211,16 @@ class SetupCommand:
         finally:
             installer.journal.save()
         if self.runner.dry_run:
-            self.report("План удаления (--dry-run, ничего не изменено):", installer.changes, installer.warnings)
+            self.report(tr("План удаления (--dry-run, ничего не изменено):"), installer.changes, installer.warnings)
             return 0
         (self.layout.config_dir / Profile.FILE).unlink(missing_ok=True)
-        self.report("Сетап убран.", installer.changes, installer.warnings)
+        self.report(tr("Сетап убран."), installer.changes, installer.warnings)
         return 0
 
     def report(self, title: str, changes: list[str], warnings: list[str]) -> None:
         lines = [title, *[f"  - {change}" for change in changes]]
         if warnings:
-            lines += ["Обрати внимание:", *[f"  ! {warning}" for warning in warnings]]
+            lines += [tr("Обрати внимание:"), *[f"  ! {warning}" for warning in warnings]]
         self.prompter.show("\n".join(lines))
 
 
@@ -231,25 +237,26 @@ def parse(arguments: list[str]) -> argparse.Namespace:
 
 def main(arguments: list[str] | None = None) -> int:
     options = parse(sys.argv[1:] if arguments is None else arguments)
+    Language.use(Language.detect())  # until the saved profile or the question says otherwise
     try:
         command = SetupCommand(options)
         return {"install": command.install, "status": command.status, "uninstall": command.uninstall}[options.command]()
     except (LayerError, ToolchainError, CommandError, ValueError, RuntimeError) as error:
         log.error("setup stopped: %s", error)
-        print(f"Остановлено: {error}", file=sys.stderr)
+        print(tr("Остановлено: {error}", error=error), file=sys.stderr)
         return EXIT_STOPPED
     except KeyboardInterrupt:
-        print("\nПрервано; уже сделанное останется, повторный запуск продолжит.", file=sys.stderr)
+        print(tr("\nПрервано; уже сделанное останется, повторный запуск продолжит."), file=sys.stderr)
         return EXIT_INTERRUPTED
     except EOFError:
-        print("\nОстановлено: вопрос без ответа, ввод закрыт. Запусти setup в терминале или с --answers ФАЙЛ.",
+        print(tr("\nОстановлено: вопрос без ответа, ввод закрыт. Запусти setup в терминале или с --answers ФАЙЛ."),
               file=sys.stderr)
         return EXIT_STOPPED
     except Exception as error:  # noqa: BLE001 - a bug of the setup must still end with a readable message
         log.debug("setup crashed", exc_info=True)  # the traceback goes to the log file only
-        saved = "" if options.dry_run else " Сделанное сохранено."
-        print(f"Внутренняя ошибка сетапа: {type(error).__name__}: {error}.{saved} Лог: {LOG_PATH or 'нет'}",
-              file=sys.stderr)
+        saved = "" if options.dry_run else tr(" Сделанное сохранено.")
+        print(tr("Внутренняя ошибка сетапа: {kind}: {error}.{saved} Лог: {log}", kind=type(error).__name__, error=error,
+                 saved=saved, log=LOG_PATH or tr("нет")), file=sys.stderr)
         return EXIT_STOPPED
     finally:
         close_logging()

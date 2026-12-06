@@ -12,6 +12,7 @@ from datetime import datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .i18n import tr
 from .changes import Change, ChangeKind
 from .ledger import Journal, Ledger, digest
 from .prompter import Prompter
@@ -75,13 +76,13 @@ class ReplaceQuestion:
         while True:
             choice = self.prompter.choose(
                 f"conflict:{key}",
-                f"{what} отличается от версии сетапа. Что сделать?",
-                [("backup", "Заменить, старое сохранить в бэкап"), ("keep", "Оставить мое"), ("diff", "Показать разницу")],
+                tr("{what} отличается от версии сетапа. Что сделать?", what=what),
+                [("backup", tr("Заменить, старое сохранить в бэкап")), ("keep", tr("Оставить мое")), ("diff", tr("Показать разницу"))],
                 default="backup",
             )
             if choice != "diff":
                 return choice == "backup"
-            diff = difflib.unified_diff(current.splitlines(), new.splitlines(), fromfile="сейчас", tofile="сетап", lineterm="")
+            diff = difflib.unified_diff(current.splitlines(), new.splitlines(), fromfile=tr("сейчас"), tofile=tr("сетап"), lineterm="")
             self.prompter.show("\n".join(list(diff)[:200]))
 
 
@@ -113,20 +114,20 @@ class FileWriter:
                     self.journal.done(path)
                 return
             owned = self.ledger.owns_unchanged(path)
-            if not owned and not self.question.allows(path.name, f"Файл {path}", current.decode("utf-8", "replace"),
+            if not owned and not self.question.allows(path.name, tr("Файл {path}", path=path), current.decode("utf-8", "replace"),
                                                       data.decode("utf-8", "replace")):
                 self.ledger.files.pop(name, None)
                 if name in self.ledger.pending:
                     self.journal.done(path)  # the person keeps their file: no write of the setup is under way
-                self.changes.append(Change(ChangeKind.KEPT, f"оставлен как есть: {path}"))
+                self.changes.append(Change(ChangeKind.KEPT, tr("оставлен как есть: {path}", path=path)))
                 return
             backup = self.backups.save(path, self.home)
             # The person's content (theirs from the start, taken over, or their edit of ours) comes back on uninstall.
             if not owned or name in self.ledger.adopted_files:
                 self.ledger.replaced_files.setdefault(name, str(backup))
-            self.changes.append(Change(ChangeKind.UPDATED, f"обновлен: {path}"))
+            self.changes.append(Change(ChangeKind.UPDATED, tr("обновлен: {path}", path=path)))
         else:
-            self.changes.append(Change(ChangeKind.ADDED, f"создан: {path}"))
+            self.changes.append(Change(ChangeKind.ADDED, tr("создан: {path}", path=path)))
         self.journal.intend(path)
         self.journal.write_bytes(path, data, 0o755 if executable else None)
         if name in self.ledger.adopted_files:
@@ -150,13 +151,13 @@ class FileWriter:
                 self.ledger.adopted_files.remove(name)
             elif self.ledger.owns_unchanged(path) or name in pending:
                 if backup and Path(backup).is_file():
-                    self.changes.append(Change(ChangeKind.RESTORED, f"возвращен твой файл из бэкапа: {path}"))
+                    self.changes.append(Change(ChangeKind.RESTORED, tr("возвращен твой файл из бэкапа: {path}", path=path)))
                     self.journal.write_bytes(path, Path(backup).read_bytes(), Path(backup).stat().st_mode & 0o7777)
                 else:
-                    self.changes.append(Change(ChangeKind.REMOVED, f"удален (больше не входит в сетап): {path}"))
+                    self.changes.append(Change(ChangeKind.REMOVED, tr("удален (больше не входит в сетап): {path}", path=path)))
                     self.journal.remove(path)
             elif path.exists():
-                self.changes.append(Change(ChangeKind.KEPT, f"оставлен, есть твои правки: {path}"))
+                self.changes.append(Change(ChangeKind.KEPT, tr("оставлен, есть твои правки: {path}", path=path)))
             self.ledger.files.pop(name, None)
             self.ledger.replaced_files.pop(name, None)
             if name in self.ledger.pending:

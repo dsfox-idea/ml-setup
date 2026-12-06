@@ -6,6 +6,7 @@ import json
 import logging
 from pathlib import Path
 
+from .i18n import tr
 from .detect import Environment
 from .changes import Change, ChangeKind
 from .ledger import Journal, Ledger
@@ -66,7 +67,7 @@ class PluginInstaller:
             return True
         except CommandError as error:
             log.warning("%s failed: %s", what, error)
-            self.warnings.append(f"не удалось {what}; сделай это вручную, если нужно")
+            self.warnings.append(tr("не удалось {what}; сделай это вручную, если нужно", what=what))
             return False
 
     def apply(self) -> None:
@@ -76,19 +77,20 @@ class PluginInstaller:
                 self.ledger.marketplaces.append(MARKETPLACE)
             self.journal.save()  # on record before it is added: a killed run's marketplace is the setup's
             self.runner.run([self._claude(), "plugin", "marketplace", "add", str(MARKETPLACE_DIR)], timeout=QUICK)
-            self.changes.append(Change(ChangeKind.ADDED, f"маркетплейс плагинов {MARKETPLACE} подключен"))
+            self.changes.append(Change(ChangeKind.ADDED, tr("маркетплейс плагинов {marketplace} подключен", marketplace=MARKETPLACE)))
         installed = self._installed()
         for plugin in [plugin for plugin in self.ledger.plugins if plugin not in desired]:
             if plugin in installed and plugin not in self.ledger.plugins_adopted:
-                if self._try([self._claude(), "plugin", "uninstall", plugin], f"удалить плагин {plugin}"):
-                    self.changes.append(Change(ChangeKind.REMOVED, f"плагин {plugin} удален"))
+                if self._try([self._claude(), "plugin", "uninstall", plugin], tr("удалить плагин {plugin}", plugin=plugin)):
+                    self.changes.append(Change(ChangeKind.REMOVED, tr("плагин {plugin} удален", plugin=plugin)))
             self.ledger.plugins.remove(plugin)
         self.ledger.plugins_adopted = [plugin for plugin in self.ledger.plugins_adopted if plugin in desired]
         for plugin in desired:
             name = plugin.split("@", 1)[0]
             elsewhere = sorted(other for other in installed if other.split("@", 1)[0] == name and other != plugin)
             if elsewhere and plugin not in self.ledger.plugins:
-                self.changes.append(Change(ChangeKind.KEPT, f"плагин {name} уже стоит из другого источника ({elsewhere[0]}), оставлен он"))
+                self.changes.append(Change(ChangeKind.KEPT, tr("плагин {name} уже стоит из другого источника ({source}), оставлен он", name=name,
+                                                      source=elsewhere[0])))
                 continue
             if plugin in installed:
                 if plugin not in self.ledger.plugins and plugin not in self.ledger.plugins_adopted:
@@ -98,11 +100,11 @@ class PluginInstaller:
                 if not ours:
                     self.ledger.plugins.append(plugin)
                     self.journal.save()  # on record before it is installed: a killed run's plugin is the setup's
-                if not self._try([self._claude(), "plugin", "install", plugin, "--scope", "user"], f"установить плагин {plugin}"):
+                if not self._try([self._claude(), "plugin", "install", plugin, "--scope", "user"], tr("установить плагин {plugin}", plugin=plugin)):
                     if not ours:
                         self.ledger.plugins.remove(plugin)
                     continue
-                self.changes.append(Change(ChangeKind.ADDED, f"плагин {plugin} установлен"))
+                self.changes.append(Change(ChangeKind.ADDED, tr("плагин {plugin} установлен", plugin=plugin)))
             if plugin not in self.ledger.plugins:
                 self.ledger.plugins.append(plugin)
 
@@ -110,9 +112,9 @@ class PluginInstaller:
         installed = self._installed()
         for plugin in self.ledger.plugins:
             if plugin in installed and plugin not in self.ledger.plugins_adopted:
-                self._try([self._claude(), "plugin", "uninstall", plugin], f"удалить плагин {plugin}")
+                self._try([self._claude(), "plugin", "uninstall", plugin], tr("удалить плагин {plugin}", plugin=plugin))
         known = self._known_marketplaces()
         for marketplace in self.ledger.marketplaces:
             if marketplace in known:
-                self._try([self._claude(), "plugin", "marketplace", "remove", marketplace], f"убрать маркетплейс {marketplace}")
+                self._try([self._claude(), "plugin", "marketplace", "remove", marketplace], tr("убрать маркетплейс {marketplace}", marketplace=marketplace))
         self.ledger.plugins, self.ledger.plugins_adopted, self.ledger.marketplaces = [], [], []

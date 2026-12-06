@@ -12,6 +12,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .i18n import tr
+
 log = logging.getLogger("ml_setup")
 
 
@@ -75,9 +77,9 @@ class CommandRunner:
         if not secret_output:
             log.debug("output of %s:\n%s", shown, output[-4000:])
         if returncode != 0:
-            tail = "(вывод скрыт)" if secret_output else output.strip()[-800:]
-            raise CommandError(f"{shown} завершилась с кодом {returncode}: {tail}", shown,
-                               f"код {returncode}: {tail}" if tail else f"код {returncode}")
+            tail = tr("(вывод скрыт)") if secret_output else output.strip()[-800:]
+            raise CommandError(tr("{shown} завершилась с кодом {returncode}: {tail}", shown=shown, returncode=returncode, tail=tail), shown,
+                               tr("код {returncode}: {tail}", returncode=returncode, tail=tail) if tail else tr("код {returncode}", returncode=returncode))
         return output
 
     def _quiet(self, argv: list[str], cwd: Path | None, env: dict[str, str] | None, timeout: float,
@@ -101,9 +103,9 @@ class CommandRunner:
                         elapsed = time.monotonic() - started
                         if elapsed >= timeout:
                             stop_tree(process, shown)
-                            reason = f"не ответила за {int(timeout)} с, остановлена"
+                            reason = tr("не ответила за {timeout} с, остановлена", timeout=int(timeout))
                             raise CommandError(f"{shown}: {reason}", shown, reason) from None
-                        print(f"  еще идет: {shorten(shown)}, {int(elapsed)} с", file=sys.stderr, flush=True)
+                        print(tr("  еще идет: {command}, {elapsed} с", command=shorten(shown), elapsed=int(elapsed)), file=sys.stderr, flush=True)
             except KeyboardInterrupt:
                 stop_tree(process, shown)
                 raise

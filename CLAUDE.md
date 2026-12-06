@@ -13,6 +13,8 @@ stronger wording.
 | Blocks other tools keep in CLAUDE.md / AGENTS.md stay there | `tests/test_installer.py::ForeignBlockTest` |
 | A hook finishes inside the timeout it is registered with | `tests/test_hook_budgets.py` |
 | Rule references resolve; rules that once drifted say the same to Claude and Codex | `tests/test_rule_references.py` |
+| The English rules carry the same rules and references as the Russian ones | `tests/test_rule_references.py` |
+| Every Russian text of the wizard has an English one with the same fields; an English run shows no Russian | `tests/test_i18n.py` |
 | After a publishing command is recognised, any failure of a gate denies it | `layers/core/hooks/test_review_gate.py`, `test_review_proof.py::CodexHookFailureTest` |
 | Before a PR is published: tests on HEAD, a test that fails on the base, an independent review | `layers/core/hooks/review_gate.py` with the receipts of `review_evidence.py` |
 | Shell commands are read with `review_common.ShellCommand` only | `layers/core/hooks/test_one_shell_parser.py` |
