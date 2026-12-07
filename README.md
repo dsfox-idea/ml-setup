@@ -17,6 +17,7 @@ see on the machine; run it again to change anything.
 | Claude reviewer model: `review_model` and `review_effort` (`low`…`max`) in a layer's `hook_config`, which the setup writes to `hooks.json` in the configuration folder (default `claude-opus-5-5`, `high`); set a model other than the one that writes the code | yes | when Claude Code is installed |
 | Codex review before a PR is published (`gh pr create`, `gh pr ready`), with `review_model` from your Codex config | when Codex is also set up | — |
 | MCP: context7, playwright, chrome-devtools; GitHub (via `gh`, without the tools that write files or merge PRs); excalidraw, figma (optional); gopls (when Go is installed) | yes | yes |
+| Rarely used skills: a skill in `~/.claude/skills` not called for 30 days (Claude Code's own `skillUsage` counters) is listed to Claude by name only (`skillOverrides`: `name-only`), so its description stops taking room in every request; Claude still calls it by name, and the next run gives a skill called again its description back. Your own `skillOverrides` and the setup's own skills stay as they are; a wizard question turns it off | yes | — |
 | Plugins: `bg-watch` (a side pane with background tasks), `plan-pane` (the plan in a side pane, with the fullscreen layout), Go and Rust language servers when installed | yes | — |
 | Skills from other repositories at a pinned commit (`skills/catalog.json`): `code-review-skill` | — | yes |
 

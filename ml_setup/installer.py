@@ -21,6 +21,7 @@ from .profile import Profile
 from .prompter import Prompter
 from .runner import DOWNLOAD, CommandRunner
 from .settings import HookEntry, HookTable, JsonDocument, SettingKeys
+from .skill_listing import SkillListing
 from .skills import ExternalSkills
 from .statem import PYTHON_VERSION, StatemInstaller
 from .changes import Change, ChangeKind
@@ -71,6 +72,7 @@ STEP_TITLES = {
     "files": "Файлы, хуки и скиллы",
     "rules": "Правила",
     "settings": "Настройки агентов",
+    "skills": "Редкие скиллы",
     "statem": "StateM",
     "mcp": "MCP-серверы",
     "plugins": "Плагины Claude",
@@ -152,6 +154,7 @@ class Installer:
             self._step("rules", lambda: self._step_rules(profile, stack)),
             self._step("settings", lambda: self._step_settings(profile, stack),
                  hint=tr("исправь или убери файл из сообщения и запусти setup снова")),
+            *([self._step("skills", lambda: self._step_skills(profile, stack))] if profile.uses("claude") else []),
             self._step("statem", self._step_statem, kind="programs"),
             self._step("mcp", lambda: self._step_mcp(profile), kind="mcp"),
             self._step("plugins", lambda: self._step_plugins(profile), optional=profile.uses("claude"),
@@ -255,6 +258,29 @@ class Installer:
             self._codex_hooks(profile, stack)
 
         return self._result(self._changes_during(apply), tr("уже актуальны"))
+
+    def _step_skills(self, profile: Profile, stack: LayerStack) -> StepResult:
+        """Skills not called for SkillListing.DAYS days are listed by name only; called again, they get their
+        description back. The person's own skillOverrides and the setup's own skills stay as they are."""
+        document = JsonDocument(self.layout.claude_dir / "settings.json")
+        record = self.ledger.settings.setdefault("claude_skills", {})
+        keys = SettingKeys(document, record)
+        before = {path.split(".", 1)[1] for path in record.get("set", {})}
+        listing = SkillListing(self.layout.claude_dir, self.layout.home / ".claude.json")
+        skills = self.layout.claude_dir / "skills"
+        installed = frozenset(destination.parent.name for layer in stack.layers
+                              for _source, destination in layer.expand_files(self.layout, profile.agents, stack.language)
+                              if destination.name == "SKILL.md" and destination.parent.parent == skills)
+        desired = (listing.desired(document.data.get("skillOverrides"), before, installed)
+                   if profile.compact_skills else {})
+        keys.apply(desired)
+        after = {path.split(".", 1)[1] for path in record["set"]}
+        changes = self._changes_during(
+            lambda: self._save_json(document, tr("настройки Claude Code"), ChangeKind.UPDATED))
+        summary = tr("свернуто до имени: {collapsed}, возвращено описание: {restored}",
+                     collapsed=len(after - before), restored=len(before - after))
+        return self._result(changes, tr("без изменений ({count} свернуто)", count=len(after)),
+                            summary if changes else "")
 
     def _step_statem(self) -> StepResult:
         statem = StatemInstaller(self.layout, self.runner, self.ledger, self._tool("uv"), self._tool("git"), self.journal)
@@ -557,15 +583,18 @@ class Installer:
 
     def _remove_claude_settings(self) -> None:
         path = self.layout.claude_dir / "settings.json"
-        if not path.is_file() or not (self.ledger.claude_hooks or self.ledger.settings.get("claude")):
+        if not path.is_file() or not (self.ledger.claude_hooks or self.ledger.settings.get("claude")
+                                      or self.ledger.settings.get("claude_skills", {}).get("set")):
             return
         document = JsonDocument(path)
         table = HookTable(document)
         table.remove([HookEntry.from_dict(item) for item in self.ledger.claude_hooks])
         table.restore(self.ledger.replaced_hooks.pop("claude", []))
         SettingKeys(document, self.ledger.settings.setdefault("claude", {})).remove_all()
+        SettingKeys(document, self.ledger.settings.setdefault("claude_skills", {})).remove_all()
         self.ledger.claude_hooks = []
         self.ledger.settings.pop("claude", None)
+        self.ledger.settings.pop("claude_skills", None)
         self._save_json(document, tr("настройки сетапа убраны из Claude Code"), ChangeKind.REMOVED)
 
     def _codex_hooks(self, profile: Profile, stack: LayerStack) -> None:
