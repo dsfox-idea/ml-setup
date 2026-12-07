@@ -11,11 +11,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
 
-from test_dry_run import DryRunTest  # noqa: E402
+import test_dry_run  # noqa: E402  (the module, not its class: unittest would run that class here again)
 from test_resilience import ResilienceBase  # noqa: E402
 from test_support import HermeticTest  # noqa: E402
 
-from ml_setup.skill_listing import SkillListing  # noqa: E402
+from unittest import mock  # noqa: E402
+
+from ml_setup.installer import Installer  # noqa: E402
+from ml_setup.skill_listing import SkillListing, skill_name  # noqa: E402
 
 DAY = 86400
 
@@ -58,9 +61,37 @@ class SkillListingTest(HermeticTest):
         self.assertEqual(listing.desired({"never": "off"}, ours=set()),
                          {"skillOverrides": {"old": "name-only", "renamed": "name-only"}})
         self.assertEqual(listing.desired({"never": "name-only"}, ours={"never"})["skillOverrides"]["never"], "name-only")
-        self.assertNotIn("old", listing.desired({}, ours=set(), installed=frozenset({"old"}))["skillOverrides"])
+        self.assertNotIn("old", listing.desired({}, ours=set(), kept=frozenset({"old"}))["skillOverrides"])
         usage(self.claude_json, {"recent": 2, "old": 1, "never": 1, "renamed": 1, "nested": 1})
         self.assertEqual(self.listing().desired({}, ours=set()), {})
+
+    def test_the_name_comes_from_the_frontmatter_only(self):
+        path = self.root / "skills" / "folder" / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        for text, name in (("---\ndescription: d\n---\nname: body-example\n", "folder"),
+                           ("---\nname: real # a comment\n---\n", "real"),
+                           ("---\nname: 'quoted'\n---\n", "quoted"), ("no frontmatter\nname: x\n", "folder")):
+            with self.subTest(text=text):
+                path.write_text(text, encoding="utf-8")
+                self.assertEqual(skill_name(path), name)
+
+    def test_a_call_counts_for_the_skill_with_that_exact_name_first(self):
+        skill(self.root, "team-build", "team:build")
+        skill(self.root, "build")
+        usage(self.claude_json, {"team:build": 1})
+        rare = self.listing().rare()
+        self.assertNotIn("team:build", rare)
+        self.assertIn("build", rare)
+
+    def test_exactly_30_days_is_rare(self):
+        now = 4_000_000.0
+        usage(self.claude_json, {})
+        self.claude_json.write_text(json.dumps({"skillUsage": {"recent": {"lastUsedAt": (now - 30 * DAY) * 1000}}}))
+        self.assertIn("recent", SkillListing(self.root, self.claude_json, now=now).rare())
+
+    def test_overrides_that_are_not_an_object_are_an_error_that_names_them(self):
+        with self.assertRaisesRegex(ValueError, "skillOverrides"):
+            self.listing().desired(["off"], ours=set())
 
     def test_unreadable_usage_counts_as_never_called(self):
         self.claude_json.write_text("{not json", encoding="utf-8")
@@ -70,9 +101,9 @@ class SkillListingTest(HermeticTest):
 class SkillListingRunTest(ResilienceBase):
     """The whole setup: install, a later run after a call, the person's choice, uninstall, dry run."""
 
-    ANSWERS = DryRunTest.ANSWERS
-    run_cli = DryRunTest.run_cli
-    snapshot = DryRunTest.snapshot
+    ANSWERS = test_dry_run.DryRunTest.ANSWERS
+    run_cli = test_dry_run.DryRunTest.run_cli
+    snapshot = test_dry_run.DryRunTest.snapshot
 
     def overrides(self) -> dict:
         path = self.home / ".claude" / "settings.json"
@@ -101,6 +132,65 @@ class SkillListingRunTest(ResilienceBase):
         code, _steps, text = self.run_cli("uninstall", dry_run=False)
         self.assertEqual(code, 0, text)
         self.assertEqual(self.overrides(), {"mine": "off"})
+
+    def test_a_persons_off_over_the_setups_name_only_stays_and_status_reports_it(self):
+        self.prepare()
+        self.run_cli("install", dry_run=False)
+        path = self.home / ".claude" / "settings.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["skillOverrides"]["old-one"] = "off"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        _code, _steps, text = self.run_cli("status", dry_run=False)
+        self.assertIn("skillOverrides.old-one", text)
+        code, _steps, text = self.run_cli("install", dry_run=False)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.overrides().get("old-one"), "off")
+        self.run_cli("uninstall", dry_run=False)
+        self.assertEqual(self.overrides().get("old-one"), "off")
+
+    def test_a_run_stopped_before_settings_are_written_gives_the_description_back_next_time(self):
+        self.prepare()
+        self.run_cli("install", dry_run=False)
+        self.assertEqual(self.overrides().get("old-one"), "name-only")
+        usage(self.home / ".claude.json", {"fresh-one": 1, "old-one": 0})
+        real = Installer._save_json
+
+        def stopped(installer, document, label, kind):
+            if "skillOverrides" in document.original and "old-one" not in json.dumps(document.data):
+                raise OSError("the run was killed")
+            return real(installer, document, label, kind)
+
+        with mock.patch.object(Installer, "_save_json", stopped):
+            self.run_cli("install", dry_run=False)
+        self.assertEqual(self.overrides().get("old-one"), "name-only")
+        code, _steps, text = self.run_cli("install", dry_run=False)
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("old-one", self.overrides())
+
+    def layer(self, files: bool = False, settings: dict | None = None) -> None:
+        """An extra layer: a skill whose name differs from its folder, and its own Claude settings."""
+        root = self.home / "layer"
+        if files:
+            skill(root, "folder", "alias")
+            skill(self.home / ".claude", "folder", "alias")
+        manifest = {"name": "extra", "files": [{"from": "skills", "to": "claude:skills"}] if files else []}
+        if settings:
+            manifest["settings"] = {"claude": settings}
+        (root / "layer.json").parent.mkdir(parents=True, exist_ok=True)
+        (root / "layer.json").write_text(json.dumps(manifest), encoding="utf-8")
+        profile = self.full_profile()
+        profile.layers = [str(root)]
+        profile.save(self.layout.config_dir)
+
+    def test_a_layers_own_skill_and_override_are_kept_and_a_dry_run_plans_the_same(self):
+        self.prepare()
+        self.layer(files=True, settings={"skillOverrides": {"old-one": "off"}})
+        planned = [status for key, status, _changes in self.run_cli("install", dry_run=True)[1] if key == "skills"]
+        code, steps, text = self.run_cli("install", dry_run=False)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(planned, [status for key, status, _changes in steps if key == "skills"])
+        self.assertNotIn("alias", self.overrides())
+        self.assertEqual(self.overrides().get("old-one"), "off")
 
     def test_answering_no_gives_every_description_back(self):
         self.prepare()

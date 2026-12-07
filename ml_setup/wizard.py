@@ -62,8 +62,9 @@ class Wizard:
                servers=", ".join(profile.optional_mcp) or tr("нет"),
                github=tr("подключается") if profile.github_mcp else tr("не подключается")),
             tr("  режим подтверждений: {mode}", mode=profile.permission_mode),
-            tr("  скиллы без вызовов 30 дней: {state}",
-               state=tr("только имя") if profile.compact_skills else tr("с описанием")),
+            *([tr("  скиллы без вызовов 30 дней: {state}",
+                  state=tr("только имя") if profile.compact_skills else tr("с описанием"))]
+              if profile.uses("claude") else []),
             tr("  слои: {layers}", layers=", ".join(profile.layers) or tr("только ядро")),
             tr("  пропускаются: {steps}",
                steps=", ".join(tr(STEP_LABELS[key]) for key in profile.skipped_steps) or tr("ничего")),

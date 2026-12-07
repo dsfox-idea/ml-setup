@@ -21,7 +21,7 @@ from .profile import Profile
 from .prompter import Prompter
 from .runner import DOWNLOAD, CommandRunner
 from .settings import HookEntry, HookTable, JsonDocument, SettingKeys
-from .skill_listing import SkillListing
+from .skill_listing import SkillListing, skill_name
 from .skills import ExternalSkills
 from .statem import PYTHON_VERSION, StatemInstaller
 from .changes import Change, ChangeKind
@@ -265,18 +265,30 @@ class Installer:
         document = JsonDocument(self.layout.claude_dir / "settings.json")
         record = self.ledger.settings.setdefault("claude_skills", {})
         keys = SettingKeys(document, record)
+        current = document.data.get("skillOverrides") or {}
+        # The setup's own: it set the value and the value is still there (a person's `off` over it is theirs).
+        ours = {path.split(".", 1)[1] for path, entry in record.get("set", {}).items()
+                if isinstance(current, dict) and current.get(path.split(".", 1)[1]) == entry.get("value")}
         before = {path.split(".", 1)[1] for path in record.get("set", {})}
-        listing = SkillListing(self.layout.claude_dir, self.layout.home / ".claude.json")
         skills = self.layout.claude_dir / "skills"
-        installed = frozenset(destination.parent.name for layer in stack.layers
-                              for _source, destination in layer.expand_files(self.layout, profile.agents, stack.language)
-                              if destination.name == "SKILL.md" and destination.parent.parent == skills)
-        desired = (listing.desired(document.data.get("skillOverrides"), before, installed)
-                   if profile.compact_skills else {})
+        kept = frozenset(skill_name(source) for layer in stack.layers
+                         for source, destination in layer.expand_files(self.layout, profile.agents, stack.language)
+                         if destination.name == "SKILL.md" and destination.parent.parent == skills)
+        # A layer's own skillOverrides come with the settings step, also in a dry run that does not write them.
+        kept |= frozenset((stack.settings("claude").get("skillOverrides") or {}))
+        listing = SkillListing(self.layout.claude_dir, self.layout.home / ".claude.json")
+        desired = listing.desired(current, ours, kept) if profile.compact_skills else {}
+        held = json.loads(json.dumps(record.get("set", {})))
         keys.apply(desired)
         after = {path.split(".", 1)[1] for path in record["set"]}
+        # Until settings.json is written the setup keeps owning what it gives back: a run stopped in between finds
+        # its name-only still on record and removes it the next time.
+        released = {path: entry for path, entry in held.items() if path not in record["set"]}
+        record["set"].update(released)
         changes = self._changes_during(
             lambda: self._save_json(document, tr("настройки Claude Code"), ChangeKind.UPDATED))
+        for path in released:
+            record["set"].pop(path, None)
         summary = tr("свернуто до имени: {collapsed}, возвращено описание: {restored}",
                      collapsed=len(after - before), restored=len(before - after))
         return self._result(changes, tr("без изменений ({count} свернуто)", count=len(after)),
@@ -699,8 +711,12 @@ class Installer:
                 found.append(tr("блок правил удален: {name}", name=name))
             elif state.get("digest") is not None and digest(content.encode()) != state["digest"]:
                 found.append(tr("блок правил изменен вручную: {name}", name=name))
-        for path, hooks, keys in ((self.layout.claude_dir / "settings.json", self.ledger.claude_hooks,
-                                   self.ledger.settings.get("claude")),
+        # The settings step's keys and the skills step's overrides live in one file.
+        records = [self.ledger.settings.get(name) or {} for name in ("claude", "claude_skills")]
+        claude_keys = {kind: {path: entry for record in records for path, entry in (record.get(kind) or {}).items()}
+                       for kind in ("set", "added")}
+        claude_keys = claude_keys if any(claude_keys.values()) else None
+        for path, hooks, keys in ((self.layout.claude_dir / "settings.json", self.ledger.claude_hooks, claude_keys),
                                   (self.layout.codex_dir / "hooks.json", self.ledger.codex_hooks, None)):
             if not (hooks or keys):
                 continue
