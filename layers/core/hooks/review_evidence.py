@@ -483,9 +483,16 @@ class EvidenceCommands:
         patches = self.repository.patch(base)
         if not patches.parts:
             raise EvidenceError(f"no code changes between {base} and HEAD")
+        # Before any reuse of an earlier receipt: a commit of tests alone can take a PR over the limit too.
+        size = patches.changed_lines()
+        large = (large_diff or "").strip() if size > SPLIT_LINES else ""
+        if size > SPLIT_LINES and not large:
+            raise EvidenceError(tr("дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа "
+                                   "сходится за 1-2 круга; если разделить нельзя, запусти review --large-diff '<почему>'",
+                                   size=size, split_lines=SPLIT_LINES))
         known = self.store.review_by_digest(patches.digest())
         if known and not known.get("proof_problem") and known.get("behavior_reason", "") == stated_reason(self.store, head):
-            known.update(head=head, base=base)
+            known.update(head=head, base=base, large_diff=large)
             self.store.put_review(known)
             log(f"review {head[:10]} reuses digest={known['digest'][:12]}")
             print(f"the same diff was reviewed for {known['finished']}; the receipt now covers HEAD {head[:10]}")
@@ -501,18 +508,13 @@ class EvidenceCommands:
             delta = self.repository.patch_between(previous["head"])
             if delta.parts and all(TEST_FILE.search(name) for name in delta.files):
                 # Tests alone changed since: the round that reviewed the code stands for this HEAD too.
-                return self._reuse(earlier, head, base, tr("после круга {round} менялись только тесты и документы", round=previous['round']))
+                return self._reuse(earlier, head, base, tr("после круга {round} менялись только тесты и документы", round=previous['round']),
+                                   large)
             if not open_blocking and not (extra_round and extra_round.strip()):
                 raise EvidenceError(
                     tr("третий круг ревью не нужен: круг {round} (HEAD {head}) не оставил блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR, или, если без них нельзя (например, упал обязательный CI), запусти review --extra-round '<почему>'; P2/P3 — в доработки:\n", round=previous["round"],
                        head=previous["head"][:10])
                     + "\n".join(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}" for item in earlier["findings"]))
-        size = patches.changed_lines()
-        large = (large_diff or "").strip() if size > SPLIT_LINES else ""
-        if size > SPLIT_LINES and not large:
-            raise EvidenceError(tr("дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа "
-                                   "сходится за 1-2 круга; если разделить нельзя, запусти review --large-diff '<почему>'",
-                                   size=size, split_lines=SPLIT_LINES))
         reviewed, requirements_text = patches, self._requirements(requirements, head)
         if large:
             # First: the reviewer sees only the start of a long description.
@@ -576,8 +578,9 @@ class EvidenceCommands:
         print(f"round {number}; receipt {path}")
         return 1 if any(blocks(item) for item in receipt["findings"]) else 0
 
-    def _reuse(self, earlier: dict, head: str, base: str, note: str) -> int:
-        receipt = {**earlier, "head": head, "base": base, "warnings": [*earlier.get("warnings", []), note]}
+    def _reuse(self, earlier: dict, head: str, base: str, note: str, large: str = "") -> int:
+        receipt = {**earlier, "head": head, "base": base, "warnings": [*earlier.get("warnings", []), note],
+                   "large_diff": large}
         self.store.put_review(receipt)
         key = self.repository.rounds_key(base)
         if key:

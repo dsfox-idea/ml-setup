@@ -573,6 +573,16 @@ class ReviewRoundsTest(HermeticTest):
         receipt = review_evidence.Evidence(repository, self.store).review_for(repository.head())
         self.assertTrue(any("только тесты" in warning for warning in receipt["warnings"]))
 
+    def test_tests_alone_that_take_a_pr_over_the_limit_need_the_reason_too(self):
+        self.two_clean_rounds()
+        lines = "".join(f"    def test_{index}(self):\n        pass\n" for index in range(review_evidence.SPLIT_LINES // 2))
+        self.commit("test_big.py", "import unittest\n\n\nclass Big(unittest.TestCase):\n" + lines)
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "--large-diff"):
+            self.review()
+        self.assertEqual(self.review(large_diff="a generated test table"), 0)
+        self.assertEqual(len(self.calls), 2, "the receipt of the last round is reused")
+        self.assertEqual(self.receipt()["large_diff"], "a generated test table")
+
     def test_an_extra_round_runs_with_its_reason_on_record(self):
         self.two_clean_rounds()
         self.commit("d.py", "third = 3\n")
