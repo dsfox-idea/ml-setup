@@ -120,7 +120,7 @@ class Repository:
 
 
 MAX_ROUNDS = 2  # a full review and one of the changes made after it (see review)
-SPLIT_LINES = 800  # a diff above this many changed lines of code gets a warning to split the PR
+SPLIT_LINES = 800  # a diff above this many changed lines of code is not reviewed without --large-diff REASON
 TEST_FILE = re.compile(r"(^|/)(tests?/|__tests__/|spec/|test_[^/]*$|[^/]*_(test|spec)\.[A-Za-z]+$|[^/]*\.(test|spec)\.[A-Za-z]+$)")
 # Folders git ignores that tests need to run: the copy of the base gets them as links to HEAD's.
 DEPENDENCY_FOLDERS = ("node_modules", ".venv", "venv")
@@ -369,6 +369,9 @@ class Evidence:
                    "--requirements <тикет/описание PR>", head=head[:10], root=self.repository.root)
             )
             return
+        if receipt.get("large_diff"):
+            verdict.warnings.append(tr("дифф больше {split_lines} строк кода не разделен: {reason}", split_lines=SPLIT_LINES,
+                                       reason=receipt["large_diff"]))
         if receipt.get("extra_round"):
             verdict.warnings.append(tr("дополнительный круг ревью {round}: {reason}", round=receipt.get("round"),
                                        reason=receipt["extra_round"]))
@@ -460,7 +463,8 @@ class EvidenceCommands:
                                     default=self.repository.default_base()))
         return self.repository.adapter.resolve(self.repository.root, base)
 
-    def review(self, requirements: Path, base: str | None = None, extra_round: str | None = None) -> int:
+    def review(self, requirements: Path, base: str | None = None, extra_round: str | None = None,
+               large_diff: str | None = None) -> int:
         """Reviews the whole diff from the publication base. An earlier base (after a push the diff from the
         publication base is empty) must hold every commit not yet in the publication base: a base chosen by the agent
         could hide commits."""
@@ -505,7 +509,16 @@ class EvidenceCommands:
                     + "\n".join(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}" for item in earlier["findings"]))
         size = sum(1 for part in patches.parts for line in part.splitlines()
                    if line[:1] in "+-" and not line.startswith(("+++", "---")))
+        # The reason given in an earlier round of the same PR stands for the later ones.
+        large = ((large_diff or "").strip() or (earlier or {}).get("large_diff", "")) if size > SPLIT_LINES else ""
+        if size > SPLIT_LINES and not large:
+            raise EvidenceError(tr("дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа "
+                                   "сходится за 1-2 круга; если разделить нельзя, запусти review --large-diff '<почему>'",
+                                   size=size, split_lines=SPLIT_LINES))
         reviewed, requirements_text = patches, self._requirements(requirements, head)
+        if large:
+            requirements_text += tr("\n\nДифф {size} строк кода больше {split_lines}; автор объяснил, почему его нельзя "
+                                    "разделить на PR: {reason}", size=size, split_lines=SPLIT_LINES, reason=large)
         number, carried = 1, []
         if previous and earlier is not None:
             delta = self.repository.patch_between(previous["head"])
@@ -533,7 +546,9 @@ class EvidenceCommands:
             "truncated": patches.truncated,
             "reviewer": reviewer.label, "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
             "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
-            "warnings": list(reviewer.warnings) + ([tr("дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа сходится за 1-2 круга", size=size, split_lines=SPLIT_LINES)] if size > SPLIT_LINES else []),
+            "warnings": list(reviewer.warnings) + ([tr("большой дифф ({size} строк кода): {reason}", size=size, reason=large)]
+                                                   if large else []),
+            "large_diff": large,
             "round": number,
             "extra_round": (extra_round or "").strip() if number > MAX_ROUNDS else "",
             # A rerun that failed proved nothing: the next `review` of the same diff runs again.
@@ -627,6 +642,9 @@ def main(arguments: list[str]) -> int:
             sub.add_argument("--extra-round", metavar="REASON",
                              help="one more round after the last one left no blocker, when the change cannot wait "
                                   "(a required CI failed); the reason is shown at the gate")
+            sub.add_argument("--large-diff", metavar="REASON",
+                             help=f"review a diff over {SPLIT_LINES} lines of code that cannot be split into PRs; the "
+                                  "reason goes to the reviewer and is shown at the gate")
         if name == "dispute":
             sub.add_argument("number", type=int)
             sub.add_argument("--reason", required=True)
@@ -639,7 +657,8 @@ def main(arguments: list[str]) -> int:
             argv = options.argv[1:] if options.argv[:1] == ["--"] else options.argv
             return cli.test(argv, options.cwd, options.timeout, options.no_behavior_change, options.base)
         if options.action == "review":
-            return cli.review(options.requirements.expanduser().resolve(), options.base, options.extra_round)
+            return cli.review(options.requirements.expanduser().resolve(), options.base, options.extra_round,
+                              options.large_diff)
         if options.action == "dispute":
             return cli.dispute(options.number, options.reason)
         return cli.check("all" if options.action == "status" else options.kind)
