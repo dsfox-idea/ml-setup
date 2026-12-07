@@ -49,6 +49,23 @@ def settled(warnings: list[str]) -> bool:
     return not any(marker in warning for warning in warnings for marker in markers)
 
 
+MAX_MINOR = 3
+
+
+def cap_minor(findings: list[dict]) -> None:
+    """At most MAX_MINOR P3 findings stay, in the reviewer's order, and none of them is run: a nicety is not worth a
+    reproduction, and a long list of them costs rounds and follow-ups."""
+    minor = 0
+    for item in list(findings):
+        if item.get("priority") != "P3":
+            continue
+        minor += 1
+        if minor > MAX_MINOR:
+            findings.remove(item)
+        else:
+            item["proof"] = {"command": "", "observed": "", "expected": ""}
+
+
 def carry(findings: list[dict], carried, fixed) -> None:
     """The open P0-P1 of an earlier round (each with its number there, `_number`) join this round's findings, still
     blocking, unless the reviewer listed the number as fixed or reported the finding again itself. Old proofs are not
@@ -707,7 +724,7 @@ class ReviewPrompt:
 
     TEMPLATE = """Ты независимый ревьюер кода. Ниже дифф pull request перед публикацией ревьюерам и его описание — это источник требований. Найди реальные дефекты.
 
-Находка — реальный дефект: дискретный и исправимый, внесенный этим изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. Перечисли все подходящие находки. Без похвал и пересказа диффа.
+Находка — реальный дефект: дискретный и исправимый, внесенный этим изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. Перечисли все находки P0–P2; P3 — не больше трех самых полезных, body одной строкой, proof пустой. Без похвал и пересказа диффа.
 
 {checklist}
 
@@ -868,6 +885,7 @@ class CodexReviewer:
             self.warnings.append(tr("находки не подтверждались запуском: {reason}", reason=reason))
             answer = self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", cwd,
                                 timeout=self._left(deadline, 0))
+            cap_minor(answer["findings"])
             ProofCheck.unconfirmed(answer["findings"])
             carry(answer["findings"], carried, answer.get("fixed"))
             return answer
@@ -877,6 +895,7 @@ class CodexReviewer:
         remaining = deadline - time.monotonic()
         check = ProofCheck(lambda prompt, schema: self._exec_schema(prompt, schema, "workspace-write", cwd,
                                                                     timeout=remaining, effort="low"))
+        cap_minor(answer["findings"])
         check.confirm(answer["findings"])
         carry(answer["findings"], carried, answer.get("fixed"))
         if check.problem:
@@ -997,6 +1016,7 @@ class ClaudeReviewer:
     def _checked(structured: dict) -> dict:
         if "findings" not in structured:
             raise RuntimeError("claude returned a review without findings")
+        cap_minor(structured["findings"])
         return structured
 
     def review(self, description: str, patch: str) -> dict:

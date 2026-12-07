@@ -42,6 +42,24 @@ class BlocksTest(HermeticTest):
         self.assertTrue(blocks({"priority": "P0"}), "a receipt from before confirmation keeps blocking")
 
 
+class MinorFindingsTest(HermeticTest):
+    def test_at_most_three_p3_stay_and_none_of_them_is_run(self):
+        findings = [finding("P3", command=f"python3 p{index}.py", observed="x") for index in range(5)]
+        findings.insert(2, finding("P2", command="python3 two.py", observed="y"))
+        findings.append(finding("P1", command="python3 one.py", observed="z"))
+        review_common.cap_minor(findings)
+        self.assertEqual([item["priority"] for item in findings], ["P3", "P3", "P2", "P3", "P1"])
+        self.assertEqual([item["proof"]["command"] for item in findings], ["", "", "python3 two.py", "", "python3 one.py"])
+
+    def test_both_reviewers_cap_the_answer_before_running_proofs(self):
+        answer = {"summary": "s", "fixed": [], "findings": [finding("P3") for _ in range(6)]}
+        self.assertEqual(len(review_common.ClaudeReviewer._checked(json.loads(json.dumps(answer)))["findings"]), 3)
+        reviewer = review_common.CodexReviewer(Path("/tmp"))
+        with mock.patch.object(review_common.SandboxSupport, "codex", return_value="no sandbox"), \
+                mock.patch.object(reviewer, "_exec", return_value=json.loads(json.dumps(answer))):
+            self.assertEqual(len(reviewer.review_and_prove("d", "p", Path("/tmp"))["findings"]), 3)
+
+
 class ProofCheckTest(HermeticTest):
     def test_a_finding_is_confirmed_only_when_the_rerun_prints_what_was_quoted(self):
         calls = []
