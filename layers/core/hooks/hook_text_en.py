@@ -192,10 +192,9 @@ ENGLISH = {
     "если разделить нельзя, запусти review --large-diff '<почему>'":
         "the diff has {size} lines of code (more than {split_lines}): split the PR by topic, a smaller diff's review "
         "converges in 1-2 rounds; if it cannot be split, run review --large-diff '<why>'",
-    "\n\nДифф {size} строк кода больше {split_lines}; автор объяснил, почему его нельзя разделить на PR: {reason}":
-        "\n\nThe diff has {size} lines of code, more than {split_lines}; the author explained why it cannot be split "
-        "into PRs: {reason}",
-    "большой дифф ({size} строк кода): {reason}": "a large diff ({size} lines of code): {reason}",
+    "Дифф {size} строк кода больше {split_lines}; автор объяснил, почему его нельзя разделить на PR: {reason}\n\n":
+        "The diff has {size} lines of code, more than {split_lines}; the author explained why it cannot be split "
+        "into PRs: {reason}\n\n",
     "дифф больше {split_lines} строк кода не разделен: {reason}":
         "a diff over {split_lines} lines of code is not split: {reason}",
     # review_gate

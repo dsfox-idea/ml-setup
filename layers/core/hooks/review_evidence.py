@@ -507,18 +507,18 @@ class EvidenceCommands:
                     tr("третий круг ревью не нужен: круг {round} (HEAD {head}) не оставил блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR, или, если без них нельзя (например, упал обязательный CI), запусти review --extra-round '<почему>'; P2/P3 — в доработки:\n", round=previous["round"],
                        head=previous["head"][:10])
                     + "\n".join(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}" for item in earlier["findings"]))
-        size = sum(1 for part in patches.parts for line in part.splitlines()
-                   if line[:1] in "+-" and not line.startswith(("+++", "---")))
-        # The reason given in an earlier round of the same PR stands for the later ones.
-        large = ((large_diff or "").strip() or (earlier or {}).get("large_diff", "")) if size > SPLIT_LINES else ""
+        size = patches.changed_lines()
+        large = (large_diff or "").strip() if size > SPLIT_LINES else ""
         if size > SPLIT_LINES and not large:
             raise EvidenceError(tr("дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа "
                                    "сходится за 1-2 круга; если разделить нельзя, запусти review --large-diff '<почему>'",
                                    size=size, split_lines=SPLIT_LINES))
         reviewed, requirements_text = patches, self._requirements(requirements, head)
         if large:
-            requirements_text += tr("\n\nДифф {size} строк кода больше {split_lines}; автор объяснил, почему его нельзя "
-                                    "разделить на PR: {reason}", size=size, split_lines=SPLIT_LINES, reason=large)
+            # First: the reviewer sees only the start of a long description.
+            requirements_text = tr("Дифф {size} строк кода больше {split_lines}; автор объяснил, почему его нельзя "
+                                   "разделить на PR: {reason}\n\n", size=size, split_lines=SPLIT_LINES,
+                                   reason=large) + requirements_text
         number, carried = 1, []
         if previous and earlier is not None:
             delta = self.repository.patch_between(previous["head"])
@@ -546,8 +546,7 @@ class EvidenceCommands:
             "truncated": patches.truncated,
             "reviewer": reviewer.label, "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
             "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
-            "warnings": list(reviewer.warnings) + ([tr("большой дифф ({size} строк кода): {reason}", size=size, reason=large)]
-                                                   if large else []),
+            "warnings": list(reviewer.warnings),
             "large_diff": large,
             "round": number,
             "extra_round": (extra_round or "").strip() if number > MAX_ROUNDS else "",
@@ -561,6 +560,8 @@ class EvidenceCommands:
             self.store.add_round(key, {"head": head, "digest": receipt["digest"], "round": number})
         log(f"review {head[:10]} round={number} digest={receipt['digest'][:12]} findings={len(receipt['findings'])} cost={reviewer.cost_usd}")
         print(f"{reviewer.label}: {receipt['summary']}")
+        if large:
+            print("! " + tr("дифф больше {split_lines} строк кода не разделен: {reason}", split_lines=SPLIT_LINES, reason=large))
         for warning in receipt["warnings"]:
             print(f"! {warning}")
         for index, item in enumerate(receipt["findings"], 1):
@@ -644,7 +645,7 @@ def main(arguments: list[str]) -> int:
                                   "(a required CI failed); the reason is shown at the gate")
             sub.add_argument("--large-diff", metavar="REASON",
                              help=f"review a diff over {SPLIT_LINES} lines of code that cannot be split into PRs; the "
-                                  "reason goes to the reviewer and is shown at the gate")
+                                  "reason goes to the reviewer and is shown at the gate; give it in every round")
         if name == "dispute":
             sub.add_argument("number", type=int)
             sub.add_argument("--reason", required=True)

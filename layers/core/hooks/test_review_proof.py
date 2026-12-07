@@ -42,6 +42,16 @@ class BlocksTest(HermeticTest):
         self.assertTrue(blocks({"priority": "P0"}), "a receipt from before confirmation keeps blocking")
 
 
+class ChangedLinesTest(HermeticTest):
+    def test_only_lines_inside_hunks_count_whatever_they_start_with(self):
+        from review_common import PatchSet
+
+        patch = ("diff --git a/a.cc b/a.cc\n--- a/a.cc\n+++ b/a.cc\n@@ -1,2 +1,3 @@\n ctx\n-old\n+++counter;\n"
+                 "+s = \"a\u2028+b\"\n---x;\n"
+                 "diff --git a/b.py b/b.py\nnew file mode 100644\n--- /dev/null\n+++ b/b.py\n@@ -0,0 +1 @@\n+y = 1\n")
+        self.assertEqual(PatchSet(patch).changed_lines(), 5)
+
+
 class ProofCheckTest(HermeticTest):
     def test_a_finding_is_confirmed_only_when_the_rerun_prints_what_was_quoted(self):
         calls = []
@@ -465,17 +475,20 @@ class ReviewRoundsTest(HermeticTest):
             self.review()
         self.assertEqual(len(self.calls), calls, "the reviewer was not run")
 
-    def test_the_reason_for_a_large_diff_reaches_the_reviewer_and_the_later_rounds(self):
+    def test_the_reason_for_a_large_diff_comes_first_for_the_reviewer_and_is_needed_in_every_round(self):
+        self.requirements.write_text("x" * 9000)
         self.commit("big.py", "".join(f"v{index} = {index}\n" for index in range(review_evidence.SPLIT_LINES + 1)))
         self.assertEqual(self.review(large_diff="one generated table"), 0)
-        self.assertIn("one generated table", self.calls[-1][0])
-        self.assertEqual(self.receipt()["large_diff"], "one generated table")
-        self.commit("c.py", "second = 2\n")
-        self.assertEqual(self.review(), 0)
+        self.assertTrue(self.calls[-1][0].startswith(review_evidence.tr("Дифф")), self.calls[-1][0][:200])
+        self.assertIn("one generated table", self.calls[-1][0][:8000])
         self.assertEqual(self.receipt()["large_diff"], "one generated table")
         repository = review_evidence.Repository(self.work)
         verdict = review_evidence.Evidence(repository, self.store).verdict(("review",))
-        self.assertTrue(any("one generated table" in warning for warning in verdict.warnings), verdict.warnings)
+        self.assertEqual(sum("one generated table" in warning for warning in verdict.warnings), 1, verdict.warnings)
+        self.commit("c.py", "second = 2\n")
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "--large-diff"):
+            self.review()
+        self.assertEqual(self.review(large_diff="one generated table"), 0)
 
     def test_the_second_round_sees_only_what_changed_and_the_earlier_findings(self):
         self.commit("b.py", "first = 1\n")

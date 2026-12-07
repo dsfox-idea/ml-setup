@@ -690,6 +690,20 @@ class PatchSet:
             return joined[:MAX_PATCH_CHARS] + "\n# [patch truncated]\n"
         return joined
 
+    def changed_lines(self) -> int:
+        """Added and removed lines inside the hunks: a file header (---/+++) is not one, a `++x;` line of code is."""
+        count = 0
+        for part in self.parts:
+            in_hunk = False
+            for line in part.split("\n"):
+                if line.startswith("@@"):
+                    in_hunk = True
+                elif in_hunk and line[:1] in ("+", "-"):
+                    count += 1
+                elif line.startswith("diff --git "):
+                    in_hunk = False
+        return count
+
     def digest(self) -> str:
         """Over the whole diff, so a change past the truncation point is a different diff."""
         return hashlib.sha256("".join(self.parts).encode()).hexdigest()
