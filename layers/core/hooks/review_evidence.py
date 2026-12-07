@@ -526,7 +526,7 @@ class EvidenceCommands:
                                     status=ReviewSandbox.STATUS)
             with sandbox as cwd:
                 answer = reviewer.review_and_prove(requirements_text, reviewed.text(), cwd, sandbox.scratch, carried=carried)
-        except (RuntimeError, subprocess.SubprocessError) as error:
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             if isinstance(error, WorkingCopyChanged):
                 raise EvidenceError(str(error)) from error
             log(f"review {head[:10]} failed: {reviewer.label}: {type(error).__name__}: {error}")
@@ -535,7 +535,11 @@ class EvidenceCommands:
         receipt = {
             "kind": "review", "head": head, "base": base, "digest": patches.digest(), "files": patches.files,
             "truncated": patches.truncated,
-            "reviewer": reviewer.label, "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
+            "reviewer": reviewer.label,
+            # Who reviewed each round: a later round sees only the changes since the earlier one.
+            "reviewers": [*((earlier.get("reviewers") or [earlier.get("reviewer", "")]) if number > 1 and earlier else []),
+                          reviewer.label],
+            "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
             "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
             "warnings": list(reviewer.warnings) + ([tr("дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа сходится за 1-2 круга", size=size, split_lines=SPLIT_LINES)] if size > SPLIT_LINES else []),
             "round": number,

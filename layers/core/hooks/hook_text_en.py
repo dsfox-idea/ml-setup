@@ -20,8 +20,8 @@ ENGLISH = {
     "коммита PR нет в этом клоне (git fetch)": "the PR's commit is not in this clone (git fetch)",
     "Публикация PR остановлена: {error}": "PR publication stopped: {error}",
     "Codex-ревью перед публикацией не выполнено: {error}": "The Codex review before publication did not run: {error}",
-    "Codex уже проверил этот HEAD через review_evidence ({reviewer}): {summary}":
-        "Codex has already reviewed this HEAD through review_evidence ({reviewer}): {summary}",
+    "Codex уже проверил этот дифф через review_evidence ({reviewer}): {summary}":
+        "Codex has already reviewed this diff through review_evidence ({reviewer}): {summary}",
     # phase_context
     "План утвержден. Если задача многошаговая, веди ее через StateM: `statem start ~/.claude/statem/dev-task.yaml "
     "--run-id <id> --json`, сохрани план в $STATEM_STATE_DIR/runs/<id>/plan.md (путь покажет `statem cur --json`), "
