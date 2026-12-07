@@ -54,10 +54,14 @@ class MinorFindingsTest(HermeticTest):
     def test_both_reviewers_cap_the_answer_before_running_proofs(self):
         answer = {"summary": "s", "fixed": [], "findings": [finding("P3") for _ in range(6)]}
         self.assertEqual(len(review_common.ClaudeReviewer._checked(json.loads(json.dumps(answer)))["findings"]), 3)
-        reviewer = review_common.CodexReviewer(Path("/tmp"))
-        with mock.patch.object(review_common.SandboxSupport, "codex", return_value="no sandbox"), \
-                mock.patch.object(reviewer, "_exec", return_value=json.loads(json.dumps(answer))):
-            self.assertEqual(len(reviewer.review_and_prove("d", "p", Path("/tmp"))["findings"]), 3)
+        for sandbox in ("no sandbox", ""):
+            reviewer = review_common.CodexReviewer(Path("/tmp"))
+            with self.subTest(sandbox=sandbox), \
+                    mock.patch.object(review_common.SandboxSupport, "codex", return_value=sandbox), \
+                    mock.patch.object(reviewer, "_exec", return_value=json.loads(json.dumps(answer))), \
+                    mock.patch.object(review_common.ProofCheck, "confirm",
+                                      lambda check, findings: self.assertLessEqual(len(findings), 3)):
+                self.assertEqual(len(reviewer.review_and_prove("d", "p", Path("/tmp"), Path("/tmp"))["findings"]), 3)
 
 
 class ProofCheckTest(HermeticTest):
