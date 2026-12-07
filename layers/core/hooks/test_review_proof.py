@@ -1100,7 +1100,9 @@ class GateOfProofTest(HermeticTest):
         self.store = mock.Mock(**{"review_by_digest.return_value": receipt,
                                   "review_pointer.side_effect": lambda head: {"digest": digest, "base": "b"}
                                   if pointer and head == "abc123" else None})
-        repository = mock.Mock(root=Path("/tmp"), **{"adapter.resolve.return_value": "abc123"})
+        # An adapter's default resolve returns "HEAD" as it is; review_evidence keys receipts by Repository.head().
+        repository = mock.Mock(root=Path("/tmp"), **{"adapter.resolve.side_effect": lambda root, revision: revision,
+                                                     "head.return_value": "abc123"})
         return mock.patch.multiple(codex_publish_gate, ReceiptStore=mock.Mock(return_value=self.store),
                                    Repository=mock.Mock(return_value=repository))
 
@@ -1142,6 +1144,24 @@ class GateOfProofTest(HermeticTest):
         with tempfile.TemporaryDirectory() as directory, self.recorded(disputed):
             self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
             self.reviewer.review_and_prove.assert_not_called()
+
+    def test_the_gate_reads_its_own_verdict_before_resolving_the_pr_commit(self):
+        import codex_publish_gate
+        from review_common import PatchSet
+
+        with tempfile.TemporaryDirectory() as directory:
+            marks = Path(directory) / "marks"
+            marks.mkdir()
+            (marks / f"{PatchSet(self.PUBLISHED).digest()}.json").write_text(
+                json.dumps({"blocking": False, "report": "r", "retry": False}), encoding="utf-8")
+            with mock.patch.object(codex_publish_gate.PublishGate, "revision",
+                                   side_effect=subprocess.TimeoutExpired("git", 30)) as revision:
+                publication = review_common.Publication("gh", "ready", Path(directory), "5", "main", None)
+                source = mock.Mock(**{"patch.return_value": self.PUBLISHED})
+                with mock.patch.object(codex_publish_gate, "MARKS", marks), \
+                        mock.patch.object(codex_publish_gate, "PullRequestSource", return_value=source):
+                    self.assertEqual(codex_publish_gate.PublishGate(publication).check(), ("allow", ""))
+                revision.assert_not_called()
 
     def test_a_failed_rerun_of_a_proved_p1_denies_the_publication(self):
         def review(reviewer):

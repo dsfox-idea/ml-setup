@@ -120,7 +120,9 @@ class PublishGate:
         try:
             repository = Repository(self.publication.repo)
             store = ReceiptStore()
-            pointer = store.review_pointer(repository.adapter.resolve(repository.root, revision))
+            # review_evidence keys a receipt by Repository.head(); an adapter's resolve may return "HEAD" as it is.
+            head = repository.head() if revision == "HEAD" else repository.adapter.resolve(repository.root, revision)
+            pointer = store.review_pointer(head)
             if not pointer or pointer.get("digest") != patches.digest():
                 return None
             receipt = store.review_by_digest(pointer["digest"])
@@ -144,12 +146,6 @@ class PublishGate:
         patches = PatchSet(source.patch())
         if not patches.parts:
             return "allow", ""
-        revision = self.revision()
-        recorded = self.recorded_codex_review(patches, revision)
-        if recorded is not None:
-            log(f"{self.publication.repo}: diff {patches.digest()[:12]} already reviewed by {recorded['reviewer']}, no second run")
-            return "allow", tr("Codex уже проверил этот дифф через review_evidence ({reviewer}): {summary}",
-                               reviewer=recorded["reviewer"], summary=recorded.get("summary", ""))
         mark = MARKS / f"{patches.digest()}.json"
         if mark.is_file():
             previous = json.loads(mark.read_text(encoding="utf-8"))
@@ -160,6 +156,12 @@ class PublishGate:
             if not previous.get("retry"):
                 return "allow", ""
             # A verdict without blocking findings that a new review could change (it can run them now): review again.
+        revision = self.revision()
+        recorded = self.recorded_codex_review(patches, revision)
+        if recorded is not None:
+            log(f"{self.publication.repo}: diff {patches.digest()[:12]} already reviewed by {recorded['reviewer']}, no second run")
+            return "allow", tr("Codex уже проверил этот дифф через review_evidence ({reviewer}): {summary}",
+                               reviewer=recorded["reviewer"], summary=recorded.get("summary", ""))
         started = time.time()
         workdir = patches.workdir(self.publication.repo)
         reviewer = CodexReviewer(workdir)
