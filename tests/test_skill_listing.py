@@ -104,6 +104,9 @@ class SkillListingTest(HermeticTest):
         (self.root / "skills" / "ghost").mkdir()
         (self.root / "skills" / "ghost" / "SKILL.md").symlink_to(self.root / "missing.md")
         self.assertNotIn("ghost", self.listing().names())
+        self.claude_json.unlink()
+        self.assertTrue(self.listing().available(), "no file: no call counted yet")
+        self.assertIn("recent", self.listing().rare())
 
 
 class SkillListingRunTest(ResilienceBase):

@@ -64,7 +64,10 @@ class SkillListing:
 
     def _usage(self) -> dict[str, float] | None:
         """Seconds since the epoch of the last call, by the key of Claude Code's own counters (`skillUsage` in
-        ~/.claude.json); None when they cannot be read: then nothing can be told rare."""
+        ~/.claude.json). No file: Claude Code has counted no call yet. None when the file is there but cannot be read:
+        then nothing can be told rare."""
+        if not self.claude_json.exists():
+            return {}
         try:
             data = json.loads(self.claude_json.read_text(encoding="utf-8"))
             usage = data.get("skillUsage") or {}
