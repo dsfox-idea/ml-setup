@@ -6,6 +6,7 @@ Run: python3 -m unittest discover -s layers/core/hooks -p 'test_*.py'
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import types
 import unittest
@@ -372,15 +373,29 @@ class ReviewerTest(HermeticTest):
                 reviewer = review_common.ClaudeReviewer(Path("/tmp"))
                 self.assertEqual((reviewer.model, reviewer.effort), (review_common.ClaudeReviewer.MODEL, review_common.ClaudeReviewer.EFFORT))
 
-    def test_review_falls_back_to_codex_without_claude(self):
-        which = {"claude": None, "codex": "/usr/bin/codex"}
-        with mock.patch.object(review_evidence.shutil, "which", lambda name: which[name]):
+    def test_codex_reviews_when_it_is_signed_in_and_claude_only_without_it(self):
+        which = {"claude": "/usr/bin/claude"}
+        with mock.patch.object(review_evidence.shutil, "which", lambda name: which.get(name)), \
+                mock.patch.object(review_common.CodexReviewer, "available", return_value=True) as codex:
             self.assertIsInstance(review_evidence.ReviewerChoice.make(Path("/tmp")), review_common.CodexReviewer)
-            which["claude"] = "/usr/bin/claude"
+            codex.return_value = False
             self.assertIsInstance(review_evidence.ReviewerChoice.make(Path("/tmp")), review_common.ClaudeReviewer)
-            which["claude"] = which["codex"] = None
+            which["claude"] = None
             with self.assertRaises(review_evidence.EvidenceError):
                 review_evidence.ReviewerChoice.make(Path("/tmp"))
+
+    def test_codex_is_available_only_when_installed_and_signed_in(self):
+        status = mock.Mock(returncode=0)
+        with mock.patch.object(review_common.shutil, "which", return_value="/usr/bin/codex"), \
+                mock.patch.object(review_common, "run", return_value=status) as run:
+            self.assertTrue(review_common.CodexReviewer.available())
+            self.assertEqual(run.call_args.args[0], ["/usr/bin/codex", "login", "status"])
+            status.returncode = 1
+            self.assertFalse(review_common.CodexReviewer.available())
+            run.side_effect = subprocess.TimeoutExpired("codex", 15)
+            self.assertFalse(review_common.CodexReviewer.available())
+        with mock.patch.object(review_common.shutil, "which", return_value=None):
+            self.assertFalse(review_common.CodexReviewer.available())
 
 
 class CoreRunnerPolicyTest(HermeticTest):

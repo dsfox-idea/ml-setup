@@ -233,6 +233,15 @@ class ReviewAfterPushTest(HermeticTest):
         self.assertEqual(self.cli().review(self.requirements, base=self.first), 0)
         self.assertTrue(self.covered())
 
+    def test_a_reviewer_that_fails_leaves_no_receipt_and_asks_for_a_retry(self):
+        self.commit("b.py", "y = 2\n")
+        reviewer = review_evidence.ReviewerChoice.make(self.work)
+        reviewer.label = "Codex (gpt, medium)"
+        reviewer.review_and_prove.side_effect = subprocess.TimeoutExpired("codex", 780)
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "Codex.*TimeoutExpired.*review"):
+            self.cli().review(self.requirements)
+        self.assertFalse(self.covered())
+
     def test_a_base_that_leaves_out_an_unpublished_commit_is_refused(self):
         hidden = self.commit("b.py", "y = 2\n")
         self.commit("c.py", "z = 3\n")
@@ -1048,6 +1057,36 @@ class GateOfProofTest(HermeticTest):
             sandbox.return_value.scratch = None
             self.sandbox = sandbox
             return codex_publish_gate.PublishGate(publication).check()
+
+    def recorded(self, receipt):
+        import codex_publish_gate
+
+        repository = mock.Mock(**{"head.return_value": "abc123"})
+        evidence = mock.Mock(**{"review_for.return_value": receipt})
+        return mock.patch.multiple(codex_publish_gate, Repository=mock.Mock(return_value=repository),
+                                   Evidence=mock.Mock(return_value=evidence))
+
+    def test_a_head_codex_already_reviewed_is_not_reviewed_again(self):
+        receipt = {"reviewer": "Codex (gpt, medium)", "summary": "clean", "findings": [finding(priority="P3")]}
+        with tempfile.TemporaryDirectory() as directory, self.recorded(receipt):
+            decision, message = self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
+        self.assertEqual(decision, "allow")
+        self.assertIn("clean", message)
+        self.reviewer.review_and_prove.assert_not_called()
+
+    def test_the_gate_reviews_itself_when_the_recorded_review_is_not_a_clean_codex_one(self):
+        blocking = finding(command="python3 r.py", observed="boom", confirmed=True)
+        for receipt in ({"reviewer": "Claude (claude-opus-5-5, high)", "summary": "s", "findings": []},
+                        {"reviewer": "Codex (gpt, medium)", "summary": "s", "findings": [blocking]},
+                        {"reviewer": "Codex (gpt, medium)", "summary": "s", "findings": [], "proof_problem": True},
+                        None):
+            with self.subTest(receipt=receipt), tempfile.TemporaryDirectory() as directory, self.recorded(receipt):
+                self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
+                self.reviewer.review_and_prove.assert_called_once()
+        disputed = {"reviewer": "Codex (gpt, medium)", "summary": "s", "findings": [blocking], "disputes": {"1": "why"}}
+        with tempfile.TemporaryDirectory() as directory, self.recorded(disputed):
+            self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
+            self.reviewer.review_and_prove.assert_not_called()
 
     def test_a_failed_rerun_of_a_proved_p1_denies_the_publication(self):
         def review(reviewer):

@@ -222,15 +222,17 @@ def stated_reason(store: "ReceiptStore", head: str) -> str:
 
 
 class ReviewerChoice:
-    """A fresh headless Claude when Claude Code is installed, otherwise Codex with the same checklist."""
+    """Codex when it is installed and signed in, otherwise a fresh headless Claude with the same checklist.
+
+    A Codex that fails during the review is an error to retry, never a silent switch to Claude."""
 
     @staticmethod
     def make(workdir: Path):
+        if CodexReviewer.available():
+            return CodexReviewer(workdir, ReviewPrompt.from_checklist())
         if shutil.which("claude"):
             return ClaudeReviewer(workdir)
-        if shutil.which("codex"):
-            return CodexReviewer(workdir, ReviewPrompt.from_checklist())
-        raise EvidenceError("no reviewer: neither claude nor codex is on PATH")
+        raise EvidenceError("no reviewer: Codex is not installed or not signed in (codex login), and claude is not on PATH")
 
 
 class RunnerPolicy:
@@ -524,10 +526,12 @@ class EvidenceCommands:
                                     status=ReviewSandbox.STATUS)
             with sandbox as cwd:
                 answer = reviewer.review_and_prove(requirements_text, reviewed.text(), cwd, sandbox.scratch, carried=carried)
-        except RuntimeError as error:
+        except (RuntimeError, subprocess.SubprocessError) as error:
             if isinstance(error, WorkingCopyChanged):
                 raise EvidenceError(str(error)) from error
-            raise
+            log(f"review {head[:10]} failed: {reviewer.label}: {type(error).__name__}: {error}")
+            raise EvidenceError(tr("ревью {reviewer} не выполнено ({kind}: {error}); повтори review",
+                                   reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
         receipt = {
             "kind": "review", "head": head, "base": base, "digest": patches.digest(), "files": patches.files,
             "truncated": patches.truncated,

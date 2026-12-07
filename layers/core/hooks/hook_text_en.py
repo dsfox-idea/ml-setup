@@ -20,6 +20,8 @@ ENGLISH = {
     "коммита PR нет в этом клоне (git fetch)": "the PR's commit is not in this clone (git fetch)",
     "Публикация PR остановлена: {error}": "PR publication stopped: {error}",
     "Codex-ревью перед публикацией не выполнено: {error}": "The Codex review before publication did not run: {error}",
+    "Codex уже проверил этот HEAD через review_evidence ({reviewer}): {summary}":
+        "Codex has already reviewed this HEAD through review_evidence ({reviewer}): {summary}",
     # phase_context
     "План утвержден. Если задача многошаговая, веди ее через StateM: `statem start ~/.claude/statem/dev-task.yaml "
     "--run-id <id> --json`, сохрани план в $STATEM_STATE_DIR/runs/<id>/plan.md (путь покажет `statem cur --json`), "
@@ -116,6 +118,8 @@ ENGLISH = {
     "ревьюер изменил рабочую копию, ревью не засчитано; проверь status и верни файлы:\n":
         "the reviewer changed the working copy, the review does not count; check the status and restore the files:\n",
     # review_evidence
+    "ревью {reviewer} не выполнено ({kind}: {error}); повтори review":
+        "the {reviewer} review did not run ({kind}: {error}); run review again",
     "тесты `{command}` проходят и на базе {base}: они не проверяют изменение. Добавь тест, который падает на старом "
     "коде, или, если поведение не меняется, запусти test --no-behavior-change '<почему>' -- <раннер>":
         "the tests `{command}` pass on the base {base} too: they do not check the change. Add a test that fails on "

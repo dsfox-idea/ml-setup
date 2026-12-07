@@ -793,6 +793,17 @@ class CodexReviewer:
         self.warnings: list[str] = []
 
     @staticmethod
+    def available() -> bool:
+        """Codex is installed and signed in: `codex login status` succeeds."""
+        codex = shutil.which("codex")
+        if not codex:
+            return False
+        try:
+            return run([codex, "login", "status"], Path.home(), 15).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    @staticmethod
     def configured_models(path: Path | None = None) -> dict[str, str]:
         try:
             text = (path or codex_config()).read_text(encoding="utf-8")
