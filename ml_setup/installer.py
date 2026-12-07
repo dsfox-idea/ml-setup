@@ -21,7 +21,7 @@ from .profile import Profile
 from .prompter import Prompter
 from .runner import DOWNLOAD, CommandRunner
 from .settings import HookEntry, HookTable, JsonDocument, SettingKeys
-from .skill_listing import SkillListing, skill_name
+from .skill_listing import SkillListing
 from .skills import ExternalSkills
 from .statem import PYTHON_VERSION, StatemInstaller
 from .changes import Change, ChangeKind
@@ -262,22 +262,26 @@ class Installer:
     def _step_skills(self, profile: Profile, stack: LayerStack) -> StepResult:
         """Skills not called for SkillListing.DAYS days are listed by name only; called again, they get their
         description back. The person's own skillOverrides and the setup's own skills stay as they are."""
+        listing = SkillListing(self.layout.claude_dir, self.layout.home / ".claude.json")
+        if profile.compact_skills and not listing.available():
+            return StepResult(Status.UNCHANGED, tr("счетчики вызовов Claude Code не читаются, скиллы не тронуты"))
+        rare = listing.rare() if profile.compact_skills else []
+        skills = self.layout.claude_dir / "skills"
+        kept = frozenset(destination.parent.name for layer in stack.layers
+                         for _source, destination in layer.expand_files(self.layout, profile.agents, stack.language)
+                         if destination.name == "SKILL.md" and destination.parent.parent == skills)
+        # A layer's own skillOverrides come with the settings step, also in a dry run that does not write them.
+        kept |= frozenset((stack.settings("claude").get("skillOverrides") or {}))
+        # Read last, right before the merge: a hand edit made meanwhile is not written over.
         document = JsonDocument(self.layout.claude_dir / "settings.json")
         record = self.ledger.settings.setdefault("claude_skills", {})
         keys = SettingKeys(document, record)
-        current = document.data.get("skillOverrides") or {}
+        current = document.data.get("skillOverrides")
         # The setup's own: it set the value and the value is still there (a person's `off` over it is theirs).
         ours = {path.split(".", 1)[1] for path, entry in record.get("set", {}).items()
                 if isinstance(current, dict) and current.get(path.split(".", 1)[1]) == entry.get("value")}
         before = {path.split(".", 1)[1] for path in record.get("set", {})}
-        skills = self.layout.claude_dir / "skills"
-        kept = frozenset(skill_name(source) for layer in stack.layers
-                         for source, destination in layer.expand_files(self.layout, profile.agents, stack.language)
-                         if destination.name == "SKILL.md" and destination.parent.parent == skills)
-        # A layer's own skillOverrides come with the settings step, also in a dry run that does not write them.
-        kept |= frozenset((stack.settings("claude").get("skillOverrides") or {}))
-        listing = SkillListing(self.layout.claude_dir, self.layout.home / ".claude.json")
-        desired = listing.desired(current, ours, kept) if profile.compact_skills else {}
+        desired = SkillListing.overrides(rare, current, ours, kept)
         held = json.loads(json.dumps(record.get("set", {})))
         keys.apply(desired)
         after = {path.split(".", 1)[1] for path in record["set"]}

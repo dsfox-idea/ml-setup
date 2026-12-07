@@ -316,6 +316,8 @@ ENGLISH = {
     "свернуто до имени: {collapsed}, возвращено описание: {restored}":
         "collapsed to the name: {collapsed}, description given back: {restored}",
     "без изменений ({count} свернуто)": "no changes ({count} collapsed)",
+    "счетчики вызовов Claude Code не читаются, скиллы не тронуты":
+        "Claude Code's call counters cannot be read, the skills are left as they are",
     "  скиллы без вызовов 30 дней: {state}": "  skills not called for 30 days: {state}",
     "только имя": "name only",
     "с описанием": "with the description",

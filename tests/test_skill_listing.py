@@ -18,7 +18,7 @@ from test_support import HermeticTest  # noqa: E402
 from unittest import mock  # noqa: E402
 
 from ml_setup.installer import Installer  # noqa: E402
-from ml_setup.skill_listing import SkillListing, skill_name  # noqa: E402
+from ml_setup.skill_listing import SkillListing, display_name  # noqa: E402
 
 DAY = 86400
 
@@ -53,35 +53,38 @@ class SkillListingTest(HermeticTest):
     def listing(self) -> SkillListing:
         return SkillListing(self.root, self.claude_json)
 
-    def test_skills_not_called_for_30_days_or_never_are_rare(self):
-        self.assertEqual(self.listing().rare(), ["never", "old", "renamed"])
+    def test_skills_not_called_for_30_days_or_never_are_rare_by_folder(self):
+        # A call counts under the folder's name or the frontmatter's; `group:nested` is another skill's.
+        self.assertEqual(self.listing().rare(), ["dotted", "nested", "never", "old", "renamed-folder"])
 
     def test_the_persons_own_overrides_stay_and_the_setups_own_are_kept_up_to_date(self):
         listing = self.listing()
-        self.assertEqual(listing.desired({"never": "off"}, ours=set()),
-                         {"skillOverrides": {"old": "name-only", "renamed": "name-only"}})
+        self.assertEqual(listing.desired({"never": "off", "nested": "off", "dotted": "off"}, ours=set()),
+                         {"skillOverrides": {"old": "name-only", "renamed-folder": "name-only"}})
         self.assertEqual(listing.desired({"never": "name-only"}, ours={"never"})["skillOverrides"]["never"], "name-only")
         self.assertNotIn("old", listing.desired({}, ours=set(), kept=frozenset({"old"}))["skillOverrides"])
-        usage(self.claude_json, {"recent": 2, "old": 1, "never": 1, "renamed": 1, "nested": 1})
+        usage(self.claude_json, {"recent": 2, "old": 1, "never": 1, "renamed": 1, "nested": 1, "dotted": 1})
         self.assertEqual(self.listing().desired({}, ours=set()), {})
 
-    def test_the_name_comes_from_the_frontmatter_only(self):
+    def test_the_display_name_comes_from_the_frontmatter_only(self):
         path = self.root / "skills" / "folder" / "SKILL.md"
         path.parent.mkdir(parents=True)
-        for text, name in (("---\ndescription: d\n---\nname: body-example\n", "folder"),
-                           ("---\nname: real # a comment\n---\n", "real"),
-                           ("---\nname: 'quoted'\n---\n", "quoted"), ("no frontmatter\nname: x\n", "folder")):
+        for text, name in (("---\ndescription: d\n---\nname: body-example\n", None),
+                           ("---\nname: real # a comment\n---\n", "real"), ("---\nname: 'quoted'\n---\n", "quoted"),
+                           ('---\nname: "build # demo"\n---\n', None), ("no frontmatter\nname: x\n", None)):
             with self.subTest(text=text):
                 path.write_text(text, encoding="utf-8")
-                self.assertEqual(skill_name(path), name)
+                self.assertEqual(display_name(path), name)
 
-    def test_a_call_counts_for_the_skill_with_that_exact_name_first(self):
+    def test_a_call_counts_only_under_the_skills_own_names(self):
         skill(self.root, "team-build", "team:build")
         skill(self.root, "build")
-        usage(self.claude_json, {"team:build": 1})
+        skill(self.root, "local")
+        usage(self.claude_json, {"team:build": 1, "group:build": 1, "plugin:local": 1})
         rare = self.listing().rare()
-        self.assertNotIn("team:build", rare)
+        self.assertNotIn("team-build", rare)
         self.assertIn("build", rare)
+        self.assertIn("local", rare)
 
     def test_exactly_30_days_is_rare(self):
         now = 4_000_000.0
@@ -90,12 +93,17 @@ class SkillListingTest(HermeticTest):
         self.assertIn("recent", SkillListing(self.root, self.claude_json, now=now).rare())
 
     def test_overrides_that_are_not_an_object_are_an_error_that_names_them(self):
-        with self.assertRaisesRegex(ValueError, "skillOverrides"):
-            self.listing().desired(["off"], ours=set())
+        for wrong in (["off"], []):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "skillOverrides"):
+                self.listing().desired(wrong, ours=set())
 
-    def test_unreadable_usage_counts_as_never_called(self):
+    def test_unreadable_counters_tell_no_skill_rare(self):
         self.claude_json.write_text("{not json", encoding="utf-8")
-        self.assertEqual(self.listing().rare(), ["nested", "never", "old", "recent", "renamed"])
+        self.assertFalse(self.listing().available())
+        self.assertEqual(self.listing().rare(), [])
+        (self.root / "skills" / "ghost").mkdir()
+        (self.root / "skills" / "ghost" / "SKILL.md").symlink_to(self.root / "missing.md")
+        self.assertNotIn("ghost", self.listing().names())
 
 
 class SkillListingRunTest(ResilienceBase):
@@ -189,8 +197,16 @@ class SkillListingRunTest(ResilienceBase):
         code, steps, text = self.run_cli("install", dry_run=False)
         self.assertEqual(code, 0, text)
         self.assertEqual(planned, [status for key, status, _changes in steps if key == "skills"])
+        self.assertNotIn("folder", self.overrides())
         self.assertNotIn("alias", self.overrides())
         self.assertEqual(self.overrides().get("old-one"), "off")
+
+    def test_overrides_that_are_not_an_object_stop_the_step_with_their_name(self):
+        self.prepare()
+        (self.home / ".claude" / "settings.json").write_text(json.dumps({"skillOverrides": []}), encoding="utf-8")
+        code, _steps, text = self.run_cli("install", dry_run=False)
+        self.assertNotEqual(code, 0)
+        self.assertIn("skillOverrides", text)
 
     def test_answering_no_gives_every_description_back(self):
         self.prepare()
