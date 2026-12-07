@@ -462,6 +462,22 @@ class ReviewRoundsTest(HermeticTest):
         self.output = out.getvalue()
         return code
 
+    def test_the_digest_of_a_change_does_not_depend_on_abbreviated_ids(self):
+        self.commit("b.py", "b = 1\n")
+        repository = review_evidence.Repository(self.work)
+        digests = []
+        for abbrev in ("7", "12"):
+            git("config", "core.abbrev", abbrev, cwd=self.work)
+            digests.append(repository.patch(repository.default_base()).digest())
+        self.assertEqual(digests[0], digests[1])
+
+    def test_an_old_receipt_of_a_later_round_leaves_its_earlier_reviewers_unknown(self):
+        commands = review_evidence.EvidenceCommands
+        self.assertEqual(commands._reviewers({"reviewer": "Codex", "round": 2}), ["unknown"])
+        self.assertEqual(commands._reviewers({"reviewer": "Codex", "round": 1}), ["Codex"])
+        self.assertEqual(commands._reviewers({"reviewer": "Codex", "reviewers": ["Claude", "Codex"], "round": 2}),
+                         ["Claude", "Codex"])
+
     def test_each_round_records_who_reviewed_it(self):
         reviewer = review_evidence.ReviewerChoice.make.return_value
         reviewer.label = "Claude (claude-opus-5-5, high)"
@@ -1072,11 +1088,21 @@ class GateOfProofTest(HermeticTest):
             self.sandbox = sandbox
             return codex_publish_gate.PublishGate(publication).check()
 
-    def recorded(self, receipt):
-        import codex_publish_gate
+    PUBLISHED = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n"
 
-        self.store = mock.Mock(**{"review_by_digest.return_value": receipt})
-        return mock.patch.object(codex_publish_gate, "ReceiptStore", return_value=self.store)
+    def recorded(self, receipt, pointer=True):
+        """review_evidence's receipt store holding `receipt` for the published commit (`pointer` False: for another
+        commit only)."""
+        import codex_publish_gate
+        from review_common import PatchSet
+
+        digest = PatchSet(self.PUBLISHED).digest()
+        self.store = mock.Mock(**{"review_by_digest.return_value": receipt,
+                                  "review_pointer.side_effect": lambda head: {"digest": digest, "base": "b"}
+                                  if pointer and head == "abc123" else None})
+        repository = mock.Mock(root=Path("/tmp"), **{"adapter.resolve.return_value": "abc123"})
+        return mock.patch.multiple(codex_publish_gate, ReceiptStore=mock.Mock(return_value=self.store),
+                                   Repository=mock.Mock(return_value=repository))
 
     def test_a_diff_codex_already_reviewed_is_not_reviewed_again(self):
         from review_common import PatchSet
@@ -1089,8 +1115,7 @@ class GateOfProofTest(HermeticTest):
                 self.assertEqual(decision, "allow")
                 self.assertIn("clean", message)
                 self.reviewer.review_and_prove.assert_not_called()
-                published = PatchSet("diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n")
-                self.store.review_by_digest.assert_called_once_with(published.digest())
+                self.store.review_by_digest.assert_called_once_with(PatchSet(self.PUBLISHED).digest())
 
     def test_the_gate_reviews_itself_when_the_recorded_review_is_not_a_clean_codex_one(self):
         blocking = finding(command="python3 r.py", observed="boom", confirmed=True)
@@ -1103,10 +1128,16 @@ class GateOfProofTest(HermeticTest):
                          "summary": "s", "findings": []},
                         {"reviewer": codex, "round": 2, "summary": "s", "findings": []},
                         {"reviewer": codex, "summary": "s", "findings": None},
+                        {"reviewers": [codex], "summary": "s", "findings": []},
                         None):
             with self.subTest(receipt=receipt), tempfile.TemporaryDirectory() as directory, self.recorded(receipt):
                 self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
                 self.reviewer.review_and_prove.assert_called_once()
+        # The same diff reviewed on another commit: its context may differ.
+        clean = {"reviewer": codex, "summary": "s", "findings": []}
+        with tempfile.TemporaryDirectory() as directory, self.recorded(clean, pointer=False):
+            self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
+            self.reviewer.review_and_prove.assert_called_once()
         disputed = {"reviewer": codex, "summary": "s", "findings": [blocking], "disputes": {"1": "why"}}
         with tempfile.TemporaryDirectory() as directory, self.recorded(disputed):
             self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})

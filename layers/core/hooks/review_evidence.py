@@ -537,8 +537,7 @@ class EvidenceCommands:
             "truncated": patches.truncated,
             "reviewer": reviewer.label,
             # Who reviewed each round: a later round sees only the changes since the earlier one.
-            "reviewers": [*((earlier.get("reviewers") or [earlier.get("reviewer", "")]) if number > 1 and earlier else []),
-                          reviewer.label],
+            "reviewers": [*(self._reviewers(earlier) if number > 1 and earlier else []), reviewer.label],
             "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
             "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
             "warnings": list(reviewer.warnings) + ([tr("дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа сходится за 1-2 круга", size=size, split_lines=SPLIT_LINES)] if size > SPLIT_LINES else []),
@@ -584,6 +583,14 @@ class EvidenceCommands:
                             for index, item in enumerate(earlier["findings"], 1)) or tr("(находок не было)")
         return (tr("\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}). Проверь, исправлены ли его находки, и нет ли дефектов в этих изменениях. Номера находок, исправление которых ты проверил по этому диффу, перечисли в fixed; неисправленные P0–P1 останутся блокирующими сами, повторять их не нужно. Находки круга {round}:\n{listed}", number=previous["round"] + 1, round=previous["round"], head=previous["head"][:10],
                    listed=listed))
+
+    @staticmethod
+    def _reviewers(receipt: dict) -> list[str]:
+        """Who reviewed the rounds of a receipt. One written before receipts named them says it only for a first round;
+        for a later one the earlier reviewers are unknown."""
+        if receipt.get("reviewers"):
+            return list(receipt["reviewers"])
+        return [receipt.get("reviewer", "")] if receipt.get("round", 1) == 1 else ["unknown"]
 
     def _requirements(self, requirements: Path, head: str) -> str:
         """The description, and the author's word that the behaviour stays, for the reviewer to check."""
