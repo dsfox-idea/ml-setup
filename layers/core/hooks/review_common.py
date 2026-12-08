@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -212,8 +213,8 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
-def run(args: list[str], cwd: Path, timeout: int = 300) -> subprocess.CompletedProcess:
-    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout)
+def run(args: list[str], cwd: Path, timeout: int = 300, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout, env=env)
 
 
 class ShellCommand:
@@ -267,10 +268,21 @@ class ShellCommand:
         return text
 
     @staticmethod
-    def _walk(text: str):
+    def starts_comment(text: str, index: int) -> bool:
+        """Whether a `#` at `index`, outside quotes, starts a comment: it starts a word."""
+        before = index
+        while before >= 2 and text[before - 2:before] == "\\\n":
+            before -= 2  # a continued line: what counts is the character before the `\\` + newline
+        return before == 0 or text[before - 1] in " \t\n;&|()"
+
+    @classmethod
+    def _walk(cls, text: str):
         """(position, character, inside single quotes, inside double quotes, escaped by a backslash) for every
-        character. `$'...'` is single-quoted text in which a backslash escapes, as in bash."""
+        character. `$'...'` is single-quoted text in which a backslash escapes, as in bash. `$(` opens a new quoting
+        context, also inside double quotes, so in `"$(git commit -m "a" && git push)"` the push is not quoted. A
+        comment is walked as unquoted text: an apostrophe in it opens no quote."""
         index, single, double, ansi = 0, False, False, False
+        outer: list[list] = []  # per open `$(`: the double-quote state around it and the count of `(` open inside
         while index < len(text):
             char = text[index]
             yield index, char, single, double, False
@@ -288,6 +300,22 @@ class ShellCommand:
                 single, ansi = True, index > 0 and text[index - 1] == "$"
             elif char == '"':
                 double = not double
+            elif char == "$" and text.startswith("(", index + 1):
+                outer.append([double, 0])
+                double = False
+            elif char == "(" and not double and outer:
+                outer[-1][1] += 1
+            elif char == ")" and not double and outer:
+                outer[-1][1] -= 1
+                if outer[-1][1] == 0:
+                    double = outer.pop()[0]
+            elif char == "#" and not double and cls.starts_comment(text, index):
+                end = text.find("\n", index)
+                end = len(text) if end < 0 else end
+                for position in range(index + 1, end):
+                    yield position, text[position], False, False, False
+                index = end
+                continue
             index += 1
 
     @classmethod
@@ -321,10 +349,7 @@ class ShellCommand:
         for index, char, single, double in cls.scan(text):
             if index < skip_to or single or double or char != "#":
                 continue
-            before = index
-            while before >= 2 and text[before - 2:before] == "\\\n":
-                before -= 2  # a continued line: what counts is the character before the `\\` + newline
-            if before == 0 or text[before - 1] in " \t\n;&|()":
+            if cls.starts_comment(text, index):
                 end = text.find("\n", index)
                 skip_to = len(text) if end < 0 else end
                 cut.append((index, skip_to))
@@ -388,7 +413,7 @@ class ShellCommand:
         index = 0
         while index < len(words):
             word = words[index]
-            if (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word) or word in ("env", "command", "nohup", "time")
+            if (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word, re.DOTALL) or word in ("env", "command", "nohup", "time")
                     or word in cls.KEYWORDS):
                 index += 1
             elif word == "timeout":
@@ -441,28 +466,59 @@ class ShellCommand:
                      if Path(word).name in cls.SHELLS or word == "eval"), program)
 
     def launched(self, cwd: Path, names: set[str], depth: int = 0) -> list[tuple[list[str], Path]]:
-        """Runs of the programs called `names`, from that program's word on, with their directories. Wrappers
-        (sudo -u x, env -i, nice -n 5, xargs, ...) are looked through, and `$(...)` and backtick bodies are read,
-        also out of assignments such as x=`git push`."""
+        """Runs of the programs called `names`, from that program's word on, with their directories, in the order the
+        shell runs them. Wrappers (sudo -u x, env -i, nice -n 5, xargs, ...) are looked through, and `$(...)` and
+        backtick bodies are read, also out of assignments such as x=`git push`: before the command they belong to.
+        Past the depth limit the line is split as it is, so an unquoted body still shows its commands."""
         found: list[tuple[list[str], Path]] = []
-        for index, words in enumerate(self.commands()):
-            program = self.program(words)
-            if not program:
+        line, bodies = self._masked() if depth < 3 else (self, {})
+        for index, masked_words in enumerate(line.commands()):
+            placed = [word for word in masked_words if line.PLACEHOLDER.search(word)] if bodies else []
+            masked_program = self.program(masked_words)
+            if not placed and not masked_program:
+                continue  # a plain assignment: nothing runs
+            directory = line.directory_of(index, cwd)
+            # Bash expands the command's own words first, then the assignments before it.
+            assignments = len(masked_words) - len(masked_program)
+            for word in [*masked_words[assignments:], *masked_words[:assignments]]:
+                for key in line.PLACEHOLDER.findall(word):
+                    if key in bodies:
+                        found += ShellCommand(bodies[key][1]).launched(directory, names, depth + 1)
+            if not masked_program:
                 continue
-            directory = self.directory_of(index, cwd)
-            body = self._nested_body(self._shell_behind_wrappers(program))
+            # A body read by `sh -c` or `eval` gets the substitutions' output, not their text: they ran above.
+            body = self._nested_body(self._shell_behind_wrappers(masked_program))
             if body is not None:
+                # What a substitution printed is unknown to the hook: a shell variable says so to the next reader.
+                body = line.PLACEHOLDER.sub(lambda match: "$" + match.group(0), body)  # unique per line and parse
                 if depth < 3:
                     found += ShellCommand(body).launched(directory, names, depth + 1)
                 continue
+            program = [line.PLACEHOLDER.sub(lambda match: bodies[match.group(1)][0] if match.group(1) in bodies
+                                            else match.group(0), word) for word in masked_program]
             if Path(program[0]).name in self.WRAPPERS or program[0].startswith("-"):
                 program = next((program[index:] for index, word in enumerate(program) if Path(word).name in names), program)
             if Path(program[0]).name in names:
                 found.append((program, directory))
-        if depth < 3:
-            for body, directory in self.nested(cwd):
-                found += ShellCommand(body).launched(directory, names, depth + 1)
         return found
+
+    PLACEHOLDER = re.compile(r"(?!)")  # a line that is not masked has none
+
+    def _masked(self) -> tuple["ShellCommand", dict[str, tuple[str, str]]]:
+        """This line with each `$(...)` and backtick substitution replaced by a placeholder word, and (source text,
+        body) per placeholder: the line splits into its own commands, and each body is read once, where it runs.
+        The placeholders carry a random mark, so text of the line itself is never taken for one."""
+        mark = secrets.token_hex(8)
+        line = ShellCommand.__new__(ShellCommand)
+        line.PLACEHOLDER = re.compile(rf"__substitution_{mark}_(\d+)__")
+        text, bodies = self.text, {}
+        found = self.substitutions()
+        for number, (start, body, _quoted) in reversed(list(enumerate(found))):
+            end = start + len(body) + (2 if self.text[start] == "`" else 3)
+            bodies[str(number)] = (self.text[start:end], body)
+            text = text[:start] + f"__substitution_{mark}_{number}__" + text[end:]
+        line.text = text
+        return line, bodies
 
     def nested(self, cwd: Path) -> list[tuple[str, Path]]:
         """Each `$(...)` and backtick body the shell runs, with the directory of the command it belongs to (the last
@@ -489,13 +545,25 @@ class ShellCommand:
                 found.append((index, self.text[index + 1:end], double))
                 skip_to = end + 1
             elif self.text.startswith("$(", index):
-                depth, end = 1, index + 2
-                while end < len(self.text) and depth:
-                    depth += {"(": 1, ")": -1}.get(self.text[end], 0)
-                    end += 1
+                end = self._substitution_end(self.text, index)
                 found.append((index, self.text[index + 2:end - 1], double))
                 skip_to = end
         return found
+
+    @classmethod
+    def _substitution_end(cls, text: str, start: int) -> int:
+        """The position after the `)` that closes the `$(` at `start`: a `)` inside quotes or a comment does not."""
+        depth = 0
+        for index, char, single, double, escaped in cls._walk(text[start:]):
+            if escaped or single or double:
+                continue
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    return start + index + 1
+        return len(text) + 1
 
     def _nested_body(self, program: list[str]) -> str | None:
         name = Path(program[0]).name

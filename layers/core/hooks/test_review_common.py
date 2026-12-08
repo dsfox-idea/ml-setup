@@ -19,7 +19,7 @@ from test_support import HermeticTest  # noqa: E402
 
 import review_common  # noqa: E402
 import review_evidence  # noqa: E402
-from review_common import GitAdapter, Publication, VcsAdapter, VcsRegistry  # noqa: E402
+from review_common import GitAdapter, Publication, ShellCommand, VcsAdapter, VcsRegistry  # noqa: E402
 
 
 class SampleAdapter(VcsAdapter):
@@ -64,6 +64,41 @@ class GitPublicationTest(HermeticTest):
         for command in ("gh pr create --draft", "gh pr view 3", "git push", "echo 'gh pr ready'", "vcsx pr publish 7"):
             with self.subTest(command=command):
                 self.assertIsNone(self.parse(command))
+
+
+class ShellCommandOrderTest(HermeticTest):
+    def names(self, line: str) -> list[str]:
+        return [words[0] for words, _directory in ShellCommand(line).launched(Path("."), {"info", "first", "last", "git"})]
+
+    def test_each_run_is_found_once_in_the_order_the_shell_runs_it(self):
+        self.assertEqual(self.names("info $(first) && last"), ["first", "info", "last"])
+        self.assertEqual(self.names('info $(info "$(first)") && last'), ["first", "info", "info", "last"])
+        self.assertEqual(self.names('info "$(first)" && last'), ["first", "info", "last"])
+        self.assertEqual(self.names("info `first` && last"), ["first", "info", "last"])
+        self.assertEqual(self.names('x="$(printf ")"; first)" && last'), ["first", "last"])
+        self.assertEqual(self.names('x="$(echo "# not a comment"; first)"'), ["first"])
+        self.assertEqual(self.names("X=$(\nfirst\n) info"), ["first", "info"])
+        self.assertEqual(self.names("echo $(" * 4 + "first" + ")" * 4), ["first"])
+        self.assertEqual(self.names("info __substitution_0__"), ["info"])
+        # Bash expands the command's words before the assignments in front of it.
+        self.assertEqual(self.names("X=$(first) info $(last)"), ["last", "first", "info"])
+        # eval gets the output of the substitution, which ran once already.
+        self.assertEqual(self.names("eval info $(first)"), ["first", "info"])
+
+    def test_each_substitution_read_by_eval_stays_its_own_unknown(self):
+        runs = ShellCommand("eval git remote add $(a) u1 '&&' git push $(b) main").launched(Path("."), {"git"})
+        remotes = [words[3] for words, _directory in runs if words[1] == "remote"] + [words[2] for words, _directory in runs if words[1] == "push"]
+        self.assertEqual(len(set(remotes)), 2)
+        self.assertTrue(all(remote.startswith("$") for remote in remotes))
+        line = "sh -c 'eval info $(first)' && sh -c 'eval info $(second)'"
+        names = [words[1] for words, _directory in ShellCommand(line).launched(Path("."), {"info"})]
+        self.assertEqual(len(set(names)), 2)
+        self.assertTrue(all(name.startswith("$") for name in names))
+
+    def test_plain_assignments_cost_no_extra_parse(self):
+        with mock.patch.object(ShellCommand, "_tokens", autospec=True, side_effect=ShellCommand._tokens) as tokens:
+            ShellCommand(";".join(["X=1"] * 100)).launched(Path("."), {"info"})
+        self.assertLess(tokens.call_count, 5)
 
 
 class WorkplaceAdapterTest(HermeticTest):

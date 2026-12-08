@@ -76,6 +76,9 @@ class Branches:
     def current(self, directory: Path) -> str | None:
         return self.current_branch
 
+    def configured_targets(self, directory: Path, remote: str, branch: str | None) -> list[str | None]:
+        return [None]
+
     def names(self, directory: Path, remote: str) -> set[str]:
         return self.NAMES | {self.default}
 
@@ -128,7 +131,20 @@ class ReviewGateTest(HermeticTest):
                                   ('git commit -m "x\n\nCo-Authored-By: A <a@b.c>" && git push 2>&1', on_main),
                                   ("# sync with the remote \\\ngit push origin main", Branches()),
                                   ('grep -c "\\<TODO\\>" notes.txt; git push origin main; echo "done"', Branches()),
-                                  ("echo $'x\\' > \"' ; git push origin main; echo \"y\"", Branches()), ('grep -q x <<< "$(git push origin main 2>&1)"', Branches())):
+                                  ("echo $'x\\' > \"' ; git push origin main; echo \"y\"", Branches()), ('grep -q x <<< "$(git push origin main 2>&1)"', Branches()),
+                                  # The push inside "$(...)" keeps its own quotes, and runs before the command it is in.
+                                  ('out="$(git commit -m "a -> b" && git push origin main)"', Branches()),
+                                  ('x="$(git push origin HEAD)" && git switch -c fix', on_main),
+                                  ("git switch --force-create main && git push origin HEAD", Branches()),
+                                  ("git -c push.default=upstream push", Branches()), ("git --config-env=push.default=MODE push", Branches()),
+                                  ("git -c remote.pushDefault=up push", Branches()), ("git -c branch.feature.remote=up push", Branches()),
+                                  ("git -c remote.origin.mirror=true push", Branches()),
+                                  ('out="$(printf ")"; git push origin main)"', Branches()),
+                                  ("git push origin 'refs/heads/*' '^main' '^master'", on_main),
+                                  ("git -c remote.pushDefault=up push", Branches(exempt={"origin"})),
+                                  ("git -c remote.pushDefault=up push --all", Branches(exempt={"origin"})),
+                                  ("eval git push origin $(echo main)", Branches()), ("sh -c \"git push origin $(echo main)\"", Branches()),
+                                  ('echo $(echo "$(git push origin main)")', Branches())):
             with self.subTest(command=command):
                 answer = self.decide(command, self.present, branches=branches)
                 self.assertTrue(self.denied(answer))
@@ -145,7 +161,15 @@ class ReviewGateTest(HermeticTest):
                                   ("git checkout main -- a.txt && git push", Branches()),
                                   ("git checkout main package-lock.json && git commit -qam x && git push", Branches()),
                                   ("git push origin main", Branches(exempt={"origin"})), ("git push", Branches(current="main", exempt={"origin"})),
-                                  ("git commit -m 'git push origin main'", on_main)):
+                                  ("git commit -m 'git push origin main'", on_main),
+                                  ("git switch --create hotfix && git push -u origin HEAD", on_main),
+                                  ("git switch --create=hotfix && git push origin HEAD", on_main),
+                                  ("git checkout -bhotfix && git push origin HEAD", on_main),
+                                  ('git switch -c fix && out="$(git push -u origin HEAD)" && git switch main', on_main),
+                                  ("git status  # don't forget\ngit push origin feature  # not main", on_main),
+                                  ("git -c user.name=x push origin feature", on_main),
+                                  ("git push origin '<configured>'", on_main),
+                                  ("git push origin 'refs/heads/*' '^refs/heads/main' '^refs/heads/master'", on_main)):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, self.present, branches=branches))
 
@@ -433,6 +457,102 @@ class ProtectedBranchesTest(HermeticTest):
         allow_ext = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "always"}
         with mock.patch.dict(os.environ, allow_ext):
             self.assertTrue(review_gate.ProtectedBranches().remote_has_branches(self.work, remote))
+        self.assertFalse(marker.exists())
+
+    def test_a_configured_remote_with_an_ext_url_is_never_contacted(self):
+        marker = self.root / "ran"
+        self.git("-C", str(self.work), "remote", "add", "x", f"ext::sh -c touch% {marker}")
+        self.git("-C", str(self.work), "config", f"url.ext::sh -c touch% {marker}.insteadOf", "evil:")
+        self.git("-C", str(self.work), "remote", "add", "y", "evil:repo")
+        allow_ext = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "always"}
+        with mock.patch.dict(os.environ, allow_ext):
+            for remote in ("x", "y"):
+                with self.subTest(remote=remote):
+                    self.assertTrue(review_gate.ProtectedBranches().remote_has_branches(self.work, remote))
+                    self.assertEqual(self.decide(f"git push {remote} main")["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertFalse(marker.exists())
+
+    def test_a_push_without_a_refspec_goes_where_git_settings_send_it(self):
+        self.git("-C", str(self.work), "switch", "-q", "-c", "feature")
+        self.git("-C", str(self.work), "config", "branch.feature.remote", "origin")
+        self.git("-C", str(self.work), "config", "branch.feature.merge", "refs/heads/trunk")
+        self.assertIsNone(self.decide("git push"))  # push.default=simple: the same name, or git refuses the mismatch
+        for key, value in (("push.default", "upstream"), ("push.default", "tracking"), ("push.default", "matching"),
+                           ("remote.origin.push", "HEAD:refs/heads/trunk")):
+            with self.subTest(key=key, value=value):
+                self.git("-C", str(self.work), "config", key, value)
+                for command in ("git push", "git push origin"):
+                    self.assertEqual(self.decide(command)["hookSpecificOutput"]["permissionDecision"], "deny", command)
+                self.git("-C", str(self.work), "config", "--unset", key)
+        self.git("-C", str(self.work), "config", "remote.origin.push", "refs/heads/feature:refs/heads/feature")
+        self.assertIsNone(self.decide("git push"))
+        self.git("-C", str(self.work), "config", "--unset", "remote.origin.push")
+        self.git("-C", str(self.work), "config", "--unset", "branch.feature.merge")
+        self.git("-C", str(self.work), "config", "push.default", "upstream")
+        # No upstream: git refuses the push itself; the gate cannot name its destination either.
+        self.assertEqual(self.decide("git push")["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_settings_that_send_a_push_elsewhere_are_followed(self):
+        self.git("-C", str(self.work), "switch", "-q", "-c", "feature")
+        self.git("-C", str(self.work), "config", "remote.origin.mirror", "true")
+        self.assertEqual(self.decide("git push")["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.git("-C", str(self.work), "config", "--unset", "remote.origin.mirror")
+        # Negative refspecs keep the default branch out of a pattern.
+        self.git("-C", str(self.work), "config", "remote.origin.push", "refs/heads/*:refs/heads/*")
+        self.git("-C", str(self.work), "config", "--add", "remote.origin.push", "^refs/heads/trunk")
+        # A pattern may reach any protected name, so each one is kept out here.
+        self.assertEqual(self.decide("git push")["hookSpecificOutput"]["permissionDecision"], "deny")
+        for name in ("main", "master"):
+            self.git("-C", str(self.work), "config", "--add", "remote.origin.push", f"^refs/heads/{name}")
+        self.assertIsNone(self.decide("git push"))
+        self.git("-C", str(self.work), "config", "--unset-all", "remote.origin.push")
+
+    def test_the_only_remote_takes_a_push_without_one(self):
+        single = self.root / "single"
+        self.git("init", "-q", "-b", "trunk", str(single))
+        self.git("-C", str(single), "remote", "add", "backup", str(self.root / "remote.git"))
+        self.git("-C", str(single), "fetch", "-q", "backup")
+        self.git("-C", str(single), "remote", "set-head", "backup", "trunk")
+        self.git("-C", str(single), "switch", "-q", "-c", "feature")
+        self.git("-C", str(single), "config", "remote.backup.push", "HEAD:refs/heads/trunk")
+        self.assertEqual(review_gate.ProtectedBranches().push_remote(single, "feature"), "backup")
+        payload = {"tool_name": "Bash", "cwd": str(single), "tool_input": {"command": "git push"}}
+        answer = review_gate.decide(payload, PullRequests(set()), review_gate.ProtectedBranches(review_gate.HookConfig({}), Topics()))
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_setting_git_does_not_answer_about_is_not_taken_as_missing(self):
+        branches = review_gate.ProtectedBranches()
+        with mock.patch.object(review_gate, "run", side_effect=subprocess.TimeoutExpired(["git"], 20)):
+            self.assertEqual(branches.configured_targets(self.work, "origin", "feature"), [review_gate.UNKNOWN])
+        self.assertEqual(branches.configured_targets(self.work, "origin", "feature"), [None])
+
+    def test_a_remote_list_git_does_not_give_leaves_the_push_unresolved(self):
+        class Silent(review_gate.ProtectedBranches):
+            def _git(self, directory, arguments):
+                return None if arguments == ["remote"] else super()._git(directory, arguments)
+
+        self.git("-C", str(self.work), "switch", "-q", "-c", "feature")
+        self.assertIsNone(Silent().push_remote(self.work, "feature"))
+        payload = {"tool_name": "Bash", "cwd": str(self.work), "tool_input": {"command": "git push"}}
+        answer = review_gate.decide(payload, PullRequests(set()), Silent(review_gate.HookConfig({}), Topics()))
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_stricter_protocol_policy_of_the_caller_is_kept(self):
+        branches = review_gate.ProtectedBranches()
+        self.assertEqual(branches.allowed_protocols(), "file:git:ssh:http:https")
+        for caller, allowed in (("https", "https"), ("ext:https:ssh", "ssh:https"), ("ext", "")):
+            with self.subTest(caller=caller), mock.patch.dict(os.environ, {"GIT_ALLOW_PROTOCOL": caller}):
+                self.assertEqual(branches.allowed_protocols(), allowed)
+        with mock.patch.dict(os.environ, {"GIT_ALLOW_PROTOCOL": "https"}):
+            # A local remote is out of reach for git itself, so it is not read as empty either.
+            self.assertTrue(branches.remote_has_branches(self.work, "fresh"))
+
+    def test_ls_remote_never_runs_a_program_whatever_the_url_became(self):
+        marker = self.root / "ran"
+        self.git("-C", str(self.work), "remote", "add", "x", f"ext::sh -c touch% {marker}")
+        allow_ext = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "always"}
+        with mock.patch.dict(os.environ, allow_ext):
+            self.assertTrue(review_gate.ProtectedBranches().url_has_branches(self.work, "x"))
         self.assertFalse(marker.exists())
 
     def decide(self, command, config=None, topics=None):
