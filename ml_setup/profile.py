@@ -25,6 +25,8 @@ class Profile:
     optional_mcp: list[str] = field(default_factory=list)
     github_mcp: bool = True
     permission_mode: str = "auto"
+    # Skills not called for 30 days are listed to Claude by name only (skill_listing.py).
+    compact_skills: bool = True
     layers: list[str] = field(default_factory=list)
     layer_answers: dict[str, dict[str, str]] = field(default_factory=dict)
     # Optional steps the person chose to skip: plugins, logins, gh.

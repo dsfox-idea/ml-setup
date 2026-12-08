@@ -311,4 +311,21 @@ ENGLISH = {
     "не подключается": "not connected",
     "только ядро": "the core only",
     "ничего": "nothing",
+    # skills
+    "Редкие скиллы": "Rarely used skills",
+    "свернуто до имени: {collapsed}, возвращено описание: {restored}":
+        "collapsed to the name: {collapsed}, description given back: {restored}",
+    "без изменений ({count} свернуто)": "no changes ({count} collapsed)",
+    "счетчики вызовов Claude Code не читаются, скиллы не тронуты":
+        "Claude Code's call counters cannot be read, the skills are left as they are",
+    "  скиллы без вызовов 30 дней: {state}": "  skills not called for 30 days: {state}",
+    "только имя": "name only",
+    "с описанием": "with the description",
+    "Показывать Claude только имя скиллов, которые не вызывались 30 дней? Описание каждого скилла иначе занимает место "
+    "в каждом запросе; по имени Claude вызовет скилл, когда он понадобится, и после этого сетап вернет ему описание.":
+        "Show Claude only the name of skills not called for 30 days? Otherwise every skill's description takes room in "
+        "every request; by its name Claude calls a skill when it needs it, and after that the setup gives the "
+        "description back.",
+    "Да, только имя (рекомендуется)": "Yes, the name only (recommended)",
+    "Нет, все скиллы с описанием": "No, every skill with its description",
 }

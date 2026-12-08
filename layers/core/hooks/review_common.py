@@ -625,12 +625,13 @@ class GitAdapter(VcsAdapter):
     def patch(self, publication: Publication) -> str:
         p = publication
         if p.action == "layer":
-            return run(["git", "diff", p.base, p.head], p.repo, 600).stdout
+            return run(["git", "diff", "--full-index", p.base, p.head], p.repo, 600).stdout
         if p.action == "publish":
             return run(["gh", "pr", "diff"] + ([p.pr] if p.pr else []), p.repo, 600).stdout
         base = p.base or run(["git", "rev-parse", "--abbrev-ref", "origin/HEAD"], p.repo).stdout.strip()
         merge = run(["git", "merge-base", base, "HEAD"], p.repo).stdout.strip()
-        return run(["git", "diff", merge, "HEAD"], p.repo, 600).stdout
+        # Full object ids: the digest of the same change must not depend on core.abbrev or the size of the repository.
+        return run(["git", "diff", "--full-index", merge, "HEAD"], p.repo, 600).stdout
 
     def pr_description(self, publication: Publication) -> str:
         args = ["gh", "pr", "view", "--json", "title,body"] + ([publication.pr] if publication.pr else [])
@@ -808,6 +809,17 @@ class CodexReviewer:
         self.shown_model = self.model or configured.get("model") or "Codex default model"
         self.cost_usd: float | None = None
         self.warnings: list[str] = []
+
+    @staticmethod
+    def available() -> bool:
+        """Codex is installed and signed in: `codex login status` succeeds."""
+        codex = shutil.which("codex")
+        if not codex:
+            return False
+        try:
+            return run([codex, "login", "status"], Path.home(), 15).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
 
     @staticmethod
     def configured_models(path: Path | None = None) -> dict[str, str]:
