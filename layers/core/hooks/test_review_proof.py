@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -939,9 +940,28 @@ class CodexHookFailureTest(HermeticTest):
             (repo / "a.py").write_text("x = 1\n")
             git("add", "-A", cwd=repo)
             git("commit", "-qm", "base", cwd=repo)
+            adding = top / "adding"
             slow = programs / "git"  # a checkout of a big repository: `worktree add` takes its time
-            slow.write_text(f'#!/bin/sh\n[ "$1 $2" = "worktree add" ] && sleep 2\nexec "{real_git}" "$@"\n')
+            slow.write_text(f'#!/bin/sh\n[ "$1 $2" = "worktree add" ] && {{ : > "{adding}"; sleep 2; }}\n'
+                            f'exec "{real_git}" "$@"\n')
             slow.chmod(0o755)
+
+            class AtTheAdd(threading.Thread):
+                """The hook's watchdog, firing while `worktree add` runs: by time it could fire before the add starts
+                on a loaded machine, and with os._exit replaced the check would then go on to make the copy."""
+
+                def __init__(self, _limit, function):
+                    super().__init__(daemon=True)
+                    self.function = function
+
+                def run(self):
+                    deadline = time.monotonic() + 20
+                    while not adding.exists() and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.function()
+
+                def cancel(self):
+                    pass
 
             def slow_check():
                 try:
@@ -955,7 +975,7 @@ class CodexHookFailureTest(HermeticTest):
             # After os._exit nothing of the gate runs: its own cleanup must not hide what the watchdog left.
             with mock.patch.dict(os.environ, {"PATH": f"{programs}{os.pathsep}{os.environ['PATH']}"}), \
                     mock.patch.object(ReviewSandbox, "__exit__", lambda *args: None), \
-                    mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.5), \
+                    mock.patch.object(codex_publish_gate.threading, "Timer", AtTheAdd), \
                     mock.patch.object(codex_publish_gate.os, "_exit") as leave:
                 self.hook(parse={"return_value": mock.Mock()}, check={"new": gate})
                 self.wait_for(leave)
