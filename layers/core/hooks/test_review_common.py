@@ -68,27 +68,27 @@ class GitPublicationTest(HermeticTest):
 
 class ShellDirectoryTest(HermeticTest):
     def test_cd_after_shell_keywords_and_builtin_moves_the_next_command(self):
-        for line in ("{ cd /x; git push; }", "builtin cd /x && git push", "command cd /x && git push",
-                     "builtin cd -- /x && git push", "X=1 cd /x && git push", "time cd /x; git push"):
+        for line in ("{ cd /srv/x; git push; }", "builtin cd /srv/x && git push", "command cd /srv/x && git push",
+                     "builtin cd -- /srv/x && git push", "X=1 cd /srv/x && git push", "time cd /srv/x; git push"):
             with self.subTest(line=line):
-                self.assertEqual(self.directories(line), [Path("/x")])
+                self.assertEqual(self.directories(line), [Path("/srv/x")])
 
     def test_a_cd_that_may_not_run_leaves_the_directory_unresolved(self):
-        for line in ("if false; then cd /x; fi; git push", "if c; then :; else cd /x; fi; git push",
-                     "while c; do cd /x; done; git push", "if c; then cd /x; git push; fi",
-                     "if c; then\n  echo a\n  cd /x\nfi\ngit push", "for f in a b; do cd /x; done; git push",
-                     "case $x in a) cd /x;; esac; git push"):
+        for line in ("if false; then cd /srv/x; fi; git push", "if c; then :; else cd /srv/x; fi; git push",
+                     "while c; do cd /srv/x; done; git push", "if c; then cd /srv/x; git push; fi",
+                     "if c; then\n  echo a\n  cd /srv/x\nfi\ngit push", "for f in a b; do cd /srv/x; done; git push",
+                     "case $x in a) cd /srv/x;; esac; git push"):
             with self.subTest(line=line):
                 self.assertIn("$", str(self.directories(line)[0]))
 
     def test_a_cd_in_another_process_does_not_move_the_shell(self):
-        for line in ("env cd /x; git push", "nohup cd /x; git push", "timeout 5 cd /x; git push"):
+        for line in ("env cd /srv/x; git push", "nohup cd /srv/x; git push", "timeout 5 cd /srv/x; git push"):
             with self.subTest(line=line):
                 self.assertEqual(self.directories(line), [Path("/tmp")])
         self.assertEqual(ShellCommand.program(["builtin", "git", "push"]), ["builtin", "git", "push"])
         self.assertEqual(ShellCommand.program(["builtin", "command", "git", "push"]), ["git", "push"])
         self.assertEqual(self.directories("cd --; git push"), [Path.home()])
-        self.assertEqual(self.directories("if cd /x; then git push; fi"), [Path("/x")])  # the condition always runs
+        self.assertEqual(self.directories("if cd /srv/x; then git push; fi"), [Path("/srv/x")])  # the condition always runs
 
     @staticmethod
     def directories(line: str) -> list[Path]:
