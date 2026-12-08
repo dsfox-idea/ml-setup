@@ -49,6 +49,23 @@ def settled(warnings: list[str]) -> bool:
     return not any(marker in warning for warning in warnings for marker in markers)
 
 
+MAX_MINOR = 3
+
+
+def cap_minor(findings: list[dict]) -> None:
+    """At most MAX_MINOR P3 findings stay, in the reviewer's order, and none of them is run: a nicety is not worth a
+    reproduction, and a long list of them costs rounds and follow-ups."""
+    kept, minor = [], 0
+    for item in findings:
+        if item.get("priority") == "P3":
+            minor += 1
+            if minor > MAX_MINOR:
+                continue
+            item["proof"] = {"command": "", "observed": "", "expected": ""}
+        kept.append(item)
+    findings[:] = kept
+
+
 def carry(findings: list[dict], carried, fixed) -> None:
     """The open P0-P1 of an earlier round (each with its number there, `_number`) join this round's findings, still
     blocking, unless the reviewer listed the number as fixed or reported the finding again itself. Old proofs are not
@@ -691,6 +708,20 @@ class PatchSet:
             return joined[:MAX_PATCH_CHARS] + "\n# [patch truncated]\n"
         return joined
 
+    def changed_lines(self) -> int:
+        """Added and removed lines inside the hunks: a file header (---/+++) is not one, a `++x;` line of code is."""
+        count = 0
+        for part in self.parts:
+            in_hunk = False
+            for line in part.split("\n"):
+                if line.startswith("@@"):
+                    in_hunk = True
+                elif in_hunk and line[:1] in ("+", "-"):
+                    count += 1
+                elif line.startswith("diff --git "):
+                    in_hunk = False
+        return count
+
     def digest(self) -> str:
         """Over the whole diff, so a change past the truncation point is a different diff."""
         return hashlib.sha256("".join(self.parts).encode()).hexdigest()
@@ -708,7 +739,7 @@ class ReviewPrompt:
 
     TEMPLATE = """Ты независимый ревьюер кода. Ниже дифф pull request перед публикацией ревьюерам и его описание — это источник требований. Найди реальные дефекты.
 
-Находка — реальный дефект: дискретный и исправимый, внесенный этим изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. Перечисли все подходящие находки. Без похвал и пересказа диффа.
+Находка — реальный дефект: дискретный и исправимый, внесенный этим изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. Перечисли все находки P0–P2; P3 — не больше трех самых полезных, по убыванию пользы, body одной строкой, proof пустой. Без похвал и пересказа диффа.
 
 {checklist}
 
@@ -747,7 +778,7 @@ class ReviewPrompt:
         "Ты работаешь в {where}: можно читать файлы, запускать тесты и писать свои скрипты воспроизведения {files}. "
         "Исходники проекта не исправляй. Сети нет. Не запускай рекурсивный поиск от корня большого монорепозитория: "
         "читай файлы из диффа и соседние каталоги.\n\n"
-        "Каждую находку подтверди запуском. В proof: command — одна строка для shell из текущего каталога, которая "
+        "Каждую находку P0–P2 подтверди запуском, P3 не воспроизводи. В proof: command — одна строка для shell из текущего каталога, которая "
         "показывает дефект (тест, скрипт воспроизведения, вызов); observed — дословный кусок ее вывода, который "
         "показывает дефект; expected — что должно было получиться. Команду потом выполнят заново и сверят вывод с "
         "observed. Не смог воспроизвести — оставь command, observed и expected пустыми строками: находку покажут как "
@@ -880,6 +911,7 @@ class CodexReviewer:
             self.warnings.append(tr("находки не подтверждались запуском: {reason}", reason=reason))
             answer = self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", cwd,
                                 timeout=self._left(deadline, 0))
+            cap_minor(answer["findings"])
             ProofCheck.unconfirmed(answer["findings"])
             carry(answer["findings"], carried, answer.get("fixed"))
             return answer
@@ -889,6 +921,7 @@ class CodexReviewer:
         remaining = deadline - time.monotonic()
         check = ProofCheck(lambda prompt, schema: self._exec_schema(prompt, schema, "workspace-write", cwd,
                                                                     timeout=remaining, effort="low"))
+        cap_minor(answer["findings"])
         check.confirm(answer["findings"])
         carry(answer["findings"], carried, answer.get("fixed"))
         if check.problem:
@@ -1009,6 +1042,7 @@ class ClaudeReviewer:
     def _checked(structured: dict) -> dict:
         if "findings" not in structured:
             raise RuntimeError("claude returned a review without findings")
+        cap_minor(structured["findings"])
         return structured
 
     def review(self, description: str, patch: str) -> dict:
