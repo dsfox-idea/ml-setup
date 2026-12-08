@@ -7,7 +7,6 @@ through an optional `vcs_workplace.py` beside this file (see VcsRegistry).
 
 from __future__ import annotations
 
-import itertools
 import json
 import os
 import re
@@ -428,45 +427,47 @@ class ShellCommand:
                 break
         return words[index:]
 
-    OPENERS = {"if", "while", "until", "for", "select", "case"}
-    CLOSERS = {"fi", "done", "esac"}
+    # Words that start a compound command or a part of one: a cd anywhere in such a line may or may not run.
+    COMPOUND = {"if", "then", "else", "elif", "fi", "while", "until", "for", "select", "do", "done", "case", "esac",
+                "{", "}", "!"}
     # A directory the line may or may not have moved to: `$` marks it unresolved, as `cd "$X"` would.
-    UNKNOWN_DIRECTORY = "$conditional_cd"
+    UNKNOWN_DIRECTORY = "$unknown_cd"
+
+    def _cd_target(self, words: list[str], compound: bool) -> str | None:
+        """Where a command moves the shell: the operand of a plain `cd PATH` (or `cd -- PATH`); UNKNOWN_DIRECTORY
+        for any other cd the shell may run (after `{`, then, builtin, command, time, env or VAR=, with options,
+        without an operand, from a substitution, in a line with compound commands); None when it runs no cd."""
+        position = next((index for index, word in enumerate(words) if word == "cd"), None)
+        if position is None or not all(self._before_command(word) for word in words[:position]):
+            return None
+        operands = words[position + 1:]
+        if operands[:1] == ["--"]:
+            operands = operands[1:]
+        plain = (words[0] == "cd" and len(operands) == 1 and not operands[0].startswith("-") and not compound
+                 and not self.PLACEHOLDER.search(operands[0]))
+        return operands[0] if plain else self.UNKNOWN_DIRECTORY
+
+    PREFIXES = {"builtin", "command", "time", "env", "nohup", "timeout", "nice", "sudo", "exec", "stdbuf", "ionice"}
 
     @classmethod
-    def _cd_target(cls, words: list[str]) -> str | None:
-        """The target of a `cd` the shell itself runs: after shell keywords (`{ cd x`, `then cd x`), `VAR=value`,
-        `time`, `builtin` or `command`, not through env, nohup or timeout (another process); `~` without one."""
-        index = 0
-        while index < len(words) and (words[index] in cls.KEYWORDS or words[index] in ("builtin", "command", "time")
-                                      or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[index], re.DOTALL)):
-            index += 1
-        rest = words[index:]
-        if rest[:1] != ["cd"]:
-            return None
-        arguments = rest[1:]
-        if arguments[:1] == ["--"]:
-            arguments = arguments[1:]
-        return arguments[0] if arguments else "~"
+    def _before_command(cls, word: str) -> bool:
+        """A word that can stand before the command word: a keyword, a prefix program, its option or number, VAR=."""
+        return (word in cls.KEYWORDS or word in cls.COMPOUND or word in cls.PREFIXES or word.startswith("-")
+                or word.isdigit() or bool(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word, re.DOTALL)))
 
     def directory_of(self, index: int, cwd: Path) -> Path:
-        """The directory command `index` runs in: `cd` before it in the same or an enclosing subshell. A cd inside
-        if/while/until/for/case may not run, so the directory after it is unresolved."""
+        """The directory command `index` runs in: `cd` before it in the same or an enclosing subshell. Only a plain
+        `cd PATH` in a line without compound commands is followed; any other cd leaves the directory unresolved, so
+        the checks that read it refuse rather than guess."""
         scoped = self._scoped()
         own_scope = scoped[index][1]
+        compound = any(words[:1] and words[0] in self.COMPOUND for words, _scope in scoped)
         directory = cwd
-        depth = 0  # if/while/... constructs open around the command
         for words, scope in scoped[:index]:
-            inside = depth > 0
-            leading = list(itertools.takewhile(lambda word: word in self.KEYWORDS | self.OPENERS | self.CLOSERS, words))
-            depth = max(depth + sum(word in self.OPENERS for word in leading) - sum(word in self.CLOSERS for word in leading), 0)
             if own_scope[: len(scope)] != scope:
                 continue
-            target = self._cd_target(words)
+            target = self._cd_target(words, compound)
             if target is None:
-                continue
-            if inside:
-                directory = Path(self.UNKNOWN_DIRECTORY)
                 continue
             path = Path(windows_drive_path(os.path.expanduser(target)))
             directory = path if path.is_absolute() else directory / path

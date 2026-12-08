@@ -102,28 +102,28 @@ class ShellCommandOrderTest(HermeticTest):
 
 
 class ShellDirectoryTest(HermeticTest):
-    def test_cd_after_shell_keywords_and_builtin_moves_the_next_command(self):
-        for line in ("{ cd /srv/x; git push; }", "builtin cd /srv/x && git push", "command cd /srv/x && git push",
-                     "builtin cd -- /srv/x && git push", "X=1 cd /srv/x && git push", "time cd /srv/x; git push"):
+    def test_a_plain_cd_moves_the_next_command(self):
+        for line in ("cd /srv/x && git push", "cd -- /srv/x; git push", "cd /srv && cd x && git push"):
             with self.subTest(line=line):
                 self.assertEqual(self.directories(line), [Path("/srv/x")])
+        # In a line with a compound command even a plain cd may not run where it stands.
+        self.assertIn("$", str(self.directories("{ cd /srv/y; }; cd /srv/x && git push")[0]))
 
-    def test_a_cd_that_may_not_run_leaves_the_directory_unresolved(self):
-        for line in ("if false; then cd /srv/x; fi; git push", "if c; then :; else cd /srv/x; fi; git push",
-                     "while c; do cd /srv/x; done; git push", "if c; then cd /srv/x; git push; fi",
-                     "if c; then\n  echo a\n  cd /srv/x\nfi\ngit push", "for f in a b; do cd /srv/x; done; git push",
-                     "case $x in a) cd /srv/x;; esac; git push"):
+    def test_any_other_cd_leaves_the_directory_unresolved(self):
+        for line in ("{ cd /srv/x; git push; }", "builtin cd /srv/x && git push", "command cd /srv/x && git push",
+                     "time cd /srv/x; git push", "time -p cd /srv/x; git push", "X=1 cd /srv/x && git push",
+                     "HOME=/srv cd; git push", "env cd /srv/x; git push", "cd -P /srv/x; git push", "cd; git push",
+                     "if false; then cd /srv/x; fi; git push", "if c; then\n  echo a\n  cd /srv/x\nfi\ngit push",
+                     "while c; do cd /srv/x; done; git push", "for f in a b; do cd /srv/x; done; git push",
+                     "case $x in a) cd /srv/x;; esac; git push", "f() { cd /srv/x; }; git push",
+                     "cd /srv/$(printf x); git push"):
             with self.subTest(line=line):
                 self.assertIn("$", str(self.directories(line)[0]))
 
-    def test_a_cd_in_another_process_does_not_move_the_shell(self):
-        for line in ("env cd /srv/x; git push", "nohup cd /srv/x; git push", "timeout 5 cd /srv/x; git push"):
-            with self.subTest(line=line):
-                self.assertEqual(self.directories(line), [Path("/tmp")])
+    def test_cd_as_an_argument_moves_nothing(self):
+        self.assertEqual(self.directories("echo cd /srv/x; git push"), [Path("/tmp")])
         self.assertEqual(ShellCommand.program(["builtin", "git", "push"]), ["builtin", "git", "push"])
         self.assertEqual(ShellCommand.program(["builtin", "command", "git", "push"]), ["git", "push"])
-        self.assertEqual(self.directories("cd --; git push"), [Path.home()])
-        self.assertEqual(self.directories("if cd /srv/x; then git push; fi"), [Path("/srv/x")])  # the condition always runs
 
     @staticmethod
     def directories(line: str) -> list[Path]:
