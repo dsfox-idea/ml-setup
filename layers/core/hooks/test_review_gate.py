@@ -139,7 +139,10 @@ class ReviewGateTest(HermeticTest):
                                   ("git -c push.default=upstream push", Branches()), ("git --config-env=push.default=MODE push", Branches()),
                                   ("git -c remote.pushDefault=up push", Branches()), ("git -c branch.feature.remote=up push", Branches()),
                                   ("git -c remote.origin.mirror=true push", Branches()),
-                                  ('out="$(printf ")"; git push origin main)"', Branches())):
+                                  ('out="$(printf ")"; git push origin main)"', Branches()),
+                                  ("git push origin 'refs/heads/*' '^main' '^master'", on_main),
+                                  ("git -c remote.pushDefault=up push", Branches(exempt={"origin"})),
+                                  ('echo $(echo "$(git push origin main)")', Branches())):
             with self.subTest(command=command):
                 answer = self.decide(command, self.present, branches=branches)
                 self.assertTrue(self.denied(answer))
@@ -520,6 +523,27 @@ class ProtectedBranchesTest(HermeticTest):
         with mock.patch.object(review_gate, "run", side_effect=subprocess.TimeoutExpired(["git"], 20)):
             self.assertEqual(branches.configured_targets(self.work, "origin", "feature"), [review_gate.UNKNOWN])
         self.assertEqual(branches.configured_targets(self.work, "origin", "feature"), [None])
+
+    def test_a_remote_list_git_does_not_give_leaves_the_push_unresolved(self):
+        class Silent(review_gate.ProtectedBranches):
+            def _git(self, directory, arguments):
+                return None if arguments == ["remote"] else super()._git(directory, arguments)
+
+        self.git("-C", str(self.work), "switch", "-q", "-c", "feature")
+        self.assertIsNone(Silent().push_remote(self.work, "feature"))
+        payload = {"tool_name": "Bash", "cwd": str(self.work), "tool_input": {"command": "git push"}}
+        answer = review_gate.decide(payload, PullRequests(set()), Silent(review_gate.HookConfig({}), Topics()))
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_stricter_protocol_policy_of_the_caller_is_kept(self):
+        branches = review_gate.ProtectedBranches()
+        self.assertEqual(branches.allowed_protocols(), "file:git:ssh:http:https")
+        for caller, allowed in (("https", "https"), ("ext:https:ssh", "ssh:https"), ("ext", "")):
+            with self.subTest(caller=caller), mock.patch.dict(os.environ, {"GIT_ALLOW_PROTOCOL": caller}):
+                self.assertEqual(branches.allowed_protocols(), allowed)
+        with mock.patch.dict(os.environ, {"GIT_ALLOW_PROTOCOL": "https"}):
+            # A local remote is out of reach for git itself, so it is not read as empty either.
+            self.assertTrue(branches.remote_has_branches(self.work, "fresh"))
 
     def test_ls_remote_never_runs_a_program_whatever_the_url_became(self):
         marker = self.root / "ran"

@@ -195,15 +195,18 @@ class ProtectedBranches:
             return True
         return bool(self._git(directory, ["for-each-ref", "--format=%(refname)", f"refs/remotes/*/{name}"]))
 
-    def push_remote(self, directory: Path, branch: str | None) -> str:
-        """The remote a `git push` without one goes to, by git's own order of settings."""
+    def push_remote(self, directory: Path, branch: str | None) -> str | None:
+        """The remote a `git push` without one goes to, by git's own order of settings; None when git does not say."""
         keys = ([f"branch.{branch}.pushRemote"] if branch else []) + ["remote.pushDefault"] + ([f"branch.{branch}.remote"] if branch else [])
         for key in keys:
             value = self._git(directory, ["config", "--get", key])
             if value and value != ".":
                 return value
         # Without a setting git takes origin, or the only remote when there is one under another name.
-        remotes = (self._git(directory, ["remote"]) or "").split()
+        listed = self._git(directory, ["remote"])
+        if listed is None:
+            return None
+        remotes = listed.split()
         return remotes[0] if len(remotes) == 1 else "origin"
 
     def configured_targets(self, directory: Path, remote: str, branch: str | None) -> list:
@@ -270,12 +273,18 @@ class ProtectedBranches:
             return True
         try:
             result = run(["git", "ls-remote", "--heads", remote_or_url], directory if directory.is_dir() else Path.home(), 20,
-                         env={**os.environ, "GIT_ALLOW_PROTOCOL": self.SAFE_PROTOCOLS})
+                         env={**os.environ, "GIT_ALLOW_PROTOCOL": self.allowed_protocols()})
         except (OSError, subprocess.SubprocessError):
             return True
         if result.returncode == 0:
             return bool(result.stdout.strip())
         return not (missing_is_empty and self.MISSING_REPOSITORY.search(result.stderr or ""))
+
+    def allowed_protocols(self) -> str:
+        """SAFE_PROTOCOLS, narrowed by a GIT_ALLOW_PROTOCOL the caller set."""
+        own = self.SAFE_PROTOCOLS.split(":")
+        caller = os.environ.get("GIT_ALLOW_PROTOCOL")
+        return ":".join(own if caller is None else [name for name in own if name in caller.split(":")])
 
     def exempt_slug(self, slug: str | None) -> bool:
         if not slug:
@@ -480,18 +489,20 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
         if not targets:
             continue
         remote = pushed_remote(arguments) or protected.push_remote(push_directory, state.current(push_directory))
+        if remote is None or (targets[:1] == [CONFIGURED] and overrides_destination(words[:words.index("push")])):
+            # Unknown remote, or `git -c push.default=... push`: settings the hook does not read. Neither the
+            # destination nor the repository it belongs to is known, so no exemption applies either.
+            return UNRESOLVED_PUSH
         if targets[:1] == [CONFIGURED]:
-            if overrides_destination(words[:words.index("push")]):
-                targets = [UNKNOWN]  # `git -c push.default=... push`: settings the hook does not read
-            else:
-                targets = protected.configured_targets(push_directory, remote, state.current(push_directory))
+            targets = protected.configured_targets(push_directory, remote, state.current(push_directory))
         added_url = state.added_url(push_directory, remote)
         if added_url == CREATED_IN_LINE:
             continue  # the repository was created empty in this line: its first branch comes by a direct push
         if protected.exempt(push_directory, added_url or remote):
             continue
         names = protected.names(push_directory, remote)
-        # `^refs/heads/main` (git 2.29+) keeps a branch out of what the other refspecs send.
+        # `^refs/heads/main` (git 2.29+) keeps a branch out of what the other refspecs send; git matches it against
+        # the full ref name only, so `^main` keeps nothing out.
         excluded = [target[1:] for target in targets if isinstance(target, str) and target.startswith("^")]
         hit = None
         for target in targets:
@@ -503,7 +514,7 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
                 hit = UNRESOLVED_PUSH
                 break
             matched = sorted(name for name in names if matches_branch(target, name)
-                             and not any(matches_branch(pattern, name) for pattern in excluded))
+                             and not any(fnmatch.fnmatchcase(f"refs/heads/{name}", pattern) for pattern in excluded))
             if matched:
                 hit = matched[0]
                 break

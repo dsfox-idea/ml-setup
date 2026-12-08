@@ -71,7 +71,8 @@ class ShellCommandOrderTest(HermeticTest):
         return [words[0] for words, _directory in ShellCommand(line).launched(Path("."), {"info", "first", "last", "git"})]
 
     def test_each_run_is_found_once_in_the_order_the_shell_runs_it(self):
-        self.assertEqual(self.names("info $(first) && last"), ["info", "first", "last"])
+        self.assertEqual(self.names("info $(first) && last"), ["first", "info", "last"])
+        self.assertEqual(self.names('info $(info "$(first)") && last'), ["first", "info", "info", "last"])
         self.assertEqual(self.names('info "$(first)" && last'), ["first", "info", "last"])
         self.assertEqual(self.names("info `first` && last"), ["first", "info", "last"])
         self.assertEqual(self.names('x="$(printf ")"; first)" && last'), ["first", "last"])

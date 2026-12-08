@@ -465,26 +465,21 @@ class ShellCommand:
                      if Path(word).name in cls.SHELLS or word == "eval"), program)
 
     def launched(self, cwd: Path, names: set[str], depth: int = 0) -> list[tuple[list[str], Path]]:
-        """Runs of the programs called `names`, from that program's word on, with their directories. Wrappers
-        (sudo -u x, env -i, nice -n 5, xargs, ...) are looked through, and `$(...)` and backtick bodies are read,
-        also out of assignments such as x=`git push`."""
+        """Runs of the programs called `names`, from that program's word on, with their directories, in the order the
+        shell runs them. Wrappers (sudo -u x, env -i, nice -n 5, xargs, ...) are looked through, and `$(...)` and
+        backtick bodies are read, also out of assignments such as x=`git push`: before the command they belong to."""
         found: list[tuple[list[str], Path]] = []
-        # A substitution runs before the command it belongs to: its runs come first, in the order of the line.
-        substituted: dict[int, list[tuple[str, Path]]] = {}
-        split = self._splits()
-        if depth < 3:
-            for body, directory, owner, kind in self._nested_owned(cwd):
-                if kind == "$(" and split:
-                    continue  # an unquoted $(...) is split into commands of this line already, in its place
-                substituted.setdefault(owner, []).append((body, directory))
-        commands = self.commands()
-        for index, words in enumerate(commands):
-            for body, directory in substituted.pop(index, []):
-                found += ShellCommand(body).launched(directory, names, depth + 1)
+        line, bodies = self._masked()
+        for index, masked_words in enumerate(line.commands()):
+            directory = line.directory_of(index, cwd)
+            if depth < 3:
+                for word in masked_words:
+                    for number in self.PLACEHOLDER.findall(word):
+                        found += ShellCommand(bodies[int(number)][1]).launched(directory, names, depth + 1)
+            words = [self.PLACEHOLDER.sub(lambda match: bodies[int(match.group(1))][0], word) for word in masked_words]
             program = self.program(words)
             if not program:
                 continue
-            directory = self.directory_of(index, cwd)
             body = self._nested_body(self._shell_behind_wrappers(program))
             if body is not None:
                 if depth < 3:
@@ -494,35 +489,33 @@ class ShellCommand:
                 program = next((program[index:] for index, word in enumerate(program) if Path(word).name in names), program)
             if Path(program[0]).name in names:
                 found.append((program, directory))
-        for owner in sorted(substituted):  # a substitution the split into commands did not place
-            for body, directory in substituted[owner]:
-                found += ShellCommand(body).launched(directory, names, depth + 1)
         return found
+
+    PLACEHOLDER = re.compile(r"__substitution_(\d+)__")
+
+    def _masked(self) -> tuple["ShellCommand", list[tuple[str, str]]]:
+        """This line with each `$(...)` and backtick substitution replaced by a placeholder word, and (source text,
+        body) per placeholder: the line splits into its own commands, and each body is read once, where it runs."""
+        text, bodies = self.text, []
+        for start, body, _quoted in self.substitutions():
+            end = start + len(body) + (2 if text[start] == "`" else 3)
+            bodies.append((self.text[start:end], body))
+        for number, (start, body, _quoted) in reversed(list(enumerate(self.substitutions()))):
+            end = start + len(body) + (2 if self.text[start] == "`" else 3)
+            text = text[:start] + f"__substitution_{number}__" + text[end:]
+        line = ShellCommand.__new__(ShellCommand)
+        line.text = text
+        return line, bodies
 
     def nested(self, cwd: Path) -> list[tuple[str, Path]]:
         """Each `$(...)` and backtick body the shell runs, with the directory of the command it belongs to (the last
         one of the line up to it)."""
-        return [(body, directory) for body, directory, _owner, _kind in self._nested_owned(cwd)]
-
-    def _nested_owned(self, cwd: Path) -> list[tuple[str, Path, int, str]]:
-        """nested(), with the index of the command each body belongs to and its kind: `$(` outside double quotes
-        (split into commands with the line), or "quoted" / "`" (read only as a body)."""
         found = []
         for start, body, quoted in self.substitutions():
             before = ShellCommand(self.text[:start] + ('"' if quoted else "") + " x")
             commands = before.commands()
-            owner = len(commands) - 1
-            kind = "quoted" if quoted else ("`" if self.text[start] == "`" else "$(")
-            found.append((body, before.directory_of(owner, cwd) if commands else cwd, max(owner, 0), kind))
+            found.append((body, before.directory_of(len(commands) - 1, cwd) if commands else cwd))
         return found
-
-    def _splits(self) -> bool:
-        """Whether the line is split by the shell lexer (not the fallback split on separators)."""
-        try:
-            self._tokens()
-        except ValueError:
-            return False
-        return True
 
     def substitutions(self) -> list[tuple[int, str, bool]]:
         """(position, body, inside double quotes) of each `$(...)` and backtick body the shell runs: outside single
