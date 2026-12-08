@@ -5,6 +5,7 @@ Run: python3 -m unittest discover -s layers/core/hooks -p 'test_*.py'
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -187,12 +188,16 @@ class ReviewerTest(HermeticTest):
         self.assertEqual(calls["command"][0], r"C:\npm\codex.cmd")
         self.assertEqual((calls["env"]["RECORDER_OFF"], calls["env"]["REVIEW_CHILD"]), ("1", "1"))
 
-    def test_a_codex_answer_without_findings_fails_the_review(self):
+    def test_a_review_that_stopped_short_fails(self):
         import tempfile
 
+        # The shapes of a reply that waited for a plan approval instead of reviewing: without findings, and by the schema.
+        stopped = ('{"summary": "waiting for the plan approval"}',
+                   '{"completed": false, "summary": "waiting for the plan approval", "findings": [], "fixed": []}')
+        reply = {}
+
         def fake_run(command, input_text, timeout, env=None, cwd=None):
-            # The shape of a reply that waited for a plan approval instead of reviewing.
-            Path(command[command.index("-o") + 1]).write_text('{"summary": "waiting for the plan approval"}', encoding="utf-8")
+            Path(command[command.index("-o") + 1]).write_text(reply["text"], encoding="utf-8")
             return mock.Mock(returncode=0, stderr="")
 
         with tempfile.TemporaryDirectory() as directory, \
@@ -200,10 +205,18 @@ class ReviewerTest(HermeticTest):
                 mock.patch.object(review_common, "HookConfig", lambda: mock.Mock(review_child_env=lambda: {})), \
                 mock.patch.object(review_common, "run_tree", fake_run):
             reviewer = review_common.CodexReviewer(Path(directory))
-            with self.assertRaisesRegex(RuntimeError, "without findings"):
-                reviewer.review("requirements", "diff")
-            with self.assertRaisesRegex(RuntimeError, "without findings"):
-                reviewer.review_and_prove("requirements", "diff", Path(directory), no_runs="no sandbox")
+            for reply["text"] in stopped:
+                with self.assertRaisesRegex(RuntimeError, "without findings|did not complete"):
+                    reviewer.review("requirements", "diff")
+                with self.assertRaisesRegex(RuntimeError, "without findings|did not complete"):
+                    reviewer.review_and_prove("requirements", "diff", Path(directory), no_runs="no sandbox")
+            reply["text"] = '{"completed": true, "summary": "clean", "findings": [], "fixed": []}'
+            self.assertEqual(reviewer.review("requirements", "diff")["findings"], [])
+        claude = mock.Mock(ask=lambda prompt, schema: (json.loads(stopped[1]), None))
+        with mock.patch.object(review_common, "HeadlessClaude", lambda *args, **kwargs: claude), \
+                mock.patch.object(review_common, "HookConfig", lambda: mock.Mock(review_model=lambda: None, review_effort=lambda: None)), \
+                self.assertRaisesRegex(RuntimeError, "did not complete"):
+            review_common.ClaudeReviewer(Path(".")).review("requirements", "diff")
 
     def test_run_tree_stops_a_child_that_outlives_its_timeout(self):
         import subprocess

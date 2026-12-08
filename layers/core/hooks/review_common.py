@@ -703,6 +703,16 @@ class PatchSet:
         return common
 
 
+def performed(answer: dict, reviewer: str) -> dict:
+    """A reviewer that stopped short (its own instructions can make it wait for an approval nobody will give) answers
+    by the schema with no findings: `completed` false makes that a failed review instead of a clean one."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("findings"), list):
+        raise RuntimeError(f"{reviewer} returned a review without findings")
+    if answer.get("completed") is False:
+        raise RuntimeError(f"{reviewer} did not complete the review: {str(answer.get('summary', ''))[:300]}")
+    return answer
+
+
 class ReviewPrompt:
     """The reviewer instruction: what a finding is, which failure classes to check, the answer format."""
 
@@ -714,7 +724,7 @@ class ReviewPrompt:
 
 {tools}
 
-Ответ — JSON по схеме: summary (1–3 предложения по-русски), findings (priority, file, line, title, body по-русски; body — один абзац с условием, при котором дефект проявляется; proof) и fixed (номера находок прошлого круга, исправление которых ты проверил по диффу; в первом круге — пустой список).
+Ответ — JSON по схеме: completed (true, если ты проверил весь дифф; false, если остановился раньше, например ждешь согласования или ответа), summary (1–3 предложения по-русски), findings (priority, file, line, title, body по-русски; body — один абзац с условием, при котором дефект проявляется; proof) и fixed (номера находок прошлого круга, исправление которых ты проверил по диффу; в первом круге — пустой список).
 
 Описание PR:
 {description}
@@ -897,10 +907,7 @@ class CodexReviewer:
 
     @staticmethod
     def _checked(answer: dict) -> dict:
-        """An answer without a findings list is a failed review, not a clean one."""
-        if not isinstance(answer, dict) or not isinstance(answer.get("findings"), list):
-            raise RuntimeError("codex returned a review without findings")
-        return answer
+        return performed(answer, "codex")
 
     @staticmethod
     def _left(deadline: float, reserve: float) -> float:
@@ -1014,18 +1021,14 @@ class ClaudeReviewer:
 
     @staticmethod
     def _checked(structured: dict) -> dict:
-        if "findings" not in structured:
-            raise RuntimeError("claude returned a review without findings")
-        return structured
+        return performed(structured, "claude")
 
     def review(self, description: str, patch: str) -> dict:
         claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob", self.workdir)
         # One line: through a .cmd shim on Windows, cmd.exe would cut a multi-line argument at its first newline.
         schema = json.dumps(json.loads(SCHEMA.read_text(encoding="utf-8")), separators=(",", ":"))
         structured, self.cost_usd = claude.ask(self.prompt.render(description, patch), schema)
-        if "findings" not in structured:
-            raise RuntimeError("claude returned a review without findings")
-        return structured
+        return self._checked(structured)
 
 
 # ---- findings confirmed by a run --------------------------------------------------------------------------------------
