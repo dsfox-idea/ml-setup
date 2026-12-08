@@ -142,6 +142,7 @@ class ReviewGateTest(HermeticTest):
                                   ('out="$(printf ")"; git push origin main)"', Branches()),
                                   ("git push origin 'refs/heads/*' '^main' '^master'", on_main),
                                   ("git -c remote.pushDefault=up push", Branches(exempt={"origin"})),
+                                  ("git -c remote.pushDefault=up push --all", Branches(exempt={"origin"})),
                                   ('echo $(echo "$(git push origin main)")', Branches())):
             with self.subTest(command=command):
                 answer = self.decide(command, self.present, branches=branches)

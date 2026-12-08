@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -412,7 +413,7 @@ class ShellCommand:
         index = 0
         while index < len(words):
             word = words[index]
-            if (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word) or word in ("env", "command", "nohup", "time")
+            if (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word, re.DOTALL) or word in ("env", "command", "nohup", "time")
                     or word in cls.KEYWORDS):
                 index += 1
             elif word == "timeout":
@@ -467,43 +468,53 @@ class ShellCommand:
     def launched(self, cwd: Path, names: set[str], depth: int = 0) -> list[tuple[list[str], Path]]:
         """Runs of the programs called `names`, from that program's word on, with their directories, in the order the
         shell runs them. Wrappers (sudo -u x, env -i, nice -n 5, xargs, ...) are looked through, and `$(...)` and
-        backtick bodies are read, also out of assignments such as x=`git push`: before the command they belong to."""
+        backtick bodies are read, also out of assignments such as x=`git push`: before the command they belong to.
+        Past the depth limit the line is split as it is, so an unquoted body still shows its commands."""
         found: list[tuple[list[str], Path]] = []
-        line, bodies = self._masked()
+        line, bodies = self._masked() if depth < 3 else (self, {})
         for index, masked_words in enumerate(line.commands()):
+            placed = [word for word in masked_words if line.PLACEHOLDER.search(word)] if bodies else []
+            masked_program = self.program(masked_words)
+            if not placed and not masked_program:
+                continue  # a plain assignment: nothing runs
             directory = line.directory_of(index, cwd)
-            if depth < 3:
-                for word in masked_words:
-                    for number in self.PLACEHOLDER.findall(word):
-                        found += ShellCommand(bodies[int(number)][1]).launched(directory, names, depth + 1)
-            words = [self.PLACEHOLDER.sub(lambda match: bodies[int(match.group(1))][0], word) for word in masked_words]
-            program = self.program(words)
-            if not program:
+            # Bash expands the command's own words first, then the assignments before it.
+            assignments = len(masked_words) - len(masked_program)
+            for word in [*masked_words[assignments:], *masked_words[:assignments]]:
+                for key in line.PLACEHOLDER.findall(word):
+                    if key in bodies:
+                        found += ShellCommand(bodies[key][1]).launched(directory, names, depth + 1)
+            if not masked_program:
                 continue
-            body = self._nested_body(self._shell_behind_wrappers(program))
+            # A body read by `sh -c` or `eval` gets the substitutions' output, not their text: they ran above.
+            body = self._nested_body(self._shell_behind_wrappers(masked_program))
             if body is not None:
                 if depth < 3:
                     found += ShellCommand(body).launched(directory, names, depth + 1)
                 continue
+            program = [line.PLACEHOLDER.sub(lambda match: bodies[match.group(1)][0] if match.group(1) in bodies
+                                            else match.group(0), word) for word in masked_program]
             if Path(program[0]).name in self.WRAPPERS or program[0].startswith("-"):
                 program = next((program[index:] for index, word in enumerate(program) if Path(word).name in names), program)
             if Path(program[0]).name in names:
                 found.append((program, directory))
         return found
 
-    PLACEHOLDER = re.compile(r"__substitution_(\d+)__")
+    PLACEHOLDER = re.compile(r"(?!)")  # a line that is not masked has none
 
-    def _masked(self) -> tuple["ShellCommand", list[tuple[str, str]]]:
+    def _masked(self) -> tuple["ShellCommand", dict[str, tuple[str, str]]]:
         """This line with each `$(...)` and backtick substitution replaced by a placeholder word, and (source text,
-        body) per placeholder: the line splits into its own commands, and each body is read once, where it runs."""
-        text, bodies = self.text, []
-        for start, body, _quoted in self.substitutions():
-            end = start + len(body) + (2 if text[start] == "`" else 3)
-            bodies.append((self.text[start:end], body))
-        for number, (start, body, _quoted) in reversed(list(enumerate(self.substitutions()))):
-            end = start + len(body) + (2 if self.text[start] == "`" else 3)
-            text = text[:start] + f"__substitution_{number}__" + text[end:]
+        body) per placeholder: the line splits into its own commands, and each body is read once, where it runs.
+        The placeholders carry a random mark, so text of the line itself is never taken for one."""
+        mark = secrets.token_hex(8)
         line = ShellCommand.__new__(ShellCommand)
+        line.PLACEHOLDER = re.compile(rf"__substitution_{mark}_(\d+)__")
+        text, bodies = self.text, {}
+        found = self.substitutions()
+        for number, (start, body, _quoted) in reversed(list(enumerate(found))):
+            end = start + len(body) + (2 if self.text[start] == "`" else 3)
+            bodies[str(number)] = (self.text[start:end], body)
+            text = text[:start] + f"__substitution_{mark}_{number}__" + text[end:]
         line.text = text
         return line, bodies
 

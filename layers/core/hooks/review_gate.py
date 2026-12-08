@@ -489,7 +489,10 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
         if not targets:
             continue
         remote = pushed_remote(arguments) or protected.push_remote(push_directory, state.current(push_directory))
-        if remote is None or (targets[:1] == [CONFIGURED] and overrides_destination(words[:words.index("push")])):
+        overridden = overrides_destination(words[:words.index("push")])
+        # The remote is chosen by settings when the line names none, whatever branches go; the branches when it
+        # names no refspec.
+        if remote is None or (overridden and (pushed_remote(arguments) is None or targets[:1] == [CONFIGURED])):
             # Unknown remote, or `git -c push.default=... push`: settings the hook does not read. Neither the
             # destination nor the repository it belongs to is known, so no exemption applies either.
             return UNRESOLVED_PUSH

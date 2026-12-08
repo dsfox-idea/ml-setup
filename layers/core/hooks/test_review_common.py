@@ -77,6 +77,18 @@ class ShellCommandOrderTest(HermeticTest):
         self.assertEqual(self.names("info `first` && last"), ["first", "info", "last"])
         self.assertEqual(self.names('x="$(printf ")"; first)" && last'), ["first", "last"])
         self.assertEqual(self.names('x="$(echo "# not a comment"; first)"'), ["first"])
+        self.assertEqual(self.names("X=$(\nfirst\n) info"), ["first", "info"])
+        self.assertEqual(self.names("echo $(" * 4 + "first" + ")" * 4), ["first"])
+        self.assertEqual(self.names("info __substitution_0__"), ["info"])
+        # Bash expands the command's words before the assignments in front of it.
+        self.assertEqual(self.names("X=$(first) info $(last)"), ["last", "first", "info"])
+        # eval gets the output of the substitution, which ran once already.
+        self.assertEqual(self.names("eval info $(first)"), ["first", "info"])
+
+    def test_plain_assignments_cost_no_extra_parse(self):
+        with mock.patch.object(ShellCommand, "_tokens", autospec=True, side_effect=ShellCommand._tokens) as tokens:
+            ShellCommand(";".join(["X=1"] * 100)).launched(Path("."), {"info"})
+        self.assertLess(tokens.call_count, 5)
 
 
 class WorkplaceAdapterTest(HermeticTest):
