@@ -154,7 +154,8 @@ class PublishGate:
         except (OSError, ValueError) as error:  # a verdict cut off mid-write is no verdict
             log(f"unreadable verdict {mark}: {error}")
             previous = None
-        if isinstance(previous, dict):
+        # Only a whole verdict counts: one without a boolean `blocking` decided nothing.
+        if isinstance(previous, dict) and isinstance(previous.get("blocking"), bool):
             if previous.get("blocking"):
                 return "warn", (
                     tr("Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. Отчет: {report}", report=previous.get('report', ''))

@@ -1123,15 +1123,15 @@ class GateOfProofTest(HermeticTest):
     def test_the_gate_reviews_itself_when_the_recorded_review_is_not_a_clean_codex_one(self):
         blocking = finding(command="python3 r.py", observed="boom", confirmed=True)
         codex = "Codex (gpt, medium)"
-        for receipt in ({"reviewer": "Claude (claude-opus-5-5, high)", "summary": "s", "findings": []},
-                        {"reviewer": codex, "summary": "s", "findings": [blocking]},
-                        {"reviewer": codex, "summary": "s", "findings": [], "proof_problem": True},
+        for receipt in ({"head": "abc123", "reviewer": "Claude (claude-opus-5-5, high)", "summary": "s", "findings": []},
+                        {"head": "abc123", "reviewer": codex, "summary": "s", "findings": [blocking]},
+                        {"head": "abc123", "reviewer": codex, "summary": "s", "findings": [], "proof_problem": True},
                         # A later round saw only the changes since the earlier one, which Claude reviewed.
-                        {"reviewer": codex, "reviewers": ["Claude (claude-opus-5-5, high)", codex], "round": 2,
+                        {"head": "abc123", "reviewer": codex, "reviewers": ["Claude (claude-opus-5-5, high)", codex], "round": 2,
                          "summary": "s", "findings": []},
-                        {"reviewer": codex, "round": 2, "summary": "s", "findings": []},
-                        {"reviewer": codex, "summary": "s", "findings": None},
-                        {"reviewers": [codex], "summary": "s", "findings": []},
+                        {"head": "abc123", "reviewer": codex, "round": 2, "summary": "s", "findings": []},
+                        {"head": "abc123", "reviewer": codex, "summary": "s", "findings": None},
+                        {"head": "abc123", "reviewers": [codex], "summary": "s", "findings": []},
                         None):
             with self.subTest(receipt=receipt), tempfile.TemporaryDirectory() as directory, self.recorded(receipt):
                 self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
@@ -1179,11 +1179,13 @@ class GateOfProofTest(HermeticTest):
         with tempfile.TemporaryDirectory() as directory:
             marks = Path(directory) / "marks"
             marks.mkdir()
-            (marks / f"{PatchSet(self.PUBLISHED).digest()}.json").write_text("", encoding="utf-8")
-            with mock.patch.object(codex_publish_gate, "MARKS", marks):
-                decision, _message = self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
-            self.assertEqual(decision, "allow")
-            self.reviewer.review_and_prove.assert_called_once()
+            for text in ("", "{}", '{"report": "r"}'):
+                with self.subTest(text=text):
+                    (marks / f"{PatchSet(self.PUBLISHED).digest()}.json").write_text(text, encoding="utf-8")
+                    with mock.patch.object(codex_publish_gate, "MARKS", marks):
+                        decision, _message = self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
+                    self.assertEqual(decision, "allow")
+                    self.reviewer.review_and_prove.assert_called_once()
 
     def test_a_failed_rerun_of_a_proved_p1_denies_the_publication(self):
         def review(reviewer):
