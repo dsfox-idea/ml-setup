@@ -441,9 +441,10 @@ class ShellCommand:
         if position is None or not all(self._before_command(word) for word in words[:position]):
             return None
         operands = words[position + 1:]
-        if operands[:1] == ["--"]:
+        separated = operands[:1] == ["--"]
+        if separated:
             operands = operands[1:]
-        plain = (words[0] == "cd" and len(operands) == 1 and not operands[0].startswith("-") and not compound
+        plain = (words[0] == "cd" and len(operands) == 1 and (separated or not operands[0].startswith("-")) and not compound
                  and not self.PLACEHOLDER.search(operands[0]))
         return operands[0] if plain else self.UNKNOWN_DIRECTORY
 

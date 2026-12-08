@@ -80,7 +80,7 @@ def pushed_branches(arguments: list[str]) -> list[str | None] | None:
         index += 1
     refspecs = positional[1:]
     if not refspecs:
-        return None if "--tags" in words else [None]
+        return [None]
     branches: list[str | None] = []
     for refspec in refspecs:
         target = refspec.lstrip("+").split(":", 1)[-1]
