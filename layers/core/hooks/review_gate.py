@@ -657,7 +657,8 @@ def gated_directory(command: str, cwd: Path, pull_requests=OpenPullRequest) -> P
         if subcommand != "push":
             continue
         branches = pushed_branches(words[words.index("push") + 1:])
-        if branches and any(pull_requests.exists(directory, branch) for branch in branches):
+        # A directory the hook cannot resolve says nothing about open PRs: the evidence check decides.
+        if branches and (unresolved(str(directory)) or any(pull_requests.exists(directory, branch) for branch in branches)):
             return directory
     return None
 
