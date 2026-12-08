@@ -208,6 +208,10 @@ class RendererTest(HermeticTest):
             self.assertIn("\ndisable-model-invocation: true\n", skill.split("\n---\n", 1)[0] + "\n")
             self.assertIn("../LICENSE-pstack", skill)
         self.assertIn(layout.resolve("claude:skills/LICENSE-pstack"), files)
+        # Agents run commands without a terminal: interactive top waits for one.
+        checklist = files[layout.resolve("claude:skills/benchmark-checklist/SKILL.md")].decode()
+        self.assertRegex(checklist, r"Linux: [^.]*`top -bn1`")
+        self.assertNotIn("`top`", checklist)
         self.assertEqual(pstack.expand_files(layout, ["codex"]), [])
 
     def test_answers_with_backslashes_and_quotes_stay_text(self):
