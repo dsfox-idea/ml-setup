@@ -81,8 +81,9 @@ class PluginInstaller:
         installed = self._installed()
         for plugin in [plugin for plugin in self.ledger.plugins if plugin not in desired]:
             if plugin in installed and plugin not in self.ledger.plugins_adopted:
-                if self._try([self._claude(), "plugin", "uninstall", plugin], tr("удалить плагин {plugin}", plugin=plugin)):
-                    self.changes.append(Change(ChangeKind.REMOVED, tr("плагин {plugin} удален", plugin=plugin)))
+                if not self._try([self._claude(), "plugin", "uninstall", plugin], tr("удалить плагин {plugin}", plugin=plugin)):
+                    continue  # still the setup's: the next run removes it again
+                self.changes.append(Change(ChangeKind.REMOVED, tr("плагин {plugin} удален", plugin=plugin)))
             self.ledger.plugins.remove(plugin)
         self.ledger.plugins_adopted = [plugin for plugin in self.ledger.plugins_adopted if plugin in desired]
         for plugin in desired:

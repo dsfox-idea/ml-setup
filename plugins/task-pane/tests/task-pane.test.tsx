@@ -1,0 +1,200 @@
+import { expect, test } from 'claude-code/testing'
+
+import { Nudge, REMIND_AFTER, ShellWords, StatemProbe, TaskPlan } from '../hooks/logic'
+
+const TOOL = 'mcp__task-pane__task_plan'
+const PANE = {
+  plugin: 'task-pane',
+  component: 'Pane',
+  requestId: 'task-pane',
+  props: {
+    title: 'Plan',
+    isFocused: false,
+    bodyColumns: 60,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 20 },
+    view: {},
+  },
+} as const
+
+const STEPS = [
+  { title: 'Write the mod', status: 'done' },
+  { title: 'Test it', status: 'in_progress' },
+  { title: 'Publish', status: 'pending' },
+  { title: 'Ask for access', status: 'blocked', note: 'waiting for the owner' },
+]
+
+const engine = (on: Parameters<Parameters<typeof test>[1]>[1], opened?: () => void) => {
+  on('command.register', () => ({ value: { command: 'task-pane' } }))
+  on('tool.register', () => ({ value: { tool: TOOL } }))
+  on('ui.open', () => {
+    opened?.()
+    return { value: { isPlaced: true } }
+  })
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.log', () => ({ value: undefined }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+}
+
+test('task_plan input: titles, statuses and one step in progress', async () => {
+  expect('plan' in TaskPlan.parse({ steps: STEPS })).toBe(true)
+  expect(TaskPlan.parse({ steps: [{ title: ' ', status: 'pending' }] })).toEqual({ error: 'step 1 has no title' })
+  expect('error' in TaskPlan.parse({ steps: [{ title: 'a', status: 'started' }] })).toBe(true)
+  expect('error' in TaskPlan.parse({ steps: 'a' })).toBe(true)
+  const twice = TaskPlan.parse({ steps: [{ title: 'a', status: 'in_progress' }, { title: 'b', status: 'in_progress' }] })
+  expect(twice).toEqual({ error: 'at most one step can be in_progress' })
+  const plan = (TaskPlan.parse({ steps: STEPS }) as { plan: TaskPlan }).plan
+  expect(plan.progress).toBe('1/4')
+  expect(plan.statusLine()).toBe('▶ Test it · 1/4')
+  expect(new TaskPlan([]).statusLine()).toBe(undefined)
+})
+
+test('shell words: quotes, comments, here-documents, assignments and paths', async () => {
+  expect(ShellWords.commands("A=1 /usr/bin/git -C x commit -m 'a; b' && echo \"c|d\" # git push")).toEqual([
+    ['git', '-C', 'x', 'commit', '-m', 'a; b'],
+    ['echo', 'c|d'],
+  ])
+  expect(ShellWords.commands("cat > f <<'EOF'\ngit push\nEOF\nls")).toEqual([['cat', '>', 'f', '<<EOF'], ['ls']])
+  expect(Nudge.milestone('rg "git push" README.md')).toBe(false)
+  expect(Nudge.milestone('git -c push.default=current push')).toBe(true)
+  expect(Nudge.milestone('cd repo && gh -R o/r pr merge 5 --squash')).toBe(true)
+  expect(Nudge.milestone('gh pr view 5')).toBe(false)
+  expect(Nudge.milestone('cat x.json # statem goto a --run-id r')).toBe(false)
+  expect(Nudge.milestone("cat <<END-TEXT\ngit push\nEND-TEXT")).toBe(false)
+  expect(Nudge.milestone('if git commit -m done; then echo ok; fi')).toBe(true)
+  expect(Nudge.milestone('env GIT_TERMINAL_PROMPT=0 git push')).toBe(true)
+  expect(Nudge.milestone('command git push')).toBe(true)
+  expect(Nudge.milestone('git \\\n  push')).toBe(true)
+})
+
+test('a title is cut by characters, never inside one', async () => {
+  const title = `${'a'.repeat(119)}😀b`
+  const plan = (TaskPlan.parse({ steps: [{ title, status: 'pending' }] }) as { plan: TaskPlan }).plan
+  expect(plan.steps[0]!.title).toBe(`${'a'.repeat(119)}😀`)
+})
+
+test('the StateM node comes from the command and what it printed', async () => {
+  const json = '{\n  "current": "verify",\n  "run_id": "task-pane"\n}'
+  expect(StatemProbe.from('statem goto verify --run-id task-pane --yes --json', json)).toEqual({ runId: 'task-pane', node: 'verify' })
+  expect(StatemProbe.from('statem goto execute --run-id r1 --yes --json | jq -r .current', 'execute\n')).toEqual({
+    runId: 'r1',
+    node: 'execute',
+  })
+  expect(StatemProbe.from('statem goto x --run-id "build one" --json', '{"current": "x", "run_id": "build-one"}')).toEqual({
+    runId: 'build-one',
+    node: 'x',
+  })
+  expect(StatemProbe.from('statem cur --run-id r --json | jq -r .current', 'review.code\n')).toEqual({ runId: 'r', node: 'review.code' })
+  expect(StatemProbe.from('cat f.json # statem cur --run-id old', json)).toBe(undefined)
+  const twice = '{"current": "plan", "run_id": "r"}\n{"current": "verify", "run_id": "r"}'
+  expect(StatemProbe.from('statem cur --run-id r --json && statem goto verify --run-id r --json', twice)?.node).toBe('verify')
+  expect(StatemProbe.from('statem start s.yaml --run-id r --json', '{"current": "\\u043f\\u0440\\u043e", "run_id": "r"}')?.node).toBe('про')
+  expect(StatemProbe.from('statem cur --run-id r --json | jq -r .current', 'проверка\n')?.node).toBe('проверка')
+  expect(StatemProbe.from('statem cur --run-id missing --json | jq -r .current', 'null\n')).toBe(undefined)
+  expect(StatemProbe.from('echo statem', json)).toBe(undefined)
+  // Without --run-id the run is the one StateM printed.
+  expect(StatemProbe.from('statem cur --json', json)).toEqual({ runId: 'task-pane', node: 'verify' })
+  expect(StatemProbe.from('statem cur --json', '{"current": "verify"}')).toBe(undefined)
+})
+
+test('reminders: after a milestone, after many calls, after plan mode; none without open steps', async () => {
+  const plan = (TaskPlan.parse({ steps: STEPS }) as { plan: TaskPlan }).plan
+  const fresh = Nudge.initial()
+  expect(Nudge.due(fresh, plan, 'ls')).toBe(undefined)
+  expect(Nudge.due(fresh, plan, 'git commit -qm x')).toMatch(/in progress: "Test it"; next: "Publish"/)
+  expect(Nudge.due(fresh, plan, 'gh pr create --fill')).toMatch(/call task_plan/)
+  expect(Nudge.due({ ...fresh, sinceUpdate: REMIND_AFTER }, plan)).toMatch(/15 tool calls/)
+  expect(Nudge.due({ ...fresh, sinceUpdate: REMIND_AFTER }, new TaskPlan([]))).toBe(undefined)
+  expect(Nudge.due({ ...fresh, planExited: true }, new TaskPlan([]))).toMatch(/approved plan/)
+  // Words in a here-document or in quotes are text, not commands.
+  expect(Nudge.due(fresh, plan, "cat > req.md <<'EOF'\n- after git commit and statem goto\nEOF\nls")).toBe(undefined)
+  expect(Nudge.due(fresh, plan, 'echo "run git push later"')).toBe(undefined)
+  expect(Nudge.due(fresh, plan, "cat > m <<'EOF'\ntext\nEOF\ngit commit -F m")).toMatch(/just ran/)
+  const finished = new TaskPlan([{ title: 'a', status: 'done' }])
+  expect(Nudge.due({ ...fresh, sinceUpdate: 99 }, finished, 'git push')).toBe(undefined)
+})
+
+test('the pane shows the steps left, the run, and a reminder reaches Claude', async ($, on) => {
+  engine(on)
+  const results: { context?: readonly string[] }[] = []
+  on('tool.call', (_, e) => ({
+    result: { stdout: '', stderr: '', interrupted: false },
+    text: String((e as { command?: string }).command).startsWith('statem') ? '{"current": "review"}' : 'ok',
+  }))
+
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const stored = await $.tool.call({ tool: TOOL, steps: STEPS } as never)
+  expect(String((stored as { result?: unknown }).result)).toMatch(/Stored, 1\/4 done/)
+
+  await $.tool.call({ tool: 'Bash', command: 'statem goto review --run-id task-pane --yes --json' } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /statem/ }))?.text).toBe('◆ statem task-pane: review')
+  expect((await ui.find({ type: 'Text', text: /Test it/ }))?.text).toBe('▶ Test it')
+  expect((await ui.find({ type: 'Text', text: /Ask for access/ }))?.text).toBe('⏸ Ask for access')
+  expect((await ui.find({ type: 'Text', text: /owner/ }))?.text).toBe('  waiting for the owner')
+  expect((await ui.find({ type: 'Text', text: /✓/ }))?.text).toBe('✓ 1/4')
+  expect(await ui.find({ type: 'Text', text: /Write the mod/ })).toBe(undefined)
+  await ui.unmount()
+
+  for (let index = 0; index < REMIND_AFTER; index++) {
+    results.push((await $.tool.call({ tool: 'Bash', command: 'ls' } as never)) as never)
+  }
+  const reminded = results.filter(result => (result.context ?? []).some(text => /task_plan/.test(text)))
+  expect(reminded.length).toBe(1)
+
+  const commit = (await $.tool.call({ tool: 'Bash', command: 'git commit -qm step' } as never)) as never as {
+    context?: readonly string[]
+  }
+  expect((commit.context ?? []).join(' ')).toMatch(/A commit, push, PR or StateM step just ran/)
+
+  const refused = await $.tool.call({ tool: TOOL, steps: [{ title: '', status: 'done' }] } as never)
+  expect(String((refused as { deny?: string }).deny)).toMatch(/no title/)
+})
+
+test('the count: denied calls count, the same list again does not reset it, a cleared list drops the run', async ($, on) => {
+  let opened = 0
+  engine(on, () => opened++)
+  on('tool.call', (_, e) =>
+    String((e as { command?: string }).command).includes('forbidden')
+      ? { deny: 'no' }
+      : { result: {}, text: String((e as { command?: string }).command).startsWith('statem') ? '{"current": "verify"}' : 'ok' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: TOOL, steps: STEPS } as never)
+  await $.tool.call({ tool: 'Bash', command: 'statem cur --run-id r1 --json' } as never)
+  const contexts: string[] = []
+  for (let index = 0; index < REMIND_AFTER - 2; index++) {
+    const called = (await $.tool.call({ tool: 'Bash', command: index % 2 ? 'forbidden' : 'ls' } as never)) as never as {
+      context?: readonly string[]
+    }
+    contexts.push(...(called.context ?? []))
+  }
+  await $.tool.call({ tool: TOOL, steps: STEPS } as never)
+  const last = (await $.tool.call({ tool: 'Bash', command: 'ls' } as never)) as never as { context?: readonly string[] }
+  expect(contexts).toEqual([])
+  expect((last.context ?? []).join(' ')).toMatch(/has not changed for 15 tool calls/)
+  expect(opened).toBe(1)
+
+  await $.tool.call({ tool: TOOL, steps: [] } as never)
+  await $.tool.call({ tool: TOOL, steps: STEPS } as never)
+  expect(opened).toBe(2)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /statem/ })).toBe(undefined)
+  await ui.unmount()
+})
+
+test('an approved plan asks Claude once for its steps', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {}, text: 'ok' }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const exited = (await $.tool.call({ tool: 'ExitPlanMode' } as never)) as never as { context?: readonly string[] }
+  expect((exited.context ?? []).join(' ')).toMatch(/approved plan/)
+  const after = (await $.tool.call({ tool: 'Bash', command: 'ls' } as never)) as never as { context?: readonly string[] }
+  expect(after.context ?? []).toEqual([])
+})
+
+test('an empty session shows the placeholder', async ($, on) => {
+  engine(on)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('No steps yet.')
+  await ui.unmount()
+})

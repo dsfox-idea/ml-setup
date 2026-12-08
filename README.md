@@ -18,7 +18,7 @@ see on the machine; run it again to change anything.
 | Codex review before a PR is published (`gh pr create`, `gh pr ready`), with `review_model` from your Codex config; skipped when `review_evidence.py` already holds a review of the same diff made by Codex in every round, without open P0–P1 | when Codex is also set up | — |
 | MCP: context7, playwright, chrome-devtools; GitHub (via `gh`, without the tools that write files or merge PRs); excalidraw, figma (optional); gopls (when Go is installed) | yes | yes |
 | Rarely used skills: a skill in `~/.claude/skills` not called for 30 days (Claude Code's own `skillUsage` counters) is listed to Claude by name only (`skillOverrides`: `name-only`), so its description stops taking room in every request; Claude still calls it by name, and the next run gives a skill called again its description back. Your own `skillOverrides` and the setup's own skills stay as they are; a wizard question turns it off | yes | — |
-| Plugins: `bg-watch` (a side pane with background tasks), `plan-pane` (the plan in a side pane, with the fullscreen layout), Go and Rust language servers when installed | yes | — |
+| Plugins: `bg-watch` (a side pane with background tasks), `task-pane` (the steps left in the current task with their status and the StateM node; Claude keeps it current through its `task_plan` tool and is reminded when the list falls behind), Go and Rust language servers when installed | yes | — |
 | Skills from other repositories at a pinned commit (`skills/catalog.json`): `code-review-skill` | — | yes |
 
 ## Install

@@ -420,7 +420,7 @@ class InstallerTest(InstallerBase):
         self.assertEqual(set(json.loads(self.read(".claude.json"))["mcpServers"]), {"context7", "playwright", "chrome-devtools", "excalidraw"})
         self.assertEqual(set(self.runner.codex_servers), {"context7", "playwright", "chrome-devtools", "excalidraw"})
         self.assertTrue(self.runner.ran("plugin", "install", "bg-watch@ml-setup"))
-        self.assertTrue(self.runner.ran("plugin", "install", "plan-pane@ml-setup"))
+        self.assertTrue(self.runner.ran("plugin", "install", "task-pane@ml-setup"))
         self.assertEqual(self.settings()["tui"], "fullscreen")
         # No Claude trailer in commits and no "Generated with Claude Code" in PRs, by setting rather than by memory.
         self.assertEqual(self.settings()["attribution"], {"commit": "", "pr": "", "sessionUrl": False})
@@ -683,6 +683,20 @@ class PartialRunTest(InstallerBase):
         self.assertEqual(self.ledger.mcp_adopted.get("claude", []), [])
         self.uninstall()
         self.assertEqual(json.loads(self.read(".claude.json"))["mcpServers"], {})
+
+    def test_a_plugin_the_setup_dropped_stays_its_own_until_it_is_removed(self):
+        # plan-pane, installed by an earlier setup, was replaced by task-pane: a failed removal is tried again.
+        profile = self.profile(["claude"], workplace=False)
+        self.install(profile)
+        self.runner._plugin("plan-pane@ml-setup", True)
+        self.ledger.plugins.append("plan-pane@ml-setup")
+        self.runner.fail_on = ("plugin", "uninstall", "plan-pane@ml-setup")
+        self.install(profile)
+        self.assertIn("plan-pane@ml-setup", self.ledger.plugins)
+        self.assertIn("plan-pane@ml-setup", self.settings().get("enabledPlugins", {}))
+        self.install(profile)
+        self.assertNotIn("plan-pane@ml-setup", self.ledger.plugins)
+        self.assertNotIn("plan-pane@ml-setup", self.settings().get("enabledPlugins", {}))
 
     def test_statem_that_does_not_import_is_installed_again(self):
         from ml_setup.statem import PINNED_COMMIT

@@ -1,0 +1,1 @@
+{ "name": "task-pane", "version": "0.1.0", "description": "Side pane with the steps left in the current task and their status, kept current by Claude through task_plan", "types": "./types/index.d.ts" }

@@ -1,0 +1,233 @@
+import type { StatemRun, Step, StepStatus, Tracker } from '../types'
+
+export const STATUSES: readonly StepStatus[] = ['pending', 'in_progress', 'done', 'blocked', 'skipped']
+// Tool calls without a change of the list before Claude is reminded of it.
+export const REMIND_AFTER = 15
+const MAX_TITLE = 120
+
+type Loose = Record<string, unknown>
+
+/** The steps of the current task, as Claude last sent them through task_plan. */
+export class TaskPlan {
+  constructor(readonly steps: readonly Step[]) {}
+
+  /** The task_plan input as a plan, or the reason it is refused. */
+  static parse(input: unknown): { plan: TaskPlan } | { error: string } {
+    const raw = (input as Loose | undefined)?.steps
+    if (!Array.isArray(raw)) return { error: 'steps must be an array of {title, status, note?}' }
+    const steps: Step[] = []
+    for (const [index, item] of raw.entries()) {
+      const entry = item as Loose
+      const title = typeof entry?.title === 'string' ? entry.title.trim() : ''
+      const status = entry?.status as StepStatus
+      if (!title) return { error: `step ${index + 1} has no title` }
+      if (!STATUSES.includes(status)) return { error: `step ${index + 1} has status ${String(status)}; one of ${STATUSES.join(', ')}` }
+      const note = typeof entry.note === 'string' && entry.note.trim() ? entry.note.trim() : undefined
+      // By code points: a cut must not split a character in two.
+      steps.push({ title: Array.from(title).slice(0, MAX_TITLE).join(''), status, ...(note ? { note } : {}) })
+    }
+    if (steps.filter(step => step.status === 'in_progress').length > 1) {
+      return { error: 'at most one step can be in_progress' }
+    }
+    return { plan: new TaskPlan(steps) }
+  }
+
+  /** Whether two lists hold the same steps: sending the same list again is no update. */
+  sameAs(other: TaskPlan): boolean {
+    return JSON.stringify(this.steps) === JSON.stringify(other.steps)
+  }
+
+  get isEmpty(): boolean {
+    return this.steps.length === 0
+  }
+
+  get current(): Step | undefined {
+    return this.steps.find(step => step.status === 'in_progress')
+  }
+
+  get open(): Step[] {
+    return this.steps.filter(step => step.status === 'pending' || step.status === 'in_progress' || step.status === 'blocked')
+  }
+
+  get finished(): number {
+    return this.steps.filter(step => step.status === 'done' || step.status === 'skipped').length
+  }
+
+  get progress(): string {
+    return `${this.finished}/${this.steps.length}`
+  }
+
+  /** One line for the status bar: the step under way and the count, or nothing without steps. */
+  statusLine(): string | undefined {
+    if (this.isEmpty) return undefined
+    const current = this.current ?? this.open[0]
+    return current ? `▶ ${current.title} · ${this.progress}` : `✓ ${this.progress}`
+  }
+
+  /** What task_plan answers: the list as stored. */
+  describe(): string {
+    if (this.isEmpty) return 'The step list is cleared.'
+    const lines = this.steps.map((step, index) => `${index + 1}. [${step.status}] ${step.title}${step.note ? ` (${step.note})` : ''}`)
+    return `Stored, ${this.progress} done:\n${lines.join('\n')}`
+  }
+
+  /** A reminder for Claude while steps are open. */
+  reminder(cause: string): string {
+    const current = this.current
+    const next = this.open.find(step => step.status === 'pending')
+    const parts = [`Task plan in the user's side pane: ${this.progress} done`]
+    if (current) parts.push(`in progress: "${current.title}"`)
+    if (next) parts.push(`next: "${next.title}"`)
+    return `${parts.join('; ')}. ${cause} If a step has started or finished since the last update, call task_plan with the whole list now.`
+  }
+}
+
+/** The simple commands a shell line runs, as words: quotes, comments and here-document bodies are not commands. */
+export class ShellWords {
+  // A delimiter is any word: `END-OF-TEXT` too.
+  static readonly HEREDOC = /<<-?[ \t]*(['"]?)([^\s'"<>|;&()]+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g
+  // Words that run the next word as the command: shell keywords and prefixes.
+  static readonly LEADING = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', 'time', 'env', 'command',
+    'exec', 'nohup', 'builtin'])
+  static readonly ASSIGNMENT = /^[A-Za-z_]\w*=/
+
+  /** Each simple command's words, with leading variable assignments dropped and the program as its base name. */
+  static commands(line: string): string[][] {
+    const text = line.replace(ShellWords.HEREDOC, match => match.slice(0, match.indexOf('\n')))
+    const commands: string[][] = []
+    let words: string[] = []
+    let word = ''
+    let started = false
+    const endWord = () => {
+      if (started) words.push(word)
+      word = ''
+      started = false
+    }
+    const endCommand = () => {
+      endWord()
+      const first = words.findIndex(item => !ShellWords.ASSIGNMENT.test(item) && !ShellWords.LEADING.has(item))
+      const kept = first < 0 ? [] : words.slice(first)
+      if (kept.length > 0) {
+        kept[0] = kept[0]!.split('/').pop() ?? kept[0]!
+        commands.push(kept)
+      }
+      words = []
+    }
+    for (let index = 0; index < text.length; index++) {
+      const char = text[index]!
+      if (char === "'") {
+        const close = text.indexOf("'", index + 1)
+        word += text.slice(index + 1, close < 0 ? text.length : close)
+        started = true
+        index = close < 0 ? text.length : close
+      } else if (char === '"') {
+        let close = index + 1
+        while (close < text.length && text[close] !== '"') close += text[close] === '\\' ? 2 : 1
+        word += text.slice(index + 1, close).replace(/\\(.)/g, '$1')
+        started = true
+        index = close
+      } else if (char === '\\' && text[index + 1] === '\n') {
+        index++ // a line continuation joins the lines
+      } else if (char === '\\' && index + 1 < text.length) {
+        word += text[index + 1]
+        started = true
+        index++
+      } else if (char === '#' && !started) {
+        while (index < text.length && text[index] !== '\n') index++
+        endCommand()
+      } else if (';&|\n()'.includes(char)) {
+        endCommand()
+      } else if (char === ' ' || char === '\t') {
+        endWord()
+      } else {
+        word += char
+        started = true
+      }
+    }
+    endCommand()
+    return commands
+  }
+
+  /** The subcommand of a program after its global options (`git -C dir -c k=v push`: `push`). */
+  static subcommand(words: string[], optionsWithValue: readonly string[] = []): string[] {
+    let index = 1
+    while (index < words.length && words[index]!.startsWith('-')) {
+      index += optionsWithValue.includes(words[index]!) ? 2 : 1
+    }
+    return words.slice(index)
+  }
+}
+
+/** The run and node of a StateM command, read from the command and what it printed. */
+export class StatemProbe {
+  static readonly SUBCOMMANDS = ['start', 'goto', 'cur', 'next', 'save']
+  static readonly CURRENT = /"current"\s*:\s*("(?:\\.|[^"\\])*")/g
+  static readonly RUN_ID = /"run_id"\s*:\s*("(?:\\.|[^"\\])*")/g
+
+  /** The last value of a JSON string field in the output, decoded: after `statem cur && statem goto` the second. */
+  static last(pattern: RegExp, output: string): string | undefined {
+    const found = [...output.matchAll(pattern)].pop()?.[1]
+    if (found === undefined) return undefined
+    try {
+      return JSON.parse(found) as string
+    } catch {
+      return undefined
+    }
+  }
+
+  static from(command: string, output: string): StatemRun | undefined {
+    const statem = ShellWords.commands(command).find(
+      words => words[0] === 'statem' && StatemProbe.SUBCOMMANDS.includes(words[1] ?? ''))
+    if (!statem) return undefined
+    const flag = statem.findIndex(word => word === '--run-id' || word.startsWith('--run-id='))
+    const given = flag < 0 ? undefined : statem[flag]!.includes('=') ? statem[flag]!.split('=', 2)[1] : statem[flag + 1]
+    // StateM's own id when it printed one: it makes "build one" `build-one`.
+    const runId = StatemProbe.last(StatemProbe.RUN_ID, output) ?? given
+    if (!runId) return undefined
+    const named = StatemProbe.last(StatemProbe.CURRENT, output)
+    // `... --json | jq -r .current` prints the node alone on its first line.
+    const piped = ShellWords.commands(command).some(words => words[0] === 'jq' && words.includes('.current'))
+    const bare = piped ? output.split('\n').map(line => line.trim()).find(Boolean) : undefined
+    // jq prints `null` when StateM answered an error without a node.
+    const node = named ?? (bare && bare !== 'null' && /^\S+$/.test(bare) ? bare : undefined)
+    return node ? { runId, node } : undefined
+  }
+}
+
+/** When to remind Claude of the list, and with what. */
+export class Nudge {
+  static readonly GIT_OPTIONS_WITH_VALUE = ['-C', '-c', '--git-dir', '--work-tree', '--namespace']
+
+  /** Whether the line runs a command after which a step has often just finished. */
+  static milestone(command: string): boolean {
+    return ShellWords.commands(command).some(words => {
+      const program = words[0]
+      if (program === 'git') {
+        const [sub] = ShellWords.subcommand(words, Nudge.GIT_OPTIONS_WITH_VALUE)
+        return sub === 'commit' || sub === 'push'
+      }
+      if (program === 'gh') {
+        const [noun, verb] = ShellWords.subcommand(words, ['-R', '--repo'])
+        return noun === 'pr' && ['create', 'merge', 'ready'].includes(verb ?? '')
+      }
+      return program === 'statem' && words[1] === 'goto'
+    })
+  }
+
+  static initial(): Tracker {
+    return { sinceUpdate: 0, planExited: false }
+  }
+
+  /** The reminder due after a tool call, if any; `command` is a Bash call's command. */
+  static due(tracker: Tracker, plan: TaskPlan, command?: string): string | undefined {
+    if (plan.isEmpty) {
+      return tracker.planExited
+        ? 'Plan mode has ended: put the approved plan\'s steps into task_plan so the user can follow them in the side pane.'
+        : undefined
+    }
+    if (plan.open.length === 0) return undefined
+    if (command !== undefined && Nudge.milestone(command)) return plan.reminder('A commit, push, PR or StateM step just ran.')
+    if (tracker.sinceUpdate >= REMIND_AFTER) return plan.reminder(`The list has not changed for ${tracker.sinceUpdate} tool calls.`)
+    return undefined
+  }
+}
