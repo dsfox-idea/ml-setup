@@ -8,7 +8,8 @@ Codex (review_model of the person's Codex configuration, else its model; medium 
 the PR description as the requirement. Findings P0-P1 deny the command once per diff; publishing
 the same diff again is allowed with a warning, so a disputed finding does not lock the PR. P2-P3
 are shown as a warning. A verdict is remembered per diff and not repeated. A crash before the command is
-recognised as a publication lets it through with a warning; a failure after that denies it.
+recognised as a publication lets it through with a warning; a failure after that denies it. A commit whose
+diff review_evidence.py already had Codex review in every round, without open P0-P1, is not reviewed a second time.
 
 Manual mode for PRs published in a web UI:
     codex_publish_gate.py --gh-pr N --repo DIR
@@ -35,6 +36,7 @@ from review_common import (  # noqa: E402
     WorkingCopyChanged, blocks, proof_label, settled, run,
 )
 from hook_text import tr  # noqa: E402
+from review_evidence import EvidenceError, ReceiptStore, Repository  # noqa: E402
 
 HOME = Path.home()
 STATE_DIR = HOME / ".claude" / "codex-review"
@@ -109,12 +111,45 @@ class PublishGate:
         present = run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], publication.repo, 30).returncode == 0
         return commit if present else None
 
+    def recorded_codex_review(self, patches: PatchSet, revision: str | None) -> dict | None:
+        """The review_evidence receipt of the published commit when it is exactly this diff, Codex reviewed every round
+        of it, and nothing in it stops publishing: the same reviewer is not run twice on the same code. A round reviews
+        only the changes since the previous one, so a chain with a Claude round in it does not count."""
+        if revision is None:
+            return None
+        try:
+            repository = Repository(self.publication.repo)
+            store = ReceiptStore()
+            pointer = store.review_pointer(repository.adapter.resolve(repository.root, revision))
+            if not pointer or pointer.get("digest") != patches.digest():
+                return None
+            receipt = store.review_by_digest(pointer["digest"])
+            if not receipt or receipt.get("proof_problem"):
+                return None
+            reviewers = receipt.get("reviewers") or ([receipt["reviewer"]] if receipt.get("round", 1) == 1 else [])
+            if not reviewers or not all(str(name).startswith("Codex") for name in [*reviewers, receipt["reviewer"]]):
+                return None
+            disputed = receipt.get("disputes") or {}
+            if any(blocks(item) and str(index) not in disputed for index, item in enumerate(receipt["findings"], 1)):
+                return None
+            return receipt
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError, EvidenceError) as error:
+            # The shortcut is optional: anything unusable leaves the gate's own review.
+            log(f"no usable recorded review ({type(error).__name__}: {error})")
+            return None
+
     def check(self) -> tuple[str, str]:
         """Returns (decision, message): decision is allow, warn or deny."""
         source = PullRequestSource(self.publication)
         patches = PatchSet(source.patch())
         if not patches.parts:
             return "allow", ""
+        revision = self.revision()
+        recorded = self.recorded_codex_review(patches, revision)
+        if recorded is not None:
+            log(f"{self.publication.repo}: diff {patches.digest()[:12]} already reviewed by {recorded['reviewer']}, no second run")
+            return "allow", tr("Codex уже проверил этот дифф через review_evidence ({reviewer}): {summary}",
+                               reviewer=recorded["reviewer"], summary=recorded.get("summary", ""))
         mark = MARKS / f"{patches.digest()}.json"
         if mark.is_file():
             previous = json.loads(mark.read_text(encoding="utf-8"))
@@ -128,7 +163,6 @@ class PublishGate:
         started = time.time()
         workdir = patches.workdir(self.publication.repo)
         reviewer = CodexReviewer(workdir)
-        revision = self.revision()
         try:
             if revision is None:
                 # The PR's commit is not in this clone: a copy at HEAD would hold other code, so nothing is run.
