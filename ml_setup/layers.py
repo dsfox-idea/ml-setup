@@ -27,16 +27,36 @@ class LayerError(ValueError):
 
 
 class Renderer:
-    """Replaces {{name}} with values; an unknown name is an error, so a typo cannot ship as literal braces."""
+    """Replaces {{name}} with values; an unknown name is an error, so a typo cannot ship as literal braces.
 
-    def __init__(self, values: dict[str, str]):
-        self.values = values
+    The answer to a list question (`"list": true`) holds comma-separated items. A JSON list item that is exactly
+    its placeholder becomes one item per value (none for an empty answer); in text the first value stands for it.
+    """
+
+    def __init__(self, values: dict[str, str], lists: set[str] | frozenset[str] = frozenset()):
+        self.values, self.lists = values, lists
 
     def render(self, text: str, source: str) -> str:
         missing = sorted({name for name in TEMPLATE.findall(text) if name not in self.values})
         if missing:
             raise LayerError(f"{source}: no value for {', '.join(missing)}")
-        return TEMPLATE.sub(lambda match: self.values[match.group(1)], text)
+        return TEMPLATE.sub(lambda match: self._text(match.group(1)), text)
+
+    def _text(self, name: str) -> str:
+        if name in self.lists:
+            return next(iter(self.split(self.values[name])), "")
+        return self.values[name]
+
+    def items(self, text: str) -> list[str] | None:
+        """The values of a list question when `text` is exactly its placeholder, else None."""
+        match = TEMPLATE.fullmatch(text)
+        if match and match.group(1) in self.lists and match.group(1) in self.values:
+            return self.split(self.values[match.group(1)])
+        return None
+
+    @staticmethod
+    def split(answer: str) -> list[str]:
+        return [item.strip() for item in answer.split(",") if item.strip()]
 
 
 @dataclass(frozen=True)
@@ -54,6 +74,7 @@ class Question:
     key: str
     text: str
     default: str = ""
+    many: bool = False  # a list question: comma-separated values
 
 
 @dataclass
@@ -93,13 +114,20 @@ class Layer:
                                   int(raw.get("timeout", 10)), tuple(raw.get("requires_agents", ()))))
         layer = cls(
             root=root.resolve(), name=data["name"], vars=dict(data.get("vars", {})),
-            questions=[Question(item["key"], item["text"], item.get("default", "")) for item in data.get("questions", [])],
+            questions=[cls._question(item, manifest) for item in data.get("questions", [])],
             rules=cls._rules(data.get("rules")), files=list(data.get("files", [])), hooks=hooks,
             settings=dict(data.get("settings", {})), hook_config=dict(data.get("hook_config", {})),
             supersedes=[str(name) for name in data.get("supersedes", [])],
         )
         layer._check_paths()
         return layer
+
+    @staticmethod
+    def _question(item: dict, manifest: Path) -> Question:
+        many = item.get("list", False)
+        if not isinstance(many, bool):
+            raise LayerError(f"{manifest}: question {item.get('key')}: list must be true or false")
+        return Question(item["key"], item["text"], item.get("default", ""), many)
 
     @staticmethod
     def _rules(value) -> dict[str, str]:
@@ -169,10 +197,11 @@ class LayerStack:
         values = dict(profile_vars)
         for layer in self.layers:
             values.update(answers.get(layer.name, {}))
+        lists = {question.key for layer in self.layers for question in layer.questions if question.many}
         for layer in self.layers:
             for key, value in layer.vars.items():
-                values[key] = Renderer(values).render(value, f"{layer.name} var {key}")
-        return Renderer(values)
+                values[key] = Renderer(values, lists).render(value, f"{layer.name} var {key}")
+        return Renderer(values, lists)
 
     def rules_text(self, renderer: Renderer, agent: str) -> str:
         parts = []
@@ -224,7 +253,14 @@ class LayerStack:
         if isinstance(value, str):
             return renderer.render(value, source)
         if isinstance(value, list):
-            return [cls._render_value(item, renderer, source) for item in value]
+            rendered = []
+            for item in value:
+                items = renderer.items(item) if isinstance(item, str) else None
+                if items is None:
+                    rendered.append(cls._render_value(item, renderer, source))
+                else:
+                    rendered.extend(items)
+            return rendered
         if isinstance(value, dict):
             return {key: cls._render_value(item, renderer, source) for key, item in value.items()}
         return value

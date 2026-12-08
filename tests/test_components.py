@@ -211,6 +211,32 @@ class RendererTest(HermeticTest):
         config = stack.hook_config(stack.renderer(profile.template_vars(), profile.layer_answers))
         self.assertEqual(config["workplace_roots"], ['~/work/C:\\src "x"'])
 
+    def test_a_list_answer_becomes_list_items_and_its_first_value_in_text(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "rules.md").write_text("Main copy: {{roots}}.", encoding="utf-8")
+            (root / "layer.json").write_text(json.dumps({
+                "name": "multi", "rules": "rules.md",
+                "questions": [{"key": "roots", "text": "Copies, comma-separated", "list": True},
+                              {"key": "login", "text": "Login"}],
+                "hook_config": {"workplace_roots": ["{{roots}}", "~/work/{{login}}"], "mount_roots": ["{{roots}}"],
+                                "note": "{{roots}} and more"}}), encoding="utf-8")
+            stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), Layer.load(root)])
+            for answer, roots, first in ((" ~/a , /mnt/b,,", ["~/a", "/mnt/b"], "~/a"), ("~/a", ["~/a"], "~/a"), ("", [], "")):
+                with self.subTest(answer=answer):
+                    profile = Profile(agents=["claude"], name="Ann", personal_email="a@example.org",
+                                      layer_answers={"multi": {"roots": answer, "login": "a,b"}})
+                    renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
+                    config = stack.hook_config(renderer)
+                    self.assertEqual(config["workplace_roots"], roots + ["~/work/a,b"])
+                    self.assertEqual(config["mount_roots"], roots)
+                    self.assertEqual(config["note"], f"{first} and more")
+                    self.assertIn(f"Main copy: {first}.", stack.rules_text(renderer, "claude"))
+            (root / "layer.json").write_text(json.dumps({"name": "multi", "questions": [
+                {"key": "roots", "text": "x", "list": "yes"}]}), encoding="utf-8")
+            with self.assertRaises(LayerError):
+                Layer.load(root)
+
     def test_duplicate_layer_names_and_bad_manifests_are_refused(self):
         core = Layer.load(REPOSITORY / "layers" / "core")
         with self.assertRaises(LayerError):
