@@ -132,7 +132,9 @@ core (`layers/core` is the reference). Add one with:
 Layers stack in order: rules join into the managed block, a file two layers write is joined (a layer extends
 the core's phase rules), and the hooks read the layer's settings from `hooks.json` in the configuration folder.
 A layer's Codex rules must contain its phase rules inline, since Codex has no phase hook. A layer can ask its
-own questions (`questions` in `layer.json`).
+own questions (`questions` in `layer.json`). A question with `"list": true` takes comma-separated values: a list
+item in `hook_config` that is exactly its placeholder (`"{{roots}}"`) becomes one item per value, and in
+text the first value stands for it.
 
 `layers/pstack` is an optional layer in this repository: four engineering skills for Claude Code adapted from
 pstack (Lauren Tan's skills from cursor/plugins, mirrored at [backnotprop/pstack](https://github.com/backnotprop/pstack); MIT,

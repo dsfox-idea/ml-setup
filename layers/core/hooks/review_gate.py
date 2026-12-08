@@ -155,6 +155,10 @@ class RepositoryTopics:
         return result.stdout.split() if result.returncode == 0 else None
 
 
+class SettingUnreadable(Exception):
+    """git did not answer about a setting: unlike a setting that is not there, nothing may be assumed."""
+
+
 class ProtectedBranches:
     """Branches that take code only through a pull request (main, master and the remote's default branch), and the
     repositories exempt from that rule: `direct_push_repos` in the hook config, or the GitHub topic
@@ -162,6 +166,8 @@ class ProtectedBranches:
 
     NAMES = {"main", "master"}
     UNSAFE_URL_PREFIXES = ("ext::", "fd::")
+    # ls-remote may use only these: the URL is read again when it runs, so a check of it beforehand is not enough.
+    SAFE_PROTOCOLS = "file:git:ssh:http:https"
 
     def __init__(self, config: HookConfig | None = None, topics: RepositoryTopics | None = None):
         self.config = config or HookConfig()
@@ -189,14 +195,54 @@ class ProtectedBranches:
             return True
         return bool(self._git(directory, ["for-each-ref", "--format=%(refname)", f"refs/remotes/*/{name}"]))
 
-    def push_remote(self, directory: Path, branch: str | None) -> str:
-        """The remote a `git push` without one goes to, by git's own order of settings."""
+    def push_remote(self, directory: Path, branch: str | None) -> str | None:
+        """The remote a `git push` without one goes to, by git's own order of settings; None when git does not say."""
         keys = ([f"branch.{branch}.pushRemote"] if branch else []) + ["remote.pushDefault"] + ([f"branch.{branch}.remote"] if branch else [])
         for key in keys:
             value = self._git(directory, ["config", "--get", key])
             if value and value != ".":
                 return value
-        return "origin"
+        # Without a setting git takes origin, or the only remote when there is one under another name.
+        listed = self._git(directory, ["remote"])
+        if listed is None:
+            return None
+        remotes = listed.split()
+        return remotes[0] if len(remotes) == 1 else "origin"
+
+    def configured_targets(self, directory: Path, remote: str, branch: str | None) -> list:
+        """Where a `git push` without a refspec writes, by git's order: `remote.<remote>.mirror`,
+        `remote.<remote>.push`, then `push.default`. None is the branch of the same name; UNKNOWN when `upstream`
+        has no upstream branch to name, or when a setting cannot be read (a missing one is not a failure)."""
+        try:
+            if self._config(directory, f"remote.{remote}.mirror", "--type=bool") == ["true"]:
+                return [ALL_BRANCHES]
+            refspecs = self._config(directory, f"remote.{remote}.push", "--get-all")
+            if refspecs:
+                return push_targets([remote, *refspecs])
+            mode = (self._config(directory, "push.default") or ["simple"])[0]
+            if mode == "matching":
+                return [ALL_BRANCHES]
+            if mode in ("upstream", "tracking"):
+                merge = self._config(directory, f"branch.{branch}.merge") if branch else []
+                return [merge[0].removeprefix("refs/heads/")] if merge else [UNKNOWN]
+        except SettingUnreadable:
+            return [UNKNOWN]
+        return [None]
+
+    @staticmethod
+    def _config(directory: Path, key: str, *options: str) -> list[str]:
+        """The values of a git setting, [] when it is not set; SettingUnreadable when git does not answer."""
+        flags = [option for option in options if option != "--get-all"]
+        mode = "--get-all" if "--get-all" in options else "--get"
+        try:
+            result = run(["git", "config", *flags, mode, key], directory, 20)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise SettingUnreadable(key) from error
+        if result.returncode == 1 and not result.stdout.strip():
+            return []
+        if result.returncode != 0:
+            raise SettingUnreadable(key)
+        return result.stdout.strip().splitlines()
 
     def names(self, directory: Path, remote: str) -> set[str]:
         default = self._git(directory, ["symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD"])
@@ -206,10 +252,15 @@ class ProtectedBranches:
         return self._git(directory, ["remote", "get-url", remote])
 
     def remote_has_branches(self, directory: Path, remote: str) -> bool:
-        """An empty configured remote takes its first branch by a direct push. A URL or an unknown name counts as
-        not empty without asking it: `git ls-remote` on an `ext::` URL would run a program before the decision."""
+        """An empty configured remote takes its first branch by a direct push. A URL, an unknown name or a remote
+        whose URL is unsafe counts as not empty without asking it: `git ls-remote` on an `ext::` URL would run a
+        program before the decision."""
         configured = self._git(directory, ["remote"])
         if not configured or remote not in configured.split():
+            return True
+        # A configured remote's URL (after insteadOf) may be ext:: too.
+        url = self.remote_url(directory, remote)
+        if url is None or url.startswith(self.UNSAFE_URL_PREFIXES):
             return True
         return self.url_has_branches(directory, remote)
 
@@ -221,12 +272,19 @@ class ProtectedBranches:
         if remote_or_url.startswith(self.UNSAFE_URL_PREFIXES) or unresolved(remote_or_url):
             return True
         try:
-            result = run(["git", "ls-remote", "--heads", remote_or_url], directory if directory.is_dir() else Path.home(), 20)
+            result = run(["git", "ls-remote", "--heads", remote_or_url], directory if directory.is_dir() else Path.home(), 20,
+                         env={**os.environ, "GIT_ALLOW_PROTOCOL": self.allowed_protocols()})
         except (OSError, subprocess.SubprocessError):
             return True
         if result.returncode == 0:
             return bool(result.stdout.strip())
         return not (missing_is_empty and self.MISSING_REPOSITORY.search(result.stderr or ""))
+
+    def allowed_protocols(self) -> str:
+        """SAFE_PROTOCOLS, narrowed by a GIT_ALLOW_PROTOCOL the caller set."""
+        own = self.SAFE_PROTOCOLS.split(":")
+        caller = os.environ.get("GIT_ALLOW_PROTOCOL")
+        return ":".join(own if caller is None else [name for name in own if name in caller.split(":")])
 
     def exempt_slug(self, slug: str | None) -> bool:
         if not slug:
@@ -248,6 +306,7 @@ UNKNOWN = "?"
 CREATED_IN_LINE = "<repository created in this line>"
 UNRESOLVED_PUSH = "<unresolved>"
 ALL_BRANCHES = "*"
+CONFIGURED = object()  # no refspec on the command line: git's settings choose the destination; equals no refspec
 
 
 def unresolved(word: str) -> bool:
@@ -269,7 +328,7 @@ def pushed_remote(arguments: list[str]) -> str | None:
     return None
 
 
-def push_targets(arguments: list[str]) -> list[str | None]:
+def push_targets(arguments: list[str]) -> list:
     """Destinations a `git push` writes to, as refspec patterns; None is the checked-out branch."""
     words = set(arguments)
     if words & {"--dry-run", "-n", "--delete", "-d"}:
@@ -287,7 +346,7 @@ def push_targets(arguments: list[str]) -> list[str | None]:
         index += 1
     refspecs = positional[1:]
     if not refspecs:
-        return [] if "--tags" in words else [None]
+        return [] if "--tags" in words else [CONFIGURED]
     targets: list[str | None] = []
     for refspec in refspecs:
         if unresolved(refspec):
@@ -356,6 +415,8 @@ class LineState:
             target = Path(source) if Path(source).is_absolute() else directory / source
             self.remotes[(self.protected.root(target), remote)] = CREATED_IN_LINE
 
+    CREATES = {"-b", "-B", "-c", "-C", "--orphan", "--create", "--force-create"}
+
     def _switched_to(self, subcommand: str, rest: list[str], directory: Path) -> str | None:
         """The branch checked out afterwards; UNKNOWN when it cannot be told; None when the branch stays."""
         if "--" in rest:
@@ -365,7 +426,12 @@ class LineState:
         if "-" in rest:
             return UNKNOWN  # the previously checked-out branch
         for index, word in enumerate(rest):
-            if word in ("-b", "-B", "-c", "-C", "--orphan"):
+            option, equals, value = word.partition("=")
+            if option in self.CREATES and equals and option.startswith("--"):
+                return value  # --create=NAME
+            if word[:2] in self.CREATES and len(word) > 2 and not word.startswith("--"):
+                return word[2:]  # -bNAME
+            if word in self.CREATES:
                 return rest[index + 1] if index + 1 < len(rest) else UNKNOWN
             if word == "--detach" or (word == "-d" and subcommand == "switch"):
                 return UNKNOWN
@@ -390,6 +456,21 @@ class LineState:
         return self.remotes.get((self.protected.root(directory), remote))
 
 
+DESTINATION_SETTINGS = re.compile(r"push\.default|remote\.pushdefault|remote\..+\.(?:push|mirror)"
+                                  r"|branch\..+\.(?:merge|remote|pushremote)", re.IGNORECASE)
+
+
+def overrides_destination(git_options: list[str]) -> bool:
+    """Whether `git -c KEY=VALUE` / `--config-env` before the subcommand sets where a push without a refspec goes."""
+    for index, word in enumerate(git_options):
+        if word.startswith("--config-env"):
+            return True
+        if word == "-c" and index + 1 < len(git_options):
+            if DESTINATION_SETTINGS.fullmatch(git_options[index + 1].split("=", 1)[0]):
+                return True
+    return False
+
+
 def protected_push(command: str, cwd: Path, protected=None) -> str | None:
     """What protected branch the first matching `git push` of the line writes to, or None. A push to a branch
     the hook cannot resolve (an unknown checked-out branch, a refspec the shell expands) counts as protected."""
@@ -408,20 +489,35 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
         if not targets:
             continue
         remote = pushed_remote(arguments) or protected.push_remote(push_directory, state.current(push_directory))
+        overridden = overrides_destination(words[:words.index("push")])
+        # The remote is chosen by settings when the line names none, whatever branches go; the branches when it
+        # names no refspec.
+        if remote is None or (overridden and (pushed_remote(arguments) is None or targets[:1] == [CONFIGURED])):
+            # Unknown remote, or `git -c push.default=... push`: settings the hook does not read. Neither the
+            # destination nor the repository it belongs to is known, so no exemption applies either.
+            return UNRESOLVED_PUSH
+        if targets[:1] == [CONFIGURED]:
+            targets = protected.configured_targets(push_directory, remote, state.current(push_directory))
         added_url = state.added_url(push_directory, remote)
         if added_url == CREATED_IN_LINE:
             continue  # the repository was created empty in this line: its first branch comes by a direct push
         if protected.exempt(push_directory, added_url or remote):
             continue
         names = protected.names(push_directory, remote)
+        # `^refs/heads/main` (git 2.29+) keeps a branch out of what the other refspecs send; git matches it against
+        # the full ref name only, so `^main` keeps nothing out.
+        excluded = [target[1:] for target in targets if isinstance(target, str) and target.startswith("^")]
         hit = None
         for target in targets:
+            if isinstance(target, str) and target.startswith("^"):
+                continue
             if target is None:
                 target = state.current(push_directory)
             if target in (None, UNKNOWN):
                 hit = UNRESOLVED_PUSH
                 break
-            matched = sorted(name for name in names if matches_branch(target, name))
+            matched = sorted(name for name in names if matches_branch(target, name)
+                             and not any(fnmatch.fnmatchcase(f"refs/heads/{name}", pattern) for pattern in excluded))
             if matched:
                 hit = matched[0]
                 break
