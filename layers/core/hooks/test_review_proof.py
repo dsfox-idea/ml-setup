@@ -51,6 +51,11 @@ class MinorFindingsTest(HermeticTest):
         self.assertEqual([item["priority"] for item in findings], ["P3", "P3", "P2", "P3", "P1"])
         self.assertEqual([item["proof"]["command"] for item in findings], ["", "", "python3 two.py", "", "python3 one.py"])
 
+    def test_the_first_three_p3_stay_in_place_even_when_two_are_equal(self):
+        findings = [finding("P3", title=title) for title in ("A", "B", "C", "A")]
+        review_common.cap_minor(findings)
+        self.assertEqual([item["title"] for item in findings], ["A", "B", "C"])
+
     def test_both_reviewers_cap_the_answer_before_running_proofs(self):
         answer = {"summary": "s", "fixed": [], "findings": [finding("P3") for _ in range(6)]}
         self.assertEqual(len(review_common.ClaudeReviewer._checked(json.loads(json.dumps(answer)))["findings"]), 3)

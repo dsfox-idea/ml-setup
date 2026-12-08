@@ -55,15 +55,15 @@ MAX_MINOR = 3
 def cap_minor(findings: list[dict]) -> None:
     """At most MAX_MINOR P3 findings stay, in the reviewer's order, and none of them is run: a nicety is not worth a
     reproduction, and a long list of them costs rounds and follow-ups."""
-    minor = 0
-    for item in list(findings):
-        if item.get("priority") != "P3":
-            continue
-        minor += 1
-        if minor > MAX_MINOR:
-            findings.remove(item)
-        else:
+    kept, minor = [], 0
+    for item in findings:
+        if item.get("priority") == "P3":
+            minor += 1
+            if minor > MAX_MINOR:
+                continue
             item["proof"] = {"command": "", "observed": "", "expected": ""}
+        kept.append(item)
+    findings[:] = kept
 
 
 def carry(findings: list[dict], carried, fixed) -> None:
