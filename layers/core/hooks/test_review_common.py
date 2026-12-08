@@ -19,7 +19,7 @@ from test_support import HermeticTest  # noqa: E402
 
 import review_common  # noqa: E402
 import review_evidence  # noqa: E402
-from review_common import GitAdapter, Publication, VcsAdapter, VcsRegistry  # noqa: E402
+from review_common import GitAdapter, Publication, ShellCommand, VcsAdapter, VcsRegistry  # noqa: E402
 
 
 class SampleAdapter(VcsAdapter):
@@ -64,6 +64,18 @@ class GitPublicationTest(HermeticTest):
         for command in ("gh pr create --draft", "gh pr view 3", "git push", "echo 'gh pr ready'", "vcsx pr publish 7"):
             with self.subTest(command=command):
                 self.assertIsNone(self.parse(command))
+
+
+class ShellCommandOrderTest(HermeticTest):
+    def names(self, line: str) -> list[str]:
+        return [words[0] for words, _directory in ShellCommand(line).launched(Path("."), {"info", "first", "last", "git"})]
+
+    def test_each_run_is_found_once_in_the_order_the_shell_runs_it(self):
+        self.assertEqual(self.names("info $(first) && last"), ["info", "first", "last"])
+        self.assertEqual(self.names('info "$(first)" && last'), ["first", "info", "last"])
+        self.assertEqual(self.names("info `first` && last"), ["first", "info", "last"])
+        self.assertEqual(self.names('x="$(printf ")"; first)" && last'), ["first", "last"])
+        self.assertEqual(self.names('x="$(echo "# not a comment"; first)"'), ["first"])
 
 
 class WorkplaceAdapterTest(HermeticTest):

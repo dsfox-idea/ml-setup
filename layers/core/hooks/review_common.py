@@ -212,8 +212,8 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
-def run(args: list[str], cwd: Path, timeout: int = 300) -> subprocess.CompletedProcess:
-    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout)
+def run(args: list[str], cwd: Path, timeout: int = 300, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout, env=env)
 
 
 class ShellCommand:
@@ -471,8 +471,11 @@ class ShellCommand:
         found: list[tuple[list[str], Path]] = []
         # A substitution runs before the command it belongs to: its runs come first, in the order of the line.
         substituted: dict[int, list[tuple[str, Path]]] = {}
+        split = self._splits()
         if depth < 3:
-            for body, directory, owner in self._nested_owned(cwd):
+            for body, directory, owner, kind in self._nested_owned(cwd):
+                if kind == "$(" and split:
+                    continue  # an unquoted $(...) is split into commands of this line already, in its place
                 substituted.setdefault(owner, []).append((body, directory))
         commands = self.commands()
         for index, words in enumerate(commands):
@@ -499,17 +502,27 @@ class ShellCommand:
     def nested(self, cwd: Path) -> list[tuple[str, Path]]:
         """Each `$(...)` and backtick body the shell runs, with the directory of the command it belongs to (the last
         one of the line up to it)."""
-        return [(body, directory) for body, directory, _owner in self._nested_owned(cwd)]
+        return [(body, directory) for body, directory, _owner, _kind in self._nested_owned(cwd)]
 
-    def _nested_owned(self, cwd: Path) -> list[tuple[str, Path, int]]:
-        """nested(), with the index of the command each body belongs to."""
+    def _nested_owned(self, cwd: Path) -> list[tuple[str, Path, int, str]]:
+        """nested(), with the index of the command each body belongs to and its kind: `$(` outside double quotes
+        (split into commands with the line), or "quoted" / "`" (read only as a body)."""
         found = []
         for start, body, quoted in self.substitutions():
             before = ShellCommand(self.text[:start] + ('"' if quoted else "") + " x")
             commands = before.commands()
             owner = len(commands) - 1
-            found.append((body, before.directory_of(owner, cwd) if commands else cwd, max(owner, 0)))
+            kind = "quoted" if quoted else ("`" if self.text[start] == "`" else "$(")
+            found.append((body, before.directory_of(owner, cwd) if commands else cwd, max(owner, 0), kind))
         return found
+
+    def _splits(self) -> bool:
+        """Whether the line is split by the shell lexer (not the fallback split on separators)."""
+        try:
+            self._tokens()
+        except ValueError:
+            return False
+        return True
 
     def substitutions(self) -> list[tuple[int, str, bool]]:
         """(position, body, inside double quotes) of each `$(...)` and backtick body the shell runs: outside single
@@ -526,13 +539,25 @@ class ShellCommand:
                 found.append((index, self.text[index + 1:end], double))
                 skip_to = end + 1
             elif self.text.startswith("$(", index):
-                depth, end = 1, index + 2
-                while end < len(self.text) and depth:
-                    depth += {"(": 1, ")": -1}.get(self.text[end], 0)
-                    end += 1
+                end = self._substitution_end(self.text, index)
                 found.append((index, self.text[index + 2:end - 1], double))
                 skip_to = end
         return found
+
+    @classmethod
+    def _substitution_end(cls, text: str, start: int) -> int:
+        """The position after the `)` that closes the `$(` at `start`: a `)` inside quotes or a comment does not."""
+        depth = 0
+        for index, char, single, double, escaped in cls._walk(text[start:]):
+            if escaped or single or double:
+                continue
+            if char == "(":
+                depth += 1
+            elif char == ")":
+                depth -= 1
+                if depth == 0:
+                    return start + index + 1
+        return len(text) + 1
 
     def _nested_body(self, program: list[str]) -> str | None:
         name = Path(program[0]).name
