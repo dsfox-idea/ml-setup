@@ -705,10 +705,10 @@ class PatchSet:
 
 def performed(answer: dict, reviewer: str) -> dict:
     """A reviewer that stopped short (its own instructions can make it wait for an approval nobody will give) answers
-    by the schema with no findings: `completed` false makes that a failed review instead of a clean one."""
+    by the schema with no findings: only `completed` true makes an answer a review, clean or not."""
     if not isinstance(answer, dict) or not isinstance(answer.get("findings"), list):
         raise RuntimeError(f"{reviewer} returned a review without findings")
-    if answer.get("completed") is False:
+    if answer.get("completed") is not True:
         raise RuntimeError(f"{reviewer} did not complete the review: {str(answer.get('summary', ''))[:300]}")
     return answer
 

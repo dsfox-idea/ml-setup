@@ -151,8 +151,9 @@ class PublishGate:
             return "allow", tr("Codex уже проверил этот дифф через review_evidence ({reviewer}): {summary}",
                                reviewer=recorded["reviewer"], summary=recorded.get("summary", ""))
         mark = MARKS / f"{patches.digest()}.json"
-        if mark.is_file():
-            previous = json.loads(mark.read_text(encoding="utf-8"))
+        previous = json.loads(mark.read_text(encoding="utf-8")) if mark.is_file() else None
+        # A mark written before reviews reported `completed` may hold a review that stopped short: review again.
+        if previous is not None and previous.get("completed") is True:
             if previous["blocking"]:
                 return "warn", (
                     tr("Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. Отчет: {report}", report=previous['report'])
@@ -186,7 +187,7 @@ class PublishGate:
         # Remembered always, so a second publication of a diff with blocking findings passes with a warning; `retry`
         # (a failed rerun, a missing PR commit) makes a verdict without them be reviewed again.
         MARKS.mkdir(parents=True, exist_ok=True)
-        mark.write_text(json.dumps({"blocking": bool(blocking), "report": str(report),
+        mark.write_text(json.dumps({"blocking": bool(blocking), "report": str(report), "completed": True,
                                     "retry": not settled(reviewer.warnings)}), encoding="utf-8")
         listing = "\n".join(
             f"- {item['priority']} {item['file']}:{item['line']} — {item['title']} "

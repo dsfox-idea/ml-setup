@@ -289,7 +289,10 @@ class ReceiptStore:
         return path
 
     def review_by_digest(self, digest: str) -> dict | None:
-        return self._read(self.root / "review" / f"{digest}.json")
+        """A receipt written before reviews reported `completed` may hold a review that stopped short: it is not
+        used, so the next `review` of that diff runs in full."""
+        receipt = self._read(self.root / "review" / f"{digest}.json")
+        return receipt if receipt and receipt.get("completed") is True else None
 
     def review_pointer(self, head: str) -> dict | None:
         return self._read(self.root / "heads" / f"{head}.json")
@@ -540,6 +543,7 @@ class EvidenceCommands:
             "reviewers": [*(self._reviewers(earlier) if number > 1 and earlier else []), reviewer.label],
             "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
             "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
+            "completed": True,  # the reviewer said so (performed): receipts without it are not reused
             "warnings": list(reviewer.warnings) + ([tr("дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа сходится за 1-2 круга", size=size, split_lines=SPLIT_LINES)] if size > SPLIT_LINES else []),
             "round": number,
             "extra_round": (extra_round or "").strip() if number > MAX_ROUNDS else "",

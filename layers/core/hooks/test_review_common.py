@@ -176,7 +176,7 @@ class ReviewerTest(HermeticTest):
         def fake_run(command, input_text, timeout, env=None, cwd=None):
             calls["command"], calls["env"] = command, env
             answer = Path(command[command.index("-o") + 1])
-            answer.write_text('{"summary": "s", "findings": []}', encoding="utf-8")
+            answer.write_text('{"completed": true, "summary": "s", "findings": []}', encoding="utf-8")
             return mock.Mock(returncode=0, stderr="")
 
         with tempfile.TemporaryDirectory() as directory, \
@@ -193,7 +193,9 @@ class ReviewerTest(HermeticTest):
 
         # The shapes of a reply that waited for a plan approval instead of reviewing: without findings, and by the schema.
         stopped = ('{"summary": "waiting for the plan approval"}',
-                   '{"completed": false, "summary": "waiting for the plan approval", "findings": [], "fixed": []}')
+                   '{"completed": false, "summary": "waiting for the plan approval", "findings": [], "fixed": []}',
+                   '{"summary": "waiting for the plan approval", "findings": [], "fixed": []}',
+                   '{"completed": null, "summary": "waiting for the plan approval", "findings": [], "fixed": []}')
         reply = {}
 
         def fake_run(command, input_text, timeout, env=None, cwd=None):
@@ -381,7 +383,7 @@ class ReviewerTest(HermeticTest):
 
         def fake_run(command, input_text, timeout, env=None, cwd=None):
             calls["command"] = command
-            return mock.Mock(returncode=0, stdout='{"structured_output": {"summary": "s", "findings": []}}', stderr="")
+            return mock.Mock(returncode=0, stdout='{"structured_output": {"completed": true, "summary": "s", "findings": []}}', stderr="")
 
         with mock.patch.object(review_common.shutil, "which", lambda name: r"C:\npm\claude.cmd"), \
                 mock.patch.object(review_common, "run_tree", fake_run):

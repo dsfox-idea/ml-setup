@@ -251,7 +251,7 @@ class ReviewAfterPushTest(HermeticTest):
             self.cli().review(self.requirements, base=hidden)
         self.assertFalse(self.covered())
         self.store.put_review({"kind": "review", "head": git("rev-parse", "HEAD", cwd=self.work).strip(), "base": hidden,
-                               "digest": "d", "files": [], "findings": [], "disputes": {}})
+                               "digest": "d", "files": [], "findings": [], "disputes": {}, "completed": True})
         self.assertFalse(self.covered(), "a receipt from such a base does not open the gate")
 
 
@@ -361,12 +361,21 @@ class TestsFailOnBaseTest(HermeticTest):
                 [".venv/bin/python", "-m", "unittest", "discover", "-s", "."], None, 120)
         self.assertEqual(review_evidence.Evidence(repository, self.store).verdict(("test",)).problems, [])
 
+    def test_a_receipt_from_before_completed_was_recorded_is_not_used(self):
+        # It may hold a review that stopped short; the next `review` of that diff runs in full.
+        self.store.put_review({"kind": "review", "head": "h", "base": "b", "digest": "old", "files": [], "findings": []})
+        self.store.put_review({"kind": "review", "head": "h", "base": "b", "digest": "new", "files": [], "findings": [],
+                               "completed": True})
+        self.assertIsNone(self.store.review_by_digest("old"))
+        self.assertEqual(self.store.review_by_digest("new")["digest"], "new")
+
     def test_a_review_made_before_the_behaviour_claim_does_not_count(self):
         self.commit({"m.py": "def f():\n    return 2 - 1\n"})
         repository = review_evidence.Repository(self.work)
         head = repository.head()
         self.store.put_review({"kind": "review", "head": head, "base": repository.default_base(), "digest": "d",
-                               "files": [], "findings": [], "disputes": {}, "reviewer": "R", "warnings": []})
+                               "files": [], "findings": [], "disputes": {}, "reviewer": "R", "warnings": [],
+                               "completed": True})
         self.run_tests(no_behavior_change="refactoring")
         verdict = review_evidence.Evidence(repository, self.store).verdict()
         self.assertTrue(any("refactoring" in problem for problem in verdict.problems), verdict.problems)
@@ -594,7 +603,7 @@ class SandboxSupportTest(HermeticTest):
 
         def ask(self, prompt, schema):
             calls.append((self.tools, self.settings))
-            return {"summary": "s", "findings": [finding(command="x", observed="y")]}, None
+            return {"completed": True, "summary": "s", "findings": [finding(command="x", observed="y")]}, None
 
         with mock.patch.object(review_common.SandboxSupport, "claude", return_value="no bubblewrap"), \
                 mock.patch.object(review_common.HeadlessClaude, "ask", ask):
@@ -611,7 +620,7 @@ class SandboxSupportTest(HermeticTest):
             calls.append((self.model, self.tools, self.settings))
             if "Выполни по очереди" in prompt:
                 return {"results": [{"index": 1, "exit_code": 1, "output": "boom"}]}, None
-            return {"summary": "s", "findings": [finding(command="python3 r.py", observed="boom")]}, None
+            return {"completed": True, "summary": "s", "findings": [finding(command="python3 r.py", observed="boom")]}, None
 
         with mock.patch.object(review_common.SandboxSupport, "claude", return_value=None), \
                 mock.patch.object(review_common.HeadlessClaude, "ask", ask):
@@ -638,17 +647,17 @@ class CarriedBlockerTest(HermeticTest):
             return review_common.ClaudeReviewer(Path("/tmp")).review_and_prove("req", "diff", Path("/tmp"), carried=carried)
 
     def test_a_blocker_not_checked_as_fixed_keeps_blocking(self):
-        answer = self.answer_with({"summary": "s", "findings": [], "fixed": []})
+        answer = self.answer_with({"completed": True, "summary": "s", "findings": [], "fixed": []})
         self.assertEqual(len(answer["findings"]), 1)
         self.assertIn("still there?", answer["findings"][0]["title"])
         self.assertTrue(blocks(answer["findings"][0]))
 
     def test_a_blocker_checked_as_fixed_goes(self):
-        self.assertEqual(self.answer_with({"summary": "s", "findings": [], "fixed": [3]})["findings"], [])
+        self.assertEqual(self.answer_with({"completed": True, "summary": "s", "findings": [], "fixed": [3]})["findings"], [])
 
     def test_a_blocker_reported_again_is_not_doubled(self):
         again = finding("P1", title="still there?")
-        answer = self.answer_with({"summary": "s", "findings": [again], "fixed": []})
+        answer = self.answer_with({"completed": True, "summary": "s", "findings": [again], "fixed": []})
         self.assertEqual(len(answer["findings"]), 1)
 
 
@@ -660,7 +669,7 @@ class ReviewFindingsOfProofTest(HermeticTest):
             calls.append((sandbox, timeout, effort))
             if "Выполни по очереди" in prompt:
                 return {"results": [{"index": 1, "exit_code": 1, "output": "boom"}]}
-            return {"summary": "s", "findings": [finding(command="python3 r.py", observed="boom")]}
+            return {"completed": True, "summary": "s", "findings": [finding(command="python3 r.py", observed="boom")]}
 
         with mock.patch.object(review_common.SandboxSupport, "codex", return_value=None), \
                 mock.patch.object(review_common.CodexReviewer, "_exec", fake_exec), \
@@ -695,7 +704,7 @@ class ReviewFindingsOfProofTest(HermeticTest):
 
         def fake_exec(self, prompt, schema, sandbox, cwd, timeout=None, effort=None):
             calls.append(timeout)
-            return {"summary": "s", "findings": []}
+            return {"completed": True, "summary": "s", "findings": []}
 
         with mock.patch.object(review_common.SandboxSupport, "codex", return_value=None), \
                 mock.patch.object(review_common.CodexReviewer, "_exec", fake_exec), \
@@ -1103,6 +1112,20 @@ class GateOfProofTest(HermeticTest):
         repository = mock.Mock(root=Path("/tmp"), **{"adapter.resolve.return_value": "abc123"})
         return mock.patch.multiple(codex_publish_gate, ReceiptStore=mock.Mock(return_value=self.store),
                                    Repository=mock.Mock(return_value=repository))
+
+    def test_a_mark_from_before_completed_was_recorded_is_reviewed_again(self):
+        from review_common import PatchSet
+
+        with tempfile.TemporaryDirectory() as directory:
+            marks = Path(directory) / "marks"
+            marks.mkdir()
+            # A clean verdict of an older gate: it may be a review that stopped short.
+            (marks / f"{PatchSet(self.PUBLISHED).digest()}.json").write_text(
+                json.dumps({"blocking": False, "report": "r", "retry": False}), encoding="utf-8")
+            self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
+            self.reviewer.review_and_prove.assert_called_once()
+            self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
+            self.reviewer.review_and_prove.assert_not_called()
 
     def test_a_diff_codex_already_reviewed_is_not_reviewed_again(self):
         from review_common import PatchSet
