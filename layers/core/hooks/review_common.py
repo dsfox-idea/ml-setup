@@ -267,10 +267,21 @@ class ShellCommand:
         return text
 
     @staticmethod
-    def _walk(text: str):
+    def starts_comment(text: str, index: int) -> bool:
+        """Whether a `#` at `index`, outside quotes, starts a comment: it starts a word."""
+        before = index
+        while before >= 2 and text[before - 2:before] == "\\\n":
+            before -= 2  # a continued line: what counts is the character before the `\\` + newline
+        return before == 0 or text[before - 1] in " \t\n;&|()"
+
+    @classmethod
+    def _walk(cls, text: str):
         """(position, character, inside single quotes, inside double quotes, escaped by a backslash) for every
-        character. `$'...'` is single-quoted text in which a backslash escapes, as in bash."""
+        character. `$'...'` is single-quoted text in which a backslash escapes, as in bash. `$(` opens a new quoting
+        context, also inside double quotes, so in `"$(git commit -m "a" && git push)"` the push is not quoted. A
+        comment is walked as unquoted text: an apostrophe in it opens no quote."""
         index, single, double, ansi = 0, False, False, False
+        outer: list[list] = []  # per open `$(`: the double-quote state around it and the count of `(` open inside
         while index < len(text):
             char = text[index]
             yield index, char, single, double, False
@@ -288,6 +299,22 @@ class ShellCommand:
                 single, ansi = True, index > 0 and text[index - 1] == "$"
             elif char == '"':
                 double = not double
+            elif char == "$" and text.startswith("(", index + 1):
+                outer.append([double, 0])
+                double = False
+            elif char == "(" and not double and outer:
+                outer[-1][1] += 1
+            elif char == ")" and not double and outer:
+                outer[-1][1] -= 1
+                if outer[-1][1] == 0:
+                    double = outer.pop()[0]
+            elif char == "#" and not double and cls.starts_comment(text, index):
+                end = text.find("\n", index)
+                end = len(text) if end < 0 else end
+                for position in range(index + 1, end):
+                    yield position, text[position], False, False, False
+                index = end
+                continue
             index += 1
 
     @classmethod
@@ -321,10 +348,7 @@ class ShellCommand:
         for index, char, single, double in cls.scan(text):
             if index < skip_to or single or double or char != "#":
                 continue
-            before = index
-            while before >= 2 and text[before - 2:before] == "\\\n":
-                before -= 2  # a continued line: what counts is the character before the `\\` + newline
-            if before == 0 or text[before - 1] in " \t\n;&|()":
+            if cls.starts_comment(text, index):
                 end = text.find("\n", index)
                 skip_to = len(text) if end < 0 else end
                 cut.append((index, skip_to))
@@ -445,7 +469,15 @@ class ShellCommand:
         (sudo -u x, env -i, nice -n 5, xargs, ...) are looked through, and `$(...)` and backtick bodies are read,
         also out of assignments such as x=`git push`."""
         found: list[tuple[list[str], Path]] = []
-        for index, words in enumerate(self.commands()):
+        # A substitution runs before the command it belongs to: its runs come first, in the order of the line.
+        substituted: dict[int, list[tuple[str, Path]]] = {}
+        if depth < 3:
+            for body, directory, owner in self._nested_owned(cwd):
+                substituted.setdefault(owner, []).append((body, directory))
+        commands = self.commands()
+        for index, words in enumerate(commands):
+            for body, directory in substituted.pop(index, []):
+                found += ShellCommand(body).launched(directory, names, depth + 1)
             program = self.program(words)
             if not program:
                 continue
@@ -459,19 +491,24 @@ class ShellCommand:
                 program = next((program[index:] for index, word in enumerate(program) if Path(word).name in names), program)
             if Path(program[0]).name in names:
                 found.append((program, directory))
-        if depth < 3:
-            for body, directory in self.nested(cwd):
+        for owner in sorted(substituted):  # a substitution the split into commands did not place
+            for body, directory in substituted[owner]:
                 found += ShellCommand(body).launched(directory, names, depth + 1)
         return found
 
     def nested(self, cwd: Path) -> list[tuple[str, Path]]:
         """Each `$(...)` and backtick body the shell runs, with the directory of the command it belongs to (the last
         one of the line up to it)."""
+        return [(body, directory) for body, directory, _owner in self._nested_owned(cwd)]
+
+    def _nested_owned(self, cwd: Path) -> list[tuple[str, Path, int]]:
+        """nested(), with the index of the command each body belongs to."""
         found = []
         for start, body, quoted in self.substitutions():
             before = ShellCommand(self.text[:start] + ('"' if quoted else "") + " x")
             commands = before.commands()
-            found.append((body, before.directory_of(len(commands) - 1, cwd) if commands else cwd))
+            owner = len(commands) - 1
+            found.append((body, before.directory_of(owner, cwd) if commands else cwd, max(owner, 0)))
         return found
 
     def substitutions(self) -> list[tuple[int, str, bool]]:

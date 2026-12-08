@@ -414,6 +414,8 @@ class InstallerTest(InstallerBase):
             self.assertTrue(any(script in command for command in commands), script)
         self.assertEqual(self.settings()["permissions"]["defaultMode"], "auto")
         self.assertIn("Bash(vcsx push *)", self.settings()["permissions"]["allow"])
+        # The person confirms each merge: the review gate leaves `gh pr merge` to this question in Claude Code.
+        self.assertIn("Bash(gh pr merge *)", self.settings()["permissions"]["ask"])
         config = json.loads(self.read(".config/ml-setup/hooks.json"))
         self.assertEqual(config["workplace_roots"], ["~/work/ann"])
         self.assertTrue((self.home / ".local/bin/statem").is_file())

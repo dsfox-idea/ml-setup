@@ -198,6 +198,20 @@ class ProtectedBranches:
                 return value
         return "origin"
 
+    def configured_targets(self, directory: Path, remote: str, branch: str | None) -> list[str | None]:
+        """Where a `git push` without a refspec writes, by git's order: `remote.<remote>.push`, then `push.default`.
+        None is the branch of the same name; UNKNOWN when `upstream` has no upstream branch to name."""
+        refspecs = self._git(directory, ["config", "--get-all", f"remote.{remote}.push"])
+        if refspecs:
+            return push_targets([remote, *refspecs.splitlines()])
+        mode = self._git(directory, ["config", "--get", "push.default"]) or "simple"
+        if mode == "matching":
+            return [ALL_BRANCHES]
+        if mode in ("upstream", "tracking"):
+            merge = self._git(directory, ["config", "--get", f"branch.{branch}.merge"]) if branch else None
+            return [merge.removeprefix("refs/heads/")] if merge else [UNKNOWN]
+        return [None]
+
     def names(self, directory: Path, remote: str) -> set[str]:
         default = self._git(directory, ["symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD"])
         return self.NAMES | ({default.split("/", 1)[-1]} if default else set())
@@ -206,10 +220,15 @@ class ProtectedBranches:
         return self._git(directory, ["remote", "get-url", remote])
 
     def remote_has_branches(self, directory: Path, remote: str) -> bool:
-        """An empty configured remote takes its first branch by a direct push. A URL or an unknown name counts as
-        not empty without asking it: `git ls-remote` on an `ext::` URL would run a program before the decision."""
+        """An empty configured remote takes its first branch by a direct push. A URL, an unknown name or a remote
+        whose URL is unsafe counts as not empty without asking it: `git ls-remote` on an `ext::` URL would run a
+        program before the decision."""
         configured = self._git(directory, ["remote"])
         if not configured or remote not in configured.split():
+            return True
+        # A configured remote's URL (after insteadOf) may be ext:: too.
+        url = self.remote_url(directory, remote)
+        if url is None or url.startswith(self.UNSAFE_URL_PREFIXES):
             return True
         return self.url_has_branches(directory, remote)
 
@@ -248,6 +267,7 @@ UNKNOWN = "?"
 CREATED_IN_LINE = "<repository created in this line>"
 UNRESOLVED_PUSH = "<unresolved>"
 ALL_BRANCHES = "*"
+CONFIGURED = "<configured>"  # no refspec on the command line: git's settings choose the destination
 
 
 def unresolved(word: str) -> bool:
@@ -287,7 +307,7 @@ def push_targets(arguments: list[str]) -> list[str | None]:
         index += 1
     refspecs = positional[1:]
     if not refspecs:
-        return [] if "--tags" in words else [None]
+        return [] if "--tags" in words else [CONFIGURED]
     targets: list[str | None] = []
     for refspec in refspecs:
         if unresolved(refspec):
@@ -356,6 +376,8 @@ class LineState:
             target = Path(source) if Path(source).is_absolute() else directory / source
             self.remotes[(self.protected.root(target), remote)] = CREATED_IN_LINE
 
+    CREATES = {"-b", "-B", "-c", "-C", "--orphan", "--create", "--force-create"}
+
     def _switched_to(self, subcommand: str, rest: list[str], directory: Path) -> str | None:
         """The branch checked out afterwards; UNKNOWN when it cannot be told; None when the branch stays."""
         if "--" in rest:
@@ -365,7 +387,12 @@ class LineState:
         if "-" in rest:
             return UNKNOWN  # the previously checked-out branch
         for index, word in enumerate(rest):
-            if word in ("-b", "-B", "-c", "-C", "--orphan"):
+            option, equals, value = word.partition("=")
+            if option in self.CREATES and equals and option.startswith("--"):
+                return value  # --create=NAME
+            if word[:2] in self.CREATES and len(word) > 2 and not word.startswith("--"):
+                return word[2:]  # -bNAME
+            if word in self.CREATES:
                 return rest[index + 1] if index + 1 < len(rest) else UNKNOWN
             if word == "--detach" or (word == "-d" and subcommand == "switch"):
                 return UNKNOWN
@@ -390,6 +417,20 @@ class LineState:
         return self.remotes.get((self.protected.root(directory), remote))
 
 
+DESTINATION_SETTINGS = re.compile(r"push\.default|remote\..+\.push|branch\..+\.merge", re.IGNORECASE)
+
+
+def overrides_destination(git_options: list[str]) -> bool:
+    """Whether `git -c KEY=VALUE` / `--config-env` before the subcommand sets where a push without a refspec goes."""
+    for index, word in enumerate(git_options):
+        if word.startswith("--config-env"):
+            return True
+        if word == "-c" and index + 1 < len(git_options):
+            if DESTINATION_SETTINGS.fullmatch(git_options[index + 1].split("=", 1)[0]):
+                return True
+    return False
+
+
 def protected_push(command: str, cwd: Path, protected=None) -> str | None:
     """What protected branch the first matching `git push` of the line writes to, or None. A push to a branch
     the hook cannot resolve (an unknown checked-out branch, a refspec the shell expands) counts as protected."""
@@ -408,6 +449,11 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
         if not targets:
             continue
         remote = pushed_remote(arguments) or protected.push_remote(push_directory, state.current(push_directory))
+        if targets == [CONFIGURED]:
+            if overrides_destination(words[:words.index("push")]):
+                targets = [UNKNOWN]  # `git -c push.default=... push`: settings the hook does not read
+            else:
+                targets = protected.configured_targets(push_directory, remote, state.current(push_directory))
         added_url = state.added_url(push_directory, remote)
         if added_url == CREATED_IN_LINE:
             continue  # the repository was created empty in this line: its first branch comes by a direct push

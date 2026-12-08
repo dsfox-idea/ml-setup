@@ -76,6 +76,9 @@ class Branches:
     def current(self, directory: Path) -> str | None:
         return self.current_branch
 
+    def configured_targets(self, directory: Path, remote: str, branch: str | None) -> list[str | None]:
+        return [None]
+
     def names(self, directory: Path, remote: str) -> set[str]:
         return self.NAMES | {self.default}
 
@@ -128,7 +131,12 @@ class ReviewGateTest(HermeticTest):
                                   ('git commit -m "x\n\nCo-Authored-By: A <a@b.c>" && git push 2>&1', on_main),
                                   ("# sync with the remote \\\ngit push origin main", Branches()),
                                   ('grep -c "\\<TODO\\>" notes.txt; git push origin main; echo "done"', Branches()),
-                                  ("echo $'x\\' > \"' ; git push origin main; echo \"y\"", Branches()), ('grep -q x <<< "$(git push origin main 2>&1)"', Branches())):
+                                  ("echo $'x\\' > \"' ; git push origin main; echo \"y\"", Branches()), ('grep -q x <<< "$(git push origin main 2>&1)"', Branches()),
+                                  # The push inside "$(...)" keeps its own quotes, and runs before the command it is in.
+                                  ('out="$(git commit -m "a -> b" && git push origin main)"', Branches()),
+                                  ('x="$(git push origin HEAD)" && git switch -c fix', on_main),
+                                  ("git switch --force-create main && git push origin HEAD", Branches()),
+                                  ("git -c push.default=upstream push", Branches()), ("git --config-env=push.default=MODE push", Branches())):
             with self.subTest(command=command):
                 answer = self.decide(command, self.present, branches=branches)
                 self.assertTrue(self.denied(answer))
@@ -145,7 +153,13 @@ class ReviewGateTest(HermeticTest):
                                   ("git checkout main -- a.txt && git push", Branches()),
                                   ("git checkout main package-lock.json && git commit -qam x && git push", Branches()),
                                   ("git push origin main", Branches(exempt={"origin"})), ("git push", Branches(current="main", exempt={"origin"})),
-                                  ("git commit -m 'git push origin main'", on_main)):
+                                  ("git commit -m 'git push origin main'", on_main),
+                                  ("git switch --create hotfix && git push -u origin HEAD", on_main),
+                                  ("git switch --create=hotfix && git push origin HEAD", on_main),
+                                  ("git checkout -bhotfix && git push origin HEAD", on_main),
+                                  ('git switch -c fix && out="$(git push -u origin HEAD)" && git switch main', on_main),
+                                  ("git status  # don't forget\ngit push origin feature  # not main", on_main),
+                                  ("git -c user.name=x push origin feature", on_main)):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, self.present, branches=branches))
 
@@ -434,6 +448,39 @@ class ProtectedBranchesTest(HermeticTest):
         with mock.patch.dict(os.environ, allow_ext):
             self.assertTrue(review_gate.ProtectedBranches().remote_has_branches(self.work, remote))
         self.assertFalse(marker.exists())
+
+    def test_a_configured_remote_with_an_ext_url_is_never_contacted(self):
+        marker = self.root / "ran"
+        self.git("-C", str(self.work), "remote", "add", "x", f"ext::sh -c touch% {marker}")
+        self.git("-C", str(self.work), "config", f"url.ext::sh -c touch% {marker}.insteadOf", "evil:")
+        self.git("-C", str(self.work), "remote", "add", "y", "evil:repo")
+        allow_ext = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.ext.allow", "GIT_CONFIG_VALUE_0": "always"}
+        with mock.patch.dict(os.environ, allow_ext):
+            for remote in ("x", "y"):
+                with self.subTest(remote=remote):
+                    self.assertTrue(review_gate.ProtectedBranches().remote_has_branches(self.work, remote))
+                    self.assertEqual(self.decide(f"git push {remote} main")["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertFalse(marker.exists())
+
+    def test_a_push_without_a_refspec_goes_where_git_settings_send_it(self):
+        self.git("-C", str(self.work), "switch", "-q", "-c", "feature")
+        self.git("-C", str(self.work), "config", "branch.feature.remote", "origin")
+        self.git("-C", str(self.work), "config", "branch.feature.merge", "refs/heads/trunk")
+        self.assertIsNone(self.decide("git push"))  # push.default=simple: feature goes to feature
+        for key, value in (("push.default", "upstream"), ("push.default", "tracking"), ("push.default", "matching"),
+                           ("remote.origin.push", "HEAD:refs/heads/trunk")):
+            with self.subTest(key=key, value=value):
+                self.git("-C", str(self.work), "config", key, value)
+                for command in ("git push", "git push origin"):
+                    self.assertEqual(self.decide(command)["hookSpecificOutput"]["permissionDecision"], "deny", command)
+                self.git("-C", str(self.work), "config", "--unset", key)
+        self.git("-C", str(self.work), "config", "remote.origin.push", "refs/heads/feature:refs/heads/feature")
+        self.assertIsNone(self.decide("git push"))
+        self.git("-C", str(self.work), "config", "--unset", "remote.origin.push")
+        self.git("-C", str(self.work), "config", "--unset", "branch.feature.merge")
+        self.git("-C", str(self.work), "config", "push.default", "upstream")
+        # No upstream: git refuses the push itself; the gate cannot name its destination either.
+        self.assertEqual(self.decide("git push")["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def decide(self, command, config=None, topics=None):
         payload = {"tool_name": "Bash", "cwd": str(self.work), "tool_input": {"command": command}}
