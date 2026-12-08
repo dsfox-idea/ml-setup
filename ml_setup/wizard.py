@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .detect import AgentLogin, Environment
 from .i18n import CHOICES, QUESTION, Language, tr
-from .layers import TEMPLATE, Layer
+from .layers import TEMPLATE, Layer, Renderer
 from .mcp import McpCatalog
 from .profile import AGENTS, SKIPPABLE_STEPS, Profile
 from .prompter import Prompter
@@ -176,8 +176,19 @@ class Wizard:
         """A layer's own questions: asked when unanswered, or again when the person changes the layers."""
         for layer in layers:
             stored = profile.layer_answers.setdefault(layer.name, {})
+            lists = {question.key for question in layer.questions if question.many}
+
+            def earlier(match, stored=stored, lists=lists):
+                """An earlier answer in a default; a list answer gives its first value, as in text."""
+                name = match.group(1)
+                if name not in stored:
+                    return match.group(0)
+                return next(iter(Renderer.split(stored[name])), "") if name in lists else stored[name]
+
             for question in layer.questions:
                 if question.key in stored and "layers" not in sections:
                     continue
-                default = stored.get(question.key) or TEMPLATE.sub(lambda match: stored.get(match.group(1), match.group(0)), question.default)
-                stored[question.key] = self.prompter.ask_text(f"{layer.name}.{question.key}", question.text, default)
+                default = stored.get(question.key) or TEMPLATE.sub(earlier, question.default)
+                # A list may be empty: its items in hook_config then simply vanish.
+                stored[question.key] = self.prompter.ask_text(f"{layer.name}.{question.key}", question.text, default,
+                                                              required=not question.many)

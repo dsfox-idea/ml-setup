@@ -197,10 +197,20 @@ class LayerStack:
         values = dict(profile_vars)
         for layer in self.layers:
             values.update(answers.get(layer.name, {}))
-        lists = {question.key for layer in self.layers for question in layer.questions if question.many}
+        # A key is a list when the value that wins is a list answer: a later layer's plain question or var with the
+        # same name replaces it, and so does its kind.
+        lists: set[str] = set()
+        for layer in self.layers:
+            many = {question.key for question in layer.questions if question.many}
+            for key in answers.get(layer.name, {}):
+                if key in many:
+                    lists.add(key)
+                else:
+                    lists.discard(key)
         for layer in self.layers:
             for key, value in layer.vars.items():
                 values[key] = Renderer(values, lists).render(value, f"{layer.name} var {key}")
+                lists.discard(key)
         return Renderer(values, lists)
 
     def rules_text(self, renderer: Renderer, agent: str) -> str:

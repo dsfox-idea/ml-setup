@@ -21,7 +21,7 @@ from test_support import HermeticTest  # noqa: E402
 from ml_setup import files  # noqa: E402
 from ml_setup.detect import AgentLogin, Environment  # noqa: E402
 from ml_setup.files import BLOCK_END, BLOCK_START, Backups, FileWriter, ManagedBlock  # noqa: E402
-from ml_setup.layers import Layer, LayerError, LayerStack, Renderer  # noqa: E402
+from ml_setup.layers import Layer, LayerError, LayerStack, Question, Renderer  # noqa: E402
 from ml_setup.ledger import Ledger  # noqa: E402
 from ml_setup.mcp import McpCatalog  # noqa: E402
 from ml_setup.oslayout import OsLayout  # noqa: E402
@@ -236,6 +236,26 @@ class RendererTest(HermeticTest):
                 {"key": "roots", "text": "x", "list": "yes"}]}), encoding="utf-8")
             with self.assertRaises(LayerError):
                 Layer.load(root)
+
+    def test_a_later_plain_answer_or_var_with_the_same_name_is_text(self):
+        first = Layer(Path("."), "first", questions=[Question("x", "Copies", many=True)])
+        plain = Layer(Path("."), "plain", questions=[Question("x", "Label")], hook_config={"labels": ["{{x}}"], "label": "{{x}}"})
+        stack = LayerStack([first, plain])
+        config = stack.hook_config(stack.renderer({}, {"first": {"x": "one,two"}, "plain": {"x": "Smith, Jr."}}))
+        self.assertEqual(config, {"labels": ["Smith, Jr."], "label": "Smith, Jr."})
+        overridden = Layer(Path("."), "var", vars={"x": "a,b"}, hook_config={"labels": ["{{x}}"]})
+        stack = LayerStack([first, overridden])
+        self.assertEqual(stack.hook_config(stack.renderer({}, {"first": {"x": "one,two"}}))["labels"], ["a,b"])
+
+    def test_the_wizard_takes_an_empty_list_and_a_list_default_gives_its_first_value(self):
+        layer = Layer(Path("."), "work", questions=[Question("roots", "Roots", many=True),
+                                                    Question("config", "Config", "{{roots}}/config")])
+        profile = Profile()
+        Wizard(None, AnswersPrompter({"work.roots": "/a, /b"}), None, None).layer_answers(profile, [layer], set())
+        self.assertEqual(profile.layer_answers["work"], {"roots": "/a, /b", "config": "/a/config"})
+        profile = Profile()
+        Wizard(None, AnswersPrompter({"work.roots": ""}), None, None).layer_answers(profile, [layer], set())
+        self.assertEqual(profile.layer_answers["work"]["roots"], "")
 
     def test_duplicate_layer_names_and_bad_manifests_are_refused(self):
         core = Layer.load(REPOSITORY / "layers" / "core")
