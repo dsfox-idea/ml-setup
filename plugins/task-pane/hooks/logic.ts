@@ -84,7 +84,11 @@ export class TaskPlan {
 
 /** The simple commands a shell line runs, as words: quotes, comments and here-document bodies are not commands. */
 export class ShellWords {
-  static readonly HEREDOC = /<<-?[ \t]*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g
+  // A delimiter is any word: `END-OF-TEXT` too.
+  static readonly HEREDOC = /<<-?[ \t]*(['"]?)([^\s'"<>|;&()]+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g
+  // Words that run the next word as the command: shell keywords and prefixes.
+  static readonly LEADING = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', 'time', 'env', 'command',
+    'exec', 'nohup', 'builtin'])
   static readonly ASSIGNMENT = /^[A-Za-z_]\w*=/
 
   /** Each simple command's words, with leading variable assignments dropped and the program as its base name. */
@@ -101,8 +105,9 @@ export class ShellWords {
     }
     const endCommand = () => {
       endWord()
-      const kept = words.slice(words.findIndex(item => !ShellWords.ASSIGNMENT.test(item)))
-      if (words.some(item => !ShellWords.ASSIGNMENT.test(item)) && kept.length > 0) {
+      const first = words.findIndex(item => !ShellWords.ASSIGNMENT.test(item) && !ShellWords.LEADING.has(item))
+      const kept = first < 0 ? [] : words.slice(first)
+      if (kept.length > 0) {
         kept[0] = kept[0]!.split('/').pop() ?? kept[0]!
         commands.push(kept)
       }
@@ -121,6 +126,8 @@ export class ShellWords {
         word += text.slice(index + 1, close).replace(/\\(.)/g, '$1')
         started = true
         index = close
+      } else if (char === '\\' && text[index + 1] === '\n') {
+        index++ // a line continuation joins the lines
       } else if (char === '\\' && index + 1 < text.length) {
         word += text[index + 1]
         started = true
@@ -154,8 +161,19 @@ export class ShellWords {
 /** The run and node of a StateM command, read from the command and what it printed. */
 export class StatemProbe {
   static readonly SUBCOMMANDS = ['start', 'goto', 'cur', 'next', 'save']
-  static readonly CURRENT = /"current"\s*:\s*"([^"]+)"/
-  static readonly RUN_ID = /"run_id"\s*:\s*"([^"]+)"/
+  static readonly CURRENT = /"current"\s*:\s*("(?:\\.|[^"\\])*")/g
+  static readonly RUN_ID = /"run_id"\s*:\s*("(?:\\.|[^"\\])*")/g
+
+  /** The last value of a JSON string field in the output, decoded: after `statem cur && statem goto` the second. */
+  static last(pattern: RegExp, output: string): string | undefined {
+    const found = [...output.matchAll(pattern)].pop()?.[1]
+    if (found === undefined) return undefined
+    try {
+      return JSON.parse(found) as string
+    } catch {
+      return undefined
+    }
+  }
 
   static from(command: string, output: string): StatemRun | undefined {
     const statem = ShellWords.commands(command).find(
@@ -164,13 +182,14 @@ export class StatemProbe {
     const flag = statem.findIndex(word => word === '--run-id' || word.startsWith('--run-id='))
     const given = flag < 0 ? undefined : statem[flag]!.includes('=') ? statem[flag]!.split('=', 2)[1] : statem[flag + 1]
     // StateM's own id when it printed one: it makes "build one" `build-one`.
-    const runId = StatemProbe.RUN_ID.exec(output)?.[1] ?? given
+    const runId = StatemProbe.last(StatemProbe.RUN_ID, output) ?? given
     if (!runId) return undefined
-    const named = StatemProbe.CURRENT.exec(output)?.[1]
+    const named = StatemProbe.last(StatemProbe.CURRENT, output)
     // `... --json | jq -r .current` prints the node alone on its first line.
     const piped = ShellWords.commands(command).some(words => words[0] === 'jq' && words.includes('.current'))
     const bare = piped ? output.split('\n').map(line => line.trim()).find(Boolean) : undefined
-    const node = named ?? (bare && /^[\w.-]+$/.test(bare) ? bare : undefined)
+    // jq prints `null` when StateM answered an error without a node.
+    const node = named ?? (bare && bare !== 'null' && /^\S+$/.test(bare) ? bare : undefined)
     return node ? { runId, node } : undefined
   }
 }

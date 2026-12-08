@@ -60,6 +60,11 @@ test('shell words: quotes, comments, here-documents, assignments and paths', asy
   expect(Nudge.milestone('cd repo && gh -R o/r pr merge 5 --squash')).toBe(true)
   expect(Nudge.milestone('gh pr view 5')).toBe(false)
   expect(Nudge.milestone('cat x.json # statem goto a --run-id r')).toBe(false)
+  expect(Nudge.milestone("cat <<END-TEXT\ngit push\nEND-TEXT")).toBe(false)
+  expect(Nudge.milestone('if git commit -m done; then echo ok; fi')).toBe(true)
+  expect(Nudge.milestone('env GIT_TERMINAL_PROMPT=0 git push')).toBe(true)
+  expect(Nudge.milestone('command git push')).toBe(true)
+  expect(Nudge.milestone('git \\\n  push')).toBe(true)
 })
 
 test('a title is cut by characters, never inside one', async () => {
@@ -81,6 +86,11 @@ test('the StateM node comes from the command and what it printed', async () => {
   })
   expect(StatemProbe.from('statem cur --run-id r --json | jq -r .current', 'review.code\n')).toEqual({ runId: 'r', node: 'review.code' })
   expect(StatemProbe.from('cat f.json # statem cur --run-id old', json)).toBe(undefined)
+  const twice = '{"current": "plan", "run_id": "r"}\n{"current": "verify", "run_id": "r"}'
+  expect(StatemProbe.from('statem cur --run-id r --json && statem goto verify --run-id r --json', twice)?.node).toBe('verify')
+  expect(StatemProbe.from('statem start s.yaml --run-id r --json', '{"current": "\\u043f\\u0440\\u043e", "run_id": "r"}')?.node).toBe('про')
+  expect(StatemProbe.from('statem cur --run-id r --json | jq -r .current', 'проверка\n')?.node).toBe('проверка')
+  expect(StatemProbe.from('statem cur --run-id missing --json | jq -r .current', 'null\n')).toBe(undefined)
   expect(StatemProbe.from('echo statem', json)).toBe(undefined)
   // Without --run-id the run is the one StateM printed.
   expect(StatemProbe.from('statem cur --json', json)).toEqual({ runId: 'task-pane', node: 'verify' })
