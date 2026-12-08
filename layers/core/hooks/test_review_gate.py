@@ -260,6 +260,8 @@ class ReviewGateTest(HermeticTest):
         self.assertTrue(self.denied(self.decide("git push", self.missing, open_in=["/tmp/repo"])))
         self.assertTrue(self.denied(self.decide("git -C ../pr push origin HEAD", self.missing, open_in=["/tmp/repo/../pr"])))
         self.assertTrue(self.denied(self.decide(["git", "push"], self.missing, ["/tmp/repo"], "exec_command", "cmd")))
+        # Where the push runs is unknown after a cd that may not run: the evidence decides, not a PR lookup there.
+        self.assertTrue(self.denied(self.decide("if c; then cd /tmp/other; fi; git push origin fix", self.missing)))
 
     def test_comments_keywords_wrapped_shells_and_substitutions_do_not_hide_a_publication(self):
         commands = [

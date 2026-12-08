@@ -7,6 +7,7 @@ through an optional `vcs_workplace.py` beside this file (see VcsRegistry).
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -389,7 +390,9 @@ class ShellCommand:
         while index < len(words):
             word = words[index]
             if (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word) or word in ("env", "command", "nohup", "time")
-                    or word in cls.KEYWORDS):
+                    or word in cls.KEYWORDS
+                    # bash runs only builtins through `builtin`; these three run other commands
+                    or (word == "builtin" and words[index + 1:index + 2] in (["command"], ["exec"], ["eval"]))):
                 index += 1
             elif word == "timeout":
                 index += 1
@@ -400,40 +403,44 @@ class ShellCommand:
                 break
         return words[index:]
 
-    CONDITIONAL = {"then", "else", "elif", "do"}
+    OPENERS = {"if", "while", "until", "for", "select", "case"}
+    CLOSERS = {"fi", "done", "esac"}
     # A directory the line may or may not have moved to: `$` marks it unresolved, as `cd "$X"` would.
     UNKNOWN_DIRECTORY = "$conditional_cd"
 
     @classmethod
-    def _cd_target(cls, words: list[str]) -> tuple[str | None, bool]:
-        """(target, conditional) of a `cd` the shell itself runs: after shell keywords (`{ cd x`, `then cd x`),
-        `VAR=value`, `builtin` or `command`, not through env, nohup or timeout (another process). A cd under
-        then/else/elif/do may not run at all. (None, False) for any other command."""
-        index, conditional = 0, False
-        while index < len(words) and (words[index] in cls.KEYWORDS or words[index] in ("builtin", "command")
+    def _cd_target(cls, words: list[str]) -> str | None:
+        """The target of a `cd` the shell itself runs: after shell keywords (`{ cd x`, `then cd x`), `VAR=value`,
+        `time`, `builtin` or `command`, not through env, nohup or timeout (another process); `~` without one."""
+        index = 0
+        while index < len(words) and (words[index] in cls.KEYWORDS or words[index] in ("builtin", "command", "time")
                                       or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[index], re.DOTALL)):
-            conditional = conditional or words[index] in cls.CONDITIONAL
             index += 1
         rest = words[index:]
         if rest[:1] != ["cd"]:
-            return None, False
+            return None
         arguments = rest[1:]
         if arguments[:1] == ["--"]:
             arguments = arguments[1:]
-        return (arguments[0] if arguments else None), conditional
+        return arguments[0] if arguments else "~"
 
     def directory_of(self, index: int, cwd: Path) -> Path:
-        """The directory command `index` runs in: `cd` before it in the same or an enclosing subshell."""
+        """The directory command `index` runs in: `cd` before it in the same or an enclosing subshell. A cd inside
+        if/while/until/for/case may not run, so the directory after it is unresolved."""
         scoped = self._scoped()
         own_scope = scoped[index][1]
         directory = cwd
+        depth = 0  # if/while/... constructs open around the command
         for words, scope in scoped[:index]:
+            inside = depth > 0
+            leading = list(itertools.takewhile(lambda word: word in self.KEYWORDS | self.OPENERS | self.CLOSERS, words))
+            depth = max(depth + sum(word in self.OPENERS for word in leading) - sum(word in self.CLOSERS for word in leading), 0)
             if own_scope[: len(scope)] != scope:
                 continue
-            target, conditional = self._cd_target(words)
+            target = self._cd_target(words)
             if target is None:
                 continue
-            if conditional:
+            if inside:
                 directory = Path(self.UNKNOWN_DIRECTORY)
                 continue
             path = Path(windows_drive_path(os.path.expanduser(target)))
