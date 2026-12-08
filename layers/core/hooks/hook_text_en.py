@@ -193,9 +193,15 @@ ENGLISH = {
         "a third review round is not needed: round {round} (HEAD {head}) left no blocking findings. Publish its HEAD "
         "and move new changes into a separate PR, or, if they cannot wait (a required CI failed, for example), run "
         "review --extra-round '<why>'; P2/P3 go to the follow-ups:\n",
-    "дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа сходится за 1-2 круга":
+    "дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа сходится за 1-2 круга; "
+    "если разделить нельзя, запусти review --large-diff '<почему>'":
         "the diff has {size} lines of code (more than {split_lines}): split the PR by topic, a smaller diff's review "
-        "converges in 1-2 rounds",
+        "converges in 1-2 rounds; if it cannot be split, run review --large-diff '<why>'",
+    "Дифф {size} строк кода больше {split_lines}; автор объяснил, почему его нельзя разделить на PR: {reason}\n\n":
+        "The diff has {size} lines of code, more than {split_lines}; the author explained why it cannot be split "
+        "into PRs: {reason}\n\n",
+    "дифф больше {split_lines} строк кода не разделен: {reason}":
+        "a diff over {split_lines} lines of code is not split: {reason}",
     # review_gate
     "Мерж PR — только по просьбе человека.": "A PR is merged only at a person's request.",
     "Push заблокирован: не удалось заранее определить ветку (переменная, подстановка или неизвестная текущая ветка), а "

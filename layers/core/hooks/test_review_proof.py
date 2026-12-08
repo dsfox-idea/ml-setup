@@ -42,6 +42,16 @@ class BlocksTest(HermeticTest):
         self.assertTrue(blocks({"priority": "P0"}), "a receipt from before confirmation keeps blocking")
 
 
+class ChangedLinesTest(HermeticTest):
+    def test_only_lines_inside_hunks_count_whatever_they_start_with(self):
+        from review_common import PatchSet
+
+        patch = ("diff --git a/a.cc b/a.cc\n--- a/a.cc\n+++ b/a.cc\n@@ -1,2 +1,3 @@\n ctx\n-old\n+++counter;\n"
+                 "+s = \"a\u2028+b\"\n---x;\n"
+                 "diff --git a/b.py b/b.py\nnew file mode 100644\n--- /dev/null\n+++ b/b.py\n@@ -0,0 +1 @@\n+y = 1\n")
+        self.assertEqual(PatchSet(patch).changed_lines(), 5)
+
+
 class MinorFindingsTest(HermeticTest):
     def test_at_most_three_p3_stay_and_none_of_them_is_run(self):
         findings = [finding("P3", command=f"python3 p{index}.py", observed="x") for index in range(5)]
@@ -482,12 +492,41 @@ class ReviewRoundsTest(HermeticTest):
         git("add", "-A", cwd=self.work)
         git("commit", "-qm", name, cwd=self.work)
 
-    def review(self, extra_round: str | None = None) -> int:
+    def review(self, extra_round: str | None = None, large_diff: str | None = None) -> int:
         cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            code = cli.review(self.requirements, extra_round=extra_round)
+            code = cli.review(self.requirements, extra_round=extra_round, large_diff=large_diff)
         self.output = out.getvalue()
         return code
+
+    def receipt(self) -> dict:
+        head = git("rev-parse", "HEAD", cwd=self.work).strip()
+        return self.store.review_by_digest(self.store.review_pointer(head)["digest"])
+
+    def test_a_diff_over_the_limit_is_not_reviewed_without_a_reason(self):
+        limit = review_evidence.SPLIT_LINES
+        self.commit("big.py", "".join(f"v{index} = {index}\n" for index in range(limit)))
+        self.assertEqual(self.review(), 0, "exactly the limit is still reviewed")
+        self.commit("more.py", "w = 1\n")
+        calls = len(self.calls)
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "--large-diff"):
+            self.review()
+        self.assertEqual(len(self.calls), calls, "the reviewer was not run")
+
+    def test_the_reason_for_a_large_diff_comes_first_for_the_reviewer_and_is_needed_in_every_round(self):
+        self.requirements.write_text("x" * 9000)
+        self.commit("big.py", "".join(f"v{index} = {index}\n" for index in range(review_evidence.SPLIT_LINES + 1)))
+        self.assertEqual(self.review(large_diff="one generated table"), 0)
+        self.assertTrue(self.calls[-1][0].startswith(review_evidence.tr("Дифф")), self.calls[-1][0][:200])
+        self.assertIn("one generated table", self.calls[-1][0][:8000])
+        self.assertEqual(self.receipt()["large_diff"], "one generated table")
+        repository = review_evidence.Repository(self.work)
+        verdict = review_evidence.Evidence(repository, self.store).verdict(("review",))
+        self.assertEqual(sum("one generated table" in warning for warning in verdict.warnings), 1, verdict.warnings)
+        self.commit("c.py", "second = 2\n")
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "--large-diff"):
+            self.review()
+        self.assertEqual(self.review(large_diff="one generated table"), 0)
 
     def test_the_digest_of_a_change_does_not_depend_on_abbreviated_ids(self):
         self.commit("b.py", "b = 1\n")
@@ -600,6 +639,16 @@ class ReviewRoundsTest(HermeticTest):
         receipt = review_evidence.Evidence(repository, self.store).review_for(repository.head())
         self.assertTrue(any("только тесты" in warning for warning in receipt["warnings"]))
 
+    def test_tests_alone_that_take_a_pr_over_the_limit_need_the_reason_too(self):
+        self.two_clean_rounds()
+        lines = "".join(f"    def test_{index}(self):\n        pass\n" for index in range(review_evidence.SPLIT_LINES // 2))
+        self.commit("test_big.py", "import unittest\n\n\nclass Big(unittest.TestCase):\n" + lines)
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "--large-diff"):
+            self.review()
+        self.assertEqual(self.review(large_diff="a generated test table"), 0)
+        self.assertEqual(len(self.calls), 2, "the receipt of the last round is reused")
+        self.assertEqual(self.receipt()["large_diff"], "a generated test table")
+
     def test_an_extra_round_runs_with_its_reason_on_record(self):
         self.two_clean_rounds()
         self.commit("d.py", "third = 3\n")
@@ -609,10 +658,10 @@ class ReviewRoundsTest(HermeticTest):
         verdict = review_evidence.Evidence(repository, self.store).verdict(("review",))
         self.assertTrue(any("required CI failed on Windows" in warning for warning in verdict.warnings), verdict.warnings)
 
-    def test_a_large_change_gets_a_warning_to_split_it(self):
+    def test_a_large_change_reviewed_with_a_reason_shows_it(self):
         self.commit("big.py", "".join(f"value_{index} = {index}\n" for index in range(900)))
-        self.review()
-        self.assertIn("раздели", self.output)
+        self.review(large_diff="a vendored file")
+        self.assertIn("a vendored file", self.output)
 
 
 class SandboxSupportTest(HermeticTest):
