@@ -187,6 +187,24 @@ class ReviewerTest(HermeticTest):
         self.assertEqual(calls["command"][0], r"C:\npm\codex.cmd")
         self.assertEqual((calls["env"]["RECORDER_OFF"], calls["env"]["REVIEW_CHILD"]), ("1", "1"))
 
+    def test_a_codex_answer_without_findings_fails_the_review(self):
+        import tempfile
+
+        def fake_run(command, input_text, timeout, env=None, cwd=None):
+            # The shape of a reply that waited for a plan approval instead of reviewing.
+            Path(command[command.index("-o") + 1]).write_text('{"summary": "waiting for the plan approval"}', encoding="utf-8")
+            return mock.Mock(returncode=0, stderr="")
+
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.dict(os.environ, {"CODEX_HOME": directory}), \
+                mock.patch.object(review_common, "HookConfig", lambda: mock.Mock(review_child_env=lambda: {})), \
+                mock.patch.object(review_common, "run_tree", fake_run):
+            reviewer = review_common.CodexReviewer(Path(directory))
+            with self.assertRaisesRegex(RuntimeError, "without findings"):
+                reviewer.review("requirements", "diff")
+            with self.assertRaisesRegex(RuntimeError, "without findings"):
+                reviewer.review_and_prove("requirements", "diff", Path(directory), no_runs="no sandbox")
+
     def test_run_tree_stops_a_child_that_outlives_its_timeout(self):
         import subprocess
         import time
