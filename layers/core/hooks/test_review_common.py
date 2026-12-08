@@ -85,6 +85,12 @@ class ShellCommandOrderTest(HermeticTest):
         # eval gets the output of the substitution, which ran once already.
         self.assertEqual(self.names("eval info $(first)"), ["first", "info"])
 
+    def test_each_substitution_read_by_eval_stays_its_own_unknown(self):
+        runs = ShellCommand("eval git remote add $(a) u1 '&&' git push $(b) main").launched(Path("."), {"git"})
+        remotes = [words[3] for words, _directory in runs if words[1] == "remote"] + [words[2] for words, _directory in runs if words[1] == "push"]
+        self.assertEqual(len(set(remotes)), 2)
+        self.assertTrue(all(remote.startswith("$") for remote in remotes))
+
     def test_plain_assignments_cost_no_extra_parse(self):
         with mock.patch.object(ShellCommand, "_tokens", autospec=True, side_effect=ShellCommand._tokens) as tokens:
             ShellCommand(";".join(["X=1"] * 100)).launched(Path("."), {"info"})
