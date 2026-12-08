@@ -190,7 +190,14 @@ class RendererTest(HermeticTest):
         layout = OsLayout(Path(tempfile.gettempdir()).resolve(), "linux")
         files = stack.files(layout, stack.renderer(profile.template_vars(), profile.layer_answers), profile.agents)
         pairs = pstack.expand_files(layout, profile.agents)
-        self.assertGreaterEqual(len(pairs), 5)
+        # An explicit list: a file dropped from the repository or from the expansion is caught.
+        self.assertEqual(sorted(destination for _source, destination in pairs), sorted(
+            layout.resolve(f"claude:skills/{name}") for name in (
+                "LICENSE-pstack", "benchmark-checklist/SKILL.md", "blast-radius/SKILL.md", "correct/SKILL.md",
+                "create-verification-skill/SKILL.md",
+                "create-verification-skill/references/feature-map-example/README.md",
+                "create-verification-skill/references/feature-map-example/create-note.md",
+                "create-verification-skill/references/feature-map-example/search.md")))
         for source, destination in pairs:
             with self.subTest(source=source.name):
                 self.assertEqual(files[destination], source.read_bytes())
