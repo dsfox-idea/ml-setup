@@ -90,6 +90,10 @@ class ShellCommandOrderTest(HermeticTest):
         remotes = [words[3] for words, _directory in runs if words[1] == "remote"] + [words[2] for words, _directory in runs if words[1] == "push"]
         self.assertEqual(len(set(remotes)), 2)
         self.assertTrue(all(remote.startswith("$") for remote in remotes))
+        line = "sh -c 'eval info $(first)' && sh -c 'eval info $(second)'"
+        names = [words[1] for words, _directory in ShellCommand(line).launched(Path("."), {"info"})]
+        self.assertEqual(len(set(names)), 2)
+        self.assertTrue(all(name.startswith("$") for name in names))
 
     def test_plain_assignments_cost_no_extra_parse(self):
         with mock.patch.object(ShellCommand, "_tokens", autospec=True, side_effect=ShellCommand._tokens) as tokens:

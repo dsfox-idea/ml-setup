@@ -490,7 +490,7 @@ class ShellCommand:
             body = self._nested_body(self._shell_behind_wrappers(masked_program))
             if body is not None:
                 # What a substitution printed is unknown to the hook: a shell variable says so to the next reader.
-                body = line.PLACEHOLDER.sub(lambda match: f"$__substituted_{match.group(1)}", body)
+                body = line.PLACEHOLDER.sub(lambda match: "$" + match.group(0), body)  # unique per line and parse
                 if depth < 3:
                     found += ShellCommand(body).launched(directory, names, depth + 1)
                 continue
