@@ -87,10 +87,13 @@ def overrun() -> None:
 class PublishGate:
     """Reviews a publication once per diff and decides whether it may proceed."""
 
-    def __init__(self, publication: Publication):
+    def __init__(self, publication: Publication, status: int = ReviewSandbox.CLEANUP):
         self.publication = publication
         # The hook's time runs from here: the diff and the review copy count against CodexReviewer.TIMEOUT.
         self.deadline = time.monotonic() + CodexReviewer.TIMEOUT
+        # Seconds for the status of a working copy used in place after the review: the hook keeps the short default
+        # to stay inside its own limit, a manual run waits as long as that status needs (a large arc copy: minutes).
+        self.status = status
 
     def revision(self) -> str | None:
         """The commit the published code is at, for the review copy; None when this clone does not have it."""
@@ -115,16 +118,21 @@ class PublishGate:
         """The review_evidence receipt of the published commit when it is exactly this diff, Codex reviewed every round
         of it, and nothing in it stops publishing: the same reviewer is not run twice on the same code. A round reviews
         only the changes since the previous one, so a chain with a Claude round in it does not count."""
-        if revision is None:
+        # An existing PR of a workplace adapter without a named commit is at one this clone may not be at: the "HEAD"
+        # revision() puts in by default says nothing about it. A HEAD named on the command line is that commit.
+        if revision is None or (revision == "HEAD" and self.publication.pr and not self.publication.head):
             return None
         try:
             repository = Repository(self.publication.repo)
             store = ReceiptStore()
-            pointer = store.review_pointer(repository.adapter.resolve(repository.root, revision))
+            # review_evidence keys a receipt by Repository.head(); an adapter's resolve may return "HEAD" as it is.
+            head = repository.head() if revision == "HEAD" else repository.adapter.resolve(repository.root, revision)
+            pointer = store.review_pointer(head)
             if not pointer or pointer.get("digest") != patches.digest():
                 return None
             receipt = store.review_by_digest(pointer["digest"])
-            if not receipt or receipt.get("proof_problem"):
+            # Reviews of one diff on two commits share a file: it must be this commit's.
+            if not receipt or receipt.get("head") != head or receipt.get("proof_problem"):
                 return None
             reviewers = receipt.get("reviewers") or ([receipt["reviewer"]] if receipt.get("round", 1) == 1 else [])
             if not reviewers or not all(str(name).startswith("Codex") for name in [*reviewers, receipt["reviewer"]]):
@@ -144,23 +152,28 @@ class PublishGate:
         patches = PatchSet(source.patch())
         if not patches.parts:
             return "allow", ""
+        mark = MARKS / f"{patches.digest()}.json"
+        try:
+            previous = json.loads(mark.read_text(encoding="utf-8")) if mark.is_file() else None
+        except (OSError, ValueError) as error:  # a verdict cut off mid-write is no verdict
+            log(f"unreadable verdict {mark}: {error}")
+            previous = None
+        # Only a whole verdict counts: one without a boolean `blocking` decided nothing, and a mark written before
+        # reviews reported `completed` may hold a review that stopped short: review again.
+        if isinstance(previous, dict) and isinstance(previous.get("blocking"), bool) and previous.get("completed") is True:
+            if previous.get("blocking"):
+                return "warn", (
+                    tr("Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. Отчет: {report}", report=previous.get('report', ''))
+                )
+            if not previous.get("retry"):
+                return "allow", ""
+            # A verdict without blocking findings that a new review could change (it can run them now): review again.
         revision = self.revision()
         recorded = self.recorded_codex_review(patches, revision)
         if recorded is not None:
             log(f"{self.publication.repo}: diff {patches.digest()[:12]} already reviewed by {recorded['reviewer']}, no second run")
             return "allow", tr("Codex уже проверил этот дифф через review_evidence ({reviewer}): {summary}",
                                reviewer=recorded["reviewer"], summary=recorded.get("summary", ""))
-        mark = MARKS / f"{patches.digest()}.json"
-        previous = json.loads(mark.read_text(encoding="utf-8")) if mark.is_file() else None
-        # A mark written before reviews reported `completed` may hold a review that stopped short: review again.
-        if previous is not None and previous.get("completed") is True:
-            if previous["blocking"]:
-                return "warn", (
-                    tr("Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. Отчет: {report}", report=previous['report'])
-                )
-            if not previous.get("retry"):
-                return "allow", ""
-            # A verdict without blocking findings that a new review could change (it can run them now): review again.
         started = time.time()
         workdir = patches.workdir(self.publication.repo)
         reviewer = CodexReviewer(workdir)
@@ -171,7 +184,8 @@ class PublishGate:
                                                     no_runs=tr("коммита PR нет в этом клоне (git fetch)"))
             else:
                 # A copy to run reproductions in (git worktree at the PR's commit, or the working copy checked after).
-                sandbox = ReviewSandbox(self.publication.repo, workdir, VcsRegistry.for_name(self.publication.vcs), revision)
+                sandbox = ReviewSandbox(self.publication.repo, workdir, VcsRegistry.for_name(self.publication.vcs),
+                                        revision, self.status)
                 with sandbox as cwd:
                     verdict = reviewer.review_and_prove(source.description(), patches.text(), cwd, sandbox.scratch,
                                                         self.deadline)
@@ -272,7 +286,8 @@ def manual(arguments: list[str]) -> int:
     vcs, pr = (options.vcs, options.pr) if options.pr else ("gh", options.gh_pr)
     action = "layer" if options.base else "publish"
     publication = Publication(vcs, action, Path(options.repo), pr, options.base, None, options.head)
-    decision, message = PublishGate(publication).check()
+    # Nothing limits a run from the command line: a working copy reviewed in place may take minutes to report status.
+    decision, message = PublishGate(publication, ReviewSandbox.STATUS).check()
     print(decision.upper())
     print(message)
     return 2 if decision == "deny" else 0

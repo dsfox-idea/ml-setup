@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -1035,9 +1036,31 @@ class CodexHookFailureTest(HermeticTest):
             (repo / "a.py").write_text("x = 1\n")
             git("add", "-A", cwd=repo)
             git("commit", "-qm", "base", cwd=repo)
-            slow = programs / "git"  # a checkout of a big repository: `worktree add` takes its time
-            slow.write_text(f'#!/bin/sh\n[ "$1 $2" = "worktree add" ] && sleep 2\nexec "{real_git}" "$@"\n')
+            adding, fired = top / "adding", top / "fired"
+            # A checkout of a big repository: `worktree add` takes its time, here until the watchdog has fired.
+            slow = programs / "git"
+            slow.write_text(f'#!/bin/sh\nif [ "$1 $2" = "worktree add" ]; then\n  : > "{adding}"\n'
+                            f'  i=0; while [ ! -e "{fired}" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done\n'
+                            f'  sleep 1\nfi\nexec "{real_git}" "$@"\n')
             slow.chmod(0o755)
+
+            class AtTheAdd(threading.Thread):
+                """The hook's watchdog, firing while `worktree add` runs: by time it could fire before the add starts
+                on a loaded machine, and with os._exit replaced the check would then go on to make the copy."""
+
+                def __init__(self, _limit, function):
+                    super().__init__(daemon=True)
+                    self.function = function
+
+                def run(self):
+                    deadline = time.monotonic() + 20
+                    while not adding.exists() and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    fired.touch()
+                    self.function()
+
+                def cancel(self):
+                    pass
 
             def slow_check():
                 try:
@@ -1051,10 +1074,11 @@ class CodexHookFailureTest(HermeticTest):
             # After os._exit nothing of the gate runs: its own cleanup must not hide what the watchdog left.
             with mock.patch.dict(os.environ, {"PATH": f"{programs}{os.pathsep}{os.environ['PATH']}"}), \
                     mock.patch.object(ReviewSandbox, "__exit__", lambda *args: None), \
-                    mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.5), \
+                    mock.patch.object(codex_publish_gate.threading, "Timer", AtTheAdd), \
                     mock.patch.object(codex_publish_gate.os, "_exit") as leave:
                 self.hook(parse={"return_value": mock.Mock()}, check={"new": gate})
                 self.wait_for(leave)
+            self.assertTrue(adding.exists(), "the watchdog fired without a running `worktree add`")
             time.sleep(2.5)  # an add that outlived the hook would have finished by now
             self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1, "a review copy outlived the hook")
 
@@ -1162,11 +1186,11 @@ class CodexHookFailureTest(HermeticTest):
 class GateOfProofTest(HermeticTest):
     """The publish gate with the reviewer and the sandbox stubbed: what it decides and what it remembers."""
 
-    def gate(self, directory: Path, review, pr=None, revision="HEAD"):
+    def gate(self, directory: Path, review, pr=None, revision="HEAD", head=None):
         import codex_publish_gate
         from review_common import Publication
 
-        publication = Publication("gh", "create", directory, pr, "main", None)
+        publication = Publication("gh", "create", directory, pr, "main", None, head=head)
         source = mock.Mock(**{"patch.return_value": "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n",
                               "description.return_value": "req"})
         reviewer = mock.Mock(label="Codex", warnings=[])
@@ -1196,7 +1220,9 @@ class GateOfProofTest(HermeticTest):
         self.store = mock.Mock(**{"review_by_digest.return_value": receipt,
                                   "review_pointer.side_effect": lambda head: {"digest": digest, "base": "b"}
                                   if pointer and head == "abc123" else None})
-        repository = mock.Mock(root=Path("/tmp"), **{"adapter.resolve.return_value": "abc123"})
+        # An adapter's default resolve returns "HEAD" as it is; review_evidence keys receipts by Repository.head().
+        repository = mock.Mock(root=Path("/tmp"), **{"adapter.resolve.side_effect": lambda root, revision: revision,
+                                                     "head.return_value": "abc123"})
         return mock.patch.multiple(codex_publish_gate, ReceiptStore=mock.Mock(return_value=self.store),
                                    Repository=mock.Mock(return_value=repository))
 
@@ -1217,9 +1243,10 @@ class GateOfProofTest(HermeticTest):
     def test_a_diff_codex_already_reviewed_is_not_reviewed_again(self):
         from review_common import PatchSet
 
-        for receipt in ({"reviewer": "Codex (gpt, medium)", "summary": "clean", "findings": [finding(priority="P3")]},
-                        {"reviewer": "Codex (gpt, medium)", "reviewers": ["Codex (gpt, medium)"] * 2, "round": 2,
-                         "summary": "clean", "findings": []}):
+        for receipt in ({"head": "abc123", "reviewer": "Codex (gpt, medium)", "summary": "clean",
+                         "findings": [finding(priority="P3")]},
+                        {"head": "abc123", "reviewer": "Codex (gpt, medium)", "reviewers": ["Codex (gpt, medium)"] * 2,
+                         "round": 2, "summary": "clean", "findings": []}):
             with self.subTest(receipt=receipt), tempfile.TemporaryDirectory() as directory, self.recorded(receipt):
                 decision, message = self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
                 self.assertEqual(decision, "allow")
@@ -1230,15 +1257,15 @@ class GateOfProofTest(HermeticTest):
     def test_the_gate_reviews_itself_when_the_recorded_review_is_not_a_clean_codex_one(self):
         blocking = finding(command="python3 r.py", observed="boom", confirmed=True)
         codex = "Codex (gpt, medium)"
-        for receipt in ({"reviewer": "Claude (claude-opus-5-5, high)", "summary": "s", "findings": []},
-                        {"reviewer": codex, "summary": "s", "findings": [blocking]},
-                        {"reviewer": codex, "summary": "s", "findings": [], "proof_problem": True},
+        for receipt in ({"head": "abc123", "reviewer": "Claude (claude-opus-5-5, high)", "summary": "s", "findings": []},
+                        {"head": "abc123", "reviewer": codex, "summary": "s", "findings": [blocking]},
+                        {"head": "abc123", "reviewer": codex, "summary": "s", "findings": [], "proof_problem": True},
                         # A later round saw only the changes since the earlier one, which Claude reviewed.
-                        {"reviewer": codex, "reviewers": ["Claude (claude-opus-5-5, high)", codex], "round": 2,
+                        {"head": "abc123", "reviewer": codex, "reviewers": ["Claude (claude-opus-5-5, high)", codex], "round": 2,
                          "summary": "s", "findings": []},
-                        {"reviewer": codex, "round": 2, "summary": "s", "findings": []},
-                        {"reviewer": codex, "summary": "s", "findings": None},
-                        {"reviewers": [codex], "summary": "s", "findings": []},
+                        {"head": "abc123", "reviewer": codex, "round": 2, "summary": "s", "findings": []},
+                        {"head": "abc123", "reviewer": codex, "summary": "s", "findings": None},
+                        {"head": "abc123", "reviewers": [codex], "summary": "s", "findings": []},
                         None):
             with self.subTest(receipt=receipt), tempfile.TemporaryDirectory() as directory, self.recorded(receipt):
                 self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
@@ -1248,10 +1275,55 @@ class GateOfProofTest(HermeticTest):
         with tempfile.TemporaryDirectory() as directory, self.recorded(clean, pointer=False):
             self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
             self.reviewer.review_and_prove.assert_called_once()
-        disputed = {"reviewer": codex, "summary": "s", "findings": [blocking], "disputes": {"1": "why"}}
+        # The file of this diff holds another commit's review (reviews of one diff on two commits share it).
+        with tempfile.TemporaryDirectory() as directory, self.recorded({**clean, "head": "other"}):
+            self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
+            self.reviewer.review_and_prove.assert_called_once()
+        # An existing PR of a workplace adapter: its commit is unknown here.
+        with tempfile.TemporaryDirectory() as directory, self.recorded({**clean, "head": "abc123"}):
+            self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []}, pr="7")
+            self.reviewer.review_and_prove.assert_called_once()
+        # The same PR with HEAD named on the command line (--head HEAD): that commit is known.
+        with tempfile.TemporaryDirectory() as directory, self.recorded({**clean, "head": "abc123"}):
+            self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []}, pr="7", head="HEAD")
+            self.reviewer.review_and_prove.assert_not_called()
+        disputed = {"head": "abc123", "reviewer": codex, "summary": "s", "findings": [blocking], "disputes": {"1": "why"}}
         with tempfile.TemporaryDirectory() as directory, self.recorded(disputed):
             self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
             self.reviewer.review_and_prove.assert_not_called()
+
+    def test_the_gate_reads_its_own_verdict_before_resolving_the_pr_commit(self):
+        import codex_publish_gate
+        from review_common import PatchSet
+
+        with tempfile.TemporaryDirectory() as directory:
+            marks = Path(directory) / "marks"
+            marks.mkdir()
+            (marks / f"{PatchSet(self.PUBLISHED).digest()}.json").write_text(
+                json.dumps({"blocking": False, "report": "r", "retry": False, "completed": True}), encoding="utf-8")
+            with mock.patch.object(codex_publish_gate.PublishGate, "revision",
+                                   side_effect=subprocess.TimeoutExpired("git", 30)) as revision:
+                publication = review_common.Publication("gh", "ready", Path(directory), "5", "main", None)
+                source = mock.Mock(**{"patch.return_value": self.PUBLISHED})
+                with mock.patch.object(codex_publish_gate, "MARKS", marks), \
+                        mock.patch.object(codex_publish_gate, "PullRequestSource", return_value=source):
+                    self.assertEqual(codex_publish_gate.PublishGate(publication).check(), ("allow", ""))
+                revision.assert_not_called()
+
+    def test_a_verdict_cut_off_mid_write_is_no_verdict(self):
+        import codex_publish_gate
+        from review_common import PatchSet
+
+        with tempfile.TemporaryDirectory() as directory:
+            marks = Path(directory) / "marks"
+            marks.mkdir()
+            for text in ("", "{}", '{"report": "r"}', '{"blocking": 0}', '{"blocking": "false"}'):
+                with self.subTest(text=text):
+                    (marks / f"{PatchSet(self.PUBLISHED).digest()}.json").write_text(text, encoding="utf-8")
+                    with mock.patch.object(codex_publish_gate, "MARKS", marks):
+                        decision, _message = self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
+                    self.assertEqual(decision, "allow")
+                    self.reviewer.review_and_prove.assert_called_once()
 
     def test_a_failed_rerun_of_a_proved_p1_denies_the_publication(self):
         def review(reviewer):
