@@ -222,15 +222,17 @@ def stated_reason(store: "ReceiptStore", head: str) -> str:
 
 
 class ReviewerChoice:
-    """A fresh headless Claude when Claude Code is installed, otherwise Codex with the same checklist."""
+    """Codex when it is installed and signed in, otherwise a fresh headless Claude with the same checklist.
+
+    A Codex that fails during the review is an error to retry, never a silent switch to Claude."""
 
     @staticmethod
     def make(workdir: Path):
+        if CodexReviewer.available():
+            return CodexReviewer(workdir, ReviewPrompt.from_checklist())
         if shutil.which("claude"):
             return ClaudeReviewer(workdir)
-        if shutil.which("codex"):
-            return CodexReviewer(workdir, ReviewPrompt.from_checklist())
-        raise EvidenceError("no reviewer: neither claude nor codex is on PATH")
+        raise EvidenceError("no reviewer: Codex is not installed or not signed in (codex login), and claude is not on PATH")
 
 
 class RunnerPolicy:
@@ -539,14 +541,19 @@ class EvidenceCommands:
                                     status=ReviewSandbox.STATUS)
             with sandbox as cwd:
                 answer = reviewer.review_and_prove(requirements_text, reviewed.text(), cwd, sandbox.scratch, carried=carried)
-        except RuntimeError as error:
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             if isinstance(error, WorkingCopyChanged):
                 raise EvidenceError(str(error)) from error
-            raise
+            log(f"review {head[:10]} failed: {reviewer.label}: {type(error).__name__}: {error}")
+            raise EvidenceError(tr("ревью {reviewer} не выполнено ({kind}: {error}); повтори review",
+                                   reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
         receipt = {
             "kind": "review", "head": head, "base": base, "digest": patches.digest(), "files": patches.files,
             "truncated": patches.truncated,
-            "reviewer": reviewer.label, "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
+            "reviewer": reviewer.label,
+            # Who reviewed each round: a later round sees only the changes since the earlier one.
+            "reviewers": [*(self._reviewers(earlier) if number > 1 and earlier else []), reviewer.label],
+            "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
             "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
             "warnings": list(reviewer.warnings),
             "large_diff": large,
@@ -595,6 +602,14 @@ class EvidenceCommands:
                             for index, item in enumerate(earlier["findings"], 1)) or tr("(находок не было)")
         return (tr("\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}). Проверь, исправлены ли его находки, и нет ли дефектов в этих изменениях. Номера находок, исправление которых ты проверил по этому диффу, перечисли в fixed; неисправленные P0–P1 останутся блокирующими сами, повторять их не нужно. Находки круга {round}:\n{listed}", number=previous["round"] + 1, round=previous["round"], head=previous["head"][:10],
                    listed=listed))
+
+    @staticmethod
+    def _reviewers(receipt: dict) -> list[str]:
+        """Who reviewed the rounds of a receipt. One written before receipts named them says it only for a first round;
+        for a later one the earlier reviewers are unknown."""
+        if receipt.get("reviewers"):
+            return list(receipt["reviewers"])
+        return [receipt.get("reviewer", "")] if receipt.get("round", 1) == 1 else ["unknown"]
 
     def _requirements(self, requirements: Path, head: str) -> str:
         """The description, and the author's word that the behaviour stays, for the reviewer to check."""

@@ -25,6 +25,7 @@ SECTIONS = [
     ("personal", "Имя, почты, обращение"),
     ("mcp", "MCP-серверы"),
     ("permissions", "Режим подтверждений"),
+    ("skills", "Редкие скиллы"),
     ("steps", "Необязательные шаги (плагины, входы, GitHub CLI)"),
     ("layers", "Дополнительные слои"),
 ]
@@ -61,6 +62,9 @@ class Wizard:
                servers=", ".join(profile.optional_mcp) or tr("нет"),
                github=tr("подключается") if profile.github_mcp else tr("не подключается")),
             tr("  режим подтверждений: {mode}", mode=profile.permission_mode),
+            *([tr("  скиллы без вызовов 30 дней: {state}",
+                  state=tr("только имя") if profile.compact_skills else tr("с описанием"))]
+              if profile.uses("claude") else []),
             tr("  слои: {layers}", layers=", ".join(profile.layers) or tr("только ядро")),
             tr("  пропускаются: {steps}",
                steps=", ".join(tr(STEP_LABELS[key]) for key in profile.skipped_steps) or tr("ничего")),
@@ -85,6 +89,15 @@ class Wizard:
                 [("auto", tr("auto (рекомендуется)")), ("default", tr("Спрашивать подтверждение как обычно"))],
                 profile.permission_mode or "auto",
             )
+        if "skills" in sections and profile.uses("claude"):
+            profile.compact_skills = self.prompter.choose(
+                "compact_skills",
+                tr("Показывать Claude только имя скиллов, которые не вызывались 30 дней? Описание каждого скилла иначе "
+                   "занимает место в каждом запросе; по имени Claude вызовет скилл, когда он понадобится, и после этого "
+                   "сетап вернет ему описание."),
+                [("yes", tr("Да, только имя (рекомендуется)")), ("no", tr("Нет, все скиллы с описанием"))],
+                "yes" if profile.compact_skills else "no",
+            ) == "yes"
         if "steps" in sections:
             profile.skipped_steps = self.optional_steps(profile)
         if "layers" in sections and profile.layers:
