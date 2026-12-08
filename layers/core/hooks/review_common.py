@@ -734,18 +734,28 @@ class PatchSet:
         return common
 
 
+def performed(answer: dict, reviewer: str) -> dict:
+    """A reviewer that stopped short (its own instructions can make it wait for an approval nobody will give) answers
+    by the schema with no findings: only `completed` true makes an answer a review, clean or not."""
+    if not isinstance(answer, dict) or not isinstance(answer.get("findings"), list):
+        raise RuntimeError(f"{reviewer} returned a review without findings")
+    if answer.get("completed") is not True:
+        raise RuntimeError(f"{reviewer} did not complete the review: {str(answer.get('summary', ''))[:300]}")
+    return answer
+
+
 class ReviewPrompt:
     """The reviewer instruction: what a finding is, which failure classes to check, the answer format."""
 
     TEMPLATE = """Ты независимый ревьюер кода. Ниже дифф pull request перед публикацией ревьюерам и его описание — это источник требований. Найди реальные дефекты.
 
-Находка — реальный дефект: дискретный и исправимый, внесенный этим изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. Перечисли все находки P0–P2; P3 — не больше трех самых полезных, по убыванию пользы, body одной строкой, proof пустой. Без похвал и пересказа диффа.
+Находка — реальный дефект: дискретный и исправимый, внесенный этим изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. Перечисли все находки P0–P2; P3 — не больше трех самых полезных, по убыванию пользы, body одной строкой, proof пустой. Без похвал и пересказа диффа. Запуск неинтерактивный: собеседника нет, не жди согласования плана или ответов на вопросы, сразу выполни ревью и верни ответ по схеме.
 
 {checklist}
 
 {tools}
 
-Ответ — JSON по схеме: summary (1–3 предложения по-русски), findings (priority, file, line, title, body по-русски; body — один абзац с условием, при котором дефект проявляется; proof) и fixed (номера находок прошлого круга, исправление которых ты проверил по диффу; в первом круге — пустой список).
+Ответ — JSON по схеме: completed (true, если ты проверил весь дифф; false, если остановился раньше, например ждешь согласования или ответа), summary (1–3 предложения по-русски), findings (priority, file, line, title, body по-русски; body — один абзац с условием, при котором дефект проявляется; proof) и fixed (номера находок прошлого круга, исправление которых ты проверил по диффу; в первом круге — пустой список).
 
 Описание PR:
 {description}
@@ -894,7 +904,7 @@ class CodexReviewer:
 
     def review(self, description: str, patch: str) -> dict:
         """Read-only: the findings stay unconfirmed."""
-        return self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", self.workdir)
+        return self._checked(self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", self.workdir))
 
     # The publish gate runs as a hook with a 900 s limit, and a hook past its limit lets the command through: the
     # review and the rerun of its proofs share TIMEOUT, the review leaving PROOF_TIME for the rerun.
@@ -909,15 +919,15 @@ class CodexReviewer:
         reason = no_runs or SandboxSupport.codex()
         if reason:
             self.warnings.append(tr("находки не подтверждались запуском: {reason}", reason=reason))
-            answer = self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", cwd,
-                                timeout=self._left(deadline, 0))
+            answer = self._checked(self._exec(self.prompt.render(description, patch), SCHEMA, "read-only", cwd,
+                                              timeout=self._left(deadline, 0)))
             cap_minor(answer["findings"])
             ProofCheck.unconfirmed(answer["findings"])
             carry(answer["findings"], carried, answer.get("fixed"))
             return answer
         self.writable = scratch
-        answer = self._exec(self.prompt.render(description, patch, runs=True, scratch=scratch), SCHEMA,
-                            "workspace-write", cwd, timeout=self._left(deadline, self.PROOF_TIME))
+        answer = self._checked(self._exec(self.prompt.render(description, patch, runs=True, scratch=scratch), SCHEMA,
+                                          "workspace-write", cwd, timeout=self._left(deadline, self.PROOF_TIME)))
         remaining = deadline - time.monotonic()
         check = ProofCheck(lambda prompt, schema: self._exec_schema(prompt, schema, "workspace-write", cwd,
                                                                     timeout=remaining, effort="low"))
@@ -927,6 +937,10 @@ class CodexReviewer:
         if check.problem:
             self.warnings.append(check.problem)
         return answer
+
+    @staticmethod
+    def _checked(answer: dict) -> dict:
+        return performed(answer, "codex")
 
     @staticmethod
     def _left(deadline: float, reserve: float) -> float:
@@ -1040,9 +1054,7 @@ class ClaudeReviewer:
 
     @staticmethod
     def _checked(structured: dict) -> dict:
-        if "findings" not in structured:
-            raise RuntimeError("claude returned a review without findings")
-        cap_minor(structured["findings"])
+        cap_minor(performed(structured, "claude")["findings"])
         return structured
 
     def review(self, description: str, patch: str) -> dict:
@@ -1050,9 +1062,7 @@ class ClaudeReviewer:
         # One line: through a .cmd shim on Windows, cmd.exe would cut a multi-line argument at its first newline.
         schema = json.dumps(json.loads(SCHEMA.read_text(encoding="utf-8")), separators=(",", ":"))
         structured, self.cost_usd = claude.ask(self.prompt.render(description, patch), schema)
-        if "findings" not in structured:
-            raise RuntimeError("claude returned a review without findings")
-        return structured
+        return self._checked(structured)
 
 
 # ---- findings confirmed by a run --------------------------------------------------------------------------------------

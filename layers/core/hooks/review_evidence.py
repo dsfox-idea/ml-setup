@@ -289,7 +289,10 @@ class ReceiptStore:
         return path
 
     def review_by_digest(self, digest: str) -> dict | None:
-        return self._read(self.root / "review" / f"{digest}.json")
+        """A receipt written before reviews reported `completed` may hold a review that stopped short: it is not
+        used, so the next `review` of that diff runs in full."""
+        receipt = self._read(self.root / "review" / f"{digest}.json")
+        return receipt if receipt and receipt.get("completed") is True else None
 
     def review_pointer(self, head: str) -> dict | None:
         return self._read(self.root / "heads" / f"{head}.json")
@@ -504,6 +507,10 @@ class EvidenceCommands:
         previous = next((entry for entry in reversed(self.store.rounds(key)) if entry["head"] != head
                          and self.repository.is_ancestor(entry["head"])), None) if key else None
         earlier = self.store.review_by_digest(previous["digest"]) if previous else None
+        if previous and earlier is not None:
+            # The receipt is shared by every working copy and the local history is not: a full review elsewhere (for
+            # example the first one after receipts began to record `completed`) restarts the count.
+            previous = {**previous, "round": earlier.get("round", previous["round"])}
         if previous and earlier is not None and previous["round"] >= MAX_ROUNDS:
             open_blocking = [item for index, item in enumerate(earlier["findings"], 1)
                              if blocks(item) and str(index) not in earlier.get("disputes", {})]
@@ -555,6 +562,7 @@ class EvidenceCommands:
             "reviewers": [*(self._reviewers(earlier) if number > 1 and earlier else []), reviewer.label],
             "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
             "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
+            "completed": True,  # the reviewer said so (performed): receipts without it are not reused
             "warnings": list(reviewer.warnings),
             "large_diff": large,
             "round": number,

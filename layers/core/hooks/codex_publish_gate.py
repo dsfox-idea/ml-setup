@@ -155,8 +155,9 @@ class PublishGate:
         except (OSError, ValueError) as error:  # a verdict cut off mid-write is no verdict
             log(f"unreadable verdict {mark}: {error}")
             previous = None
-        # Only a whole verdict counts: one without a boolean `blocking` decided nothing.
-        if isinstance(previous, dict) and isinstance(previous.get("blocking"), bool):
+        # Only a whole verdict counts: one without a boolean `blocking` decided nothing, and a mark written before
+        # reviews reported `completed` may hold a review that stopped short: review again.
+        if isinstance(previous, dict) and isinstance(previous.get("blocking"), bool) and previous.get("completed") is True:
             if previous.get("blocking"):
                 return "warn", (
                     tr("Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. Отчет: {report}", report=previous.get('report', ''))
@@ -196,7 +197,7 @@ class PublishGate:
         # Remembered always, so a second publication of a diff with blocking findings passes with a warning; `retry`
         # (a failed rerun, a missing PR commit) makes a verdict without them be reviewed again.
         MARKS.mkdir(parents=True, exist_ok=True)
-        mark.write_text(json.dumps({"blocking": bool(blocking), "report": str(report),
+        mark.write_text(json.dumps({"blocking": bool(blocking), "report": str(report), "completed": True,
                                     "retry": not settled(reviewer.warnings)}), encoding="utf-8")
         listing = "\n".join(
             f"- {item['priority']} {item['file']}:{item['line']} — {item['title']} "

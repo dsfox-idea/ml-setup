@@ -49,7 +49,9 @@ ENGLISH = {
     "требований. Найди реальные дефекты.\n\nНаходка — реальный дефект: дискретный и исправимый, внесенный этим "
     "изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо "
     "затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. Перечисли все "
-    "находки P0–P2; P3 — не больше трех самых полезных, по убыванию пользы, body одной строкой, proof пустой. Без похвал и пересказа диффа.\n\n{checklist}\n\n{tools}\n\nОтвет — JSON по схеме: summary "
+    "находки P0–P2; P3 — не больше трех самых полезных, по убыванию пользы, body одной строкой, proof пустой. Без похвал и пересказа диффа. Запуск неинтерактивный: собеседника нет, не жди согласования "
+    "плана или ответов на вопросы, сразу выполни ревью и верни ответ по схеме.\n\n{checklist}\n\n{tools}\n\nОтвет — JSON по схеме: completed (true, если ты проверил "
+    "весь дифф; false, если остановился раньше, например ждешь согласования или ответа), summary "
     "(1–3 предложения по-русски), findings (priority, file, line, title, body по-русски; body — один абзац с условием, "
     "при котором дефект проявляется; proof) и fixed (номера находок прошлого круга, исправление которых ты проверил по "
     "диффу; в первом круге — пустой список).\n\nОписание PR:\n{description}\n\nДифф (без документации):\n{patch}\n":
@@ -58,8 +60,10 @@ ENGLISH = {
         "defect: discrete and fixable, introduced by this change, affecting correctness, performance, security or "
         "maintainability, with provably affected code rather than a guess. Levels: P0 blocks, P1 urgent, P2 normal, "
         "P3 nice to have. List every P0–P2 finding; P3: at most the three most useful, most useful first, body on one line, proof empty. "
-        "No praise and no retelling of the diff.\n\n{checklist}"
-        "\n\n{tools}\n\nThe answer is JSON by the schema: summary (1–3 sentences in English), findings (priority, "
+        "No praise and no retelling of the diff. The run is non-interactive: nobody will answer, so do not wait for a "
+        "plan approval or answers to questions; review right away and return the answer by the schema.\n\n{checklist}"
+        "\n\n{tools}\n\nThe answer is JSON by the schema: completed (true if you checked the whole diff; false if you "
+        "stopped earlier, for example waiting for an approval or an answer), summary (1–3 sentences in English), findings (priority, "
         "file, line, title, body in English; body is one paragraph with the condition under which the defect shows; "
         "proof) and fixed (the numbers of the previous round's findings whose fix you checked in the diff; an empty "
         "list in the first round).\n\nPR description:\n{description}\n\nDiff (without documentation):\n{patch}\n",

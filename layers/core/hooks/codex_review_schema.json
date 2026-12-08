@@ -2,11 +2,16 @@
   "type": "object",
   "additionalProperties": false,
   "required": [
+    "completed",
     "summary",
     "findings",
     "fixed"
   ],
   "properties": {
+    "completed": {
+      "type": "boolean",
+      "description": "false when the review stopped before the whole diff was checked, for example waiting for an approval or an answer"
+    },
     "summary": {
       "type": "string"
     },
