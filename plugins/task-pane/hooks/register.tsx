@@ -1,0 +1,135 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import { Nudge, STATUSES, StatemProbe, TaskPlan } from './logic'
+
+const PANE = 'task-pane'
+const TITLE = 'Plan'
+const TOOL = 'task_plan'
+const TOOL_NAME = `mcp__task-pane__${TOOL}`
+
+// Change a tag when the stored value's fields change: it declines what an earlier version stored.
+const stepsAtom = atom({ plugin: 'task-pane', key: 'steps' } as const, [], { shape: 'steps-1' })
+const statemAtom = atom({ plugin: 'task-pane', key: 'statem' } as const, null, { shape: 'statem-1' })
+const trackerAtom = atom({ plugin: 'task-pane', key: 'tracker' } as const, Nudge.initial(), { shape: 'tracker-1' })
+
+const DESCRIPTION =
+  "Keeps the step list of the current task in the user's side pane, which shows what is left and the step under way. " +
+  'Call it at the start of any task with three or more steps (after a plan is approved: with that plan\'s steps), ' +
+  'and again whenever a step starts, finishes, gets blocked, or the plan changes. Always send the whole list. ' +
+  'At most one step is in_progress. Titles are short (under 80 characters), in the language you speak with the user. ' +
+  'An empty list clears the pane.'
+
+const SCHEMA = {
+  type: 'object',
+  properties: {
+    steps: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'What the step does, short' },
+          status: { type: 'string', enum: [...STATUSES] },
+          note: { type: 'string', description: 'Optional: why it is blocked or skipped' },
+        },
+        required: ['title', 'status'],
+      },
+    },
+  },
+  required: ['steps'],
+}
+
+const ICONS = { in_progress: '▶', pending: '○', blocked: '⏸' } as const
+
+const showStatus = async ($: EngineInterface) => {
+  $.ui.status(new TaskPlan(await read($, stepsAtom)).statusLine())
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    await $.command.register({ name: PANE, description: 'Show the steps of the current task in a side pane' })
+    await $.tool.register({ name: TOOL, description: DESCRIPTION, inputSchema: SCHEMA, isDeferred: false })
+    if (!new TaskPlan(await read($, stepsAtom)).isEmpty) {
+      await showStatus($)
+      void $.ui.open({ id: PANE, title: TITLE })
+    }
+    return next(e)
+  })
+
+  on('command.run', { command: PANE }, async $ => {
+    await $.ui.open({ id: PANE, title: TITLE })
+    return { text: 'Task pane opened.' }
+  }).catch(($, e, next) => next(e))
+
+  on('tool.call', { tool: TOOL_NAME }, async ($, e) => {
+    const parsed = TaskPlan.parse(e)
+    if ('error' in parsed) return { deny: `task_plan: ${parsed.error}` }
+    const plan = parsed.plan
+    const before = new TaskPlan(await read($, stepsAtom))
+    await update($, stepsAtom, () => plan.steps.slice())
+    // The same list sent again changes nothing, so the count of calls without a change goes on.
+    if (!plan.sameAs(before)) await update($, trackerAtom, () => Nudge.initial())
+    // A cleared list ends the task: the next one may run without StateM.
+    if (plan.isEmpty) await update($, statemAtom, () => null)
+    await showStatus($)
+    // Opened by itself once per list: a pane the person closed stays closed while steps are ticked.
+    if (before.isEmpty && !plan.isEmpty) void $.ui.open({ id: PANE, title: TITLE })
+    return { result: plan.describe() }
+  })
+
+  on('tool.call', async ($, e, next) => {
+    const ran = await next(e)
+    if (e.tool === TOOL_NAME) return ran
+    try {
+      const command = e.tool === 'Bash' ? String((e as unknown as { command?: unknown }).command ?? '') : undefined
+      const answered = ran.deny === undefined && !ran.isError
+      if (command !== undefined && answered) {
+        const run = StatemProbe.from(command, ran.text ?? '')
+        if (run) await update($, statemAtom, () => run)
+      }
+      const plan = new TaskPlan(await read($, stepsAtom))
+      // An approved plan: ExitPlanMode answered (a hook earlier in line may take the attachment that says so).
+      const exited = e.tool === 'ExitPlanMode' && answered
+      // Counted, judged and reset in one update: calls that end together send one reminder, not one each.
+      let reminder: string | undefined
+      await update($, trackerAtom, tracker => {
+        const counted = { sinceUpdate: tracker.sinceUpdate + 1, planExited: tracker.planExited || exited }
+        reminder = ran.deny === undefined ? Nudge.due(counted, plan, answered ? command : undefined) : undefined
+        return reminder === undefined ? counted : Nudge.initial()
+      })
+      if (reminder === undefined || ran.deny !== undefined) return ran
+      $.ui.log(`task-pane: reminded after ${e.tool}`, { to: 'debug' })
+      return { ...ran, context: [...(ran.context ?? []), reminder] }
+    } catch (error) {
+      $.ui.log(`task-pane: tool.call ${e.tool} failed: ${String(error)}`, { to: 'debug' })
+      return ran
+    }
+  }).catch(($, e, next) => next(e))
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    const plan = new TaskPlan(await read($, stepsAtom))
+    const run = await read($, statemAtom)
+    const open = [...plan.open].sort((a, b) => Number(b.status === 'in_progress') - Number(a.status === 'in_progress'))
+
+    return (
+      <Box flexDirection="column">
+        {run && <Text color="suggestion" wrap="truncate-end">{`◆ statem ${run.runId}: ${run.node}`}</Text>}
+        {plan.isEmpty && <Text dimColor>No steps yet.</Text>}
+        {open.map(step => (
+          <Box flexDirection="column">
+            <Text
+              bold={step.status === 'in_progress'}
+              color={step.status === 'in_progress' ? 'success' : step.status === 'blocked' ? 'warning' : undefined}
+              wrap="truncate-end"
+            >
+              {`${ICONS[step.status as keyof typeof ICONS]} ${step.title}`}
+            </Text>
+            {step.note && <Text dimColor wrap="truncate-end">{`  ${step.note}`}</Text>}
+          </Box>
+        ))}
+        {!plan.isEmpty && <Text dimColor>{`✓ ${plan.progress}`}</Text>}
+      </Box>
+    )
+  })
+}

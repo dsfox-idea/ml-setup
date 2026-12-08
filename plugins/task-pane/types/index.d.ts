@@ -1,0 +1,18 @@
+export type StepStatus = 'pending' | 'in_progress' | 'done' | 'blocked' | 'skipped'
+
+export type Step = { title: string; status: StepStatus; note?: string }
+
+export type StatemRun = { runId: string; node: string }
+
+export type Tracker = {
+  // Tool calls since the step list last changed, or since the last reminder.
+  sinceUpdate: number
+  // Plan mode ended and no step list has come since.
+  planExited: boolean
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    'task-pane': { steps: Shaped<Step[]>; statem: Shaped<StatemRun | null>; tracker: Shaped<Tracker> }
+  }
+}

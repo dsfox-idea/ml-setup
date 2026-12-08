@@ -18,6 +18,7 @@ stronger wording.
 | After a publishing command is recognised, any failure of a gate denies it | `layers/core/hooks/test_review_gate.py`, `test_review_proof.py::CodexHookFailureTest` |
 | Before a PR is published: tests on HEAD, a test that fails on the base, an independent review | `layers/core/hooks/review_gate.py` with the receipts of `review_evidence.py` |
 | Shell commands are read with `review_common.ShellCommand` only | `layers/core/hooks/test_one_shell_parser.py` |
+| The task-pane list stays current: Claude is reminded after 15 tool calls without a change, after a commit, push, PR or StateM step, and once after an approved plan (BUILD-8) | `plugins/task-pane/hooks/logic.ts` (`Nudge`); `claude plugin test plugins/task-pane` |
 | No backtick inside a double-quoted interpreter script | `layers/core/hooks/shell_quoting.py` |
 | Every Russian text of the hooks has an English one with the same fields; marks the hooks search for are found in either language | `layers/core/hooks/test_hook_text.py` |
 

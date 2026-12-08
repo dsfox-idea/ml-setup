@@ -89,7 +89,7 @@ def check_installed(agents: list[str]) -> None:
             assert any(script in command for command in hook_commands(settings)), f"{script} hook missing"
         data = json.loads(text(settings))
         assert data["tui"] == "fullscreen", "fullscreen layout missing"
-        assert {"bg-watch@ml-setup", "plan-pane@ml-setup"} <= set(data.get("enabledPlugins", {})), data.get("enabledPlugins")
+        assert {"bg-watch@ml-setup", "task-pane@ml-setup"} <= set(data.get("enabledPlugins", {})), data.get("enabledPlugins")
     else:
         assert not any("phase_context.py" in command for command in hook_commands(settings)), "Claude hooks without Claude"
     if "codex" in agents:

@@ -266,7 +266,7 @@ ENGLISH = {
     # wizard
     "подписка Claude Pro/Max/Team или API-ключ": "a Claude Pro/Max/Team subscription or an API key",
     "подписка ChatGPT или API-ключ": "a ChatGPT subscription or an API key",
-    "Плагины Claude Code (bg-watch, plan-pane, LSP)": "Claude Code plugins (bg-watch, plan-pane, LSP)",
+    "Плагины Claude Code (bg-watch, task-pane, LSP)": "Claude Code plugins (bg-watch, task-pane, LSP)",
     "Входы в аккаунты (в конце сетапа, через браузер)": "Sign-ins to the accounts (at the end of the setup, in a browser)",
     "Установка GitHub CLI (без нее GitHub MCP не подключится)": "GitHub CLI installation (GitHub MCP needs it)",
     "Агенты (Claude Code / Codex)": "Agents (Claude Code / Codex)",

@@ -17,7 +17,7 @@ log = logging.getLogger("ml_setup")
 
 AGENT_TITLES = {"claude": "Claude Code", "codex": "Codex"}
 AGENT_NEEDS = {"claude": "подписка Claude Pro/Max/Team или API-ключ", "codex": "подписка ChatGPT или API-ключ"}
-STEP_LABELS = {"plugins": "Плагины Claude Code (bg-watch, plan-pane, LSP)",
+STEP_LABELS = {"plugins": "Плагины Claude Code (bg-watch, task-pane, LSP)",
                "logins": "Входы в аккаунты (в конце сетапа, через браузер)",
                "gh": "Установка GitHub CLI (без нее GitHub MCP не подключится)"}
 SECTIONS = [
