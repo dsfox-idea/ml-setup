@@ -68,11 +68,26 @@ class GitPublicationTest(HermeticTest):
 
 class ShellDirectoryTest(HermeticTest):
     def test_cd_after_shell_keywords_and_builtin_moves_the_next_command(self):
-        for line in ("{ cd /x; git push; }", "if true; then cd /x; git push; fi", "builtin cd /x && git push",
-                     "command cd /x && git push", "while true; do cd /x; git push; done"):
+        for line in ("{ cd /x; git push; }", "builtin cd /x && git push", "command cd /x && git push",
+                     "builtin cd -- /x && git push", "X=1 cd /x && git push"):
             with self.subTest(line=line):
-                self.assertEqual([directory for _words, directory in ShellCommand(line).launched(Path("/tmp"), {"git"})],
-                                 [Path("/x")])
+                self.assertEqual(self.directories(line), [Path("/x")])
+
+    def test_a_cd_that_may_not_run_leaves_the_directory_unresolved(self):
+        for line in ("if false; then cd /x; fi; git push", "if c; then :; else cd /x; fi; git push",
+                     "while c; do cd /x; done; git push", "if c; then cd /x; git push; fi"):
+            with self.subTest(line=line):
+                self.assertIn("$", str(self.directories(line)[0]))
+
+    def test_a_cd_in_another_process_does_not_move_the_shell(self):
+        for line in ("env cd /x; git push", "nohup cd /x; git push", "timeout 5 cd /x; git push"):
+            with self.subTest(line=line):
+                self.assertEqual(self.directories(line), [Path("/tmp")])
+        self.assertEqual(ShellCommand.program(["builtin", "git", "push"]), ["builtin", "git", "push"])
+
+    @staticmethod
+    def directories(line: str) -> list[Path]:
+        return [directory for _words, directory in ShellCommand(line).launched(Path("/tmp"), {"git"})]
 
 
 class WorkplaceAdapterTest(HermeticTest):

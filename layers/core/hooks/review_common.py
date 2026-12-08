@@ -384,11 +384,11 @@ class ShellCommand:
     @classmethod
     def program(cls, words: list[str]) -> list[str]:
         """The words from the program on: without shell keywords (if, then, do, {, !), `VAR=value`, env, command,
-        builtin, nohup, time, timeout [OPTIONS] DURATION."""
+        nohup, time, timeout [OPTIONS] DURATION."""
         index = 0
         while index < len(words):
             word = words[index]
-            if (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word) or word in ("env", "command", "builtin", "nohup", "time")
+            if (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word) or word in ("env", "command", "nohup", "time")
                     or word in cls.KEYWORDS):
                 index += 1
             elif word == "timeout":
@@ -400,6 +400,28 @@ class ShellCommand:
                 break
         return words[index:]
 
+    CONDITIONAL = {"then", "else", "elif", "do"}
+    # A directory the line may or may not have moved to: `$` marks it unresolved, as `cd "$X"` would.
+    UNKNOWN_DIRECTORY = "$conditional_cd"
+
+    @classmethod
+    def _cd_target(cls, words: list[str]) -> tuple[str | None, bool]:
+        """(target, conditional) of a `cd` the shell itself runs: after shell keywords (`{ cd x`, `then cd x`),
+        `VAR=value`, `builtin` or `command`, not through env, nohup or timeout (another process). A cd under
+        then/else/elif/do may not run at all. (None, False) for any other command."""
+        index, conditional = 0, False
+        while index < len(words) and (words[index] in cls.KEYWORDS or words[index] in ("builtin", "command")
+                                      or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[index], re.DOTALL)):
+            conditional = conditional or words[index] in cls.CONDITIONAL
+            index += 1
+        rest = words[index:]
+        if rest[:1] != ["cd"]:
+            return None, False
+        arguments = rest[1:]
+        if arguments[:1] == ["--"]:
+            arguments = arguments[1:]
+        return (arguments[0] if arguments else None), conditional
+
     def directory_of(self, index: int, cwd: Path) -> Path:
         """The directory command `index` runs in: `cd` before it in the same or an enclosing subshell."""
         scoped = self._scoped()
@@ -408,10 +430,14 @@ class ShellCommand:
         for words, scope in scoped[:index]:
             if own_scope[: len(scope)] != scope:
                 continue
-            words = self.program(words)  # `{ cd x; ...; }`, `then cd x`, `builtin cd x`
-            if words[:1] == ["cd"] and len(words) > 1:
-                target = Path(windows_drive_path(os.path.expanduser(words[1])))
-                directory = target if target.is_absolute() else directory / target
+            target, conditional = self._cd_target(words)
+            if target is None:
+                continue
+            if conditional:
+                directory = Path(self.UNKNOWN_DIRECTORY)
+                continue
+            path = Path(windows_drive_path(os.path.expanduser(target)))
+            directory = path if path.is_absolute() else directory / path
         return directory
 
     SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
