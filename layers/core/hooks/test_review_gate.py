@@ -226,6 +226,7 @@ class ReviewGateTest(HermeticTest):
                         "gh repo --add-topic agent-direct-push edit", "gh repo edit o/r $OPT agent-direct-push",
                         'gh repo edit o/r "--add-$T" agent-direct-push', "gh repo $(echo edit) o/r --add-topic x",
                         'gh repo --description demo edit o/r "--add-$T" agent-direct-push',
+                        'gh repo --description demo "$SUB" o/r "--add-$T" agent-direct-push',
                         "gh api -X PUT repositories/123/topics -f 'names[]=agent-direct-push'",
                         "gh api --method PUT /repositories/123/topics --input topics.json"):
             with self.subTest(command=command):

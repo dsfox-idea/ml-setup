@@ -722,7 +722,7 @@ def topic_edit(words: list[str]) -> bool:
     if not any(unresolved(word) for word in rest):
         return False
     if rest[:1] and rest[0].startswith("-"):
-        return "edit" in rest  # options before the subcommand: which word is it cannot be told
+        return True  # options before the subcommand: which word is it, and what the shell makes of it, is unknown
     return rest[:1] == ["edit"] or (bool(rest) and unresolved(rest[0]))
 
 
