@@ -108,7 +108,9 @@ class ShellDirectoryTest(HermeticTest):
                 self.assertEqual(self.directories(line), [Path("/srv/x")])
         # In a line with a compound command even a plain cd may not run where it stands.
         self.assertIn("$", str(self.directories("{ cd /srv/y; }; cd /srv/x && git push")[0]))
-        self.assertEqual(self.directories("cd /srv && cd -- -x && git push"), [Path("/srv/-x")])
+        for line in ("cd /srv && cd -- -x && git push", "cd /srv && cd -- - && git push", "cd -; git push"):
+            with self.subTest(line=line):
+                self.assertIn("$", str(self.directories(line)[0]))
 
     def test_any_other_cd_leaves_the_directory_unresolved(self):
         for line in ("{ cd /srv/x; git push; }", "builtin cd /srv/x && git push", "command cd /srv/x && git push",
