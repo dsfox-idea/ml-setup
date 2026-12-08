@@ -718,18 +718,20 @@ def topic_edit(words: list[str]) -> bool:
         return False
     if any(word.partition("=")[0] == "--add-topic" for word in words[2:]):
         return True
-    rest, index = words[2:], 0
-    while index < len(rest) and rest[index].startswith("-"):
-        index += 2 if rest[index] in ("-R", "--repo") else 1
-    subcommand = rest[index] if index < len(rest) else ""
-    return (subcommand == "edit" or unresolved(subcommand)) and any(unresolved(word) for word in rest)
+    rest = words[2:]
+    if not any(unresolved(word) for word in rest):
+        return False
+    if rest[:1] and rest[0].startswith("-"):
+        return "edit" in rest  # options before the subcommand: which word is it cannot be told
+    return rest[:1] == ["edit"] or (bool(rest) and unresolved(rest[0]))
 
 
 def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path]]:
     """(action, repository slug or None for the current repository, host, directory) for every gh call of the line
     that merges, writes or hides what it does."""
     found: list[tuple[str, str | None, str, Path]] = []
-    default_host = os.environ.get("GH_HOST") or "github.com"
+    # GH_HOST set in the line (`GH_HOST=x gh ...`, `export GH_HOST=x`) points gh elsewhere than the hook sees.
+    default_host = UNKNOWN if re.search(r"\bGH_HOST=", command) else os.environ.get("GH_HOST") or "github.com"
     for words, directory in ShellCommand(command).launched(cwd, {"gh"}):
         if topic_edit(words):
             # Values can arrive as globs, CSV quoting or through xargs: an agent adds no topics at all.
@@ -744,7 +746,8 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
             call = GhApiCall(words)
             action = call.action()
             if action:
-                found.append((action, call.slug(), call.hostname, directory))
+                hostname = call.hostname if call.hostname != (os.environ.get("GH_HOST") or "github.com") else default_host
+                found.append((action, call.slug(), hostname, directory))
     return found
 
 
@@ -827,7 +830,8 @@ def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: 
 
     def exempt(slug: str | None, host: str, directory: Path) -> bool:
         if not slug:
-            return exempt_safely(protected, directory, "origin")
+            # The current repository: its origin speaks only for writes to the host the line talks to.
+            return host.lower() == ProtectedBranches.GITHUB and exempt_safely(protected, directory, "origin")
         try:
             return bool(protected.exempt_slug(slug, host.lower() == ProtectedBranches.GITHUB))
         except Exception:  # noqa: BLE001 - a failure to tell is no exemption
@@ -837,18 +841,21 @@ def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: 
         return deny(tr("Запись кода или веток через `gh api` заблокирована: код попадает в репозиторий через push рабочей ветки и PR."))
     directory = gated_directory(command, cwd, pull_requests)
     if directory is not None:
-        # Evidence first: an exempt repository is asked about (GitHub may be asked) only when evidence is missing.
+        # Evidence first: an exempt repository is asked about (GitHub may be asked) only when evidence is missing,
+        # inside what is left of the budget. The exemption lifts the evidence requirement only.
+        def exempt_in_time() -> bool:
+            done, answer = within(DEADLINE - (time.monotonic() - started), lambda: exempt_safely(protected, directory, "origin"))
+            return bool(done and answer)
+
         try:
             finished, verdict = within(DEADLINE - (time.monotonic() - started), lambda: Evidence(Repository(directory)).verdict())
         except Exception as error:  # noqa: BLE001 - a publication whose evidence was not checked does not go out
-            if exempt_safely(protected, directory, "origin"):
-                return None
-            return deny(tr("Публикация PR заблокирована: доказательства не проверены ({name}: {error})", name=type(error).__name__, error=error))
+            if not exempt_in_time():
+                return deny(tr("Публикация PR заблокирована: доказательства не проверены ({name}: {error})", name=type(error).__name__, error=error))
+            finished, verdict = True, None
         if not finished:
-            if exempt_safely(protected, directory, "origin"):
-                return None
             return deny(tr("Публикация PR заблокирована: доказательства не проверены за {deadline} с. Повтори команду.", deadline=DEADLINE))
-        if not verdict.passed and not exempt_safely(protected, directory, "origin"):
+        if verdict is not None and not verdict.passed and not exempt_in_time():
             reason = tr("Публикация PR заблокирована, не хватает доказательств:\n- ") + "\n- ".join(verdict.problems)
             if verdict.warnings:
                 reason += tr("\nПредупреждения:\n- ") + "\n- ".join(verdict.warnings)

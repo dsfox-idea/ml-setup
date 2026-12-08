@@ -225,6 +225,7 @@ class ReviewGateTest(HermeticTest):
                         "gh api graphql -f query='mutation { updateTopics(input: {repositoryId: \"x\", topicNames: [\"a\"]}) { clientMutationId } }'",
                         "gh repo --add-topic agent-direct-push edit", "gh repo edit o/r $OPT agent-direct-push",
                         'gh repo edit o/r "--add-$T" agent-direct-push', "gh repo $(echo edit) o/r --add-topic x",
+                        'gh repo --description demo edit o/r "--add-$T" agent-direct-push',
                         "gh api -X PUT repositories/123/topics -f 'names[]=agent-direct-push'",
                         "gh api --method PUT /repositories/123/topics --input topics.json"):
             with self.subTest(command=command):
@@ -369,6 +370,14 @@ class ReviewGateTest(HermeticTest):
             answer = self.decide("gh pr create", slow)
         self.assertTrue(self.denied(answer))
         self.assertLess(time.monotonic() - started, 1.5)
+
+    def test_an_exempt_repository_without_evidence_still_gets_the_merge_question(self):
+        crashed = mock.Mock(**{"verdict.side_effect": KeyError("digest")})
+        answer = self.decide("gh pr create --fill && gh pr merge --squash", crashed, branches=Branches(exempt={"origin"}))
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "ask")
+        slow = mock.Mock(**{"verdict.side_effect": lambda: time.sleep(2)})
+        with mock.patch.object(review_gate, "DEADLINE", 0.2):
+            self.assertTrue(self.denied(self.decide("gh pr create", slow, branches=Branches(exempt={"origin"}))))
 
     def test_a_crash_before_a_publication_is_recognised_lets_the_command_through(self):
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -711,6 +720,16 @@ class ProtectedBranchesTest(HermeticTest):
                 self.assertEqual(self.decide(command, topics=topics)["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertEqual(topics.asked, [])
         self.assertIsNone(self.decide("gh api -X PUT repos/o/r/contents/a -f message=x", topics=topics))
+
+    def test_gh_api_writes_elsewhere_get_no_exemption_through_origin(self):
+        self.git("-C", str(self.work), "remote", "set-url", "origin", "https://github.com/o/r.git")
+        topics = Topics({"o/r": {"agent-direct-push"}})
+        for command in ("gh api --hostname ghe.example -X PUT 'repos/{owner}/{repo}/contents/a' -f message=x",
+                        "GH_HOST=ghe.example gh api -X PUT repos/o/r/contents/a -f message=x",
+                        "export GH_HOST=ghe.example; gh api -X PUT repos/o/r/contents/a -f message=x"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command, topics=topics)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIsNone(self.decide("gh api -X PUT 'repos/{owner}/{repo}/contents/a' -f message=x", topics=topics))
 
     def test_a_pr_update_with_evidence_does_not_ask_github_about_topics(self):
         self.git("-C", str(self.work), "remote", "set-url", "origin", "https://github.com/o/r.git")
