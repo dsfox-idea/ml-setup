@@ -87,10 +87,13 @@ def overrun() -> None:
 class PublishGate:
     """Reviews a publication once per diff and decides whether it may proceed."""
 
-    def __init__(self, publication: Publication):
+    def __init__(self, publication: Publication, status: int = ReviewSandbox.CLEANUP):
         self.publication = publication
         # The hook's time runs from here: the diff and the review copy count against CodexReviewer.TIMEOUT.
         self.deadline = time.monotonic() + CodexReviewer.TIMEOUT
+        # Seconds for the status of a working copy used in place after the review: the hook keeps the short default
+        # to stay inside its own limit, a manual run waits as long as that status needs (a large arc copy: minutes).
+        self.status = status
 
     def revision(self) -> str | None:
         """The commit the published code is at, for the review copy; None when this clone does not have it."""
@@ -181,7 +184,8 @@ class PublishGate:
                                                     no_runs=tr("коммита PR нет в этом клоне (git fetch)"))
             else:
                 # A copy to run reproductions in (git worktree at the PR's commit, or the working copy checked after).
-                sandbox = ReviewSandbox(self.publication.repo, workdir, VcsRegistry.for_name(self.publication.vcs), revision)
+                sandbox = ReviewSandbox(self.publication.repo, workdir, VcsRegistry.for_name(self.publication.vcs),
+                                        revision, self.status)
                 with sandbox as cwd:
                     verdict = reviewer.review_and_prove(source.description(), patches.text(), cwd, sandbox.scratch,
                                                         self.deadline)
@@ -282,7 +286,8 @@ def manual(arguments: list[str]) -> int:
     vcs, pr = (options.vcs, options.pr) if options.pr else ("gh", options.gh_pr)
     action = "layer" if options.base else "publish"
     publication = Publication(vcs, action, Path(options.repo), pr, options.base, None, options.head)
-    decision, message = PublishGate(publication).check()
+    # Nothing limits a run from the command line: a working copy reviewed in place may take minutes to report status.
+    decision, message = PublishGate(publication, ReviewSandbox.STATUS).check()
     print(decision.upper())
     print(message)
     return 2 if decision == "deny" else 0
