@@ -49,7 +49,7 @@ ENGLISH = {
     "требований. Найди реальные дефекты.\n\nНаходка — реальный дефект: дискретный и исправимый, внесенный этим "
     "изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо "
     "затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. Перечисли все "
-    "подходящие находки. Без похвал и пересказа диффа. Запуск неинтерактивный: собеседника нет, не жди согласования "
+    "находки P0–P2; P3 — не больше трех самых полезных, по убыванию пользы, body одной строкой, proof пустой. Без похвал и пересказа диффа. Запуск неинтерактивный: собеседника нет, не жди согласования "
     "плана или ответов на вопросы, сразу выполни ревью и верни ответ по схеме.\n\n{checklist}\n\n{tools}\n\nОтвет — JSON по схеме: completed (true, если ты проверил "
     "весь дифф; false, если остановился раньше, например ждешь согласования или ответа), summary "
     "(1–3 предложения по-русски), findings (priority, file, line, title, body по-русски; body — один абзац с условием, "
@@ -59,10 +59,11 @@ ENGLISH = {
         "reviewers, and its description: the source of the requirements. Find real defects.\n\nA finding is a real "
         "defect: discrete and fixable, introduced by this change, affecting correctness, performance, security or "
         "maintainability, with provably affected code rather than a guess. Levels: P0 blocks, P1 urgent, P2 normal, "
-        "P3 nice to have. List every finding that qualifies. No praise and no retelling of the diff. The run is "
-        "non-interactive: nobody will answer, so do not wait for a plan approval or answers to questions; review "
-        "right away and return the answer by the schema.\n\n{checklist}"
-        "\n\n{tools}\n\nThe answer is JSON by the schema: completed (true if you checked the whole diff; false if you stopped earlier, for example waiting for an approval or an answer), summary (1–3 sentences in English), findings (priority, "
+        "P3 nice to have. List every P0–P2 finding; P3: at most the three most useful, most useful first, body on one line, proof empty. "
+        "No praise and no retelling of the diff. The run is non-interactive: nobody will answer, so do not wait for a "
+        "plan approval or answers to questions; review right away and return the answer by the schema.\n\n{checklist}"
+        "\n\n{tools}\n\nThe answer is JSON by the schema: completed (true if you checked the whole diff; false if you "
+        "stopped earlier, for example waiting for an approval or an answer), summary (1–3 sentences in English), findings (priority, "
         "file, line, title, body in English; body is one paragraph with the condition under which the defect shows; "
         "proof) and fixed (the numbers of the previous round's findings whose fix you checked in the diff; an empty "
         "list in the first round).\n\nPR description:\n{description}\n\nDiff (without documentation):\n{patch}\n",
@@ -76,15 +77,15 @@ ENGLISH = {
         "description; tests that check the implementation instead of the behaviour.",
     "Ты работаешь в {where}: можно читать файлы, запускать тесты и писать свои скрипты воспроизведения {files}. "
     "Исходники проекта не исправляй. Сети нет. Не запускай рекурсивный поиск от корня большого монорепозитория: читай "
-    "файлы из диффа и соседние каталоги.\n\nКаждую находку подтверди запуском. В proof: command — одна строка для shell "
+    "файлы из диффа и соседние каталоги.\n\nКаждую находку P0–P2 подтверди запуском, P3 не воспроизводи. В proof: command — одна строка для shell "
     "из текущего каталога, которая показывает дефект (тест, скрипт воспроизведения, вызов); observed — дословный кусок "
     "ее вывода, который показывает дефект; expected — что должно было получиться. Команду потом выполнят заново и "
     "сверят вывод с observed. Не смог воспроизвести — оставь command, observed и expected пустыми строками: находку "
     "покажут как неподтвержденную, публикацию она не остановит.":
         "You work in {where}: you may read files, run tests and write your own reproduction scripts {files}. Do not "
         "fix the project's sources. There is no network. Do not run a recursive search from the root of a large "
-        "monorepo: read the files of the diff and the directories next to them.\n\nConfirm every finding with a "
-        "run. In proof: command is one shell line from the current directory that shows the defect (a test, a "
+        "monorepo: read the files of the diff and the directories next to them.\n\nConfirm every P0–P2 finding with a "
+        "run, do not reproduce P3. In proof: command is one shell line from the current directory that shows the defect (a test, a "
         "reproduction script, a call); observed is a verbatim piece of its output that shows the defect; expected "
         "is what should have come out. The command is run again later and its output compared with observed. If "
         "you could not reproduce it, leave command, observed and expected as empty strings: the finding is shown "
@@ -196,9 +197,15 @@ ENGLISH = {
         "a third review round is not needed: round {round} (HEAD {head}) left no blocking findings. Publish its HEAD "
         "and move new changes into a separate PR, or, if they cannot wait (a required CI failed, for example), run "
         "review --extra-round '<why>'; P2/P3 go to the follow-ups:\n",
-    "дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа сходится за 1-2 круга":
+    "дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа сходится за 1-2 круга; "
+    "если разделить нельзя, запусти review --large-diff '<почему>'":
         "the diff has {size} lines of code (more than {split_lines}): split the PR by topic, a smaller diff's review "
-        "converges in 1-2 rounds",
+        "converges in 1-2 rounds; if it cannot be split, run review --large-diff '<why>'",
+    "Дифф {size} строк кода больше {split_lines}; автор объяснил, почему его нельзя разделить на PR: {reason}\n\n":
+        "The diff has {size} lines of code, more than {split_lines}; the author explained why it cannot be split "
+        "into PRs: {reason}\n\n",
+    "дифф больше {split_lines} строк кода не разделен: {reason}":
+        "a diff over {split_lines} lines of code is not split: {reason}",
     # review_gate
     "Мерж PR — только по просьбе человека.": "A PR is merged only at a person's request.",
     "Push заблокирован: не удалось заранее определить ветку (переменная, подстановка или неизвестная текущая ветка), а "
