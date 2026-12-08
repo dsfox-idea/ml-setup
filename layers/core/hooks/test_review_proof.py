@@ -1016,10 +1016,12 @@ class CodexHookFailureTest(HermeticTest):
             (repo / "a.py").write_text("x = 1\n")
             git("add", "-A", cwd=repo)
             git("commit", "-qm", "base", cwd=repo)
-            adding = top / "adding"
-            slow = programs / "git"  # a checkout of a big repository: `worktree add` takes its time
-            slow.write_text(f'#!/bin/sh\n[ "$1 $2" = "worktree add" ] && {{ : > "{adding}"; sleep 2; }}\n'
-                            f'exec "{real_git}" "$@"\n')
+            adding, fired = top / "adding", top / "fired"
+            # A checkout of a big repository: `worktree add` takes its time, here until the watchdog has fired.
+            slow = programs / "git"
+            slow.write_text(f'#!/bin/sh\nif [ "$1 $2" = "worktree add" ]; then\n  : > "{adding}"\n'
+                            f'  i=0; while [ ! -e "{fired}" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done\n'
+                            f'  sleep 1\nfi\nexec "{real_git}" "$@"\n')
             slow.chmod(0o755)
 
             class AtTheAdd(threading.Thread):
@@ -1034,6 +1036,7 @@ class CodexHookFailureTest(HermeticTest):
                     deadline = time.monotonic() + 20
                     while not adding.exists() and time.monotonic() < deadline:
                         time.sleep(0.02)
+                    fired.touch()
                     self.function()
 
                 def cancel(self):
@@ -1055,6 +1058,7 @@ class CodexHookFailureTest(HermeticTest):
                     mock.patch.object(codex_publish_gate.os, "_exit") as leave:
                 self.hook(parse={"return_value": mock.Mock()}, check={"new": gate})
                 self.wait_for(leave)
+            self.assertTrue(adding.exists(), "the watchdog fired without a running `worktree add`")
             time.sleep(2.5)  # an add that outlived the hook would have finished by now
             self.assertEqual(git("worktree", "list", cwd=repo).count("\n"), 1, "a review copy outlived the hook")
 
@@ -1162,11 +1166,11 @@ class CodexHookFailureTest(HermeticTest):
 class GateOfProofTest(HermeticTest):
     """The publish gate with the reviewer and the sandbox stubbed: what it decides and what it remembers."""
 
-    def gate(self, directory: Path, review, pr=None, revision="HEAD"):
+    def gate(self, directory: Path, review, pr=None, revision="HEAD", head=None):
         import codex_publish_gate
         from review_common import Publication
 
-        publication = Publication("gh", "create", directory, pr, "main", None)
+        publication = Publication("gh", "create", directory, pr, "main", None, head=head)
         source = mock.Mock(**{"patch.return_value": "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n",
                               "description.return_value": "req"})
         reviewer = mock.Mock(label="Codex", warnings=[])
@@ -1245,6 +1249,10 @@ class GateOfProofTest(HermeticTest):
         with tempfile.TemporaryDirectory() as directory, self.recorded({**clean, "head": "abc123"}):
             self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []}, pr="7")
             self.reviewer.review_and_prove.assert_called_once()
+        # The same PR with HEAD named on the command line (--head HEAD): that commit is known.
+        with tempfile.TemporaryDirectory() as directory, self.recorded({**clean, "head": "abc123"}):
+            self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []}, pr="7", head="HEAD")
+            self.reviewer.review_and_prove.assert_not_called()
         disputed = {"head": "abc123", "reviewer": codex, "summary": "s", "findings": [blocking], "disputes": {"1": "why"}}
         with tempfile.TemporaryDirectory() as directory, self.recorded(disputed):
             self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
@@ -1275,7 +1283,7 @@ class GateOfProofTest(HermeticTest):
         with tempfile.TemporaryDirectory() as directory:
             marks = Path(directory) / "marks"
             marks.mkdir()
-            for text in ("", "{}", '{"report": "r"}'):
+            for text in ("", "{}", '{"report": "r"}', '{"blocking": 0}', '{"blocking": "false"}'):
                 with self.subTest(text=text):
                     (marks / f"{PatchSet(self.PUBLISHED).digest()}.json").write_text(text, encoding="utf-8")
                     with mock.patch.object(codex_publish_gate, "MARKS", marks):

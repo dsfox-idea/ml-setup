@@ -115,8 +115,9 @@ class PublishGate:
         """The review_evidence receipt of the published commit when it is exactly this diff, Codex reviewed every round
         of it, and nothing in it stops publishing: the same reviewer is not run twice on the same code. A round reviews
         only the changes since the previous one, so a chain with a Claude round in it does not count."""
-        # An existing PR of a workplace adapter is at a commit this clone may not be at: "HEAD" says nothing about it.
-        if revision is None or (revision == "HEAD" and self.publication.pr):
+        # An existing PR of a workplace adapter without a named commit is at one this clone may not be at: the "HEAD"
+        # revision() puts in by default says nothing about it. A HEAD named on the command line is that commit.
+        if revision is None or (revision == "HEAD" and self.publication.pr and not self.publication.head):
             return None
         try:
             repository = Repository(self.publication.repo)
