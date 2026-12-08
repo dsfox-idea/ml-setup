@@ -507,6 +507,10 @@ class EvidenceCommands:
         previous = next((entry for entry in reversed(self.store.rounds(key)) if entry["head"] != head
                          and self.repository.is_ancestor(entry["head"])), None) if key else None
         earlier = self.store.review_by_digest(previous["digest"]) if previous else None
+        if previous and earlier is not None:
+            # The receipt is shared by every working copy and the local history is not: a full review elsewhere (for
+            # example the first one after receipts began to record `completed`) restarts the count.
+            previous = {**previous, "round": earlier.get("round", previous["round"])}
         if previous and earlier is not None and previous["round"] >= MAX_ROUNDS:
             open_blocking = [item for index, item in enumerate(earlier["findings"], 1)
                              if blocks(item) and str(index) not in earlier.get("disputes", {})]

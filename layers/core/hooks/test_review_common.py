@@ -212,6 +212,9 @@ class ReviewerTest(HermeticTest):
                     reviewer.review("requirements", "diff")
                 with self.assertRaisesRegex(RuntimeError, "without findings|did not complete"):
                     reviewer.review_and_prove("requirements", "diff", Path(directory), no_runs="no sandbox")
+                with mock.patch.object(review_common.SandboxSupport, "codex", return_value=None), \
+                        self.assertRaisesRegex(RuntimeError, "without findings|did not complete"):
+                    reviewer.review_and_prove("requirements", "diff", Path(directory), Path(directory))
             reply["text"] = '{"completed": true, "summary": "clean", "findings": [], "fixed": []}'
             self.assertEqual(reviewer.review("requirements", "diff")["findings"], [])
         claude = mock.Mock(ask=lambda prompt, schema: (json.loads(stopped[1]), None))

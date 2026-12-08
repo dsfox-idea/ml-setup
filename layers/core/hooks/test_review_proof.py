@@ -489,7 +489,7 @@ class ReviewRoundsTest(HermeticTest):
         def review_and_prove(description, patch, cwd, scratch=None, carried=()):
             self.calls.append((description, patch))
             self.carried.append(list(carried))
-            return self.answers.pop(0) if self.answers else {"summary": "ok", "findings": []}
+            return self.answers.pop(0) if self.answers else {"completed": True, "summary": "ok", "findings": []}
         reviewer = mock.Mock(label="R", cost_usd=0, warnings=[])
         reviewer.review_and_prove.side_effect = review_and_prove
         patcher = mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=reviewer)
@@ -578,6 +578,17 @@ class ReviewRoundsTest(HermeticTest):
         receipt = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).review_for(
             review_evidence.Repository(self.work).head())
         self.assertEqual(receipt["round"], 2)
+
+    def test_the_round_number_comes_from_the_receipt_not_the_local_history(self):
+        self.commit("b.py", "first = 1\n")
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.review()
+        # The same diff reviewed in full from another working copy: the shared receipt says round 1 again.
+        self.store.put_review({**self.receipt(), "round": 1})
+        self.commit("d.py", "third = 3\n")
+        self.assertEqual(self.review(), 0)
+        self.assertEqual(self.receipt()["round"], 2)
 
     def test_a_third_round_is_refused_when_the_second_left_nothing_blocking(self):
         self.commit("b.py", "first = 1\n")
