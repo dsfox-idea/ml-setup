@@ -19,7 +19,7 @@ from test_support import HermeticTest  # noqa: E402
 
 import review_common  # noqa: E402
 import review_evidence  # noqa: E402
-from review_common import GitAdapter, Publication, VcsAdapter, VcsRegistry  # noqa: E402
+from review_common import GitAdapter, Publication, ShellCommand, VcsAdapter, VcsRegistry  # noqa: E402
 
 
 class SampleAdapter(VcsAdapter):
@@ -64,6 +64,15 @@ class GitPublicationTest(HermeticTest):
         for command in ("gh pr create --draft", "gh pr view 3", "git push", "echo 'gh pr ready'", "vcsx pr publish 7"):
             with self.subTest(command=command):
                 self.assertIsNone(self.parse(command))
+
+
+class ShellDirectoryTest(HermeticTest):
+    def test_cd_after_shell_keywords_and_builtin_moves_the_next_command(self):
+        for line in ("{ cd /x; git push; }", "if true; then cd /x; git push; fi", "builtin cd /x && git push",
+                     "command cd /x && git push", "while true; do cd /x; git push; done"):
+            with self.subTest(line=line):
+                self.assertEqual([directory for _words, directory in ShellCommand(line).launched(Path("/tmp"), {"git"})],
+                                 [Path("/x")])
 
 
 class WorkplaceAdapterTest(HermeticTest):

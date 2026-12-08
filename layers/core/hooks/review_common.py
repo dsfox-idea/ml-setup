@@ -384,11 +384,11 @@ class ShellCommand:
     @classmethod
     def program(cls, words: list[str]) -> list[str]:
         """The words from the program on: without shell keywords (if, then, do, {, !), `VAR=value`, env, command,
-        nohup, time, timeout [OPTIONS] DURATION."""
+        builtin, nohup, time, timeout [OPTIONS] DURATION."""
         index = 0
         while index < len(words):
             word = words[index]
-            if (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word) or word in ("env", "command", "nohup", "time")
+            if (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", word) or word in ("env", "command", "builtin", "nohup", "time")
                     or word in cls.KEYWORDS):
                 index += 1
             elif word == "timeout":
@@ -408,7 +408,8 @@ class ShellCommand:
         for words, scope in scoped[:index]:
             if own_scope[: len(scope)] != scope:
                 continue
-            if words[0] == "cd" and len(words) > 1:
+            words = self.program(words)  # `{ cd x; ...; }`, `then cd x`, `builtin cd x`
+            if words[:1] == ["cd"] and len(words) > 1:
                 target = Path(windows_drive_path(os.path.expanduser(words[1])))
                 directory = target if target.is_absolute() else directory / target
         return directory
