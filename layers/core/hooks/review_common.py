@@ -489,6 +489,8 @@ class ShellCommand:
             # A body read by `sh -c` or `eval` gets the substitutions' output, not their text: they ran above.
             body = self._nested_body(self._shell_behind_wrappers(masked_program))
             if body is not None:
+                # What a substitution printed is unknown to the hook: a shell variable says so to the next reader.
+                body = line.PLACEHOLDER.sub("$__substituted", body)
                 if depth < 3:
                     found += ShellCommand(body).launched(directory, names, depth + 1)
                 continue
