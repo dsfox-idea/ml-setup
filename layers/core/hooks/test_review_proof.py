@@ -1109,9 +1109,10 @@ class GateOfProofTest(HermeticTest):
     def test_a_diff_codex_already_reviewed_is_not_reviewed_again(self):
         from review_common import PatchSet
 
-        for receipt in ({"reviewer": "Codex (gpt, medium)", "summary": "clean", "findings": [finding(priority="P3")]},
-                        {"reviewer": "Codex (gpt, medium)", "reviewers": ["Codex (gpt, medium)"] * 2, "round": 2,
-                         "summary": "clean", "findings": []}):
+        for receipt in ({"head": "abc123", "reviewer": "Codex (gpt, medium)", "summary": "clean",
+                         "findings": [finding(priority="P3")]},
+                        {"head": "abc123", "reviewer": "Codex (gpt, medium)", "reviewers": ["Codex (gpt, medium)"] * 2,
+                         "round": 2, "summary": "clean", "findings": []}):
             with self.subTest(receipt=receipt), tempfile.TemporaryDirectory() as directory, self.recorded(receipt):
                 decision, message = self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
                 self.assertEqual(decision, "allow")
@@ -1140,7 +1141,15 @@ class GateOfProofTest(HermeticTest):
         with tempfile.TemporaryDirectory() as directory, self.recorded(clean, pointer=False):
             self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
             self.reviewer.review_and_prove.assert_called_once()
-        disputed = {"reviewer": codex, "summary": "s", "findings": [blocking], "disputes": {"1": "why"}}
+        # The file of this diff holds another commit's review (reviews of one diff on two commits share it).
+        with tempfile.TemporaryDirectory() as directory, self.recorded({**clean, "head": "other"}):
+            self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
+            self.reviewer.review_and_prove.assert_called_once()
+        # An existing PR of a workplace adapter: its commit is unknown here.
+        with tempfile.TemporaryDirectory() as directory, self.recorded({**clean, "head": "abc123"}):
+            self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []}, pr="7")
+            self.reviewer.review_and_prove.assert_called_once()
+        disputed = {"head": "abc123", "reviewer": codex, "summary": "s", "findings": [blocking], "disputes": {"1": "why"}}
         with tempfile.TemporaryDirectory() as directory, self.recorded(disputed):
             self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
             self.reviewer.review_and_prove.assert_not_called()
@@ -1162,6 +1171,19 @@ class GateOfProofTest(HermeticTest):
                         mock.patch.object(codex_publish_gate, "PullRequestSource", return_value=source):
                     self.assertEqual(codex_publish_gate.PublishGate(publication).check(), ("allow", ""))
                 revision.assert_not_called()
+
+    def test_a_verdict_cut_off_mid_write_is_no_verdict(self):
+        import codex_publish_gate
+        from review_common import PatchSet
+
+        with tempfile.TemporaryDirectory() as directory:
+            marks = Path(directory) / "marks"
+            marks.mkdir()
+            (marks / f"{PatchSet(self.PUBLISHED).digest()}.json").write_text("", encoding="utf-8")
+            with mock.patch.object(codex_publish_gate, "MARKS", marks):
+                decision, _message = self.gate(Path(directory), lambda reviewer: {"summary": "s", "findings": []})
+            self.assertEqual(decision, "allow")
+            self.reviewer.review_and_prove.assert_called_once()
 
     def test_a_failed_rerun_of_a_proved_p1_denies_the_publication(self):
         def review(reviewer):

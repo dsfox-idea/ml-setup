@@ -115,7 +115,8 @@ class PublishGate:
         """The review_evidence receipt of the published commit when it is exactly this diff, Codex reviewed every round
         of it, and nothing in it stops publishing: the same reviewer is not run twice on the same code. A round reviews
         only the changes since the previous one, so a chain with a Claude round in it does not count."""
-        if revision is None:
+        # An existing PR of a workplace adapter is at a commit this clone may not be at: "HEAD" says nothing about it.
+        if revision is None or (revision == "HEAD" and self.publication.pr):
             return None
         try:
             repository = Repository(self.publication.repo)
@@ -126,7 +127,8 @@ class PublishGate:
             if not pointer or pointer.get("digest") != patches.digest():
                 return None
             receipt = store.review_by_digest(pointer["digest"])
-            if not receipt or receipt.get("proof_problem"):
+            # Reviews of one diff on two commits share a file: it must be this commit's.
+            if not receipt or receipt.get("head") != head or receipt.get("proof_problem"):
                 return None
             reviewers = receipt.get("reviewers") or ([receipt["reviewer"]] if receipt.get("round", 1) == 1 else [])
             if not reviewers or not all(str(name).startswith("Codex") for name in [*reviewers, receipt["reviewer"]]):
@@ -147,11 +149,15 @@ class PublishGate:
         if not patches.parts:
             return "allow", ""
         mark = MARKS / f"{patches.digest()}.json"
-        if mark.is_file():
-            previous = json.loads(mark.read_text(encoding="utf-8"))
-            if previous["blocking"]:
+        try:
+            previous = json.loads(mark.read_text(encoding="utf-8")) if mark.is_file() else None
+        except (OSError, ValueError) as error:  # a verdict cut off mid-write is no verdict
+            log(f"unreadable verdict {mark}: {error}")
+            previous = None
+        if isinstance(previous, dict):
+            if previous.get("blocking"):
                 return "warn", (
-                    tr("Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. Отчет: {report}", report=previous['report'])
+                    tr("Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. Отчет: {report}", report=previous.get('report', ''))
                 )
             if not previous.get("retry"):
                 return "allow", ""
