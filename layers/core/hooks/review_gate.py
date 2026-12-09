@@ -112,11 +112,14 @@ DIRECT_PUSH_TOPIC = "agent-direct-push"
 
 
 class RepositoryTopics:
-    """GitHub topics of a repository, cached for an hour. The topic DIRECT_PUSH_TOPIC is the owner's mark, readable on
-    any machine, that agents may push to the repository's default branch. Without an answer from GitHub a stale
-    cached answer is used; with neither, the repository has no topics and the push stays refused."""
+    """GitHub topics of a repository. The topic DIRECT_PUSH_TOPIC is the owner's mark, readable on any machine, that
+    agents may push to the repository's default branch. An agent can write the cache file, so the cache only spares
+    GitHub a question whose answer grants nothing: an answer without DIRECT_PUSH_TOPIC is reused for an hour, a
+    failed lookup for five minutes, and the mark itself is asked from GitHub every time. Without an answer from
+    GitHub the repository has no topics and the push stays refused."""
 
     TTL_SECONDS = 3600
+    FAILURE_TTL_SECONDS = 300
     CACHE = Path.home() / ".cache" / "ml-setup" / "repo-topics.json"
 
     def __init__(self, cache: Path | None = None, clock=time.time):
@@ -125,31 +128,54 @@ class RepositoryTopics:
     def of(self, slug: str) -> set[str]:
         key = slug.lower()
         cached = self._load()
-        entry = cached.get(key) if isinstance(cached.get(key), dict) else None
-        if entry and self.clock() - float(entry.get("at", 0)) < self.TTL_SECONDS:
-            return set(entry.get("topics", []))
+        entry = self._fresh(cached.get(key))
+        if entry is not None:
+            return set(entry["topics"])
         fetched = self._fetch(slug)
-        if fetched is None:
-            return set(entry.get("topics", [])) if entry else set()
-        cached[key] = {"topics": fetched, "at": self.clock()}
+        # Read again before writing: another hook may have saved its answer while this one waited for GitHub.
+        latest = self._load()
+        latest[key] = {"topics": fetched or [], "at": self.clock(), **({"failed": True} if fetched is None else {})}
         try:
             self.cache.parent.mkdir(parents=True, exist_ok=True)
-            self.cache.write_text(json.dumps(cached, indent=1), encoding="utf-8")
+            partial = self.cache.with_name(f"{self.cache.name}.{os.getpid()}.tmp")
+            partial.write_text(json.dumps(latest, indent=1), encoding="utf-8")
+            os.replace(partial, self.cache)
         except OSError:
             pass
-        return set(fetched)
+        return set(fetched or [])
+
+    def _fresh(self, entry) -> dict | None:
+        """A cache entry that may answer: well formed, written in the past and inside its time to live, and without
+        the mark. Anything else is asked again."""
+        if not isinstance(entry, dict):
+            return None
+        topics, written = entry.get("topics"), entry.get("at")
+        if not isinstance(topics, list) or not all(isinstance(topic, str) for topic in topics):
+            return None
+        if isinstance(written, bool) or not isinstance(written, (int, float)):
+            return None
+        if not isinstance(entry.get("failed", False), bool):
+            return None
+        ttl = self.FAILURE_TTL_SECONDS if entry.get("failed") is True else self.TTL_SECONDS
+        try:
+            age = self.clock() - float(written)
+        except OverflowError:
+            return None
+        if not 0 <= age < ttl or DIRECT_PUSH_TOPIC in topics:
+            return None
+        return entry
 
     def _load(self) -> dict:
         try:
             loaded = json.loads(self.cache.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return {}
         return loaded if isinstance(loaded, dict) else {}
 
     @staticmethod
     def _fetch(slug: str) -> list[str] | None:
         try:
-            result = run(["gh", "api", f"repos/{slug}/topics", "-q", ".names[]"], Path.home(), 10)
+            result = run(["gh", "api", "--hostname", "github.com", f"repos/{slug}/topics", "-q", ".names[]"], Path.home(), 10)
         except (OSError, subprocess.SubprocessError):
             return None
         return result.stdout.split() if result.returncode == 0 else None
@@ -286,14 +312,55 @@ class ProtectedBranches:
         caller = os.environ.get("GIT_ALLOW_PROTOCOL")
         return ":".join(own if caller is None else [name for name in own if name in caller.split(":")])
 
-    def exempt_slug(self, slug: str | None) -> bool:
+    def exempt_slug(self, slug: str | None, on_github: bool = True) -> bool:
+        """The local list answers for any host; GitHub is asked about its topics only for a repository on it."""
         if not slug:
             return False
-        return slug.lower() in self.config.direct_push_repos() or DIRECT_PUSH_TOPIC in self.topics.of(slug)
+        if slug.lower() in self.config.direct_push_repos():
+            return True
+        return on_github and DIRECT_PUSH_TOPIC in self.topics.of(slug)
 
     def exempt(self, directory: Path, remote_or_url: str) -> bool:
-        url = remote_or_url if repository_slug(remote_or_url) and ("/" in remote_or_url) else self.remote_url(directory, remote_or_url)
-        return self.exempt_slug(repository_slug(url or ""))
+        """Whether a push to the remote may go to its default branch: every URL it pushes to (pushurl, several of
+        them) belongs to an exempt repository."""
+        if repository_slug(remote_or_url) and "/" in remote_or_url:
+            urls = [remote_or_url]
+        else:
+            listed = self._git(directory, ["remote", "get-url", "--push", "--all", remote_or_url])
+            urls = listed.splitlines() if listed else []
+        return bool(urls) and all(self.exempt_slug(repository_slug(url), self.on_github(url)) for url in urls)
+
+    GITHUB = "github.com"
+
+    def on_github(self, url: str) -> bool:
+        """Whether a remote URL points at github.com: by its host, or for an SSH host alias (`git@github-work:o/r`)
+        by the host name ssh resolves it to. Local paths and other hosts are not."""
+        url = url.strip()
+        match = re.match(r"(https?|git)://(?:[^@/]*@)?([^/:]+)", url, re.IGNORECASE)
+        if match:
+            return match.group(2).lower() == self.GITHUB
+        match = (re.match(r"(?:ssh|git\+ssh|ssh\+git)://(?:([^@/]*)@)?([^/:]+)(?::(\d+))?", url, re.IGNORECASE)
+                 or re.match(r"(?:([^@/:]+)@)?([^/:]{2,}):(?!//)()", url))  # scp-like host:path; `C:` is a drive
+        if not match:
+            return False
+        user, host, port = match.group(1), match.group(2).lower(), match.group(3) or None
+        if host == self.GITHUB:
+            return True
+        return self.ssh_hostname(f"{user}@{host}" if user else host, port) == self.GITHUB
+
+    @staticmethod
+    def ssh_hostname(alias: str, port: str | None = None) -> str | None:
+        """The host name ssh connects to for `[user@]alias` on `port` (its HostName setting), or None."""
+        if alias.startswith("-"):
+            return None
+        try:
+            result = run(["ssh", "-G", *(["-p", port] if port else []), alias], Path.home(), 5)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if result.returncode != 0:
+            return None
+        return next((line.split(None, 1)[1].strip().lower() for line in result.stdout.splitlines()
+                     if line.lower().startswith("hostname ") and len(line.split(None, 1)) == 2), None)
 
 
 def repository_slug(url: str) -> str | None:
@@ -471,6 +538,14 @@ def overrides_destination(git_options: list[str]) -> bool:
     return False
 
 
+def exempt_safely(protected, directory: Path, remote_or_url: str) -> bool:
+    """Whether the repository is exempt; a failure to tell (a broken cache, config or answer) is no exemption."""
+    try:
+        return bool(protected.exempt(directory, remote_or_url))
+    except Exception:  # noqa: BLE001 - the push is already known to hit a protected branch: refuse rather than crash open
+        return False
+
+
 def protected_push(command: str, cwd: Path, protected=None) -> str | None:
     """What protected branch the first matching `git push` of the line writes to, or None. A push to a branch
     the hook cannot resolve (an unknown checked-out branch, a refspec the shell expands) counts as protected."""
@@ -501,8 +576,6 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
         added_url = state.added_url(push_directory, remote)
         if added_url == CREATED_IN_LINE:
             continue  # the repository was created empty in this line: its first branch comes by a direct push
-        if protected.exempt(push_directory, added_url or remote):
-            continue
         names = protected.names(push_directory, remote)
         # `^refs/heads/main` (git 2.29+) keeps a branch out of what the other refspecs send; git matches it against
         # the full ref name only, so `^main` keeps nothing out.
@@ -522,6 +595,9 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
                 hit = matched[0]
                 break
         if not hit:
+            continue
+        # Asked only now: the exemption may ask GitHub, and only a push to a protected branch needs it.
+        if exempt_safely(protected, push_directory, added_url or remote):
             continue
         if added_url:
             # A remote added in this line may not exist yet (`gh repo create` in the same line); only a readable
@@ -548,6 +624,7 @@ class GhApiCall:
     def __init__(self, words: list[str]):
         self.words = words[2:]
         method, self.fields, self.path = None, [], ""
+        self.hostname = os.environ.get("GH_HOST") or "github.com"
         index = 0
         while index < len(self.words):
             word = self.words[index]
@@ -556,6 +633,8 @@ class GhApiCall:
             if option in self.VALUE_OPTIONS:
                 if option in ("-X", "--method"):
                     method = value.upper()
+                if option == "--hostname":
+                    self.hostname = value
                 if option in self.FIELD_OPTIONS:
                     self.fields.append(value if option != "--input" else "@" + value)
                 index += 1 if attached is not None else 2
@@ -586,12 +665,21 @@ class GhApiCall:
 
     @staticmethod
     def _hidden_query(field: str) -> bool:
-        """A query the hook cannot read: from a file (`@file`, `--input`) or from a shell variable or substitution.
-        GraphQL's own `$variables` inside a written query are text, not hidden."""
+        """A query the hook cannot read: from a file (`@file`, `--input`), or with a shell variable or substitution
+        in it. GraphQL's own `$variables` are text: GraphQL requires each one used to be declared (`$id: ID!`), so a
+        `$name` without a declaration, `${`, `$(` or a backtick is the shell's."""
         name, _equals, value = field.partition("=")
         if field.startswith("@") or (name == "query" and value.startswith("@")):
             return True
-        return name == "query" and value.lstrip().startswith(("$", "`"))
+        if name != "query":
+            return False
+        if value.lstrip().startswith(("$", "`")) or any(mark in value for mark in ("${", "$(", "`")):
+            return True
+        # Declarations stand in the operations' variable lists, never in a comment or a string.
+        code = re.sub(r'"""(?:.|\n)*?"""|"(?:\\.|[^"\\])*"|#[^\n]*', " ", value)
+        headers = re.findall(r"\b(?:query|mutation|subscription)\b\s*\w*\s*\(([^)]*)\)", code)
+        declared = {name for header in headers for name in re.findall(r"\$(\w+)\s*:", header)}
+        return any(used not in declared for used in re.findall(r"\$(\w+)", value))
 
     def slug(self) -> str | None:
         """`owner/name` from the path; None for gh's `{owner}/{repo}` placeholders, which mean the current repository."""
@@ -602,7 +690,8 @@ class GhApiCall:
         """"topic", "merge", "write", "unresolved" or None."""
         # A topic write replaces the whole list, and its value can come from a file, stdin or a variable: an agent
         # does not write topics through the API at all, whatever the command spells out.
-        if self.method != "GET" and re.search(r"(?:^|/)repos/[^/\s]+/[^/\s]+/topics/?(?:\?|$)", self.path):
+        if self.method != "GET" and re.search(r"(?:^|/)(?:repos/[^/\s]+/[^/\s]+|repositories/[^/\s]+)/topics/?(?:\?|$)",
+                                              self.path):
             return "topic"
         if self.is_graphql() and re.search(r"\bupdateTopics\b", " ".join(self.words)):
             return "topic"
@@ -622,25 +711,43 @@ class GhApiCall:
         return "unresolved" if unresolved(self.path) else None
 
 
-def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, Path]]:
-    """(action, repository slug or None for the current repository, directory) for every gh call of the line that
-    merges, writes or hides what it does."""
-    found: list[tuple[str, str | None, Path]] = []
+def topic_edit(words: list[str]) -> bool:
+    """`gh repo ... --add-topic` wherever the option stands, or a `gh repo edit` whose words the shell assembles (a
+    variable or substitution may become `--add-topic`)."""
+    if not words[1:2] == ["repo"] and not (len(words) > 1 and unresolved(words[1])):
+        return False
+    if any(word.partition("=")[0] == "--add-topic" for word in words[2:]):
+        return True
+    rest = words[2:]
+    if not any(unresolved(word) for word in rest):
+        return False
+    if rest[:1] and rest[0].startswith("-"):
+        return True  # options before the subcommand: which word is it, and what the shell makes of it, is unknown
+    return rest[:1] == ["edit"] or (bool(rest) and unresolved(rest[0]))
+
+
+def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path]]:
+    """(action, repository slug or None for the current repository, host, directory) for every gh call of the line
+    that merges, writes or hides what it does."""
+    found: list[tuple[str, str | None, str, Path]] = []
+    # GH_HOST set in the line (`GH_HOST=x gh ...`, `export GH_HOST=x`) points gh elsewhere than the hook sees.
+    default_host = UNKNOWN if re.search(r"\bGH_HOST=", command) else os.environ.get("GH_HOST") or "github.com"
     for words, directory in ShellCommand(command).launched(cwd, {"gh"}):
-        if words[1:3] == ["repo", "edit"] and any(word.partition("=")[0] == "--add-topic" for word in words[3:]):
+        if topic_edit(words):
             # Values can arrive as globs, CSV quoting or through xargs: an agent adds no topics at all.
-            found.append(("topic", None, directory))
+            found.append(("topic", None, default_host, directory))
         elif words[1:2] == ["pr"]:
             rest, index = words[2:], 0
             while index < len(rest) and rest[index].startswith("-"):
                 index += 2 if rest[index] in ("-R", "--repo") else 1
             if rest[index:index + 1] == ["merge"]:
-                found.append(("merge", None, directory))
+                found.append(("merge", None, default_host, directory))
         elif words[1:2] == ["api"]:
             call = GhApiCall(words)
             action = call.action()
             if action:
-                found.append((action, call.slug(), directory))
+                hostname = call.hostname if call.hostname != (os.environ.get("GH_HOST") or "github.com") else default_host
+                found.append((action, call.slug(), hostname, directory))
     return found
 
 
@@ -717,30 +824,44 @@ def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: 
     if branch:
         return deny(tr("Push в {branch} заблокирован: код попадает в основную ветку только через PR. Закоммить в рабочую ветку, запушь ее и открой PR (`gh pr create`).", branch=branch))
     actions = gh_actions(command, cwd)
-    if any(action == "topic" for action, _slug, _directory in actions):
+    if any(action == "topic" for action, _slug, _host, _directory in actions):
         return deny(tr("Темы репозитория добавляет только человек: тема {direct_push_topic} разрешает агентам пушить прямо в main, и ее нельзя отличить по тексту команды. Попроси человека добавить тему самому.", direct_push_topic=DIRECT_PUSH_TOPIC))
-    if any(action == "unresolved" for action, _slug, _directory in actions):
+    if any(action == "unresolved" for action, _slug, _host, _directory in actions):
         return deny(tr("`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`)."))
 
-    def exempt(slug: str | None, directory: Path) -> bool:
-        return protected.exempt_slug(slug) if slug else protected.exempt(directory, "origin")
+    def exempt(slug: str | None, host: str, directory: Path) -> bool:
+        if not slug:
+            # The current repository: its origin speaks only for writes to the host the line talks to.
+            return host.lower() == ProtectedBranches.GITHUB and exempt_safely(protected, directory, "origin")
+        try:
+            return bool(protected.exempt_slug(slug, host.lower() == ProtectedBranches.GITHUB))
+        except Exception:  # noqa: BLE001 - a failure to tell is no exemption
+            return False
 
-    if any(action == "write" and not exempt(slug, directory) for action, slug, directory in actions):
+    if any(action == "write" and not exempt(slug, host, directory) for action, slug, host, directory in actions):
         return deny(tr("Запись кода или веток через `gh api` заблокирована: код попадает в репозиторий через push рабочей ветки и PR."))
     directory = gated_directory(command, cwd, pull_requests)
-    if directory is not None and not protected.exempt(directory, "origin"):
+    if directory is not None:
+        # Evidence first: an exempt repository is asked about (GitHub may be asked) only when evidence is missing,
+        # inside what is left of the budget. The exemption lifts the evidence requirement only.
+        def exempt_in_time() -> bool:
+            done, answer = within(DEADLINE - (time.monotonic() - started), lambda: exempt_safely(protected, directory, "origin"))
+            return bool(done and answer)
+
         try:
             finished, verdict = within(DEADLINE - (time.monotonic() - started), lambda: Evidence(Repository(directory)).verdict())
         except Exception as error:  # noqa: BLE001 - a publication whose evidence was not checked does not go out
-            return deny(tr("Публикация PR заблокирована: доказательства не проверены ({name}: {error})", name=type(error).__name__, error=error))
+            if not exempt_in_time():
+                return deny(tr("Публикация PR заблокирована: доказательства не проверены ({name}: {error})", name=type(error).__name__, error=error))
+            finished, verdict = True, None
         if not finished:
             return deny(tr("Публикация PR заблокирована: доказательства не проверены за {deadline} с. Повтори команду.", deadline=DEADLINE))
-        if not verdict.passed:
+        if verdict is not None and not verdict.passed and not exempt_in_time():
             reason = tr("Публикация PR заблокирована, не хватает доказательств:\n- ") + "\n- ".join(verdict.problems)
             if verdict.warnings:
                 reason += tr("\nПредупреждения:\n- ") + "\n- ".join(verdict.warnings)
             return deny(reason)
-    if any(action == "merge" for action, _slug, _directory in actions):
+    if any(action == "merge" for action, _slug, _host, _directory in actions):
         reason = tr("Мерж PR — только по просьбе человека.")
         agent = agent or ("codex" if payload.get("tool_name") == "exec_command" else running_agent())
         if agent == "claude":

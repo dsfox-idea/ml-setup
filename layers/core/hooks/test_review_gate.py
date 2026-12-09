@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import shlex
 import subprocess
@@ -91,7 +92,7 @@ class Branches:
     def exempt(self, directory: Path, remote_or_url: str) -> bool:
         return remote_or_url in self.exempted
 
-    def exempt_slug(self, slug: str | None) -> bool:
+    def exempt_slug(self, slug: str | None, on_github: bool = True) -> bool:
         return slug in self.exempted
 
 
@@ -221,12 +222,26 @@ class ReviewGateTest(HermeticTest):
                         "gh api -X PUT repos/o/r/topics --input topics.json",
                         "gh api -X PUT repos/o/r/topics --input - <<'EOF'\n{\"names\": [\"agent-direct-push\"]}\nEOF",
                         "echo '{\"names\": []}' | gh api --method PUT repos/o/r/topics --input -",
-                        "gh api graphql -f query='mutation { updateTopics(input: {repositoryId: \"x\", topicNames: [\"a\"]}) { clientMutationId } }'"):
+                        "gh api graphql -f query='mutation { updateTopics(input: {repositoryId: \"x\", topicNames: [\"a\"]}) { clientMutationId } }'",
+                        "gh repo --add-topic agent-direct-push edit", "gh repo edit o/r $OPT agent-direct-push",
+                        'gh repo edit o/r "--add-$T" agent-direct-push', "gh repo $(echo edit) o/r --add-topic x",
+                        'gh repo --description demo edit o/r "--add-$T" agent-direct-push',
+                        'gh repo --description demo "$SUB" o/r "--add-$T" agent-direct-push',
+                        "gh api -X PUT repositories/123/topics -f 'names[]=agent-direct-push'",
+                        "gh api --method PUT /repositories/123/topics --input topics.json"):
             with self.subTest(command=command):
                 answer = self.decide(command, self.present, branches=Branches(exempt={"o/r", "origin"}))
                 self.assertTrue(self.denied(answer))
                 self.assertIn("agent-direct-push", answer["hookSpecificOutput"]["permissionDecisionReason"])
+        for command in ('gh api graphql -f query="mutation { $M(input: {}) { id } } # mutation ($M: ID) is not one"',
+                        'gh api graphql -f query="mutation { $(echo updateTopics)(input: {}) { clientMutationId } }"',
+                        'gh api graphql -f query="mutation { $M(input: {}) { clientMutationId } }"',
+                        'gh api graphql -f query="mutation { ${M}(input: {}) { clientMutationId } }"'):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.decide(command, self.present)))
         for command in ("gh repo edit o/r --remove-topic agent-direct-push", "gh repo edit o/r --description x",
+                        'gh repo view edit --jq "$FILTER"',
+                        "gh api graphql -f query='query($o: String!) { repository(owner: $o, name: \"r\") { id } }' -f o=x",
                         "gh api repos/o/r/topics", "gh search repos topic:agent-direct-push",
                         "gh api graphql -f query='query { search(query: \"topic:agent-direct-push\", type: REPOSITORY, first: 5) { repositoryCount } }'"):
             with self.subTest(command=command):
@@ -359,6 +374,14 @@ class ReviewGateTest(HermeticTest):
         self.assertTrue(self.denied(answer))
         self.assertLess(time.monotonic() - started, 1.5)
 
+    def test_an_exempt_repository_without_evidence_still_gets_the_merge_question(self):
+        crashed = mock.Mock(**{"verdict.side_effect": KeyError("digest")})
+        answer = self.decide("gh pr create --fill && gh pr merge --squash", crashed, branches=Branches(exempt={"origin"}))
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "ask")
+        slow = mock.Mock(**{"verdict.side_effect": lambda: time.sleep(2)})
+        with mock.patch.object(review_gate, "DEADLINE", 0.2):
+            self.assertTrue(self.denied(self.decide("gh pr create", slow, branches=Branches(exempt={"origin"}))))
+
     def test_a_crash_before_a_publication_is_recognised_lets_the_command_through(self):
         stdout, stderr = io.StringIO(), io.StringIO()
         with mock.patch.object(review_gate, "gated_directory", side_effect=ValueError("parser bug")), \
@@ -399,25 +422,57 @@ class RepositoryTopicsTest(HermeticTest):
             return mock.patch.object(review_gate, "run", side_effect=error)
         return mock.patch.object(review_gate, "run", return_value=mock.Mock(returncode=returncode, stdout=stdout))
 
-    def test_a_fresh_answer_is_reused_and_an_old_one_is_asked_again(self):
-        with self.answer("agent-direct-push\ndataset\n") as run:
-            self.assertEqual(self.topics.of("O/R"), {"agent-direct-push", "dataset"})
-            self.assertEqual(self.topics.of("o/r"), {"agent-direct-push", "dataset"})
+    def test_an_answer_without_the_mark_is_reused_for_an_hour_and_the_mark_is_asked_every_time(self):
+        with self.answer("dataset\n") as run:
+            self.assertEqual(self.topics.of("O/R"), {"dataset"})
+            self.assertEqual(self.topics.of("o/r"), {"dataset"})
         self.assertEqual(run.call_count, 1)
         self.now += review_gate.RepositoryTopics.TTL_SECONDS + 1
-        with self.answer("") as run:
-            self.assertEqual(self.topics.of("o/r"), set())
-        self.assertEqual(run.call_count, 1)
+        with self.answer("agent-direct-push\n") as run:
+            self.assertEqual(self.topics.of("o/r"), {"agent-direct-push"})
+            self.assertEqual(self.topics.of("o/r"), {"agent-direct-push"})
+        self.assertEqual(run.call_count, 2)
 
-    def test_without_github_an_old_answer_or_none(self):
-        with self.answer(error=subprocess.TimeoutExpired(["gh"], 10)):
-            self.assertEqual(self.topics.of("o/r"), set())
+    def test_without_github_no_topics_and_a_failure_is_cached_briefly(self):
         with self.answer("agent-direct-push\n"):
             self.topics.of("o/r")
-        self.now += review_gate.RepositoryTopics.TTL_SECONDS + 1
-        for failure in (self.answer(returncode=1), self.answer(error=OSError("no gh"))):
-            with self.subTest(failure=failure), failure:
-                self.assertEqual(self.topics.of("o/r"), {"agent-direct-push"})
+        for failure in (self.answer(returncode=1), self.answer(error=OSError("no gh")),
+                        self.answer(error=subprocess.TimeoutExpired(["gh"], 10))):
+            with self.subTest(failure=failure), failure as run:
+                self.now += review_gate.RepositoryTopics.FAILURE_TTL_SECONDS + 1
+                self.assertEqual(self.topics.of("o/r"), set())  # an earlier mark does not stand in for GitHub
+                self.assertEqual(self.topics.of("o/r"), set())
+                self.assertEqual(run.call_count, 1)
+
+    def test_topics_are_asked_from_github_com_and_answers_of_other_hooks_are_kept(self):
+        with self.answer("dataset\n") as run, mock.patch.dict(os.environ, {"GH_HOST": "ghe.example"}):
+            self.topics.of("o/a")
+        self.assertEqual(run.call_args.args[0][:4], ["gh", "api", "--hostname", "github.com"])
+        other = review_gate.RepositoryTopics(self.topics.cache, clock=lambda: self.now)
+
+        def meanwhile(slug):
+            with self.answer("docs\n"):
+                other.of("o/b")  # another hook saves its answer while this one waits for GitHub
+            return None
+
+        with mock.patch.object(self.topics, "_fetch", side_effect=meanwhile):
+            self.topics.of("o/c")
+        self.assertEqual(sorted(self.topics._load()), ["o/a", "o/b", "o/c"])
+
+    def test_a_cache_entry_that_cannot_answer_is_asked_again(self):
+        for entry in ([], "agent-direct-push", {"topics": "dataset", "at": self.now}, {"topics": [1], "at": self.now},
+                      {"topics": [], "at": "now"}, {"topics": [], "at": True}, {"topics": []},
+                      {"topics": [], "at": self.now + 60}, {"topics": [], "at": 10 ** 400},
+                      {"topics": [], "at": self.now - 500, "failed": "true"},
+                      {"topics": ["agent-direct-push"], "at": self.now}):
+            with self.subTest(entry=entry):
+                self.topics.cache.write_text(json.dumps({"o/r": entry}), encoding="utf-8")
+                with self.answer("dataset\n") as run:
+                    self.assertEqual(self.topics.of("o/r"), {"dataset"})
+                self.assertEqual(run.call_count, 1)
+        self.topics.cache.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+        with self.answer("dataset\n"):
+            self.assertEqual(self.topics.of("o/r"), {"dataset"})
 
 
 class ProtectedBranchesTest(HermeticTest):
@@ -638,6 +693,9 @@ class ProtectedBranchesTest(HermeticTest):
 
     def test_a_repository_with_the_direct_push_topic_is_exempt(self):
         self.git("-C", str(self.work), "remote", "add", "legacy", "git@github-legacy:Acme/Legacy.git")
+        hosts = mock.patch.object(review_gate.ProtectedBranches, "ssh_hostname",
+                                  side_effect=lambda alias, port=None: {"github-legacy": "github.com"}.get(alias.split("@")[-1], alias))
+        self.enterContext(hosts)
         topics = Topics({"acme/legacy": {"agent-direct-push", "dataset"}})
         self.assertIsNone(self.decide("git push legacy main", topics=topics))
         self.assertIn("Acme/Legacy", topics.asked)
@@ -646,6 +704,71 @@ class ProtectedBranchesTest(HermeticTest):
         listed = Topics()
         self.assertIsNone(self.decide("git push legacy main", {"direct_push_repos": ["acme/legacy"]}, listed))
         self.assertEqual(listed.asked, [])  # the local list answers without asking GitHub
+
+    def test_every_push_url_must_be_exempt_and_ssh_urls_resolve_their_alias(self):
+        self.enterContext(mock.patch.object(review_gate.ProtectedBranches, "ssh_hostname",
+                                            side_effect=lambda alias, port=None: {"github-work": "github.com"}.get(alias.split("@")[-1], alias)))
+        topics = Topics({"o/r": {"agent-direct-push"}})
+        self.git("-C", str(self.work), "remote", "add", "mirror", "https://github.com/o/r.git")
+        self.git("-C", str(self.work), "remote", "set-url", "--push", "mirror", "git@gitlab.example:o/r.git")
+        self.assertEqual(self.decide("git push mirror main", topics=topics)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.git("-C", str(self.work), "remote", "add", "work", "ssh://git@github-work/o/r.git")
+        self.assertIsNone(self.decide("git push work main", topics=topics))
+
+    def test_gh_api_writes_to_another_host_get_no_topic_exemption(self):
+        topics = Topics({"o/r": {"agent-direct-push"}})
+        for command, environment in (("gh api --hostname ghe.example -X PUT repos/o/r/contents/a -f message=x", {}),
+                                     ("gh api -X PUT repos/o/r/contents/a -f message=x", {"GH_HOST": "ghe.example"})):
+            with self.subTest(command=command), mock.patch.dict(os.environ, environment):
+                self.assertEqual(self.decide(command, topics=topics)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertEqual(topics.asked, [])
+        self.assertIsNone(self.decide("gh api -X PUT repos/o/r/contents/a -f message=x", topics=topics))
+
+    def test_gh_api_writes_elsewhere_get_no_exemption_through_origin(self):
+        self.git("-C", str(self.work), "remote", "set-url", "origin", "https://github.com/o/r.git")
+        topics = Topics({"o/r": {"agent-direct-push"}})
+        for command in ("gh api --hostname ghe.example -X PUT 'repos/{owner}/{repo}/contents/a' -f message=x",
+                        "GH_HOST=ghe.example gh api -X PUT repos/o/r/contents/a -f message=x",
+                        "export GH_HOST=ghe.example; gh api -X PUT repos/o/r/contents/a -f message=x"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide(command, topics=topics)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIsNone(self.decide("gh api -X PUT 'repos/{owner}/{repo}/contents/a' -f message=x", topics=topics))
+
+    def test_a_pr_update_with_evidence_does_not_ask_github_about_topics(self):
+        self.git("-C", str(self.work), "remote", "set-url", "origin", "https://github.com/o/r.git")
+        topics = Topics({"o/r": {"agent-direct-push"}})
+        payload = {"tool_name": "Bash", "cwd": str(self.work), "tool_input": {"command": "git push origin feature"}}
+        passed = mock.Mock(**{"verdict.return_value": mock.Mock(passed=True, problems=[], warnings=[])})
+        with mock.patch.object(review_gate, "Repository"), mock.patch.object(review_gate, "Evidence", return_value=passed):
+            answer = review_gate.decide(payload, PullRequests({f"{self.work}@feature"}),
+                                        review_gate.ProtectedBranches(review_gate.HookConfig({}), topics))
+        self.assertIsNone(answer)
+        self.assertEqual(topics.asked, [])
+
+    def test_github_is_asked_only_for_a_push_to_a_protected_branch_of_a_repository_on_it(self):
+        self.enterContext(mock.patch.object(review_gate.ProtectedBranches, "ssh_hostname",
+                                            side_effect=lambda alias, port=None: {"github-work": "github.com"}.get(alias.split("@")[-1], alias)))
+        for name, url in (("lab", "git@gitlab.example:o/r.git"), ("web", "https://gitlab.com/o/r.git"),
+                          ("local", (self.root / "remote.git").as_posix()), ("work", "git@github-work:o/r.git")):
+            self.git("-C", str(self.work), "remote", "add", name, url)
+        topics = Topics({"o/r": {"agent-direct-push"}})
+        for remote in ("lab", "web", "local"):
+            with self.subTest(remote=remote):
+                self.assertEqual(self.decide(f"git push {remote} main", topics=topics)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIsNone(self.decide("git push work feature", topics=topics))
+        self.assertEqual(topics.asked, [])
+        self.assertIsNone(self.decide("git push work main", topics=topics))
+        self.assertEqual(topics.asked, ["o/r"])
+        # The local list answers for any host.
+        self.assertIsNone(self.decide("git push lab main", {"direct_push_repos": ["o/r"]}, topics))
+
+    def test_a_failure_to_tell_an_exemption_is_no_exemption(self):
+        class Broken(Topics):
+            def of(self, slug):
+                raise TypeError("broken")
+
+        self.git("-C", str(self.work), "remote", "add", "hub", "https://github.com/o/r.git")
+        self.assertEqual(self.decide("git push hub main", topics=Broken())["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_an_exempt_repository_is_recognized_by_its_remote_url(self):
         self.git("-C", str(self.work), "remote", "add", "legacy", "git@github-legacy:Acme/Legacy.git")
