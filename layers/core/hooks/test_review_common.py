@@ -285,6 +285,13 @@ class ReviewerTest(HermeticTest):
                                  "blast-radius/agents/openai.yaml", "code-review-skill/reference/Python guide.md",
                                  "openhands-code-review/SKILL.md"])
 
+    def test_on_windows_paths_match_in_any_case_and_keep_their_spelling(self):
+        command = json.dumps({"type": "item.completed", "item": {"type": "command_execution",
+                                                                 "command": "cat $HOME/.codex/skills/Code-Review/SKILL.md"}})
+        with mock.patch.object(review_common.SkillReads, "CASELESS", True):
+            self.assertEqual(review_common.SkillReads.parse(command.replace("$HOME/.codex", "$home/.CODEX")), ["Code-Review/SKILL.md"])
+        self.assertEqual(review_common.SkillReads.parse(command.replace("$HOME/.codex", "$home/.CODEX")), [])
+
     def test_files_the_proof_rerun_opens_are_not_the_reviewers(self):
         reviewer = review_common.CodexReviewer(Path("."))
         opened = json.dumps({"type": "item.completed", "item": {"type": "command_execution",

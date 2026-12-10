@@ -1104,9 +1104,15 @@ class SkillReads:
 
     @staticmethod
     def _spelled(path) -> str:
-        """Forward slashes, and on Windows one case: C:\\Users\\Ann and c:/users/ann are the same path there."""
-        text = str(path).replace("\\", "/")
-        return text.lower() if os.name == "nt" else text
+        """Forward slashes: on Windows C:\\Users\\Ann and C:/Users/Ann are the same path."""
+        return str(path).replace("\\", "/")
+
+    CASELESS = os.name == "nt"  # on Windows c:/users/ann is C:/Users/Ann
+
+    @classmethod
+    def _folded(cls, text: str) -> str:
+        """The form paths are compared in."""
+        return text.lower() if cls.CASELESS else text
 
     @staticmethod
     def _commands(command: str) -> list[list[str]]:
@@ -1143,7 +1149,7 @@ class SkillReads:
                     continue
                 for word in words[1:]:
                     spelled = cls._spelled(word)
-                    root = next((root for root in roots if spelled.startswith(root)), None)
+                    root = next((root for root in roots if cls._folded(spelled).startswith(cls._folded(root))), None)
                     skill, _slash, file = spelled[len(root):].partition("/") if root else ("", "", "")
                     if skill and file and f"{skill}/{file}" not in found:
                         found.append(f"{skill}/{file}")
