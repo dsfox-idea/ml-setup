@@ -605,7 +605,7 @@ class SpecialistPanelTest(HermeticTest):
 
     def panel(self, scan=("report of cs", "")):
         sandbox = mock.MagicMock()
-        sandbox.return_value.__enter__.side_effect = lambda: Path(f"/tmp/worktree-{len(sandbox.mock_calls)}")
+        sandbox.return_value.__enter__.side_effect = lambda *_: Path(f"/tmp/worktree-{len(sandbox.mock_calls)}")
         sandbox.return_value.scratch = None
         self.sandbox = sandbox
         self.scan = mock.Mock(return_value=scan)
