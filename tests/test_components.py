@@ -145,6 +145,96 @@ class ExternalSkillsTest(TempDirTest):
         self.assertEqual(contents, {base / "SKILL.md": b"pinned", base / "reference" / "go.md": b"go"})
 
 
+    def upstream(self, files: dict[str, str]) -> tuple[Path, str]:
+        upstream = self.root / "upstream" / "pack"
+        for name, text in files.items():
+            (upstream / name).parent.mkdir(parents=True, exist_ok=True)
+            (upstream / name).write_text(text, encoding="utf-8")
+        git = ["git", "-C", str(upstream), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q"], check=True)
+        subprocess.run([*git, "add", "."], check=True)
+        subprocess.run([*git, "commit", "-qm", "one"], check=True)
+        return upstream, subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+    def test_skills_from_folders_of_one_repository_share_its_clone_and_carry_its_license(self):
+        upstream, pinned = self.upstream({"LICENSE": "CC", "README.md": "pack", "plugins/a/skills/a/SKILL.md": "a",
+                                          "plugins/a/skills/a/patterns.md": "p", "plugins/b/skills/b/SKILL.md": "b"})
+        catalog = self.root / "catalog.json"
+        catalog.write_text(json.dumps([
+            {"name": "alpha", "repo": str(upstream), "commit": pinned, "path": "plugins/a/skills/a", "license": "LICENSE", "agents": ["codex"]},
+            {"name": "beta", "repo": str(upstream), "commit": pinned, "path": "plugins/b/skills/b", "agents": ["codex"]}]))
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "home" / ".codex")}):
+            layout = OsLayout(self.root / "home", sys.platform)
+            contents = ExternalSkills(layout, CommandRunner(), Ledger(), "git", catalog).contents(["codex"])
+            skills = layout.codex_dir / "skills"
+        self.assertEqual(contents, {skills / "alpha" / "SKILL.md": b"a", skills / "alpha" / "patterns.md": b"p",
+                                    skills / "alpha" / "LICENSE": b"CC", skills / "beta" / "SKILL.md": b"b"})
+        self.assertEqual([path.name for path in (layout.data_dir / "skills").iterdir()], ["pack"])
+
+    def test_a_catalog_that_cannot_be_installed_as_written_is_refused(self):
+        upstream, pinned = self.upstream({"SKILL.md": "x"})
+        catalog = self.root / "catalog.json"
+        layout = OsLayout(self.root / "home", sys.platform)
+        catalog.write_text(json.dumps([{"name": "a", "repo": str(upstream), "commit": pinned, "agents": ["codex"]},
+                                       {"name": "b", "repo": str(upstream), "commit": "0" * 40, "agents": ["codex"]}]))
+        with self.assertRaises(ValueError):
+            ExternalSkills(layout, CommandRunner(), Ledger(), "git", catalog)
+        catalog.write_text(json.dumps([{"name": "a", "repo": str(upstream), "commit": pinned, "path": "missing", "agents": ["codex"]}]))
+        with self.assertRaises(ValueError):
+            ExternalSkills(layout, CommandRunner(), Ledger(), "git", catalog).contents(["codex"])
+
+    def test_the_clone_is_named_after_the_repository_on_any_os(self):
+        for repo in ("https://github.com/o/pack.git", "git@github.com:o/pack.git", "C:\\tmp\\upstream\\pack", "/tmp/upstream/pack/"):
+            with self.subTest(repo=repo):
+                self.assertEqual(ExternalSkills.clone_name({"repo": repo}), "pack")
+
+    def test_the_catalog_license_wins_and_nothing_outside_the_clone_is_read(self):
+        upstream, pinned = self.upstream({"LICENSE": "repository license", "skill/LICENSE": "folder license", "skill/SKILL.md": "ok"})
+        outside = self.root / "secret.txt"
+        outside.write_text("private", encoding="utf-8")
+        catalog = self.root / "catalog.json"
+        layout = OsLayout(self.root / "home", sys.platform)
+
+        def install(**entry):
+            catalog.write_text(json.dumps([{"name": "sample", "repo": str(upstream), "commit": pinned, "agents": ["codex"], **entry}]))
+            return ExternalSkills(layout, CommandRunner(), Ledger(), "git", catalog).contents(["codex"])
+
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "home" / ".codex")}):
+            contents = install(path="skill", license="LICENSE")
+            self.assertEqual(contents[layout.codex_dir / "skills" / "sample" / "LICENSE"], b"repository license")
+            for entry in ({"path": "../../secret.txt"}, {"path": str(self.root)}, {"path": "skill", "license": "../../../secret.txt"}):
+                with self.subTest(entry=entry), self.assertRaises(ValueError):
+                    install(**entry)
+
+    def test_a_dry_run_plans_a_shared_clone_once_and_a_moved_repository_is_fetched_from_its_new_place(self):
+        upstream, pinned = self.upstream({"a/SKILL.md": "a", "b/SKILL.md": "b"})
+        catalog = self.root / "catalog.json"
+        layout = OsLayout(self.root / "home", sys.platform)
+        entries = [{"name": name, "repo": str(upstream), "commit": pinned, "path": name, "agents": ["codex"]} for name in ("a", "b")]
+        catalog.write_text(json.dumps(entries))
+        planner = CommandRunner(dry_run=True)
+        ExternalSkills(layout, planner, Ledger(), "git", catalog).contents(["codex"])
+        self.assertEqual(sum(" clone " in step for step in planner.planned), 1)
+        ExternalSkills(layout, CommandRunner(), Ledger(), "git", catalog).contents(["codex"])
+        moved = self.root / "moved" / "pack"
+        shutil.copytree(upstream, moved)
+        catalog.write_text(json.dumps([{**entries[0], "repo": str(moved)}]))
+        ExternalSkills(layout, CommandRunner(), Ledger(), "git", catalog).contents(["codex"])
+        origin = subprocess.run(["git", "-C", str(layout.data_dir / "skills" / "pack"), "remote", "get-url", "origin"],
+                                capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(origin, str(moved))
+        catalog.write_text(json.dumps([{**entries[0], "path": "added-later"}]))
+        self.assertEqual(ExternalSkills(layout, CommandRunner(dry_run=True), Ledger(), "git", catalog).contents(["codex"]), {})
+
+    def test_the_shipped_catalog_names_one_commit_per_repository_and_a_license_for_each_folder_skill(self):
+        entries = json.loads((REPOSITORY / "skills" / "catalog.json").read_text(encoding="utf-8"))
+        ExternalSkills(OsLayout(self.root / "home", sys.platform), CommandRunner(), Ledger(), "git")
+        for entry in entries:
+            with self.subTest(skill=entry["name"]):
+                self.assertRegex(entry["commit"], r"^[0-9a-f]{40}$")
+                if entry.get("path"):
+                    self.assertTrue(entry.get("license"), "a skill taken from a folder carries the repository's license")
+
 class ProfileTest(TempDirTest):
     def valid(self, **changes) -> Profile:
         data = {"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", **changes}

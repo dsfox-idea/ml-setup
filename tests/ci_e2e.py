@@ -39,6 +39,8 @@ SAYS = {
 LANGUAGE = "ru"
 
 
+CATALOG_SKILLS = ("code-review-skill", "openhands-code-review", "blast-radius", "differential-review", "fp-check")
+
 def says(what: str) -> str:
     return SAYS[what][LANGUAGE]
 
@@ -94,8 +96,10 @@ def check_installed(agents: list[str]) -> None:
         assert not any("phase_context.py" in command for command in hook_commands(settings)), "Claude hooks without Claude"
     if "codex" in agents:
         assert {"context7", "playwright", "chrome-devtools", "excalidraw"} <= codex_servers(), f"Codex MCP: {codex_servers()}"
-        for skill in ("use-statem", "code-review-skill"):
+        for skill in ("use-statem", *CATALOG_SKILLS):
             assert (CODEX / "skills" / skill / "SKILL.md").is_file(), f"Codex skill {skill} missing"
+        for skill in CATALOG_SKILLS[1:]:  # a folder of a larger repository carries that repository's license
+            assert (CODEX / "skills" / skill / "LICENSE").is_file(), f"Codex skill {skill} without its license"
         assert any("review_gate.py" in command for command in hook_commands(CODEX / "hooks.json")), "Codex review gate missing"
     for hooks in (HOME / ".claude" / "settings.json", CODEX / "hooks.json"):
         for command in hook_commands(hooks):
@@ -112,8 +116,8 @@ def check_removed() -> None:
     assert MARKER not in text(CODEX / "AGENTS.md"), "Codex rules block left after uninstall"
     assert not (HOME / ".claude" / "phases" / "plan.md").exists(), "phase files left after uninstall"
     assert not {"context7", "playwright"} & codex_servers(), f"Codex MCP left after uninstall: {codex_servers()}"
-    for skill in ("use-statem", "code-review-skill"):
-        assert not (CODEX / "skills" / skill / "SKILL.md").exists(), f"Codex skill {skill} left after uninstall"
+    for skill in ("use-statem", *CATALOG_SKILLS):
+        assert not any(path.is_file() for path in (CODEX / "skills" / skill).rglob("*")), f"Codex skill {skill} left after uninstall"
 
 
 def main() -> int:

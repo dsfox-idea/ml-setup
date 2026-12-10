@@ -1,4 +1,7 @@
 [
-  {"name": "code-review-skill", "repo": "https://github.com/awesome-skills/code-review-skill",
-   "commit": "4850184dfd7765ea7b3c5c4e9b6cf8e0815ee7cb", "agents": ["codex"]}
+  {"name": "code-review-skill", "repo": "https://github.com/awesome-skills/code-review-skill", "commit": "4850184dfd7765ea7b3c5c4e9b6cf8e0815ee7cb", "agents": ["codex"]},
+  {"name": "openhands-code-review", "repo": "https://github.com/OpenHands/extensions", "commit": "c40a36f7ee8e11f5ad6b3011356b895a2b1d25f8", "path": "skills/code-review", "license": "LICENSE", "agents": ["codex"]},
+  {"name": "blast-radius", "repo": "https://github.com/backnotprop/pstack", "commit": "c1a4e9f5775f9230341c4863b8cbf2be90d668d8", "path": "skills/blast-radius", "license": "LICENSE", "agents": ["codex"]},
+  {"name": "differential-review", "repo": "https://github.com/trailofbits/skills", "commit": "149d7b21f4067765b82e67029730b42d228ef4b4", "path": "plugins/differential-review/skills/differential-review", "license": "LICENSE", "agents": ["codex"]},
+  {"name": "fp-check", "repo": "https://github.com/trailofbits/skills", "commit": "149d7b21f4067765b82e67029730b42d228ef4b4", "path": "plugins/fp-check/skills/fp-check", "license": "LICENSE", "agents": ["codex"]}
 ]
