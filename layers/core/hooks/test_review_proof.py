@@ -486,8 +486,10 @@ class ReviewRoundsTest(HermeticTest):
         self.calls = []
         self.carried = []
         self.answers = []
+        self.deadlines = []
 
-        def review_and_prove(description, patch, cwd, scratch=None, carried=()):
+        def review_and_prove(description, patch, cwd, scratch=None, carried=(), deadline=None):
+            self.deadlines.append(deadline)
             self.calls.append((description, patch))
             self.carried.append(list(carried))
             return self.answers.pop(0) if self.answers else {"completed": True, "summary": "ok", "findings": []}
@@ -579,6 +581,30 @@ class ReviewRoundsTest(HermeticTest):
         receipt = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).review_for(
             review_evidence.Repository(self.work).head())
         self.assertEqual(receipt["round"], 2)
+
+    def test_the_receipt_names_the_skill_files_the_reviewer_opened(self):
+        reviewer = review_evidence.ReviewerChoice.make()
+        self.commit("b.py", "first = 1\n")
+        reviewer.skills_read = ["code-review-skill/SKILL.md", "code-review-skill/references/python.md"]
+        started = time.monotonic()
+        self.review()
+        self.assertEqual(self.receipt()["skills_read"], reviewer.skills_read)
+        # Outside a hook the reviewer gets the command line's own time, longer than the publish hook's.
+        self.assertGreater(self.deadlines[-1] - started, review_evidence.REVIEW_SECONDS - 60)
+        summary = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).verdict().summary
+        self.assertIn("прочитаны скиллы: code-review-skill/SKILL.md, code-review-skill/references/python.md", summary)
+        self.commit("c.py", "second = 2\n")
+        reviewer.skills_read = []
+        self.review()
+        summary = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).verdict().summary
+        self.assertIn("ревьюер не открыл ни одного скилла", summary)
+        # A reviewer that reports nothing about the files it opened (Claude): no claim either way.
+        del reviewer.skills_read
+        self.commit("d.py", "third = 3\n")
+        self.review(extra_round="a reviewer that reports no reads")
+        self.assertNotIn("skills_read", self.receipt())
+        summary = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).verdict().summary
+        self.assertFalse(any("скилл" in line for line in summary))
 
     def test_the_round_number_comes_from_the_receipt_not_the_local_history(self):
         self.commit("b.py", "first = 1\n")
@@ -753,7 +779,7 @@ class ReviewFindingsOfProofTest(HermeticTest):
     def test_the_codex_rerun_gets_the_rest_of_the_hook_budget_with_low_effort(self):
         calls = []
 
-        def fake_exec(self, prompt, schema, sandbox, cwd, timeout=None, effort=None):
+        def fake_exec(self, prompt, schema, sandbox, cwd, timeout=None, effort=None, records_reads=True):
             calls.append((sandbox, timeout, effort))
             if "Выполни по очереди" in prompt:
                 return {"results": [{"index": 1, "exit_code": 1, "output": "boom"}]}
@@ -790,7 +816,7 @@ class ReviewFindingsOfProofTest(HermeticTest):
     def test_the_time_the_gate_spent_before_the_review_counts(self):
         calls = []
 
-        def fake_exec(self, prompt, schema, sandbox, cwd, timeout=None, effort=None):
+        def fake_exec(self, prompt, schema, sandbox, cwd, timeout=None, effort=None, records_reads=True):
             calls.append(timeout)
             return {"completed": True, "summary": "s", "findings": []}
 

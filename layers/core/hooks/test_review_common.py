@@ -6,6 +6,7 @@ Run: python3 -m unittest discover -s layers/core/hooks -p 'test_*.py'
 from __future__ import annotations
 
 import json
+import time
 import os
 import subprocess
 import sys
@@ -244,7 +245,9 @@ class ReviewerTest(HermeticTest):
             calls["command"], calls["env"] = command, env
             answer = Path(command[command.index("-o") + 1])
             answer.write_text('{"completed": true, "summary": "s", "findings": []}', encoding="utf-8")
-            return mock.Mock(returncode=0, stderr="")
+            read = {"type": "item.completed", "item": {"type": "command_execution",
+                                                       "command": "/bin/zsh -lc 'cat ~/.codex/skills/code-review-skill/SKILL.md'"}}
+            return mock.Mock(returncode=0, stderr="", stdout=json.dumps(read) + "\n")
 
         with tempfile.TemporaryDirectory() as directory, \
                 mock.patch.dict(os.environ, {"CODEX_HOME": directory}), \
@@ -254,6 +257,75 @@ class ReviewerTest(HermeticTest):
             review_common.CodexReviewer(Path(directory)).review("requirements", "diff")
         self.assertEqual(calls["command"][0], r"C:\npm\codex.cmd")
         self.assertEqual((calls["env"]["RECORDER_OFF"], calls["env"]["REVIEW_CHILD"]), ("1", "1"))
+        self.assertIn('model_reasoning_effort="high"', calls["command"])
+        self.assertIn("--json", calls["command"])
+
+    def test_the_skill_files_codex_opened_are_named(self):
+        def event(command: str, kind: str = "item.completed", item_type: str = "command_execution") -> str:
+            return json.dumps({"type": kind, "item": {"type": item_type, "command": command}})
+
+        home = Path.home().as_posix()  # a POSIX shell line: backslashes there are escapes
+        with mock.patch.dict(os.environ, {"CODEX_HOME": "/srv/codex-home"}):
+            reads = review_common.SkillReads.parse("\n".join([
+                event("/bin/zsh -lc 'cat ~/.codex/skills/code-review-skill/SKILL.md'"),
+                event(f"/bin/zsh -lc \"sed -n '1,80p' {home}/.codex/skills/fp-check/references/triage.md\""),
+                event("rg -n severity $HOME/.codex/skills/differential-review/patterns.md"),
+                event("cat /srv/codex-home/skills/blast-radius/SKILL.md && cat $CODEX_HOME/skills/blast-radius/agents/openai.yaml"),
+                event("cat '~/.codex/skills/code-review-skill/reference/Python guide.md'"),
+                event("powershell -Command Get-Content ~\\.codex\\skills\\openhands-code-review\\SKILL.md"),
+                event("cat ~/.codex/skills/code-review-skill/SKILL.md"),  # read again: listed once
+                event("test -e ~/.codex/skills/unused/SKILL.md && ls ~/.codex/skills/listed"),
+                event("cat /tmp/project/.codex/skills/project-review/SKILL.md ~/notes/skills/x/y.md"),
+                event("cat ~/.codex/skills/not-finished/SKILL.md", kind="item.started"),
+                event("cat ~/.codex/skills/a-message/SKILL.md", item_type="agent_message"),
+                "not json", "[1, 2]", "",
+            ]))
+        self.assertEqual(reads, ["code-review-skill/SKILL.md", "fp-check/references/triage.md",
+                                 "differential-review/patterns.md", "blast-radius/SKILL.md",
+                                 "blast-radius/agents/openai.yaml", "code-review-skill/reference/Python guide.md",
+                                 "openhands-code-review/SKILL.md"])
+
+    def test_on_windows_paths_match_in_any_case_and_keep_their_spelling(self):
+        command = json.dumps({"type": "item.completed", "item": {"type": "command_execution",
+                                                                 "command": "cat $HOME/.codex/skills/Code-Review/SKILL.md"}})
+        twice = command.replace("SKILL.md", "SKILL.md ~/.codex/skills/code-review/skill.md")
+        with mock.patch.object(review_common.SkillReads, "CASELESS", True):
+            self.assertEqual(review_common.SkillReads.parse(command.replace("$HOME/.codex", "$home/.CODEX")), ["Code-Review/SKILL.md"])
+            self.assertEqual(review_common.SkillReads.parse(twice), ["Code-Review/SKILL.md"])
+        with mock.patch.object(review_common.SkillReads, "CASELESS", False):
+            self.assertEqual(review_common.SkillReads.parse(command.replace("$HOME/.codex", "$home/.CODEX")), [])
+
+    def test_files_the_proof_rerun_opens_are_not_the_reviewers(self):
+        reviewer = review_common.CodexReviewer(Path("."))
+        opened = json.dumps({"type": "item.completed", "item": {"type": "command_execution",
+                                                                "command": "cat ~/.codex/skills/fp-check/SKILL.md"}})
+
+        def fake_run(command, input_text, timeout, env=None, cwd=None):
+            Path(command[command.index("-o") + 1]).write_text('{"results": []}', encoding="utf-8")
+            return mock.Mock(returncode=0, stderr="", stdout=opened)
+
+        with mock.patch.object(review_common, "run_tree", fake_run):
+            reviewer._exec_schema("prompt", {"type": "object"}, "workspace-write", Path("."))
+        self.assertEqual(reviewer.skills_read, [])
+
+    def test_a_claude_review_and_its_proof_rerun_share_the_deadline(self):
+        timeouts = []
+
+        def ask(claude, prompt, schema):
+            timeouts.append(claude.timeout)
+            if len(timeouts) == 1:
+                return {"completed": True, "summary": "s", "findings": [
+                    {"priority": "P2", "file": "a", "line": 1, "title": "t", "body": "b",
+                     "proof": {"command": "pwd", "observed": "x", "expected": "y"}}], "fixed": []}, 0.1
+            return {"results": []}, None
+
+        with mock.patch.object(review_common.SandboxSupport, "claude", return_value=""), \
+                mock.patch.object(review_common.HeadlessClaude, "ask", ask):
+            review_common.ClaudeReviewer(Path(".")).review_and_prove("d", "p", Path("."), deadline=time.monotonic() + 600)
+            self.assertLessEqual(timeouts[0], 600 - review_common.CodexReviewer.PROOF_TIME)
+            self.assertLessEqual(timeouts[1], 600)
+            with self.assertRaises(RuntimeError):
+                review_common.ClaudeReviewer(Path(".")).review_and_prove("d", "p", Path("."), deadline=time.monotonic() + 30)
 
     def test_a_review_that_stopped_short_fails(self):
         import tempfile

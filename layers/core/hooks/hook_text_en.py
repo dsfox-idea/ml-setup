@@ -139,6 +139,9 @@ ENGLISH = {
         "repeat them. Findings of round {round}:\n{listed}",
     "тесты не прогонялись на коде базы (квитанция старше этой проверки): запусти test снова":
         "the tests did not run on the base's code (the receipt is older than this check): run test again",
+    "на ревью Claude не осталось времени ({left} с до срока)": "no time left for the Claude review ({left} s to the deadline)",
+    "прочитаны скиллы: {skills}": "skills read: {skills}",
+    "ревьюер не открыл ни одного скилла": "the reviewer opened no skill",
     "ревью {reviewer}: {findings} находок, P0–P1 блокируют: {blocking}, не подтверждено: {unconfirmed}, оспорено: "
     "{disputes}":
         "review {reviewer}: {findings} findings, P0–P1 blocking: {blocking}, unconfirmed: {unconfirmed}, disputed: "
