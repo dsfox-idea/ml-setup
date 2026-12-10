@@ -560,8 +560,9 @@ class EvidenceCommands:
             log(f"review {head[:10]} failed: {reviewer.label}: {type(error).__name__}: {error}")
             raise EvidenceError(tr("ревью {reviewer} не выполнено ({kind}: {error}); повтори review",
                                    reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
+        # Only Codex reports the files it opened; for another reviewer nothing is known, which is not "none".
         read = getattr(reviewer, "skills_read", None)
-        skills_read = [item for item in read if isinstance(item, str)] if isinstance(read, list) else []
+        observed = {"skills_read": [item for item in read if isinstance(item, str)]} if isinstance(read, list) else {}
         receipt = {
             "kind": "review", "head": head, "base": base, "digest": patches.digest(), "files": patches.files,
             "truncated": patches.truncated,
@@ -573,7 +574,7 @@ class EvidenceCommands:
             "completed": True,  # the reviewer said so (performed): receipts without it are not reused
             "warnings": list(reviewer.warnings),
             # Skill files the reviewer opened (Codex only): which instructions it actually followed.
-            "skills_read": skills_read,
+            **observed,
             "large_diff": large,
             "round": number,
             "extra_round": (extra_round or "").strip() if number > MAX_ROUNDS else "",

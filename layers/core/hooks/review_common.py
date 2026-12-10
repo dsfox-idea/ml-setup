@@ -1060,10 +1060,10 @@ class CodexReviewer:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "schema.json"
             path.write_text(json.dumps(schema), encoding="utf-8")
-            return self._exec(prompt, path, sandbox, cwd, timeout, effort)
+            return self._exec(prompt, path, sandbox, cwd, timeout, effort, records_reads=False)
 
     def _exec(self, prompt: str, schema: Path, sandbox: str, cwd: Path, timeout: float | None = None,
-              effort: str | None = None) -> dict:
+              effort: str | None = None, records_reads: bool = True) -> dict:
         with tempfile.TemporaryDirectory() as temp:
             answer = Path(temp) / "answer.json"
             command = [
@@ -1076,7 +1076,8 @@ class CodexReviewer:
             ]
             environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
             result = run_tree(command, prompt, timeout or self.TIMEOUT, environment)
-            for read in SkillReads.parse(result.stdout if isinstance(result.stdout, str) else ""):
+            # The proof rerun is another Codex: what it opens is not what the reviewer followed.
+            for read in SkillReads.parse(result.stdout if isinstance(result.stdout, str) and records_reads else ""):
                 if read not in self.skills_read:
                     self.skills_read.append(read)
             if result.returncode != 0 or not answer.exists():
@@ -1086,14 +1087,46 @@ class CodexReviewer:
 
 class SkillReads:
     """Which skill files Codex opened, from the events `codex exec --json` prints: it reads files with shell
-    commands (`cat`, `sed -n`, `rg`), each an item of type command_execution. A skill file is a path under
-    ~/.codex/skills (or $CODEX_HOME/skills); the answer is `skill/file`, in the order first read."""
+    commands, each an item of type command_execution. Counted: an argument of a program that prints a file
+    (cat, sed, head, rg, Get-Content, ...) that is a path under the skills folder, ~/.codex/skills or
+    $CODEX_HOME/skills, spelled with the variable or expanded. A check such as `test -e` is no read. The answer is
+    `skill/file`, in the order first read."""
+
+    READERS = {"cat", "head", "tail", "sed", "awk", "nl", "less", "more", "bat", "rg", "grep", "get-content", "gc", "type"}
+
+    @classmethod
+    def roots(cls) -> list[str]:
+        roots = ["~/.codex/skills/", "$HOME/.codex/skills/", "${HOME}/.codex/skills/", "$CODEX_HOME/skills/",
+                 "${CODEX_HOME}/skills/", f"{cls._spelled(Path.home() / '.codex' / 'skills')}/"]
+        if os.environ.get("CODEX_HOME"):
+            roots.append(f"{cls._spelled(Path(os.environ['CODEX_HOME']) / 'skills')}/")
+        return roots
 
     @staticmethod
-    def parse(stdout: str) -> list[str]:
-        homes = {r"~/\.codex", r"\$HOME/\.codex", r"\$\{HOME\}/\.codex", r"\.codex",
-                 re.escape(str(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")))}
-        pattern = re.compile(rf"(?:{'|'.join(sorted(homes, key=len, reverse=True))})/skills/([\w.-]+)/([\w./-]*[\w-])")
+    def _spelled(path) -> str:
+        """Forward slashes, and on Windows one case: C:\\Users\\Ann and c:/users/ann are the same path there."""
+        text = str(path).replace("\\", "/")
+        return text.lower() if os.name == "nt" else text
+
+    @staticmethod
+    def _commands(command: str) -> list[list[str]]:
+        """The programs a command line runs, `sh -c` bodies included; Codex on Windows runs `powershell -Command ...`."""
+        found = []
+        if re.match(r"\s*(?:\S*[\\/])?(?:powershell|pwsh)(?:\.exe)?\s", command, re.IGNORECASE):
+            command = command.replace("\\", "/")  # a PowerShell path; the POSIX reading would take \ for an escape
+        for words, _directory in ShellCommand(command).programs(Path.home()):
+            name = Path(words[0]).name.lower().removesuffix(".exe")
+            flags = [index for index, word in enumerate(words) if word.lower() in ("-command", "-c")]
+            if name in ("powershell", "pwsh") and flags:
+                body = words[flags[0] + 1:]
+                found += ShellCommand(body[0]).commands() if len(body) == 1 else [body]
+            else:
+                found.append(words)
+        return [words for words in found if words]
+
+    @classmethod
+    def parse(cls, stdout: str) -> list[str]:
+        roots = cls.roots()
         found: list[str] = []
         for line in stdout.splitlines():
             try:
@@ -1105,10 +1138,15 @@ class SkillReads:
             item = event.get("item")
             if not isinstance(item, dict) or item.get("type") != "command_execution":
                 continue
-            for skill, file in pattern.findall(str(item.get("command", ""))):
-                read = f"{skill}/{file}"
-                if read not in found:
-                    found.append(read)
+            for words in cls._commands(str(item.get("command", ""))):
+                if Path(words[0]).name.lower().removesuffix(".exe") not in cls.READERS:
+                    continue
+                for word in words[1:]:
+                    spelled = cls._spelled(word)
+                    root = next((root for root in roots if spelled.startswith(root)), None)
+                    skill, _slash, file = spelled[len(root):].partition("/") if root else ("", "", "")
+                    if skill and file and f"{skill}/{file}" not in found:
+                        found.append(f"{skill}/{file}")
         return found
 
 
@@ -1168,19 +1206,30 @@ class ClaudeReviewer:
         """In `cwd` (a ReviewSandbox) the reviewer may run its reproductions under the Claude Code sandbox (writes
         only in `cwd` and the temp folder, no network); each one is then run again (ProofCheck)."""
         schema = json.dumps(json.loads(SCHEMA.read_text(encoding="utf-8")), separators=(",", ":"))
+
+        def left(default: int, reserve: float = 0) -> int:
+            """The review and the rerun of its proofs share the time up to `deadline`."""
+            if deadline is None:
+                return default
+            seconds = deadline - reserve - time.monotonic()
+            if seconds < 60:
+                raise RuntimeError(tr("на ревью Claude не осталось времени ({left} с до срока)", left=f"{seconds:.0f}"))
+            return int(seconds)
+
         reason = SandboxSupport.claude()
         if reason:
             self.warnings.append(tr("находки не подтверждались запуском: {reason}", reason=reason))
-            structured, self.cost_usd = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob", cwd).ask(
+            structured, self.cost_usd = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob", cwd, timeout=left(1800)).ask(
                 self.prompt.render(description, patch), schema)
             structured = self._checked(structured)
             ProofCheck.unconfirmed(structured["findings"])
             carry(structured["findings"], carried, structured.get("fixed"))
             return structured
-        claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob,Bash", cwd, settings=CLAUDE_SANDBOX, writable=scratch)
+        claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob,Bash", cwd, timeout=left(1800, CodexReviewer.PROOF_TIME),
+                                settings=CLAUDE_SANDBOX, writable=scratch)
         structured, self.cost_usd = claude.ask(self.prompt.render(description, patch, runs=True, scratch=scratch), schema)
         structured = self._checked(structured)
-        verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=900, settings=CLAUDE_SANDBOX, writable=scratch)
+        verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=left(900), settings=CLAUDE_SANDBOX, writable=scratch)
         check = ProofCheck(lambda prompt, answer_schema: verifier.ask(prompt, json.dumps(answer_schema))[0])
         check.confirm(structured["findings"])
         carry(structured["findings"], carried, structured.get("fixed"))

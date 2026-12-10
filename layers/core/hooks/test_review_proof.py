@@ -598,6 +598,13 @@ class ReviewRoundsTest(HermeticTest):
         self.review()
         summary = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).verdict().summary
         self.assertIn("ревьюер не открыл ни одного скилла", summary)
+        # A reviewer that reports nothing about the files it opened (Claude): no claim either way.
+        del reviewer.skills_read
+        self.commit("d.py", "third = 3\n")
+        self.review(extra_round="a reviewer that reports no reads")
+        self.assertNotIn("skills_read", self.receipt())
+        summary = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).verdict().summary
+        self.assertFalse(any("скилл" in line for line in summary))
 
     def test_the_round_number_comes_from_the_receipt_not_the_local_history(self):
         self.commit("b.py", "first = 1\n")
@@ -772,7 +779,7 @@ class ReviewFindingsOfProofTest(HermeticTest):
     def test_the_codex_rerun_gets_the_rest_of_the_hook_budget_with_low_effort(self):
         calls = []
 
-        def fake_exec(self, prompt, schema, sandbox, cwd, timeout=None, effort=None):
+        def fake_exec(self, prompt, schema, sandbox, cwd, timeout=None, effort=None, records_reads=True):
             calls.append((sandbox, timeout, effort))
             if "Выполни по очереди" in prompt:
                 return {"results": [{"index": 1, "exit_code": 1, "output": "boom"}]}
@@ -809,7 +816,7 @@ class ReviewFindingsOfProofTest(HermeticTest):
     def test_the_time_the_gate_spent_before_the_review_counts(self):
         calls = []
 
-        def fake_exec(self, prompt, schema, sandbox, cwd, timeout=None, effort=None):
+        def fake_exec(self, prompt, schema, sandbox, cwd, timeout=None, effort=None, records_reads=True):
             calls.append(timeout)
             return {"completed": True, "summary": "s", "findings": []}
 
