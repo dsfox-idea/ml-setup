@@ -1,7 +1,7 @@
 """Shared parts of the review gates: what is being published, its diff, and the reviewers.
 
-Used by codex_publish_gate.py (Codex before a PR is published) and review_evidence.py (review evidence
-before a push: a headless Claude, or Codex when Claude Code is not installed). The core knows git and gh; a workplace layer adds other version control systems
+Used by review_evidence.py (review evidence before a PR is published: Codex when it is signed in, otherwise a
+headless Claude), codex_publish_gate.py and review_gate.py (which check that evidence). The core knows git and gh; a workplace layer adds other version control systems
 through an optional `vcs_workplace.py` beside this file (see VcsRegistry).
 """
 
@@ -39,9 +39,9 @@ def blocks(item: dict) -> bool:
     return item.get("priority") in BLOCKING and (bool(item.get("confirmed", True)) or bool(item.get("proof_unchecked")))
 
 
-# Why findings were not run that the next attempt can change: a rerun that failed, a PR commit not fetched yet.
+# Why findings were not run that the next attempt can change: a rerun that failed.
 # A machine without a sandbox is not among them: it will not run findings next time either.
-TRANSIENT = ("перепроверка не прошла", "коммита PR нет")  # in the language the warning was written in: both()
+TRANSIENT = ("перепроверка не прошла",)  # in the language the warning was written in: both()
 
 
 def settled(warnings: list[str]) -> bool:
@@ -647,6 +647,8 @@ class Publication:
                 return words[index + 1]
             if word.startswith(name + "="):
                 return word.split("=", 1)[1]
+            if len(name) == 2 and name[1] != "-" and word.startswith(name) and len(word) > 2:
+                return word[2:]  # a short option with its value attached: -Bmain
         return None
 
     @classmethod
@@ -709,7 +711,9 @@ class GitAdapter(VcsAdapter):
             return Publication("gh", "publish", directory, pr, None, None)
         if words[1:3] == ["pr", "create"] and not set(words[3:]) & {"--draft", "-d"}:
             base = Publication._option(words, "--base") or Publication._option(words, "-B")
-            return Publication("gh", "create", directory, None, base, Publication._file(words, directory, ("--body-file", "-F")))
+            head = Publication._option(words, "--head") or Publication._option(words, "-H")
+            return Publication("gh", "create", directory, None, base, Publication._file(words, directory, ("--body-file", "-F")),
+                               head=head)
         return None
 
     def status_command(self, untracked: bool) -> list[str]:
@@ -926,7 +930,7 @@ class CodexReviewer:
     The model is `review_model` of the person's Codex configuration; without it, Codex uses its `model`."""
 
     EFFORT = "high"
-    TIMEOUT = 780  # inside the 900 s gate hook, with room for the diff, the worktree and the cleanup
+    TIMEOUT = 1800  # a review run from the command line at high effort; no hook runs a reviewer
 
     def __init__(self, workdir: Path, prompt: ReviewPrompt | None = None, model: str | None = None):
         self.workdir = workdir

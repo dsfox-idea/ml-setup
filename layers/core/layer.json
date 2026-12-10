@@ -22,7 +22,7 @@
     {"agent": "claude", "event": "PostToolUse", "matcher": "ExitPlanMode", "script": "phase_context.py", "timeout": 10},
     {"agent": "claude", "event": "SessionStart", "matcher": "startup|compact", "script": "phase_context.py", "timeout": 10},
     {"agent": "claude", "event": "PreToolUse", "matcher": "Edit|Write|NotebookEdit|Bash|Read|Grep|Glob|Skill", "script": "phase_context.py", "timeout": 10},
-    {"agent": "claude", "event": "PreToolUse", "matcher": "Bash", "script": "codex_publish_gate.py", "timeout": 900, "requires_agents": ["codex"]},
+    {"agent": "claude", "event": "PreToolUse", "matcher": "Bash", "script": "codex_publish_gate.py", "timeout": 180, "requires_agents": ["codex"]},
     {"agent": "claude", "event": "PreToolUse", "matcher": "Bash", "script": "review_gate.py", "timeout": 60},
     {"agent": "claude", "event": "PreToolUse", "matcher": "Bash", "script": "shell_quoting.py", "timeout": 10},
     {"agent": "codex", "event": "PreToolUse", "matcher": "Bash", "script": "review_gate.py", "timeout": 60},

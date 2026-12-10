@@ -2,26 +2,6 @@
 
 ENGLISH = {
     # codex_publish_gate
-    "Публикация PR остановлена: Codex-ревью не уложилось в {hook_limit} с. Повтори команду.":
-        "PR publication stopped: the Codex review did not fit into {hook_limit} s. Repeat the command.",
-    "{label}: {findings} находок, P0–P1 блокируют: {blocking}, не подтверждено: {unconfirmed}. Отчет: {report}{notes}":
-        "{label}: {findings} findings, P0–P1 blocking: {blocking}, unconfirmed: {unconfirmed}. Report: {report}{notes}",
-    "Публикация PR остановлена: независимое ревью Codex нашло P0–P1. Исправь (с тестом, где это поведение) или "
-    "объясни пользователю, почему это не дефект; повторная публикация того же диффа пройдет с предупреждением."
-    "\n{summary}\n{review}\n{listing}":
-        "PR publication stopped: the independent Codex review found P0–P1. Fix it (with a test where it is "
-        "behaviour) or explain to the user why it is not a defect; publishing the same diff again passes with a "
-        "warning.\n{summary}\n{review}\n{listing}",
-    "\n  Подтверждена запуском: `{command}` (код {code})": "\n  Confirmed by a run: `{command}` (code {code})",
-    "Публикация PR остановлена: Codex-ревью не выполнено ({kind}: {error})":
-        "PR publication stopped: the Codex review did not run ({kind}: {error})",
-    "Публикация того же диффа поверх находок Codex P0–P1 без изменений кода. Отчет: {report}":
-        "Publishing the same diff over Codex P0–P1 findings without code changes. Report: {report}",
-    "коммита PR нет в этом клоне (git fetch)": "the PR's commit is not in this clone (git fetch)",
-    "Публикация PR остановлена: {error}": "PR publication stopped: {error}",
-    "Codex-ревью перед публикацией не выполнено: {error}": "The Codex review before publication did not run: {error}",
-    "Codex уже проверил этот дифф через review_evidence ({reviewer}): {summary}":
-        "Codex has already reviewed this diff through review_evidence ({reviewer}): {summary}",
     # phase_context
     "План утвержден. Если задача многошаговая, веди ее через StateM: `statem start ~/.claude/statem/dev-task.yaml "
     "--run-id <id> --json`, сохрани план в $STATEM_STATE_DIR/runs/<id>/plan.md (путь покажет `statem cur --json`), "
@@ -43,8 +23,19 @@ ENGLISH = {
         "skip nothing. Return JSON: for each command its index (the number in the list), exit_code and output: its "
         "stdout and stderr word for word: the whole output if it is shorter than 12000 characters, otherwise the "
         "first 4000 and the last 8000 characters.\n\n{commands}\n",
+    'Публикация PR остановлена: {why}. Сначала на ветке PR: review_evidence.py test -- <раннер> и review --requirements <описание PR>; находки P0–P1 исправь или оспорь (dispute).': "PR publication stopped: {why}. First, on the PR's branch: review_evidence.py test -- <runner> and review --requirements <PR description>; fix P0–P1 findings or dispute them (dispute).",
+    'Публикация PR остановлена: проверка ревью не уложилась в {hook_limit} с. Повтори команду.': 'PR publication stopped: checking the review took longer than {hook_limit} s. Run the command again.',
+    'Публикация PR остановлена: ревью не проверено ({kind}: {error})': 'PR publication stopped: the review was not checked ({kind}: {error})',
+    'в ревью есть неоспоренные P0–P1: {listed}': 'the review has undisputed P0–P1: {listed}',
+    'GitHub не ответил, какой код у PR: {error}': "GitHub did not say what code the PR has: {error}",
+    'git diff не выполнен: {error}': 'git diff failed: {error}',
+    'коммита {missing} нет в этом клоне: git fetch origin': 'commit {missing} is not in this clone: git fetch origin',
+    'у {head} и базы {base} нет общего коммита': '{head} and the base {base} share no commit',
+    'нет ревью этого диффа': 'no review of this diff',
+    'перепроверка доказательств ревью не прошла: запусти review еще раз': "the rerun of the review's proofs failed: run review again",
+    'проверка ревью перед публикацией не выполнена: {error}': 'the review check before publishing did not run: {error}',
+    'ревью этого диффа есть ({reviewer}): {summary}': 'this diff is reviewed ({reviewer}): {summary}',
     "перепроверка не прошла": "the rerun failed",
-    "коммита PR нет": "the PR's commit is not in",
     "Ты независимый ревьюер кода. Ниже дифф pull request перед публикацией ревьюерам и его описание — это источник "
     "требований. Найди реальные дефекты.\n\nНаходка — реальный дефект: дискретный и исправимый, внесенный этим "
     "изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо "

@@ -520,10 +520,12 @@ class EvidenceCommands:
             open_blocking = [item for index, item in enumerate(earlier["findings"], 1)
                              if blocks(item) and str(index) not in earlier.get("disputes", {})]
             delta = self.repository.patch_between(previous["head"])
-            if delta.parts and all(TEST_FILE.search(name) for name in delta.files):
+            # A rename names only its new path: a module moved to a test file is not a change of tests alone.
+            if delta.parts and all(TEST_FILE.search(name) for name in delta.files) and \
+                    not any(re.search(r"^(rename|copy) from ", part, re.MULTILINE) for part in delta.parts):
                 # Tests alone changed since: the round that reviewed the code stands for this HEAD too.
                 return self._reuse(earlier, head, base, tr("после круга {round} менялись только тесты и документы", round=previous['round']),
-                                   large)
+                                   large, patches.digest())
             if not open_blocking and not (extra_round and extra_round.strip()):
                 raise EvidenceError(
                     tr("третий круг ревью не нужен: круг {round} (HEAD {head}) не оставил блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR, или, если без них нельзя (например, упал обязательный CI), запусти review --extra-round '<почему>'; P2/P3 — в доработки:\n", round=previous["round"],
@@ -604,9 +606,11 @@ class EvidenceCommands:
         print(f"round {number}; receipt {path}")
         return 1 if any(blocks(item) for item in receipt["findings"]) else 0
 
-    def _reuse(self, earlier: dict, head: str, base: str, note: str, large: str = "") -> int:
+    def _reuse(self, earlier: dict, head: str, base: str, note: str, large: str, digest: str) -> int:
+        """The receipt of the round that reviewed the code, recorded for HEAD under HEAD's whole diff: the publish
+        hook finds a review by the diff it publishes."""
         receipt = {**earlier, "head": head, "base": base, "warnings": [*earlier.get("warnings", []), note],
-                   "large_diff": large}
+                   "large_diff": large, "digest": digest}
         self.store.put_review(receipt)
         key = self.repository.rounds_key(base)
         if key:

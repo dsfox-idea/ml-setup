@@ -109,8 +109,8 @@ class HookLanguageTest(HermeticTest):
 
     def test_a_transient_warning_is_found_in_either_language(self):
         self.english()
-        warning = tr("находки не подтверждались запуском: {reason}", reason=tr("коммита PR нет в этом клоне (git fetch)"))
+        warning = tr("находки не подтверждались запуском: {reason}", reason=tr("перепроверка не прошла"))
         self.assertFalse(review_common.settled([warning]))
-        self.assertFalse(review_common.settled(["находки не подтверждались запуском: коммита PR нет в этом клоне"]))
+        self.assertFalse(review_common.settled(["находки не подтверждались запуском: перепроверка не прошла"]))
         self.assertTrue(review_common.settled([tr("на Windows у Claude Code нет песочницы для команд")]))
         self.assertEqual(both("перепроверка не прошла"), ("перепроверка не прошла", "the rerun failed"))
