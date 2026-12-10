@@ -79,24 +79,28 @@ class PublishGate:
         self.publication = publication
 
     def target(self) -> tuple[str | None, str | None]:
-        """(commit, base) of the published code. The commit is None when this clone does not have it; the base (the
-        ref the PR's diff starts from) is known for gh only, None for an adapter."""
+        """(commit, base) of the published code. The commit is None when this clone does not have it; the base (where
+        the PR's diff starts from) is known for gh only, None for an adapter."""
         publication = self.publication
         if publication.vcs != "gh":
             return publication.head or "HEAD", None
-        # `gh pr create` publishes the local branch; `gh pr ready [N]` the PR's head on GitHub.
-        if publication.action == "create":
-            return publication.head or "HEAD", self.ref(publication.base) if publication.base else Repository(publication.repo).default_base()
+        repo = publication.repo
+        if publication.action == "create":  # the local branch, against the base gh pr create picks
+            branch = run(["git", "branch", "--show-current"], repo, 30).stdout.strip()
+            configured = run(["git", "config", f"branch.{branch}.gh-merge-base"], repo, 30).stdout.strip() if branch else ""
+            name = publication.base or configured
+            return publication.head or "HEAD", self.ref(name) if name else Repository(repo).default_base()
+        # `gh pr ready [N]` publishes the PR as GitHub has it: its head and its base commits.
         try:
-            result = run(["gh", "pr", "view", *([publication.pr] if publication.pr else []), "--json", "headRefOid,baseRefName",
-                          "-q", '.headRefOid + " " + .baseRefName'], publication.repo, 60)
+            result = run(["gh", "pr", "view", *([publication.pr] if publication.pr else []), "--json", "headRefOid,baseRefOid",
+                          "-q", '.headRefOid + " " + .baseRefOid'], repo, 60)
         except (OSError, subprocess.SubprocessError):
             return None, None
         commit, _, base = result.stdout.strip().partition(" ")
         if result.returncode != 0 or not commit or not base:
             return None, None
-        present = run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], publication.repo, 30).returncode == 0
-        return (commit if present else None), self.ref(base)
+        present = all(run(["git", "cat-file", "-e", f"{oid}^{{commit}}"], repo, 30).returncode == 0 for oid in (commit, base))
+        return (commit, base) if present else (None, None)
 
     def ref(self, branch: str) -> str:
         """The PR's base branch as this clone knows it: GitHub's copy (origin/NAME) when fetched, else the name."""
@@ -105,12 +109,12 @@ class PublishGate:
         return remote if known.returncode == 0 else branch
 
     def reviewed_from(self, reviewed_base: str, head: str, base: str) -> bool:
-        """Whether the PR's diff (from its base to `head`) lies within the reviewed one (from `reviewed_base`): the
-        commit the review started from must be in the PR's base. A PR whose base was moved to an older branch after
-        the review publishes commits the reviewer did not see."""
+        """Whether the PR's diff (from its base to `head`) is the reviewed one (from `reviewed_base`): both start at
+        the same commit. Another start, older or newer, is another diff: a base moved after the review would publish
+        commits the reviewer did not see, or revert changes the reviewed diff did not hold."""
         repo = self.publication.repo
-        start = run(["git", "merge-base", reviewed_base, head], repo, 30).stdout.strip()
-        return bool(start) and run(["git", "merge-base", "--is-ancestor", start, base], repo, 30).returncode == 0
+        starts = {run(["git", "merge-base", start, head], repo, 30).stdout.strip() for start in (reviewed_base, base)}
+        return len(starts) == 1 and "" not in starts
 
     def recorded_review(self, patches: PatchSet, revision: str | None, base: str | None = None) -> tuple[dict | None, str]:
         """(receipt, "") when the review_evidence receipt of the published commit lets it out; otherwise (None, why).
@@ -130,7 +134,7 @@ class PublishGate:
             pointer = store.review_pointer(head)
             receipt = store.review_by_digest(pointer["digest"]) if pointer else None
             if receipt and receipt.get("head") == head and not self.reviewed_from(pointer.get("base", ""), head, base):
-                return None, tr("ревью было от другой базы: дифф PR от {base} содержит коммиты, которых ревьюер не видел", base=base)
+                return None, tr("ревью было от другой базы: дифф PR от {base} не тот, что видел ревьюер; запусти review от базы PR (--base)", base=base)
         # Reviews of one diff on two commits share a file: it must be this commit's.
         if not receipt or receipt.get("head") != head:
             return None, tr("нет ревью этого диффа")

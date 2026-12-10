@@ -1201,7 +1201,7 @@ class GateOfProofTest(HermeticTest):
             with self.assertRaises(OSError):
                 self.gate(Path(directory))
 
-    def test_a_pr_whose_base_holds_less_than_the_review_started_from_waits(self):
+    def test_a_pr_whose_diff_starts_elsewhere_than_the_reviewed_one_waits(self):
         # A gh PR's base is known: the review counts only when the PR's diff lies within the reviewed one.
         receipt = {"head": "abc123", "reviewer": "R", "summary": "clean", "findings": []}
         for reviewed, decision in ((True, "allow"), (False, "deny")):
@@ -1211,7 +1211,7 @@ class GateOfProofTest(HermeticTest):
                 if decision == "deny":
                     self.assertIn("другой базы", message)
 
-    def test_the_reviewed_diff_must_start_within_the_prs_base_counted_from_the_prs_commit(self):
+    def test_the_reviewed_diff_must_start_where_the_prs_does_counted_from_the_prs_commit(self):
         import codex_publish_gate
         from review_common import Publication
 
@@ -1231,38 +1231,52 @@ class GateOfProofTest(HermeticTest):
             git("checkout", "-q", old, cwd=repo)  # the local branch is older than the review's base: the PR's commit decides
             gate = codex_publish_gate.PublishGate(Publication("gh", "ready", repo, "5", None, None))
             self.assertTrue(gate.reviewed_from(new, head, new))
-            self.assertTrue(gate.reviewed_from(old, head, new), "a newer PR base publishes less than was reviewed")
+            self.assertTrue(gate.reviewed_from(new, head, "main"), "a name and a commit of one start")
             self.assertFalse(gate.reviewed_from(new, head, old), "the PR's base moved to an older commit after the review")
+            self.assertFalse(gate.reviewed_from(old, head, new), "a newer base may revert what the reviewed diff did not hold")
+            self.assertFalse(gate.reviewed_from("no-such-ref", head, new))
 
-    def test_the_commit_and_base_of_a_pr_are_used_only_when_this_clone_has_the_commit(self):
+    def test_the_commit_and_base_of_a_pr_are_used_only_when_this_clone_has_them(self):
         import codex_publish_gate
         from review_common import Publication
 
-        def answers(head_ok, present):
+        def answers(found=True, present=(), configured=""):
             def fake(args, cwd, timeout=300):
                 if args[:3] == ["gh", "pr", "view"]:
-                    return subprocess.CompletedProcess(args, 0 if head_ok else 1, "abc123 main\n" if head_ok else "", "")
-                if args[:2] == ["git", "rev-parse"]:
-                    return subprocess.CompletedProcess(args, 0, "", "")
-                return subprocess.CompletedProcess(args, 0 if present else 128, "", "")
+                    return subprocess.CompletedProcess(args, 0 if found else 1, "head1 base1\n" if found else "", "")
+                if args[:2] == ["git", "cat-file"]:
+                    return subprocess.CompletedProcess(args, 0 if args[3].split("^")[0] in present else 128, "", "")
+                if args[:2] == ["git", "branch"]:
+                    return subprocess.CompletedProcess(args, 0, "feature\n", "")
+                if args[:2] == ["git", "config"]:
+                    return subprocess.CompletedProcess(args, 0 if configured else 1, configured, "")
+                return subprocess.CompletedProcess(args, 0, "", "")  # git rev-parse: origin/NAME is known
             return fake
 
-        publication = Publication("gh", "ready", Path("/tmp"), "5", None, None)
-        for head_ok, present, expected in ((True, True, ("abc123", "origin/main")), (True, False, (None, "origin/main")),
-                                           (False, True, (None, None))):
-            with self.subTest(head_ok=head_ok, present=present), mock.patch.object(codex_publish_gate, "run", answers(head_ok, present)):
-                self.assertEqual(codex_publish_gate.PublishGate(publication).target(), expected)
-        with mock.patch.object(codex_publish_gate, "run", answers(True, True)):
-            local = Publication("gh", "create", Path("/tmp"), None, "main", None)
-            self.assertEqual(codex_publish_gate.PublishGate(local).target(), ("HEAD", "origin/main"))
-            adapter = Publication("arc", "create", Path("/tmp"), None, "trunk", None)
-            self.assertEqual(codex_publish_gate.PublishGate(adapter).target(), ("HEAD", None))
+        ready = Publication("gh", "ready", Path("/tmp"), "5", None, None)
+        for found, present, expected in ((True, ("head1", "base1"), ("head1", "base1")), (True, ("head1",), (None, None)),
+                                         (True, ("base1",), (None, None)), (False, ("head1", "base1"), (None, None))):
+            with self.subTest(found=found, present=present), mock.patch.object(codex_publish_gate, "run", answers(found, present)):
+                self.assertEqual(codex_publish_gate.PublishGate(ready).target(), expected)
+        with mock.patch.object(codex_publish_gate, "run", answers()):
+            self.assertEqual(codex_publish_gate.PublishGate(Publication("gh", "create", Path("/tmp"), None, "main", None)).target(),
+                             ("HEAD", "origin/main"))
+            self.assertEqual(codex_publish_gate.PublishGate(Publication("arc", "create", Path("/tmp"), None, "trunk", None)).target(),
+                             ("HEAD", None))
+        # Without --base gh pr create takes the branch's gh-merge-base, then the default branch.
+        with mock.patch.object(codex_publish_gate, "run", answers(configured="release\n")):
+            self.assertEqual(codex_publish_gate.PublishGate(Publication("gh", "create", Path("/tmp"), None, None, None)).target(),
+                             ("HEAD", "origin/release"))
+        with mock.patch.object(codex_publish_gate, "run", answers()), \
+                mock.patch.object(codex_publish_gate, "Repository", return_value=mock.Mock(**{"default_base.return_value": "origin/main"})):
+            self.assertEqual(codex_publish_gate.PublishGate(Publication("gh", "create", Path("/tmp"), None, None, None)).target(),
+                             ("HEAD", "origin/main"))
         # `gh pr ready` without a number publishes the current branch's PR as GitHub has it.
         asked = []
-        current = Publication("gh", "publish", Path("/tmp"), None, None, None)
         with mock.patch.object(codex_publish_gate, "run", lambda args, cwd, timeout=300: asked.append(args) or
-                               subprocess.CompletedProcess(args, 0, "abc123 main\n", "")):
-            self.assertEqual(codex_publish_gate.PublishGate(current).target(), ("abc123", "origin/main"))
+                               subprocess.CompletedProcess(args, 0, "head1 base1\n", "")):
+            self.assertEqual(codex_publish_gate.PublishGate(Publication("gh", "publish", Path("/tmp"), None, None, None)).target(),
+                             ("head1", "base1"))
         self.assertEqual(asked[0][:4], ["gh", "pr", "view", "--json"])
 
 
