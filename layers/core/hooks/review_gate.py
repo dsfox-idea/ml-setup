@@ -2,7 +2,7 @@
 
 Gated: `gh pr create` (not --draft), `gh pr ready`, and `git push` from a branch with an open non-draft PR.
 Evidence comes from review_evidence.py, which runs the tests and an independent review itself: a passing test
-run on HEAD and a review of the diff without undisputed P0-P1 (Codex when it is signed in,
+run on HEAD and a review of the diff without undisputed P0-P1 (the Codex specialists when Codex is signed in,
 otherwise Claude). The agent cannot write either. A push to main, master or the remote's default branch is
 denied: code reaches it only through a PR (an empty remote may take its first branch). Other pushes without a
 PR are not gated. Merging a PR (`gh pr merge`, or the merge through `gh api`) asks the person in Claude Code and is

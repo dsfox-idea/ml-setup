@@ -606,6 +606,18 @@ class ReviewRoundsTest(HermeticTest):
         summary = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).verdict().summary
         self.assertFalse(any("скилл" in line for line in summary))
 
+    def test_a_specialist_that_did_not_open_its_skills_is_named(self):
+        reviewer = review_evidence.ReviewerChoice.make()
+        reviewer.specialists = [
+            {"name": "current", "skills": ["code-review-skill"], "skills_read": ["code-review-skill/SKILL.md"]},
+            {"name": "infra", "skills": ["openhands-code-review", "blast-radius"], "skills_read": ["openhands-code-review/SKILL.md"]}]
+        self.commit("b.py", "first = 1\n")
+        self.review()
+        self.assertEqual([entry["name"] for entry in self.receipt()["specialists"]], ["current", "infra"])
+        warnings = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).verdict().warnings
+        self.assertIn("специалист infra не открыл свои скиллы: blast-radius", warnings)
+        self.assertFalse(any("специалист current" in warning for warning in warnings))
+
     def test_the_round_number_comes_from_the_receipt_not_the_local_history(self):
         self.commit("b.py", "first = 1\n")
         self.review()
