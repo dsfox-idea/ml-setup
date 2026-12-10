@@ -1114,7 +1114,7 @@ class GateOfProofTest(HermeticTest):
 
     PUBLISHED = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n"
 
-    def gate(self, directory: Path, pr=None, revision="HEAD", head=None, patch=None):
+    def gate(self, directory: Path, pr=None, revision="HEAD", head=None, patch=None, base=None, reviewed=True):
         import codex_publish_gate
         from review_common import Publication
 
@@ -1123,7 +1123,8 @@ class GateOfProofTest(HermeticTest):
         with mock.patch.object(codex_publish_gate, "STATE_DIR", directory), \
                 mock.patch.object(codex_publish_gate, "LOG", directory / "gate.log"), \
                 mock.patch.object(codex_publish_gate, "PullRequestSource", return_value=source), \
-                mock.patch.object(codex_publish_gate.PublishGate, "revision", return_value=revision):
+                mock.patch.object(codex_publish_gate.PublishGate, "target", return_value=(revision, base)), \
+                mock.patch.object(codex_publish_gate.PublishGate, "reviewed_from", return_value=reviewed):
             return codex_publish_gate.PublishGate(publication).check()
 
     def recorded(self, receipt, pointer=True):
@@ -1200,29 +1201,68 @@ class GateOfProofTest(HermeticTest):
             with self.assertRaises(OSError):
                 self.gate(Path(directory))
 
-    def test_the_commit_of_a_pr_is_used_only_when_this_clone_has_it(self):
+    def test_a_pr_whose_base_holds_less_than_the_review_started_from_waits(self):
+        # A gh PR's base is known: the review counts only when the PR's diff lies within the reviewed one.
+        receipt = {"head": "abc123", "reviewer": "R", "summary": "clean", "findings": []}
+        for reviewed, decision in ((True, "allow"), (False, "deny")):
+            with self.subTest(reviewed=reviewed), tempfile.TemporaryDirectory() as directory, self.recorded(receipt):
+                answer, message = self.gate(Path(directory), base="origin/main", reviewed=reviewed)
+                self.assertEqual(answer, decision)
+                if decision == "deny":
+                    self.assertIn("другой базы", message)
+
+    def test_the_reviewed_diff_must_start_within_the_prs_base_counted_from_the_prs_commit(self):
+        import codex_publish_gate
+        from review_common import Publication
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            git("init", "-q", "-b", "main", cwd=repo)
+            for name in ("a", "b"):
+                (repo / f"{name}.py").write_text(name)
+                git("add", ".", cwd=repo)
+                git("commit", "-q", "-m", name, cwd=repo)
+            old, new = git("rev-parse", "HEAD~1", cwd=repo).strip(), git("rev-parse", "HEAD", cwd=repo).strip()
+            git("checkout", "-q", "-b", "feature", cwd=repo)
+            (repo / "c.py").write_text("c")
+            git("add", ".", cwd=repo)
+            git("commit", "-q", "-m", "c", cwd=repo)
+            head = git("rev-parse", "HEAD", cwd=repo).strip()
+            git("checkout", "-q", old, cwd=repo)  # the local branch is older than the review's base: the PR's commit decides
+            gate = codex_publish_gate.PublishGate(Publication("gh", "ready", repo, "5", None, None))
+            self.assertTrue(gate.reviewed_from(new, head, new))
+            self.assertTrue(gate.reviewed_from(old, head, new), "a newer PR base publishes less than was reviewed")
+            self.assertFalse(gate.reviewed_from(new, head, old), "the PR's base moved to an older commit after the review")
+
+    def test_the_commit_and_base_of_a_pr_are_used_only_when_this_clone_has_the_commit(self):
         import codex_publish_gate
         from review_common import Publication
 
         def answers(head_ok, present):
             def fake(args, cwd, timeout=300):
                 if args[:3] == ["gh", "pr", "view"]:
-                    return subprocess.CompletedProcess(args, 0 if head_ok else 1, "abc123\n" if head_ok else "", "")
+                    return subprocess.CompletedProcess(args, 0 if head_ok else 1, "abc123 main\n" if head_ok else "", "")
+                if args[:2] == ["git", "rev-parse"]:
+                    return subprocess.CompletedProcess(args, 0, "", "")
                 return subprocess.CompletedProcess(args, 0 if present else 128, "", "")
             return fake
 
         publication = Publication("gh", "ready", Path("/tmp"), "5", None, None)
-        for head_ok, present, expected in ((True, True, "abc123"), (True, False, None), (False, True, None)):
+        for head_ok, present, expected in ((True, True, ("abc123", "origin/main")), (True, False, (None, "origin/main")),
+                                           (False, True, (None, None))):
             with self.subTest(head_ok=head_ok, present=present), mock.patch.object(codex_publish_gate, "run", answers(head_ok, present)):
-                self.assertEqual(codex_publish_gate.PublishGate(publication).revision(), expected)
-        local = Publication("gh", "create", Path("/tmp"), None, "main", None)
-        self.assertEqual(codex_publish_gate.PublishGate(local).revision(), "HEAD")
+                self.assertEqual(codex_publish_gate.PublishGate(publication).target(), expected)
+        with mock.patch.object(codex_publish_gate, "run", answers(True, True)):
+            local = Publication("gh", "create", Path("/tmp"), None, "main", None)
+            self.assertEqual(codex_publish_gate.PublishGate(local).target(), ("HEAD", "origin/main"))
+            adapter = Publication("arc", "create", Path("/tmp"), None, "trunk", None)
+            self.assertEqual(codex_publish_gate.PublishGate(adapter).target(), ("HEAD", None))
         # `gh pr ready` without a number publishes the current branch's PR as GitHub has it.
         asked = []
         current = Publication("gh", "publish", Path("/tmp"), None, None, None)
         with mock.patch.object(codex_publish_gate, "run", lambda args, cwd, timeout=300: asked.append(args) or
-                               subprocess.CompletedProcess(args, 0, "abc123\n", "")):
-            self.assertEqual(codex_publish_gate.PublishGate(current).revision(), "abc123")
+                               subprocess.CompletedProcess(args, 0, "abc123 main\n", "")):
+            self.assertEqual(codex_publish_gate.PublishGate(current).target(), ("abc123", "origin/main"))
         self.assertEqual(asked[0][:4], ["gh", "pr", "view", "--json"])
 
 

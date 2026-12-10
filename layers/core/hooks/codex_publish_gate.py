@@ -78,36 +78,59 @@ class PublishGate:
     def __init__(self, publication: Publication):
         self.publication = publication
 
-    def revision(self) -> str | None:
-        """The commit the published code is at; None when this clone does not have it."""
+    def target(self) -> tuple[str | None, str | None]:
+        """(commit, base) of the published code. The commit is None when this clone does not have it; the base (the
+        ref the PR's diff starts from) is known for gh only, None for an adapter."""
         publication = self.publication
-        if publication.head:
-            return publication.head
+        if publication.vcs != "gh":
+            return publication.head or "HEAD", None
         # `gh pr create` publishes the local branch; `gh pr ready [N]` the PR's head on GitHub.
-        if publication.vcs != "gh" or publication.action == "create":
-            return "HEAD"
+        if publication.action == "create":
+            return publication.head or "HEAD", self.ref(publication.base) if publication.base else Repository(publication.repo).default_base()
         try:
-            result = run(["gh", "pr", "view", *([publication.pr] if publication.pr else []), "--json", "headRefOid", "-q",
-                          ".headRefOid"], publication.repo, 60)
+            result = run(["gh", "pr", "view", *([publication.pr] if publication.pr else []), "--json", "headRefOid,baseRefName",
+                          "-q", '.headRefOid + " " + .baseRefName'], publication.repo, 60)
         except (OSError, subprocess.SubprocessError):
-            return None
-        commit = result.stdout.strip()
-        if result.returncode != 0 or not commit:
-            return None
+            return None, None
+        commit, _, base = result.stdout.strip().partition(" ")
+        if result.returncode != 0 or not commit or not base:
+            return None, None
         present = run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], publication.repo, 30).returncode == 0
-        return commit if present else None
+        return (commit if present else None), self.ref(base)
 
-    def recorded_review(self, patches: PatchSet, revision: str | None) -> tuple[dict | None, str]:
+    def ref(self, branch: str) -> str:
+        """The PR's base branch as this clone knows it: GitHub's copy (origin/NAME) when fetched, else the name."""
+        remote = f"origin/{branch}"
+        known = run(["git", "rev-parse", "--verify", "--quiet", f"{remote}^{{commit}}"], self.publication.repo, 30)
+        return remote if known.returncode == 0 else branch
+
+    def reviewed_from(self, reviewed_base: str, head: str, base: str) -> bool:
+        """Whether the PR's diff (from its base to `head`) lies within the reviewed one (from `reviewed_base`): the
+        commit the review started from must be in the PR's base. A PR whose base was moved to an older branch after
+        the review publishes commits the reviewer did not see."""
+        repo = self.publication.repo
+        start = run(["git", "merge-base", reviewed_base, head], repo, 30).stdout.strip()
+        return bool(start) and run(["git", "merge-base", "--is-ancestor", start, base], repo, 30).returncode == 0
+
+    def recorded_review(self, patches: PatchSet, revision: str | None, base: str | None = None) -> tuple[dict | None, str]:
         """(receipt, "") when the review_evidence receipt of the published commit lets it out; otherwise (None, why).
         The receipt is found as review_gate finds it, by the commit (its diff from the publication base was what the
-        reviewer saw). An adapter's PR named without a commit can only be the checked-out branch: its diff must then
-        be the reviewed one."""
+        reviewer saw); with the PR's `base` known that diff must hold the PR's, checked from the PR's commit and not the
+        local branch. An adapter's PR named without a commit can only be the checked-out branch: its diff must then be
+        the reviewed one."""
         if revision is None:
             return None, tr("коммита PR нет в этом клоне: выгрузи ветку PR (git fetch, checkout)")
         repository = Repository(self.publication.repo)
         # review_evidence keys a receipt by Repository.head(); an adapter's resolve may return "HEAD" as it is.
         head = repository.head() if revision == "HEAD" else repository.adapter.resolve(repository.root, revision)
-        receipt = Evidence(repository, ReceiptStore()).review_for(head)
+        store = ReceiptStore()
+        if base is None:
+            receipt = Evidence(repository, store).review_for(head)
+        else:
+            pointer = store.review_pointer(head)
+            receipt = store.review_by_digest(pointer["digest"]) if pointer else None
+            if receipt and receipt.get("head") == head and not self.reviewed_from(pointer.get("base", ""), head, base):
+                return None, tr("ревью было от другой базы: дифф PR от {base} содержит коммиты, которых ревьюер не видел", base=base)
         # Reviews of one diff on two commits share a file: it must be this commit's.
         if not receipt or receipt.get("head") != head:
             return None, tr("нет ревью этого диффа")
@@ -127,7 +150,7 @@ class PublishGate:
         patches = PatchSet(PullRequestSource(self.publication).patch())
         if not patches.parts:
             return "allow", ""
-        receipt, why = self.recorded_review(patches, self.revision())
+        receipt, why = self.recorded_review(patches, *self.target())
         if receipt is None:
             log(f"{self.publication.repo}: diff {patches.digest()[:12]} not published: {why}")
             return "deny", tr("Публикация PR остановлена: {why}. Сначала на ветке PR: review_evidence.py test -- <раннер> и "

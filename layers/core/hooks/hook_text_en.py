@@ -29,6 +29,7 @@ ENGLISH = {
     'в ревью есть неоспоренные P0–P1: {listed}': 'the review has undisputed P0–P1: {listed}',
     'коммита PR нет в этом клоне: выгрузи ветку PR (git fetch, checkout)': "the PR's commit is not in this clone: check out the PR's branch (git fetch, checkout)",
     'нет ревью этого диффа': 'no review of this diff',
+    'ревью было от другой базы: дифф PR от {base} содержит коммиты, которых ревьюер не видел': "the review started from another base: the PR's diff from {base} holds commits the reviewer did not see",
     'код PR не совпадает с выгруженной веткой: выгрузи ветку PR и проверь ее': "the PR's code is not the checked-out branch: check out the PR's branch and review it",
     'перепроверка доказательств ревью не прошла: запусти review еще раз': "the rerun of the review's proofs failed: run review again",
     'проверка ревью перед публикацией не выполнена: {error}': 'the review check before publishing did not run: {error}',
