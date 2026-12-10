@@ -663,7 +663,7 @@ class SpecialistPanelTest(HermeticTest):
         self.assertEqual([item["title"] for item in self.carried["current"]], ["older"], "an older receipt's blocker is the checklist's")
         self.assertEqual(self.carried["infra"], [])
         self.assertEqual([(item["title"], item["specialist"]) for item in answer["findings"]],
-                         [("one", "current+infra"), ("two", "infra"), ("three", "security")])
+                         [("one", "current"), ("two", "infra"), ("one", "infra"), ("three", "security")])
         self.assertEqual([entry["name"] for entry in panel.specialists], ["current", "infra", "security"])
         self.assertEqual(panel.specialists[2]["skills_read"], ["differential-review/SKILL.md", "fp-check/SKILL.md"])
         self.assertEqual(panel.skills_read, ["code-review-skill/SKILL.md", "openhands-code-review/SKILL.md",
@@ -710,17 +710,35 @@ class SpecialistPanelTest(HermeticTest):
         self.assertEqual({name: [item["title"] for item in items] for name, items in self.carried.items()},
                          {"current": ["joint"], "infra": [], "security": ["joint"]})
 
-    def test_joining_keeps_the_graver_account_and_two_findings_of_one_specialist(self):
+    def test_findings_are_not_merged_so_no_blocker_is_lost(self):
+        # Two lenses rarely word one defect alike, and a merge that guessed wrong dropped blockers.
         unconfirmed = {**self.finding("same", priority="P1"), "confirmed": False}
-        confirmed = {**self.finding("same", priority="P1"), "body": "reproduced"}
+        confirmed = {**self.finding("same", priority="P1"), "line": 40}
         self.answers = {"current": {"completed": True, "summary": "c", "findings": [unconfirmed, self.finding("twice"),
                                                                                   {**self.finding("twice"), "line": 9}]},
                         "security": {"completed": True, "summary": "s", "findings": [confirmed]}}
         answer = self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None)
-        joint = [item for item in answer["findings"] if item["title"] == "same"]
-        self.assertEqual([(item["specialist"], item["confirmed"], item["body"]) for item in joint],
-                         [("current+security", True, "reproduced")])
-        self.assertEqual([item["line"] for item in answer["findings"] if item["title"] == "twice"], [1, 9])
+        self.assertEqual([(item["title"], item["line"], item["specialist"], item["confirmed"]) for item in answer["findings"]],
+                         [("same", 1, "current", False), ("twice", 1, "current", True), ("twice", 9, "current", True),
+                          ("same", 40, "security", True)])
+
+    def test_without_the_rounds_commit_no_specialist_starts(self):
+        panel = self.panel()
+        with mock.patch.object(review_common, "run", return_value=subprocess.CompletedProcess([], 128, "", "not a git repository")), \
+                self.assertRaisesRegex(RuntimeError, "commit is unknown"):
+            panel.review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        self.assertEqual(self.prompts, {})
+        self.sandbox.assert_not_called()
+
+    def test_a_stopped_round_starts_no_reviewer(self):
+        panel = self.panel()
+        panel.stopping = review_common.threading.Event()
+        panel.stopping.set()
+        security = next(item for item in review_common.SPECIALISTS if item.name == "security")
+        scan = mock.Mock(**{"result.return_value": ("", "killed")})
+        with self.assertRaisesRegex(RuntimeError, "stopped"):
+            panel._one(security, "req", "diff", (Path("/tmp/outer"), None), [], None, scan, True)
+        self.assertNotIn("security", self.prompts)
 
     def test_the_round_keeps_at_most_three_minor_findings(self):
         self.answers = {name: {"completed": True, "summary": name,

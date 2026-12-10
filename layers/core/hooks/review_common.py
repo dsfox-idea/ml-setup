@@ -16,10 +16,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import hashlib
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -73,7 +74,8 @@ def carry(findings: list[dict], carried, fixed) -> None:
     """The open P0-P1 of an earlier round (each with its number there, `_number`) join this round's findings, still
     blocking, unless the reviewer listed the number as fixed or reported the finding again itself. Old proofs are not
     run again: their scripts lived in the earlier round's copy, and their exit codes say nothing about a fix."""
-    seen = {(item.get("file"), item.get("title")) for item in findings}
+    # Reported again: the same file and title at P0-P1. A P2 of the same name may be another defect of the file.
+    seen = {(item.get("file"), item.get("title")) for item in findings if item.get("priority") in ("P0", "P1")}
     checked = {number for number in fixed or [] if isinstance(number, int)}
     for item in carried:
         if item.get("_number") in checked or (item.get("file"), item.get("title")) in seen:
@@ -893,12 +895,13 @@ class ReviewPrompt:
         return cls(tr(cls.INLINE_CHECKLIST))
 
     @classmethod
-    def for_specialist(cls, specialist: "Specialist", scan_report: str = "") -> "ReviewPrompt":
-        """The lens of one specialist where the checklist stands; the frame (findings, proofs, answer) is the same."""
+    def for_specialist(cls, specialist: "Specialist", scan_report: str = "", missing: list[str] | None = None) -> "ReviewPrompt":
+        """The lens of one specialist where the checklist stands; the frame (findings, proofs, answer) is the same.
+        `missing`: its skills not installed, as the caller found them (None: look now)."""
         if specialist.lens is None:
             return cls.from_checklist()
         lens = tr(specialist.lens)
-        if specialist.use and not specialist.missing():
+        if specialist.use and not (specialist.missing() if missing is None else missing):
             skills = {name.replace("-", "_"): Specialist.skill_file(name) for name in specialist.skills}
             lens = tr(specialist.use).format(**skills) + " " + lens
         if scan_report:
@@ -1191,13 +1194,19 @@ class SpecialistPanel:
     def review_and_prove(self, description: str, patch: str, cwd: Path, scratch: Path | None = None,
                          carried=(), deadline: float | None = None) -> dict:
         git = scratch is None
-        # Every copy at the round's commit: the branch may move while the copies are made.
-        revision = run(["git", "rev-parse", "HEAD"], cwd, 60).stdout.strip() if git else ""
+        revision = ""
+        if git:  # every copy at the round's commit: the branch may move while the copies are made
+            found = run(["git", "rev-parse", "HEAD"], cwd, 60)
+            revision = found.stdout.strip()
+            if found.returncode != 0 or not revision:
+                raise RuntimeError(f"the round's commit is unknown in {cwd}: {found.stderr.strip()[:200]}")
+        self.stopping = threading.Event()
         with ExitStack() as stack:
+            stack.enter_context(self._signals())
             places: dict[str, tuple[Path, Path | None]] = {}
             for index, specialist in enumerate(self.panel):
                 if git and index:
-                    sandbox = ReviewSandbox(self.root, self.workdir, self.adapter, revision or "HEAD", status=ReviewSandbox.STATUS)
+                    sandbox = ReviewSandbox(self.root, self.workdir, self.adapter, revision, status=ReviewSandbox.STATUS)
                     places[specialist.name] = (stack.enter_context(sandbox), sandbox.scratch)
                 elif git:
                     places[specialist.name] = (cwd, None)
@@ -1213,16 +1222,21 @@ class SpecialistPanel:
                                                 if item.name in (entry.get("specialist") or "current").split("+")],
                                                deadline, scan, git)
                         for item in self.panel}
-                results = self._gathered(runs)
+                futures = [*runs.values(), *([scan] if scan else [])]
+                try:
+                    wait(futures, return_when=FIRST_EXCEPTION)  # a failure ends the round at once, whoever failed
+                    results = {name: future.result() for name, future in runs.items()}
+                except BaseException:
+                    self._stop(futures)
+                    raise
         return self._joined(results)
 
     @staticmethod
-    def _gathered(runs: dict) -> dict:
-        """The specialists' answers. Their programs run in pool threads, where run_tree cannot set signal handlers:
-        on a failure, Ctrl+C or SIGTERM/SIGHUP here the programs still running are killed, or they would go on
-        working in the copies after the review ended."""
+    @contextmanager
+    def _signals():
+        """SIGTERM and SIGHUP become an exception for the whole round, from before the first program starts: the
+        specialists run their programs in pool threads, where run_tree cannot set handlers."""
         import signal
-        import threading
 
         previous: dict[int, object] = {}
         if os.name != "nt" and threading.current_thread() is threading.main_thread():
@@ -1233,66 +1247,56 @@ class SpecialistPanel:
                 if signal.getsignal(signum) is signal.SIG_DFL:
                     previous[signum] = signal.signal(signum, stop)
         try:
-            return {name: future.result() for name, future in runs.items()}
-        except BaseException:
-            for future in runs.values():
-                future.cancel()
-            LEFTOVERS.end_groups(time.monotonic() + Leftovers.BUDGET)
-            raise
+            yield
         finally:
             for signum, handler in previous.items():
                 signal.signal(signum, handler)
 
+    def _stop(self, futures: list) -> None:
+        """No specialist starts a program any more, and the running ones are killed until every thread is done:
+        a thread may start one between two passes."""
+        self.stopping.set()
+        for future in futures:
+            future.cancel()
+        for _ in range(60):
+            LEFTOVERS.end_groups(time.monotonic() + Leftovers.BUDGET)
+            if not wait(futures, timeout=1).not_done:
+                return
+
     def _one(self, specialist: Specialist, description: str, patch: str, place: tuple[Path, Path | None], carried: list,
-             deadline: float | None, scan, git: bool) -> tuple[dict, "CodexReviewer", float]:
+             deadline: float | None, scan, git: bool) -> tuple[dict, "CodexReviewer", float, list[str]]:
         started = time.monotonic()
         report, note = "", ""
         if specialist.name == "security":
             report, note = scan.result() if scan else ("", tr("codex-security не запускался: рабочая копия не git"))
-        reviewer = CodexReviewer(self.workdir, ReviewPrompt.for_specialist(specialist, report))
+        missing = specialist.missing()  # once: the prompt and the receipt say the same
+        reviewer = CodexReviewer(self.workdir, ReviewPrompt.for_specialist(specialist, report, missing))
         if note:
             reviewer.warnings.append(note)
-        if specialist.missing():
+        if missing:
             reviewer.warnings.append(tr("скиллы {skills} не установлены (их ставит ml-setup): специалист работал без них",
-                                        skills=", ".join(specialist.missing())))
+                                        skills=", ".join(missing)))
+        if self.stopping.is_set():
+            raise RuntimeError("the round was stopped")
         answer = reviewer.review_and_prove(description, patch, place[0], place[1], deadline=deadline, carried=carried)
-        return answer, reviewer, time.monotonic() - started
+        return answer, reviewer, time.monotonic() - started, [] if missing else list(specialist.skills)
 
     def _joined(self, results: dict) -> dict:
+        """Every specialist's findings, each naming its specialist. Not merged: two lenses rarely word one defect
+        alike, and a merge that guessed wrong dropped blockers."""
         findings: list[dict] = []
-        seen: dict[tuple, dict] = {}
         summaries = []
         for specialist in self.panel:
-            answer, reviewer, seconds = results[specialist.name]
+            answer, reviewer, seconds, given = results[specialist.name]
             summaries.append(f"{specialist.name}: {answer.get('summary', '')}")
             self.specialists.append({"name": specialist.name, "label": reviewer.label, "summary": answer.get("summary", ""),
                                      "seconds": round(seconds, 1), "warnings": list(reviewer.warnings),
-                                     # The skills it was given: none when some were missing (see for_specialist).
-                                     "skills": [] if specialist.missing() else list(specialist.skills),
-                                     "skills_read": list(reviewer.skills_read)})
+                                     "skills": given, "skills_read": list(reviewer.skills_read)})
             self.warnings += [f"{specialist.name}: {warning}" for warning in reviewer.warnings]
             self.skills_read += [read for read in reviewer.skills_read if read not in self.skills_read]
-            for item in answer["findings"]:
-                item.setdefault("specialist", specialist.name)
-                key = (item.get("file"), item.get("title"))
-                prior = seen.get(key)
-                # The same defect from two lenses is one finding naming both; two of one specialist are two defects.
-                if prior is not None and specialist.name not in prior["specialist"].split("+"):
-                    owners = f"{prior['specialist']}+{specialist.name}"
-                    if self.weight(item) < self.weight(prior):  # the graver or the confirmed account stays
-                        prior.clear()
-                        prior.update(item)
-                    prior["specialist"] = owners
-                    continue
-                seen.setdefault(key, item)
-                findings.append(item)
+            findings += [{**item, "specialist": specialist.name} for item in answer["findings"]]
         cap_minor(findings)  # REV-1's limit holds for the round, not for each specialist
         return {"completed": True, "summary": " ".join(summaries), "findings": findings, "fixed": []}
-
-    @staticmethod
-    def weight(item: dict) -> tuple:
-        """Lower is graver: a blocker first, then the higher priority, then a confirmed one."""
-        return (not blocks(item), item.get("priority", "P3"), not item.get("confirmed"))
 
 
 class SkillReads:

@@ -1132,6 +1132,19 @@ class CodexHookFailureTest(HermeticTest):
         self.assertIn("not logged in", answer["hookSpecificOutput"]["permissionDecisionReason"])
 
 
+class CarryTest(HermeticTest):
+    def test_a_carried_blocker_stands_unless_reported_again_as_one(self):
+        blocker = {**finding(priority="P1", title="t"), "_number": 3}
+        for again, kept in (([], True), ([finding(priority="P2", title="t")], True), ([finding(priority="P1", title="t")], False)):
+            with self.subTest(again=again):
+                findings = list(again)
+                review_common.carry(findings, [blocker], [])
+                self.assertEqual(any(item.get("proof_unchecked") for item in findings), kept)
+        findings = []
+        review_common.carry(findings, [blocker], [3])
+        self.assertEqual(findings, [], "listed as fixed")
+
+
 class GateOfProofTest(HermeticTest):
     """The publish gate reads the review on record for the diff the command publishes; it runs no reviewer."""
 
