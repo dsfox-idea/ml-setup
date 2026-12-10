@@ -16,11 +16,24 @@ AGENT_ROOTS = {"claude": "claude:skills", "codex": "codex:skills"}
 
 
 class ExternalSkills:
+    """Each catalog entry: `name`, `repo`, `commit`, `agents`; `path` takes one folder of the repository as the skill
+    (one repository can hold several), `license` copies that file of the repository next to it as LICENSE. Entries
+    of one repository share one clone, named after the repository, at one commit."""
+
     def __init__(self, layout: OsLayout, runner: CommandRunner, ledger: Ledger, git: str, catalog: Path = CATALOG,
                  journal: Journal | None = None):
         self.layout, self.runner, self.ledger, self.git = layout, runner, ledger, git
         self.journal = journal or Journal(ledger, None, runner.dry_run)
         self.entries: list[dict] = json.loads(catalog.read_text(encoding="utf-8"))
+        clones: dict[str, tuple[str, str]] = {}
+        for entry in self.entries:
+            known = clones.setdefault(self.clone_name(entry), (entry["repo"], entry["commit"]))
+            if known != (entry["repo"], entry["commit"]):
+                raise ValueError(f"skills catalog: {entry['name']} needs {self.clone_name(entry)} at another repository or commit")
+
+    @staticmethod
+    def clone_name(entry: dict) -> str:
+        return entry["repo"].rstrip("/").removesuffix(".git").rsplit("/", 1)[-1]
 
     def contents(self, agents: list[str]) -> dict[Path, bytes]:
         """Destination -> content for every skill one of `agents` gets."""
@@ -29,18 +42,24 @@ class ExternalSkills:
             targets = [AGENT_ROOTS[agent] for agent in entry["agents"] if agent in agents]
             if not targets:
                 continue
-            source = self._checkout(entry)
-            if not source.is_dir():  # --dry-run: the clone is only planned
+            clone = self._checkout(entry)
+            if not clone.is_dir():  # --dry-run: the clone is only planned
                 continue
-            files = [path for path in sorted(source.rglob("*")) if path.is_file() and ".git" not in path.relative_to(source).parts]
+            source = clone / entry.get("path", "")
+            files = {path.relative_to(source): path.read_bytes() for path in sorted(source.rglob("*"))
+                     if path.is_file() and ".git" not in path.relative_to(source).parts}
+            if not files:
+                raise ValueError(f"skills catalog: {entry['name']} has no files at {entry.get('path') or 'the repository root'}")
+            if entry.get("license"):
+                files.setdefault(Path("LICENSE"), (clone / entry["license"]).read_bytes())
             for target in targets:
                 base = self.layout.resolve(f"{target}/{entry['name']}")
-                for path in files:
-                    contents[base / path.relative_to(source)] = path.read_bytes()
+                for relative, data in files.items():
+                    contents[base / relative] = data
         return contents
 
     def _checkout(self, entry: dict) -> Path:
-        source = self.layout.data_dir / "skills" / entry["name"]
+        source = self.layout.data_dir / "skills" / self.clone_name(entry)
         if not (source / ".git").is_dir():
             if not self.runner.dry_run:
                 source.parent.mkdir(parents=True, exist_ok=True)
