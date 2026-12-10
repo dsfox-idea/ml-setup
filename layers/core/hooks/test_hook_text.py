@@ -106,6 +106,10 @@ class HookLanguageTest(HermeticTest):
         self.assertIn("summary (1–3 sentences in English)", prompt)
         self.assertIsNone(CYRILLIC.search(prompt), prompt)
         self.assertIn("the description", prompt)
+        for specialist in review_common.SPECIALISTS[1:]:
+            prompt = review_common.ReviewPrompt.for_specialist(specialist, "a report").render("the description", "the diff", runs=True)
+            self.assertIsNone(CYRILLIC.search(prompt), prompt)
+            self.assertIn("a report", prompt)
 
     def test_a_transient_warning_is_found_in_either_language(self):
         self.english()

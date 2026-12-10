@@ -542,8 +542,14 @@ class ReviewerTest(HermeticTest):
         with mock.patch.object(review_evidence.shutil, "which", lambda name: which.get(name)), \
                 mock.patch.object(review_common.CodexReviewer, "available", return_value=True) as codex:
             self.assertIsInstance(review_evidence.ReviewerChoice.make(Path("/tmp")), review_common.CodexReviewer)
+            repository = mock.Mock(root=Path("/tmp/repo"), adapter=mock.Mock())
+            panel = review_evidence.ReviewerChoice.make(Path("/tmp"), repository, "abc")
+            self.assertIsInstance(panel, review_common.SpecialistPanel)
+            self.assertEqual(panel.diff_base, "abc")
             codex.return_value = False
-            self.assertIsInstance(review_evidence.ReviewerChoice.make(Path("/tmp")), review_common.ClaudeReviewer)
+            claude = review_evidence.ReviewerChoice.make(Path("/tmp"), repository, "abc")
+            self.assertIsInstance(claude, review_common.ClaudeReviewer)
+            self.assertIn("специалисты работают только в Codex", " ".join(claude.warnings))
             which["claude"] = None
             with self.assertRaises(review_evidence.EvidenceError):
                 review_evidence.ReviewerChoice.make(Path("/tmp"))
@@ -560,6 +566,249 @@ class ReviewerTest(HermeticTest):
             self.assertFalse(review_common.CodexReviewer.available())
         with mock.patch.object(review_common.shutil, "which", return_value=None):
             self.assertFalse(review_common.CodexReviewer.available())
+
+
+class SpecialistPanelTest(HermeticTest):
+    """The specialists of one round: each its own lens and place, their findings joined."""
+
+    def setUp(self):
+        self.prompts: dict[str, str] = {}
+        self.places: dict[str, tuple] = {}
+        self.carried: dict[str, list] = {}
+        self.answers: dict[str, dict] = {}
+        self.failing: set[str] = set()
+        test = self
+
+        def review_and_prove(reviewer, description, patch, cwd, scratch=None, deadline=None, no_runs="", carried=()):
+            name = test.lens_of(reviewer.prompt.checklist)
+            test.prompts[name], test.places[name], test.carried[name] = reviewer.prompt.checklist, (cwd, scratch), list(carried)
+            if name in test.failing:
+                raise RuntimeError(f"{name} failed")
+            reviewer.skills_read = [f"{skill}/SKILL.md" for skill in test.read.get(name, [])]
+            return test.answers.get(name, {"completed": True, "summary": f"{name} ok", "findings": []})
+
+        self.read = {"current": ["code-review-skill"], "infra": ["openhands-code-review"], "security": ["differential-review", "fp-check"]}
+        for specialist in review_common.SPECIALISTS:  # installed, as ml-setup installs them
+            for name in specialist.skills:
+                Path(specialist.skill_file(name)).parent.mkdir(parents=True, exist_ok=True)
+                Path(specialist.skill_file(name)).write_text("---\nname: x\n---\n")
+        patcher = mock.patch.object(review_common.CodexReviewer, "review_and_prove", review_and_prove)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def lens_of(text: str) -> str:
+        return "infra" if "совместимость" in text else "security" if "безопасность" in text else "current"
+
+    def finding(self, title: str, file: str = "a.py", priority: str = "P2") -> dict:
+        return {"priority": priority, "file": file, "line": 1, "title": title, "body": "b", "confirmed": True}
+
+    def panel(self, scan=("report of cs", "")):
+        sandbox = mock.MagicMock()
+        sandbox.return_value.__enter__.side_effect = lambda *_: Path(f"/tmp/worktree-{len(sandbox.mock_calls)}")
+        sandbox.return_value.scratch = None
+        self.sandbox = sandbox
+        self.scan = mock.Mock(return_value=scan)
+        real = review_common.run
+        self.git_asked = []
+
+        def run(args, cwd, timeout=300):  # the round's copy is at commit c0ffee
+            if args[:3] == ["git", "rev-parse", "HEAD"]:
+                self.git_asked.append(cwd)
+                return subprocess.CompletedProcess(args, 0, "c0ffee\n", "")
+            return real(args, cwd, timeout)
+
+        stack = [mock.patch.object(review_common, "ReviewSandbox", sandbox),
+                 mock.patch.object(review_common.SecurityScan, "run", self.scan),
+                 mock.patch.object(review_common, "run", run)]
+        for patcher in stack:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return review_common.SpecialistPanel(Path("/tmp/repo"), Path("/tmp/repo"), mock.Mock(), "base-sha")
+
+    def test_a_specialist_whose_skills_are_missing_is_not_told_to_apply_them(self):
+        # Told to apply a missing skill, a reviewer stops short and the whole round fails.
+        Path(review_common.Specialist.skill_file("fp-check")).unlink()
+        panel = self.panel()
+        panel.review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        self.assertNotIn("differential-review", self.prompts["security"])
+        self.assertIn("безопасность", self.prompts["security"])
+        self.assertIn(review_common.Specialist.skill_file("blast-radius"), self.prompts["infra"])
+        self.assertTrue(any(warning.startswith("security: ") and "fp-check" in warning and "не установлены" in warning
+                            for warning in panel.warnings), panel.warnings)
+        self.assertFalse(any("не установлены" in warning for warning in panel.warnings if not warning.startswith("security")))
+
+    def test_each_specialist_reviews_through_its_own_lens_in_its_own_worktree(self):
+        self.answers = {"current": {"completed": True, "summary": "c", "findings": [self.finding("one")]},
+                        "infra": {"completed": True, "summary": "i", "findings": [self.finding("two"), self.finding("one")]},
+                        "security": {"completed": True, "summary": "s", "findings": [self.finding("three", "b.py")]}}
+        panel = self.panel()
+        answer = panel.review_and_prove("req", "diff", Path("/tmp/outer"), None, carried=[
+            {**self.finding("old"), "_number": 1, "specialist": "security"}, {**self.finding("older"), "_number": 2}])
+        self.assertIn("Проверь каждый класс ошибок", self.prompts["current"])
+        self.assertIn(review_common.Specialist.skill_file("blast-radius"), self.prompts["infra"])
+        self.assertIn(review_common.Specialist.skill_file("fp-check"), self.prompts["security"])
+        self.assertIn("report of cs", self.prompts["security"])
+        self.assertNotIn("report of cs", self.prompts["infra"] + self.prompts["current"])
+        self.scan.assert_called_once()
+        self.assertEqual(self.scan.call_args.args[1], "base-sha")
+        # The first specialist works in the round's own copy, the others each in a worktree of their own.
+        self.assertEqual(self.places["current"], (Path("/tmp/outer"), None))
+        self.assertEqual(self.sandbox.call_count, 2)
+        # Every copy at the commit of the round's own copy, though the branch may move meanwhile.
+        self.assertEqual([call.args[3] for call in self.sandbox.call_args_list], ["c0ffee", "c0ffee"])
+        self.assertEqual(self.git_asked, [Path("/tmp/outer")])
+        self.assertEqual(len({self.places[name][0] for name in ("infra", "security")}), 2)
+        self.assertEqual([item["title"] for item in self.carried["security"]], ["old"])
+        self.assertEqual([item["title"] for item in self.carried["current"]], ["older"], "an older receipt's blocker is the checklist's")
+        self.assertEqual(self.carried["infra"], [])
+        self.assertEqual([(item["title"], item["specialist"]) for item in answer["findings"]],
+                         [("one", "current"), ("two", "infra"), ("one", "infra"), ("three", "security")])
+        self.assertEqual([entry["name"] for entry in panel.specialists], ["current", "infra", "security"])
+        self.assertEqual(panel.specialists[2]["skills_read"], ["differential-review/SKILL.md", "fp-check/SKILL.md"])
+        self.assertEqual(panel.skills_read, ["code-review-skill/SKILL.md", "openhands-code-review/SKILL.md",
+                                             "differential-review/SKILL.md", "fp-check/SKILL.md"])
+        self.assertTrue(panel.label.startswith("Codex: current, infra, security ("))
+
+    def test_a_working_copy_used_in_place_gives_each_specialist_a_scratch_folder_and_no_scan(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            panel = self.panel()
+            panel.review_and_prove("req", "diff", Path("/tmp/arc"), Path(directory))
+            self.assertEqual({self.places[name] for name in ("current", "infra", "security")},
+                             {(Path("/tmp/arc"), Path(directory) / name) for name in ("current", "infra", "security")})
+        self.sandbox.assert_not_called()
+        self.scan.assert_not_called()
+        self.assertIn("security: codex-security не запускался: рабочая копия не git", panel.warnings)
+        self.assertEqual(self.git_asked, [], "no commit to pin in a working copy used in place")
+
+    def test_a_failed_specialist_fails_the_review_and_a_missing_scan_is_a_warning(self):
+        self.failing = {"infra"}
+        with self.assertRaises(RuntimeError):
+            self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        self.failing = set()
+        panel = self.panel(scan=("", "codex-security не установлен: безопасник работал без его отчета"))
+        panel.review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        self.assertIn("security: codex-security не установлен: безопасник работал без его отчета", panel.warnings)
+        self.assertNotIn("Отчет codex-security", self.prompts["security"])
+
+
+    def test_a_failure_ends_the_programs_the_other_specialists_still_run(self):
+        self.failing = {"infra"}
+        with mock.patch.object(review_common.LEFTOVERS, "end_groups") as end, self.assertRaises(RuntimeError):
+            self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        end.assert_called_once()
+        with mock.patch.object(review_common.LEFTOVERS, "end_groups") as end:
+            self.failing = set()
+            self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        end.assert_not_called()
+
+    def test_a_failure_stops_the_specialists_still_running_at_once(self):
+        killed = review_common.threading.Event()
+        real = review_common.CodexReviewer.review_and_prove
+
+        def slow_current(reviewer, *args, **kwargs):
+            if "Проверь каждый класс ошибок" in reviewer.prompt.checklist:
+                killed.wait(10)  # its program runs until the panel kills it
+            return real(reviewer, *args, **kwargs)
+
+        self.failing = {"infra"}
+        started = time.monotonic()
+        with mock.patch.object(review_common.CodexReviewer, "review_and_prove", slow_current), \
+                mock.patch.object(review_common.LEFTOVERS, "end_groups", side_effect=lambda deadline: killed.set()), \
+                self.assertRaises(RuntimeError):
+            self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        self.assertLess(time.monotonic() - started, 5, "the panel waited for current before stopping it")
+
+    def test_blockers_of_one_name_from_two_specialists_both_stay_when_one_is_reported_again(self):
+        earlier = [{**self.finding("same", priority="P1"), "_number": 1, "specialist": "current"},
+                   {**self.finding("same", priority="P1"), "line": 40, "_number": 2, "specialist": "infra"}]
+        self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None, carried=earlier)
+        findings = [{**self.finding("same", priority="P1"), "line": 70}]
+        review_common.carry(findings, self.carried["current"], [])
+        self.assertEqual(len(findings), 2, "the earlier blocker of current was taken for the one reported again")
+
+    def test_a_joint_finding_goes_back_to_each_of_its_specialists(self):
+        self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None, carried=[
+            {**self.finding("joint", priority="P1"), "_number": 1, "specialist": "current+security"}])
+        self.assertEqual({name: [item["title"] for item in items] for name, items in self.carried.items()},
+                         {"current": ["joint"], "infra": [], "security": ["joint"]})
+
+    def test_findings_are_not_merged_so_no_blocker_is_lost(self):
+        # Two lenses rarely word one defect alike, and a merge that guessed wrong dropped blockers.
+        unconfirmed = {**self.finding("same", priority="P1"), "confirmed": False}
+        confirmed = {**self.finding("same", priority="P1"), "line": 40}
+        self.answers = {"current": {"completed": True, "summary": "c", "findings": [unconfirmed, self.finding("twice"),
+                                                                                  {**self.finding("twice"), "line": 9}]},
+                        "security": {"completed": True, "summary": "s", "findings": [confirmed]}}
+        answer = self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        self.assertEqual([(item["title"], item["line"], item["specialist"], item["confirmed"]) for item in answer["findings"]],
+                         [("same", 1, "current", False), ("twice", 1, "current", True), ("twice", 9, "current", True),
+                          ("same", 40, "security", True)])
+
+    def test_without_the_rounds_commit_no_specialist_starts(self):
+        panel = self.panel()
+        with mock.patch.object(review_common, "run", return_value=subprocess.CompletedProcess([], 128, "", "not a git repository")), \
+                self.assertRaisesRegex(RuntimeError, "commit is unknown"):
+            panel.review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        self.assertEqual(self.prompts, {})
+        self.sandbox.assert_not_called()
+
+    def test_a_stopped_round_starts_no_reviewer(self):
+        panel = self.panel()
+        panel.stopping = review_common.threading.Event()
+        panel.stopping.set()
+        security = next(item for item in review_common.SPECIALISTS if item.name == "security")
+        scan = mock.Mock(**{"result.return_value": ("", "killed")})
+        with self.assertRaisesRegex(RuntimeError, "stopped"):
+            panel._one(security, "req", "diff", (Path("/tmp/outer"), None), [], None, scan, True)
+        self.assertNotIn("security", self.prompts)
+
+    def test_the_round_keeps_at_most_three_minor_findings(self):
+        self.answers = {name: {"completed": True, "summary": name,
+                               "findings": [self.finding(f"{name} {index}", priority="P3") for index in range(3)]}
+                        for name in ("current", "infra", "security")}
+        answer = self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        self.assertEqual(len(answer["findings"]), review_common.MAX_MINOR)
+
+    def test_the_receipt_names_the_skills_given_and_the_missing_ones_for_every_specialist(self):
+        for name in ("code-review-skill", "fp-check"):
+            Path(review_common.Specialist.skill_file(name)).unlink()
+        panel = self.panel()
+        panel.review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        given = {entry["name"]: entry["skills"] for entry in panel.specialists}
+        self.assertEqual(given, {"current": [], "infra": ["openhands-code-review", "blast-radius"], "security": []})
+        self.assertTrue(any(warning.startswith("current: ") and "code-review-skill" in warning for warning in panel.warnings))
+
+
+class SecurityScanTest(HermeticTest):
+    def test_only_the_program_named_codex_security_runs(self):
+        found = {"cs": "/tools/coursier/cs", "codex-security": "/tools/openai/codex-security"}
+        with mock.patch.object(review_common.shutil, "which", side_effect=found.get):
+            self.assertEqual(review_common.SecurityScan.program(), "/tools/openai/codex-security")
+        with mock.patch.object(review_common.shutil, "which", side_effect={"cs": "/tools/coursier/cs"}.get):
+            self.assertIsNone(review_common.SecurityScan.program())
+
+    def test_output_in_another_encoding_is_a_warning(self):
+        error = UnicodeDecodeError("ascii", b"\xd0", 0, 1, "ordinal not in range")
+        with mock.patch.object(review_common.SecurityScan, "program", return_value="/bin/codex-security"), \
+                mock.patch.object(review_common, "run_tree", side_effect=error):
+            self.assertEqual(review_common.SecurityScan.run(Path("."), "b"),
+                             ("", "codex-security не выполнился (UnicodeDecodeError): безопасник работал без его отчета"))
+
+    def test_the_scan_report_or_why_there_is_none(self):
+        with mock.patch.object(review_common.SecurityScan, "program", return_value=None):
+            self.assertEqual(review_common.SecurityScan.run(Path("."), "b")[0], "")
+        with mock.patch.object(review_common.SecurityScan, "program", return_value="/bin/cs"):
+            for result, report, warned in ((mock.Mock(returncode=0, stdout="x" * 30_000, stderr=""), "x" * 20_000, False),
+                                           (mock.Mock(returncode=2, stdout="", stderr="not signed in"), "", True)):
+                with self.subTest(code=result.returncode), mock.patch.object(review_common, "run_tree", return_value=result) as run:
+                    got, warning = review_common.SecurityScan.run(Path("/tmp/w"), "abc")
+                    self.assertEqual((got, bool(warning)), (report, warned))
+                    self.assertEqual(run.call_args.args[0], ["/bin/cs", "scan", ".", "--diff", "abc", "--json"])
+            with mock.patch.object(review_common, "run_tree", side_effect=subprocess.TimeoutExpired(["cs"], 1)):
+                self.assertIn("TimeoutExpired", review_common.SecurityScan.run(Path("."), "b")[1])
 
 
 class CoreRunnerPolicyTest(HermeticTest):

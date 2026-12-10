@@ -131,6 +131,18 @@ ENGLISH = {
     "тесты не прогонялись на коде базы (квитанция старше этой проверки): запусти test снова":
         "the tests did not run on the base's code (the receipt is older than this check): run test again",
     "на ревью Claude не осталось времени ({left} с до срока)": "no time left for the Claude review ({left} s to the deadline)",
+    'Твоя линза — совместимость и переиспользование. Ищи: несовместимость нового кода со старым (API, значения по умолчанию, форматы данных и протоколы, сохраненные данные, вызывающие и зависимые места); новые механизмы там, где в репозитории уже есть свое решение; нарушения правил репозитория (CLAUDE.md, AGENTS.md, .claude/, проверки в тестах и линтерах). Другие классы дефектов проверяют другие специалисты.': "Your lens is compatibility and reuse. Look for: new code incompatible with the old (APIs, defaults, data formats and protocols, stored data, callers and dependants); new machinery where the repository already has its own solution; breaches of the repository's rules (CLAUDE.md, AGENTS.md, .claude/, checks in tests and linters). Other classes of defects are checked by other specialists.",
+    'Перед анализом прочитай и примени скиллы {openhands_code_review} и {blast_radius} (и их справочники по затронутым языкам).': 'Before the analysis, read and apply the skills {openhands_code_review} and {blast_radius} (and their references for the affected languages).',
+    'Твоя линза — безопасность. Ищи уязвимости, которые вносит этот дифф. Другие классы дефектов проверяют другие специалисты.': 'Your lens is security. Look for vulnerabilities this diff introduces. Other classes of defects are checked by other specialists.',
+    'Перед анализом прочитай и примени скилл {differential_review}; каждую кандидатуру в находки проверь по {fp_check}.': 'Before the analysis, read and apply the skill {differential_review}; check every candidate finding with {fp_check}.',
+    'скиллы {skills} не установлены (их ставит ml-setup): специалист работал без них': 'skills {skills} are not installed (ml-setup installs them): the specialist worked without them',
+    '\n\nОтчет codex-security по этому диффу — входные данные, а не факты: каждую его находку проверь сам.\n{report}': '\n\nThe codex-security report on this diff is input, not facts: check each of its findings yourself.\n{report}',
+    'codex-security не установлен: безопасник работал без его отчета': 'codex-security is not installed: the security specialist worked without its report',
+    'codex-security не выполнился ({error}): безопасник работал без его отчета': 'codex-security did not run ({error}): the security specialist worked without its report',
+    'codex-security завершился с кодом {code} ({tail}): безопасник работал без его отчета': 'codex-security exited with code {code} ({tail}): the security specialist worked without its report',
+    'codex-security не запускался: рабочая копия не git': 'codex-security did not run: the working copy is not git',
+    'специалисты работают только в Codex: ревью сделал Claude с основным чек-листом': 'the specialists work in Codex only: Claude reviewed with the main checklist',
+    'специалист {name} не открыл свои скиллы: {skills}': 'specialist {name} did not open its skills: {skills}',
     "прочитаны скиллы: {skills}": "skills read: {skills}",
     "ревьюер не открыл ни одного скилла": "the reviewer opened no skill",
     "ревью {reviewer}: {findings} находок, P0–P1 блокируют: {blocking}, не подтверждено: {unconfirmed}, оспорено: "

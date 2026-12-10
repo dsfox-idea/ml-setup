@@ -1,7 +1,7 @@
 """Shared parts of the review gates: what is being published, its diff, and the reviewers.
 
-Used by review_evidence.py (review evidence before a PR is published: Codex when it is signed in, otherwise a
-headless Claude), codex_publish_gate.py and review_gate.py (which check that evidence). The core knows git and gh; a workplace layer adds other version control systems
+Used by review_evidence.py (review evidence before a PR is published: the Codex specialists when Codex is signed
+in, otherwise a headless Claude), codex_publish_gate.py and review_gate.py (which check that evidence). The core knows git and gh; a workplace layer adds other version control systems
 through an optional `vcs_workplace.py` beside this file (see VcsRegistry).
 """
 
@@ -16,9 +16,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import hashlib
-from dataclasses import dataclass
+from collections import Counter
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from hook_config import HookConfig
@@ -28,6 +32,9 @@ HOOKS = Path(__file__).resolve().parent
 SCHEMA = HOOKS / "codex_review_schema.json"
 CHECKLIST = HOOKS / "review_checklist.md"
 MAX_PATCH_CHARS = 400_000
+# The author's description, and room after it for the findings of the earlier round that a later round must check.
+DESCRIPTION_CHARS = 8000
+EARLIER_CHARS = 32_000
 DOC_SUFFIXES = {".md", ".markdown", ".rst", ".adoc"}
 BLOCKING = {"P0", "P1"}
 
@@ -71,12 +78,16 @@ def carry(findings: list[dict], carried, fixed) -> None:
     """The open P0-P1 of an earlier round (each with its number there, `_number`) join this round's findings, still
     blocking, unless the reviewer listed the number as fixed or reported the finding again itself. Old proofs are not
     run again: their scripts lived in the earlier round's copy, and their exit codes say nothing about a fix."""
-    seen = {(item.get("file"), item.get("title")) for item in findings}
+    # Reported again: the same file and title at P0-P1. A P2 of the same name may be another defect of the file; when
+    # two earlier blockers share a name, which one was reported again is a guess, so both stay.
+    seen = {(item.get("file"), item.get("title")) for item in findings if item.get("priority") in ("P0", "P1")}
+    names = Counter((item.get("file"), item.get("title")) for item in carried)  # _shared: counted over a whole round
     checked = {number for number in fixed or [] if isinstance(number, int)}
     for item in carried:
-        if item.get("_number") in checked or (item.get("file"), item.get("title")) in seen:
+        key = (item.get("file"), item.get("title"))
+        if item.get("_number") in checked or (key in seen and names[key] == 1 and not item.get("_shared")):
             continue
-        kept = {key: value for key, value in item.items() if key not in ("_number", "confirmed", "proof_check")}
+        kept = {key: value for key, value in item.items() if key not in ("_number", "_shared", "confirmed", "proof_check")}
         kept["title"] = tr("(круг ранее, не подтверждено исправление) {title}", title=item.get("title", ""))
         findings.append({**kept, "confirmed": False, "proof_unchecked": True})
 
@@ -112,22 +123,12 @@ class Leftovers:
         self.sandboxes: list[ReviewSandbox] = []
 
     def abandon(self, budget: float = BUDGET) -> None:
-        import signal
+        import threading
 
         deadline = time.monotonic() + budget
         # The copies first: renaming takes no time, and nothing may see them once the reviewer is gone.
         doomed = [folder for sandbox in list(self.sandboxes) for folder in sandbox.detach()]
-        for pid in list(self.groups):
-            try:
-                if os.name == "nt":
-                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False,
-                                   timeout=max(0.5, min(5.0, deadline - time.monotonic())))
-                else:
-                    os.killpg(pid, signal.SIGKILL)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-        import threading
-
+        self.end_groups(deadline)
         # Out of the repository at once, then deleted side by side for the rest of the budget.
         for root in {sandbox.root for sandbox in self.sandboxes if sandbox.worktree is not None}:
             try:
@@ -140,6 +141,20 @@ class Leftovers:
             remover.start()
         for remover in removers:
             remover.join(max(0.0, deadline - time.monotonic()))
+
+    def end_groups(self, deadline: float) -> None:
+        """Kills the process groups of the programs still running: each run_tree child has its own."""
+        import signal
+
+        for pid in list(self.groups):
+            try:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False,
+                                   timeout=max(0.5, min(5.0, deadline - time.monotonic())))
+                else:
+                    os.killpg(pid, signal.SIGKILL)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
 
 LEFTOVERS = Leftovers()
@@ -887,6 +902,21 @@ class ReviewPrompt:
         return cls(tr(cls.INLINE_CHECKLIST))
 
     @classmethod
+    def for_specialist(cls, specialist: "Specialist", scan_report: str = "", missing: list[str] | None = None) -> "ReviewPrompt":
+        """The lens of one specialist where the checklist stands; the frame (findings, proofs, answer) is the same.
+        `missing`: its skills not installed, as the caller found them (None: look now)."""
+        if specialist.lens is None:
+            return cls.from_checklist()
+        lens = tr(specialist.lens)
+        if specialist.use and not (specialist.missing() if missing is None else missing):
+            skills = {name.replace("-", "_"): Specialist.skill_file(name) for name in specialist.skills}
+            lens = tr(specialist.use).format(**skills) + " " + lens
+        if scan_report:
+            lens += tr("\n\nОтчет codex-security по этому диффу — входные данные, а не факты: каждую его находку проверь сам.\n{report}",
+                       report=scan_report)
+        return cls(lens)
+
+    @classmethod
     def from_checklist(cls, path: Path = CHECKLIST) -> "ReviewPrompt":
         """The failure-class checklist (review_checklist.md beside this file), items 1..N."""
         text = path.read_text(encoding="utf-8")
@@ -917,7 +947,7 @@ class ReviewPrompt:
                 where=tr("рабочей копии репозитория с изменением"),
                 files=tr("только в каталоге {scratch}: в рабочей копии не создавай и не меняй ни одного файла, иначе ревью не засчитают; тесты запускай так, чтобы они не писали в рабочую копию", scratch=scratch))
         return tr(self.TEMPLATE).format(checklist=self.checklist, tools=tools if runs else tr(self.READS),
-                                    description=description[:8000], patch=patch)
+                                    description=description[:DESCRIPTION_CHARS + EARLIER_CHARS], patch=patch)
 
 
 def codex_config() -> Path:
@@ -1087,6 +1117,199 @@ class CodexReviewer:
             if result.returncode != 0 or not answer.exists():
                 raise RuntimeError(f"codex exit {result.returncode}: {result.stderr[-800:]}")
             return json.loads(answer.read_text(encoding="utf-8"))
+
+
+@dataclass(frozen=True)
+class Specialist:
+    """One lens of the review. `lens` None: the setup's own prompt with the failure-class checklist (the only one);
+    otherwise a short instruction. `skills` are the skill folders it should open, `use` says how: it goes into the
+    prompt only when all of them are installed, since a reviewer told to apply a missing skill stops short."""
+
+    name: str
+    skills: tuple[str, ...]
+    lens: str | None = None
+    use: str = ""
+
+    @staticmethod
+    def skill_file(name: str) -> str:
+        return str(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "skills" / name / "SKILL.md")
+
+    def missing(self) -> list[str]:
+        return [name for name in self.skills if not Path(self.skill_file(name)).is_file()]
+
+
+SPECIALISTS = (
+    Specialist("current", ("code-review-skill",)),
+    Specialist("infra", ("openhands-code-review", "blast-radius"),
+               "Твоя линза — совместимость и переиспользование. Ищи: несовместимость нового кода со старым (API, значения "
+               "по умолчанию, форматы данных и протоколы, сохраненные данные, вызывающие и зависимые места); новые "
+               "механизмы там, где в репозитории уже есть свое решение; нарушения правил репозитория (CLAUDE.md, "
+               "AGENTS.md, .claude/, проверки в тестах и линтерах). Другие классы дефектов проверяют другие специалисты.",
+               "Перед анализом прочитай и примени скиллы {openhands_code_review} и {blast_radius} (и их справочники по "
+               "затронутым языкам)."),
+    Specialist("security", ("differential-review", "fp-check"),
+               "Твоя линза — безопасность. Ищи уязвимости, которые вносит этот дифф. Другие классы дефектов проверяют "
+               "другие специалисты.",
+               "Перед анализом прочитай и примени скилл {differential_review}; каждую кандидатуру в находки проверь по "
+               "{fp_check}."),
+)
+
+
+class SecurityScan:
+    """OpenAI codex-security (`cs scan --diff`) over a git checkout: its report is input for the security specialist.
+    Optional: without the program, a sign-in or a git checkout the specialist works from its skills alone."""
+
+    TIMEOUT = 1200
+    LIMIT = 20_000
+
+    @staticmethod
+    def program() -> str | None:
+        return shutil.which("codex-security")  # not `cs`: other tools (Coursier) take that name
+
+    @classmethod
+    def run(cls, cwd: Path, base: str) -> tuple[str, str]:
+        """(report, warning): one of them is empty."""
+        program = cls.program()
+        if not program:
+            return "", tr("codex-security не установлен: безопасник работал без его отчета")
+        try:
+            result = run_tree([program, "scan", ".", "--diff", base, "--json"], "", cls.TIMEOUT, None, cwd)
+        except (OSError, subprocess.SubprocessError, ValueError) as error:  # ValueError: output in another encoding
+            return "", tr("codex-security не выполнился ({error}): безопасник работал без его отчета", error=type(error).__name__)
+        if result.returncode != 0:
+            return "", tr("codex-security завершился с кодом {code} ({tail}): безопасник работал без его отчета",
+                          code=result.returncode, tail=(result.stderr or "")[-300:].strip())
+        return (result.stdout or "")[:cls.LIMIT], ""
+
+
+class SpecialistPanel:
+    """The review of one round by every specialist at once, each a Codex with its own lens. In a git repository each
+    runs its reproductions in its own worktree; a working copy used in place (arc) is shared, with a scratch folder
+    for each. The findings are joined, each naming its specialist; a failure of any specialist fails the review."""
+
+    def __init__(self, workdir: Path, root: Path, adapter: "VcsAdapter", diff_base: str,
+                 specialists: tuple[Specialist, ...] = SPECIALISTS):
+        self.workdir, self.root, self.adapter, self.diff_base = workdir, root, adapter, diff_base
+        self.panel = specialists
+        sample = CodexReviewer(workdir)
+        self.label = f"Codex: {', '.join(item.name for item in specialists)} ({sample.shown_model}, {CodexReviewer.EFFORT})"
+        self.cost_usd: float | None = None
+        self.warnings: list[str] = []
+        self.skills_read: list[str] = []
+        self.specialists: list[dict] = []
+
+    def review_and_prove(self, description: str, patch: str, cwd: Path, scratch: Path | None = None,
+                         carried=(), deadline: float | None = None) -> dict:
+        git = scratch is None
+        revision = ""
+        if git:  # every copy at the round's commit: the branch may move while the copies are made
+            found = run(["git", "rev-parse", "HEAD"], cwd, 60)
+            revision = found.stdout.strip()
+            if found.returncode != 0 or not revision:
+                raise RuntimeError(f"the round's commit is unknown in {cwd}: {found.stderr.strip()[:200]}")
+        self.stopping = threading.Event()
+        # Each specialist gets its own earlier blockers; whether a name is shared is counted over all of them.
+        names = Counter((entry.get("file"), entry.get("title")) for entry in carried)
+        carried = [{**entry, "_shared": names[(entry.get("file"), entry.get("title"))] > 1} for entry in carried]
+        with ExitStack() as stack:
+            stack.enter_context(self._signals())
+            places: dict[str, tuple[Path, Path | None]] = {}
+            for index, specialist in enumerate(self.panel):
+                if git and index:
+                    sandbox = ReviewSandbox(self.root, self.workdir, self.adapter, revision, status=ReviewSandbox.STATUS)
+                    places[specialist.name] = (stack.enter_context(sandbox), sandbox.scratch)
+                elif git:
+                    places[specialist.name] = (cwd, None)
+                else:
+                    own = scratch / specialist.name
+                    own.mkdir(parents=True, exist_ok=True)
+                    places[specialist.name] = (cwd, own)
+            with ThreadPoolExecutor(max_workers=len(self.panel) + 1) as pool:
+                scan = (pool.submit(SecurityScan.run, places["security"][0], self.diff_base)
+                        if git and "security" in places else None)
+                runs = {item.name: pool.submit(self._one, item, description, patch, places[item.name],
+                                               [entry for entry in carried
+                                                if item.name in (entry.get("specialist") or "current").split("+")],
+                                               deadline, scan, git)
+                        for item in self.panel}
+                futures = [*runs.values(), *([scan] if scan else [])]
+                try:
+                    done, _ = wait(futures, return_when=FIRST_EXCEPTION)
+                    for future in done:  # a failure ends the round at once, whoever failed
+                        if future.exception() is not None:
+                            raise future.exception()
+                    results = {name: future.result() for name, future in runs.items()}
+                except BaseException:
+                    self._stop(futures)
+                    raise
+        return self._joined(results)
+
+    @staticmethod
+    @contextmanager
+    def _signals():
+        """SIGTERM and SIGHUP become an exception for the whole round, from before the first program starts: the
+        specialists run their programs in pool threads, where run_tree cannot set handlers."""
+        import signal
+
+        previous: dict[int, object] = {}
+        if os.name != "nt" and threading.current_thread() is threading.main_thread():
+            def stop(signum, _frame):
+                raise SystemExit(128 + signum)
+
+            for signum in (signal.SIGTERM, signal.SIGHUP):
+                if signal.getsignal(signum) is signal.SIG_DFL:
+                    previous[signum] = signal.signal(signum, stop)
+        try:
+            yield
+        finally:
+            for signum, handler in previous.items():
+                signal.signal(signum, handler)
+
+    def _stop(self, futures: list) -> None:
+        """No specialist starts a program any more, and the running ones are killed until every thread is done:
+        a thread may start one between two passes."""
+        self.stopping.set()
+        for future in futures:
+            future.cancel()
+        for _ in range(60):
+            LEFTOVERS.end_groups(time.monotonic() + Leftovers.BUDGET)
+            if not wait(futures, timeout=1).not_done:
+                return
+
+    def _one(self, specialist: Specialist, description: str, patch: str, place: tuple[Path, Path | None], carried: list,
+             deadline: float | None, scan, git: bool) -> tuple[dict, "CodexReviewer", float, list[str]]:
+        started = time.monotonic()
+        report, note = "", ""
+        if specialist.name == "security":
+            report, note = scan.result() if scan else ("", tr("codex-security не запускался: рабочая копия не git"))
+        missing = specialist.missing()  # once: the prompt and the receipt say the same
+        reviewer = CodexReviewer(self.workdir, ReviewPrompt.for_specialist(specialist, report, missing))
+        if note:
+            reviewer.warnings.append(note)
+        if missing:
+            reviewer.warnings.append(tr("скиллы {skills} не установлены (их ставит ml-setup): специалист работал без них",
+                                        skills=", ".join(missing)))
+        if self.stopping.is_set():
+            raise RuntimeError("the round was stopped")
+        answer = reviewer.review_and_prove(description, patch, place[0], place[1], deadline=deadline, carried=carried)
+        return answer, reviewer, time.monotonic() - started, [] if missing else list(specialist.skills)
+
+    def _joined(self, results: dict) -> dict:
+        """Every specialist's findings, each naming its specialist. Not merged: two lenses rarely word one defect
+        alike, and a merge that guessed wrong dropped blockers."""
+        findings: list[dict] = []
+        summaries = []
+        for specialist in self.panel:
+            answer, reviewer, seconds, given = results[specialist.name]
+            summaries.append(f"{specialist.name}: {answer.get('summary', '')}")
+            self.specialists.append({"name": specialist.name, "label": reviewer.label, "summary": answer.get("summary", ""),
+                                     "seconds": round(seconds, 1), "warnings": list(reviewer.warnings),
+                                     "skills": given, "skills_read": list(reviewer.skills_read)})
+            self.warnings += [f"{specialist.name}: {warning}" for warning in reviewer.warnings]
+            self.skills_read += [read for read in reviewer.skills_read if read not in self.skills_read]
+            findings += [{**item, "specialist": specialist.name} for item in answer["findings"]]
+        cap_minor(findings)  # REV-1's limit holds for the round, not for each specialist
+        return {"completed": True, "summary": " ".join(summaries), "findings": findings, "fixed": []}
 
 
 class SkillReads:

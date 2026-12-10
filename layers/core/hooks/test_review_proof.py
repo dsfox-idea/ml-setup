@@ -606,6 +606,18 @@ class ReviewRoundsTest(HermeticTest):
         summary = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).verdict().summary
         self.assertFalse(any("скилл" in line for line in summary))
 
+    def test_a_specialist_that_did_not_open_its_skills_is_named(self):
+        reviewer = review_evidence.ReviewerChoice.make()
+        reviewer.specialists = [
+            {"name": "current", "skills": ["code-review-skill"], "skills_read": ["code-review-skill/SKILL.md"]},
+            {"name": "infra", "skills": ["openhands-code-review", "blast-radius"], "skills_read": ["openhands-code-review/SKILL.md"]}]
+        self.commit("b.py", "first = 1\n")
+        self.review()
+        self.assertEqual([entry["name"] for entry in self.receipt()["specialists"]], ["current", "infra"])
+        warnings = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).verdict().warnings
+        self.assertIn("специалист infra не открыл свои скиллы: blast-radius", warnings)
+        self.assertFalse(any("специалист current" in warning for warning in warnings))
+
     def test_the_round_number_comes_from_the_receipt_not_the_local_history(self):
         self.commit("b.py", "first = 1\n")
         self.review()
@@ -688,6 +700,24 @@ class ReviewRoundsTest(HermeticTest):
         # The publish hook finds a review by the diff it publishes: HEAD's whole diff, tests included.
         whole = repository.patch(repository.default_base()).digest()
         self.assertEqual(self.store.review_by_digest(whole)["head"], repository.head())
+
+    def test_a_long_description_does_not_hide_the_earlier_findings(self):
+        # Three specialists can leave dozens of findings: the next round must see every one to mark it fixed.
+        self.requirements.write_text("context " * 3000)
+        self.commit("b.py", "first = 1\n")
+        self.answers.append({"completed": True, "summary": "s",
+                             "findings": [finding(priority="P2", title=f"finding {index}") for index in range(1, 31)]})
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.review()
+        self.assertIn("30. P2 a.py:1 finding 30", review_common.ReviewPrompt("c").render(self.calls[-1][0], "diff", runs=False))
+        # A long reason for a large diff takes the description's room, not the findings'.
+        self.commit("d.py", "third = 3\n")
+        self.answers.append({"completed": True, "summary": "s", "findings": [finding(priority="P1", title="open", confirmed=True)]})
+        self.review(extra_round="one more")
+        self.commit("e.py", "".join(f"value_{index} = {index}\n" for index in range(900)))
+        self.review(extra_round="fix", large_diff="why " * 5000)
+        self.assertIn("1. P1 a.py:1 open", review_common.ReviewPrompt("c").render(self.calls[-1][0], "diff", runs=False))
 
     def test_a_module_moved_to_a_test_file_is_not_a_change_of_tests_alone(self):
         self.two_clean_rounds()
@@ -1118,6 +1148,23 @@ class CodexHookFailureTest(HermeticTest):
         answer = self.hook(parse={"return_value": mock.Mock()}, check={"new": failing})
         self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIn("not logged in", answer["hookSpecificOutput"]["permissionDecisionReason"])
+
+
+class CarryTest(HermeticTest):
+    def test_a_carried_blocker_stands_unless_reported_again_as_one(self):
+        blocker = {**finding(priority="P1", title="t"), "_number": 3}
+        for again, kept in (([], True), ([finding(priority="P2", title="t")], True), ([finding(priority="P1", title="t")], False)):
+            with self.subTest(again=again):
+                findings = list(again)
+                review_common.carry(findings, [blocker], [])
+                self.assertEqual(any(item.get("proof_unchecked") for item in findings), kept)
+        findings = []
+        review_common.carry(findings, [blocker], [3])
+        self.assertEqual(findings, [], "listed as fixed")
+        # Two blockers of one name: which one was reported again is a guess, so both stay.
+        findings = [{**finding(priority="P1", title="t"), "line": 80}]
+        review_common.carry(findings, [blocker, {**blocker, "line": 80, "_number": 4}], [])
+        self.assertEqual(sorted(item["line"] for item in findings if item.get("proof_unchecked")), [1, 80])
 
 
 class GateOfProofTest(HermeticTest):
