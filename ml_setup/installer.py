@@ -26,13 +26,13 @@ from .skills import ExternalSkills
 from .statem import PYTHON_VERSION, StatemInstaller
 from .changes import Change, ChangeKind
 from .steps import SetupStopped, Status, Step, StepResult, StepRunner, is_change
-from .toolchain import Toolchain, ToolchainError
+from .toolchain import CODEX_SECURITY, Toolchain, ToolchainError
 
 log = logging.getLogger("ml_setup")
 
 AGENT_TITLES = {"claude": "Claude Code", "codex": "Codex"}
-LOGIN_HINTS = {"claude": "claude auth login", "codex": "codex login", "gh": "gh auth login"}
-LOGIN_TITLES = {**AGENT_TITLES, "gh": "GitHub CLI"}
+LOGIN_HINTS = {"claude": "claude auth login", "codex": "codex login", "gh": "gh auth login", "codex-security": "codex-security login"}
+LOGIN_TITLES = {**AGENT_TITLES, "gh": "GitHub CLI", "codex-security": "Codex Security"}
 # Run after the report of the main part: the sign-ins, and the GitHub MCP server that needs the GitHub one.
 LATE_STEPS = ("logins", "github_mcp")
 
@@ -76,6 +76,7 @@ STEP_TITLES = {
     "statem": "StateM",
     "mcp": "MCP-серверы",
     "plugins": "Плагины Claude",
+    "codex_security": "Codex Security",
     "logins": "Входы",
     "github_mcp": "GitHub MCP",
 }
@@ -137,6 +138,8 @@ class Installer:
         return StepResult.from_changes(changes, unchanged, summary or compact(changes))
 
     def _logged_in(self, tool: str) -> bool:
+        if tool == "codex-security":
+            return self.environment.security_logged_in
         return self.environment.gh_logged_in if tool == "gh" else getattr(self.environment, tool).logged_in
 
     # ---- install -------------------------------------------------------------------------------------------------
@@ -149,6 +152,9 @@ class Installer:
             steps.append(self._step("gh", self._step_gh, optional=True, kind="programs",
                               hint=tr("поставь GitHub CLI (https://cli.github.com) и запусти setup снова")))
         steps += [
+            *([self._step("codex_security", self._step_codex_security, optional=True, kind="programs",
+                          hint=tr("поставь его сам: npm install -g {package}", package=CODEX_SECURITY))]
+              if profile.uses("codex") else []),
             self._step("hook_python", self._step_hook_python, kind="programs"),
             self._step("files", lambda: self._step_files(profile, stack)),
             self._step("rules", lambda: self._step_rules(profile, stack)),
@@ -219,6 +225,21 @@ class Installer:
 
     def _step_gh(self) -> StepResult:
         return self._result(self._installing(lambda: self.toolchain.ensure("gh")), tr("уже стоит"))
+
+    def _step_codex_security(self) -> StepResult:
+        warning = None
+
+        def install() -> None:
+            nonlocal warning
+            warning = self.toolchain.ensure_codex_security()
+
+        changes = self._installing(install)
+        if warning:
+            # Not a failure of the setup: the security reviewer works without the scanner; the report says why.
+            if warning not in self.warnings:
+                self.warnings.append(warning)
+            return StepResult(Status.UNCHANGED, tr("не поставлен"))
+        return self._result(changes, tr("уже стоит"))
 
     def _step_hook_python(self) -> StepResult:
         return self._result(self._changes_during(self._hook_venv), tr("уже есть"), tr("создан"))
@@ -349,6 +370,8 @@ class Installer:
         pending = [agent for agent in profile.agents if not self._logged_in(agent)]
         if profile.github_mcp and self.environment.has("gh") and not self._logged_in("gh"):
             pending.append("gh")
+        if profile.uses("codex") and self.environment.has("codex-security") and not self._logged_in("codex-security"):
+            pending.append("codex-security")
         return pending
 
     def _step_logins(self, profile: Profile) -> StepResult:

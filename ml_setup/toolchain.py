@@ -39,6 +39,7 @@ BREW_NAMES = {"git": ["git"], "node": ["node"], "gh": ["gh"], "codex": ["--cask"
 APT_NAMES = {"git": "git", "node": "nodejs npm", "gh": "gh"}
 GITHUB_MCP_REPO = "github/github-mcp-server"
 NODE_MINIMUM = (20, 19)
+CODEX_SECURITY = "@openai/codex-security@0.12.1"  # pinned: its scan report feeds the security reviewer
 NODESOURCE = ["bash", "-c", "set -o pipefail; curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -"]
 
 
@@ -291,9 +292,30 @@ class Toolchain:
             os.replace(partial, target)
         return target
 
+    def ensure_codex_security(self) -> str | None:
+        """OpenAI codex-security from npm, for the security reviewer's `cs scan --diff`. It needs Node 22.13+ within
+        22.x, or 24+; with another Node it is left out and the returned warning says so (the reviewer works without)."""
+        if self.environment.has("codex-security"):
+            return None
+        version = self.node_version()
+        if not self.runner.dry_run and (version is None or not ((22, 13) <= version < (23, 0) or version >= (24, 0))):
+            shown = ".".join(map(str, version)) if version else tr("нет")
+            return tr("codex-security не поставлен: нужен Node.js 22.13+ или 24+, а на PATH {shown}; ревьюер безопасности "
+                      "работает без его отчета", shown=shown)
+        npm = shutil.which("npm") or "npm"
+        prefix = [] if self.layout.is_windows else ["--prefix", str(self.layout.home / ".local")]
+        self.prompter.show(tr("Ставлю {tool}…", tool="codex-security"))
+        self.runner.run([npm, "install", "-g", *prefix, CODEX_SECURITY])
+        if self.runner.dry_run:
+            self.runner.planned_tools.add("codex-security")
+        self.refresh_path()
+        self.environment.refresh(self.runner)
+        return None
+
     def login(self, agent: str) -> None:
         commands = {"claude": [self.environment.tools.get("claude", "claude"), "auth", "login"],
                     "codex": [self.environment.tools.get("codex", "codex"), "login"],
+                    "codex-security": [self.environment.tools.get("codex-security", "codex-security"), "login"],
                     "gh": [self.environment.tools.get("gh", "gh"), "auth", "login"]}
         try:
             self.runner.run(commands[agent], interactive=True)

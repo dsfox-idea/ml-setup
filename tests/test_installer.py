@@ -190,6 +190,24 @@ class InstallerBase(HermeticTest):
         return [hook["command"] for groups in data.get("hooks", {}).values() for group in groups for hook in group["hooks"]]
 
 
+class CodexSecurityStepTest(InstallerBase):
+    def test_the_scanner_comes_with_codex_and_its_sign_in_is_offered_with_the_others(self):
+        installer = Installer(self.environment(), self.runner, AnswersPrompter({}), self.ledger)
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
+        self.assertIn("codex_security", [step.key for step in installer.steps(self.profile(["codex"], False), stack)])
+        self.assertNotIn("codex_security", [step.key for step in installer.steps(self.profile(["claude"], False), stack)])
+        installer.environment.tools["codex-security"] = "/usr/bin/codex-security"
+        self.assertIn("codex-security", installer._pending_logins(self.profile(["codex"], False)))
+        self.assertNotIn("codex-security", installer._pending_logins(self.profile(["claude"], False)))
+        installer.environment.security_logged_in = True
+        self.assertNotIn("codex-security", installer._pending_logins(self.profile(["codex"], False)))
+
+    def test_an_unfit_node_leaves_the_scanner_out_with_a_warning_not_a_failure(self):
+        installer = self.install(self.profile(["codex"], False))  # FakeRunner's Node is 22.12
+        self.assertTrue(any("codex-security" in warning for warning in installer.warnings))
+        self.assertFalse(any("codex-security" in " ".join(command) for command in self.runner.commands))
+
+
 class ChangeKindTest(InstallerBase):
     """Whether a step changed anything comes from the kind of each change, never from its wording."""
 

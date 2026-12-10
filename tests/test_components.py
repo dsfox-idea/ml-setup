@@ -689,6 +689,55 @@ class NodeTest(HermeticTest):
         self.assertIn("PATH", warning)
 
 
+class CodexSecurityTest(HermeticTest):
+    """OpenAI codex-security for the security reviewer: installed from npm when Node fits, signed in like an agent."""
+
+    def toolchain(self, version: str, system: str = "linux", installed: bool = False):
+        from unittest import mock
+
+        from ml_setup.runner import CommandRunner
+        from ml_setup.toolchain import Toolchain
+
+        environment = Environment(OsLayout(Path("/tmp/home"), system))
+        environment.tools = {"node": "/usr/bin/node", **({"codex-security": "/usr/bin/codex-security"} if installed else {})}
+        environment.refresh = lambda runner: None
+        runner = CommandRunner()
+        runner.commands = []
+        runner.probe = lambda argv, timeout=30: mock.Mock(returncode=0, stdout=version, stderr="")
+        runner.run = lambda argv, **kwargs: runner.commands.append(argv) or ""
+        return Toolchain(environment, runner, AnswersPrompter({})), runner
+
+    def test_it_is_installed_only_with_a_node_it_runs_on(self):
+        from ml_setup.toolchain import CODEX_SECURITY
+
+        for version, system, expected in (
+                ("v22.13.0", "linux", [["npm", "install", "-g", "--prefix", str(Path("/tmp/home/.local")), CODEX_SECURITY]]),
+                ("v24.1.0", "win32", [["npm", "install", "-g", CODEX_SECURITY]]),
+                ("v22.12.0", "linux", []), ("v23.4.0", "linux", []), ("v20.19.0", "darwin", [])):
+            with self.subTest(version=version, system=system), mock.patch("shutil.which", return_value=None):
+                toolchain, runner = self.toolchain(version, system)
+                warning = toolchain.ensure_codex_security()
+                self.assertEqual(runner.commands, expected)
+                self.assertEqual(warning is None, bool(expected))
+        toolchain, runner = self.toolchain("v18.0.0", installed=True)
+        self.assertIsNone(toolchain.ensure_codex_security())
+        self.assertEqual(runner.commands, [])
+
+    def test_its_sign_in_is_read_from_the_status_it_prints(self):
+        from unittest import mock
+
+        environment = Environment(OsLayout(Path("/tmp/home"), "linux"))
+        for stdout, expected in (('{"authenticated": true, "method": "chatgpt"}', True), ('{"authenticated": false}', False),
+                                 ("not json", False), ('["authenticated"]', False)):
+            with self.subTest(stdout=stdout):
+                runner = mock.Mock()
+                runner.which = lambda name: "/usr/bin/codex-security" if name == "codex-security" else None
+                runner.probe = lambda argv, timeout=30, out=stdout: (
+                    mock.Mock(returncode=0, stdout=out, stderr="") if argv[1:] == ["login", "status", "--json"] else None)
+                environment.refresh(runner)
+                self.assertEqual(environment.security_logged_in, expected)
+
+
 class GithubMcpWrapperTest(HermeticTest):
     """mcp/github_mcp.py: the server starts with the gh token and without the tools that write code or merge."""
 
