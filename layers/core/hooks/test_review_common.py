@@ -721,6 +721,14 @@ class SpecialistPanelTest(HermeticTest):
             self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None)
         self.assertLess(time.monotonic() - started, 5, "the panel waited for current before stopping it")
 
+    def test_blockers_of_one_name_from_two_specialists_both_stay_when_one_is_reported_again(self):
+        earlier = [{**self.finding("same", priority="P1"), "_number": 1, "specialist": "current"},
+                   {**self.finding("same", priority="P1"), "line": 40, "_number": 2, "specialist": "infra"}]
+        self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None, carried=earlier)
+        findings = [{**self.finding("same", priority="P1"), "line": 70}]
+        review_common.carry(findings, self.carried["current"], [])
+        self.assertEqual(len(findings), 2, "the earlier blocker of current was taken for the one reported again")
+
     def test_a_joint_finding_goes_back_to_each_of_its_specialists(self):
         self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None, carried=[
             {**self.finding("joint", priority="P1"), "_number": 1, "specialist": "current+security"}])

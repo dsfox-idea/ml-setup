@@ -81,13 +81,13 @@ def carry(findings: list[dict], carried, fixed) -> None:
     # Reported again: the same file and title at P0-P1. A P2 of the same name may be another defect of the file; when
     # two earlier blockers share a name, which one was reported again is a guess, so both stay.
     seen = {(item.get("file"), item.get("title")) for item in findings if item.get("priority") in ("P0", "P1")}
-    names = Counter((item.get("file"), item.get("title")) for item in carried)
+    names = Counter((item.get("file"), item.get("title")) for item in carried)  # _shared: counted over a whole round
     checked = {number for number in fixed or [] if isinstance(number, int)}
     for item in carried:
         key = (item.get("file"), item.get("title"))
-        if item.get("_number") in checked or (key in seen and names[key] == 1):
+        if item.get("_number") in checked or (key in seen and names[key] == 1 and not item.get("_shared")):
             continue
-        kept = {key: value for key, value in item.items() if key not in ("_number", "confirmed", "proof_check")}
+        kept = {key: value for key, value in item.items() if key not in ("_number", "_shared", "confirmed", "proof_check")}
         kept["title"] = tr("(круг ранее, не подтверждено исправление) {title}", title=item.get("title", ""))
         findings.append({**kept, "confirmed": False, "proof_unchecked": True})
 
@@ -1208,6 +1208,9 @@ class SpecialistPanel:
             if found.returncode != 0 or not revision:
                 raise RuntimeError(f"the round's commit is unknown in {cwd}: {found.stderr.strip()[:200]}")
         self.stopping = threading.Event()
+        # Each specialist gets its own earlier blockers; whether a name is shared is counted over all of them.
+        names = Counter((entry.get("file"), entry.get("title")) for entry in carried)
+        carried = [{**entry, "_shared": names[(entry.get("file"), entry.get("title"))] > 1} for entry in carried]
         with ExitStack() as stack:
             stack.enter_context(self._signals())
             places: dict[str, tuple[Path, Path | None]] = {}
