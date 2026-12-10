@@ -783,6 +783,21 @@ class SpecialistPanelTest(HermeticTest):
 
 
 class SecurityScanTest(HermeticTest):
+    def test_the_scan_runs_from_the_worktree_root(self):
+        # codex-security refuses a diff target that is not the worktree's root: "Diff target repository must be the
+        # Git worktree root".
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as directory:
+            top = Path(directory).resolve()
+            subprocess.run(["git", "init", "-q", str(top)], check=True)
+            (top / "layers" / "hooks").mkdir(parents=True)
+            result = mock.Mock(returncode=0, stdout="{}", stderr="")
+            with mock.patch.object(review_common.SecurityScan, "program", return_value="/bin/codex-security"), \
+                    mock.patch.object(review_common, "run_tree", return_value=result) as scan:
+                review_common.SecurityScan.run(top / "layers" / "hooks", "abc")
+            self.assertEqual(Path(scan.call_args.args[4]).resolve(), top)
+
     def test_only_the_program_named_codex_security_runs(self):
         found = {"cs": "/tools/coursier/cs", "codex-security": "/tools/openai/codex-security"}
         with mock.patch.object(review_common.shutil, "which", side_effect=found.get):
@@ -804,7 +819,7 @@ class SecurityScanTest(HermeticTest):
             for result, report, warned in ((mock.Mock(returncode=0, stdout="x" * 30_000, stderr=""), "x" * 20_000, False),
                                            (mock.Mock(returncode=2, stdout="", stderr="not signed in"), "", True)):
                 with self.subTest(code=result.returncode), mock.patch.object(review_common, "run_tree", return_value=result) as run:
-                    got, warning = review_common.SecurityScan.run(Path("/tmp/w"), "abc")
+                    got, warning = review_common.SecurityScan.run(Path("."), "abc")
                     self.assertEqual((got, bool(warning)), (report, warned))
                     self.assertEqual(run.call_args.args[0], ["/bin/cs", "scan", ".", "--diff", "abc", "--json"])
             with mock.patch.object(review_common, "run_tree", side_effect=subprocess.TimeoutExpired(["cs"], 1)):

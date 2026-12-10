@@ -1173,7 +1173,9 @@ class SecurityScan:
         if not program:
             return "", tr("codex-security не установлен: безопасник работал без его отчета")
         try:
-            result = run_tree([program, "scan", ".", "--diff", base, "--json"], "", cls.TIMEOUT, None, cwd)
+            # The scanner takes only the worktree's root; a specialist's copy opens at the folder of the change.
+            top = run(["git", "rev-parse", "--show-toplevel"], cwd, 60).stdout.strip()
+            result = run_tree([program, "scan", ".", "--diff", base, "--json"], "", cls.TIMEOUT, None, Path(top) if top else cwd)
         except (OSError, subprocess.SubprocessError, ValueError) as error:  # ValueError: output in another encoding
             return "", tr("codex-security не выполнился ({error}): безопасник работал без его отчета", error=type(error).__name__)
         if result.returncode != 0:
