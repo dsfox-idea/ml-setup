@@ -121,6 +121,7 @@ class Repository:
 
 MAX_ROUNDS = 2  # a full review and one of the changes made after it (see review)
 SPLIT_LINES = 800  # a diff above this many changed lines of code is not reviewed without --large-diff REASON
+REVIEW_SECONDS = 1800  # a review run from the command line: no hook limit, and Codex reviews with high effort
 TEST_FILE = re.compile(r"(^|/)(tests?/|__tests__/|spec/|test_[^/]*$|[^/]*_(test|spec)\.[A-Za-z]+$|[^/]*\.(test|spec)\.[A-Za-z]+$)")
 # Folders git ignores that tests need to run: the copy of the base gets them as links to HEAD's.
 DEPENDENCY_FOLDERS = ("node_modules", ".venv", "venv")
@@ -396,6 +397,10 @@ class Evidence:
                "оспорено: {disputes}", reviewer=receipt["reviewer"], findings=len(findings),
                blocking=sum(blocks(item) for item in findings), unconfirmed=len(unconfirmed), disputes=len(disputes))
         )
+        if "skills_read" in receipt:
+            read = receipt["skills_read"]
+            verdict.summary.append(tr("прочитаны скиллы: {skills}", skills=", ".join(read)) if read
+                                   else tr("ревьюер не открыл ни одного скилла"))
         for index in unconfirmed:
             item = findings[index - 1]
             verdict.warnings.append(tr("не подтверждена запуском, публикацию не останавливает: #{index} {priority} {file}:{line} — {title}", index=index, priority=item['priority'], file=item['file'], line=item['line'], title=item['title']))
@@ -547,13 +552,16 @@ class EvidenceCommands:
             sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter,
                                     status=ReviewSandbox.STATUS)
             with sandbox as cwd:
-                answer = reviewer.review_and_prove(requirements_text, reviewed.text(), cwd, sandbox.scratch, carried=carried)
+                answer = reviewer.review_and_prove(requirements_text, reviewed.text(), cwd, sandbox.scratch, carried=carried,
+                                                   deadline=time.monotonic() + REVIEW_SECONDS)
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             if isinstance(error, WorkingCopyChanged):
                 raise EvidenceError(str(error)) from error
             log(f"review {head[:10]} failed: {reviewer.label}: {type(error).__name__}: {error}")
             raise EvidenceError(tr("ревью {reviewer} не выполнено ({kind}: {error}); повтори review",
                                    reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
+        read = getattr(reviewer, "skills_read", None)
+        skills_read = [item for item in read if isinstance(item, str)] if isinstance(read, list) else []
         receipt = {
             "kind": "review", "head": head, "base": base, "digest": patches.digest(), "files": patches.files,
             "truncated": patches.truncated,
@@ -564,6 +572,8 @@ class EvidenceCommands:
             "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
             "completed": True,  # the reviewer said so (performed): receipts without it are not reused
             "warnings": list(reviewer.warnings),
+            # Skill files the reviewer opened (Codex only): which instructions it actually followed.
+            "skills_read": skills_read,
             "large_diff": large,
             "round": number,
             "extra_round": (extra_round or "").strip() if number > MAX_ROUNDS else "",

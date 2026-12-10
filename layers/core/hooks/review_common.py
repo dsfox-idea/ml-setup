@@ -925,7 +925,7 @@ class CodexReviewer:
 
     The model is `review_model` of the person's Codex configuration; without it, Codex uses its `model`."""
 
-    EFFORT = "medium"
+    EFFORT = "high"
     TIMEOUT = 780  # inside the 900 s gate hook, with room for the diff, the worktree and the cleanup
 
     def __init__(self, workdir: Path, prompt: ReviewPrompt | None = None, model: str | None = None):
@@ -936,6 +936,7 @@ class CodexReviewer:
         # Without -m Codex runs its `model`: the label names it, or its built-in default when none is set.
         self.shown_model = self.model or configured.get("model") or "Codex default model"
         self.cost_usd: float | None = None
+        self.skills_read: list[str] = []  # skill files Codex opened during the review (SkillReads)
         self.warnings: list[str] = []
 
     @staticmethod
@@ -1071,13 +1072,44 @@ class CodexReviewer:
                 "-c", f'model_reasoning_effort="{effort or self.EFFORT}"',
                 "-s", sandbox, "--skip-git-repo-check", "--ephemeral", "--color", "never",
                 "-C", str(cwd), *(["--add-dir", str(self.writable)] if getattr(self, "writable", None) else []),
-                "--output-schema", str(schema), "-o", str(answer), "-",
+                "--output-schema", str(schema), "-o", str(answer), "--json", "-",
             ]
             environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
             result = run_tree(command, prompt, timeout or self.TIMEOUT, environment)
+            for read in SkillReads.parse(result.stdout if isinstance(result.stdout, str) else ""):
+                if read not in self.skills_read:
+                    self.skills_read.append(read)
             if result.returncode != 0 or not answer.exists():
                 raise RuntimeError(f"codex exit {result.returncode}: {result.stderr[-800:]}")
             return json.loads(answer.read_text(encoding="utf-8"))
+
+
+class SkillReads:
+    """Which skill files Codex opened, from the events `codex exec --json` prints: it reads files with shell
+    commands (`cat`, `sed -n`, `rg`), each an item of type command_execution. A skill file is a path under
+    ~/.codex/skills (or $CODEX_HOME/skills); the answer is `skill/file`, in the order first read."""
+
+    @staticmethod
+    def parse(stdout: str) -> list[str]:
+        homes = {r"~/\.codex", r"\$HOME/\.codex", r"\$\{HOME\}/\.codex", r"\.codex",
+                 re.escape(str(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")))}
+        pattern = re.compile(rf"(?:{'|'.join(sorted(homes, key=len, reverse=True))})/skills/([\w.-]+)/([\w./-]*[\w-])")
+        found: list[str] = []
+        for line in stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("type") != "item.completed":
+                continue
+            item = event.get("item")
+            if not isinstance(item, dict) or item.get("type") != "command_execution":
+                continue
+            for skill, file in pattern.findall(str(item.get("command", ""))):
+                read = f"{skill}/{file}"
+                if read not in found:
+                    found.append(read)
+        return found
 
 
 class HeadlessClaude:
@@ -1132,7 +1164,7 @@ class ClaudeReviewer:
         return f"Claude ({self.model}, {self.effort})"
 
     def review_and_prove(self, description: str, patch: str, cwd: Path, scratch: Path | None = None,
-                         carried=()) -> dict:
+                         carried=(), deadline: float | None = None) -> dict:
         """In `cwd` (a ReviewSandbox) the reviewer may run its reproductions under the Claude Code sandbox (writes
         only in `cwd` and the temp folder, no network); each one is then run again (ProofCheck)."""
         schema = json.dumps(json.loads(SCHEMA.read_text(encoding="utf-8")), separators=(",", ":"))

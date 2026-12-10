@@ -244,7 +244,9 @@ class ReviewerTest(HermeticTest):
             calls["command"], calls["env"] = command, env
             answer = Path(command[command.index("-o") + 1])
             answer.write_text('{"completed": true, "summary": "s", "findings": []}', encoding="utf-8")
-            return mock.Mock(returncode=0, stderr="")
+            read = {"type": "item.completed", "item": {"type": "command_execution",
+                                                       "command": "/bin/zsh -lc 'cat ~/.codex/skills/code-review-skill/SKILL.md'"}}
+            return mock.Mock(returncode=0, stderr="", stdout=json.dumps(read) + "\n")
 
         with tempfile.TemporaryDirectory() as directory, \
                 mock.patch.dict(os.environ, {"CODEX_HOME": directory}), \
@@ -254,6 +256,26 @@ class ReviewerTest(HermeticTest):
             review_common.CodexReviewer(Path(directory)).review("requirements", "diff")
         self.assertEqual(calls["command"][0], r"C:\npm\codex.cmd")
         self.assertEqual((calls["env"]["RECORDER_OFF"], calls["env"]["REVIEW_CHILD"]), ("1", "1"))
+        self.assertIn('model_reasoning_effort="high"', calls["command"])
+        self.assertIn("--json", calls["command"])
+
+    def test_the_skill_files_codex_opened_are_named(self):
+        def event(command: str, kind: str = "item.completed", item_type: str = "command_execution") -> str:
+            return json.dumps({"type": kind, "item": {"type": item_type, "command": command}})
+
+        with mock.patch.dict(os.environ, {"CODEX_HOME": "/srv/codex-home"}):
+            reads = review_common.SkillReads.parse("\n".join([
+                event("/bin/zsh -lc 'cat ~/.codex/skills/code-review-skill/SKILL.md'"),
+                event("/bin/zsh -lc \"sed -n '1,80p' /Users/ann/.codex/skills/fp-check/references/triage.md\""),
+                event("rg -n severity $HOME/.codex/skills/differential-review/patterns.md"),
+                event("cat /srv/codex-home/skills/blast-radius/SKILL.md && cat ~/.codex/skills/code-review-skill/SKILL.md"),
+                event("cat ~/.codex/skills/not-finished/SKILL.md", kind="item.started"),
+                event("cat ~/.codex/skills/a-message/SKILL.md", item_type="agent_message"),
+                event("cat /tmp/skills/elsewhere/SKILL.md && cat ~/notes/skills/x/y.md"),
+                "not json", "[1, 2]", "",
+            ]))
+        self.assertEqual(reads, ["code-review-skill/SKILL.md", "fp-check/references/triage.md",
+                                 "differential-review/patterns.md", "blast-radius/SKILL.md"])
 
     def test_a_review_that_stopped_short_fails(self):
         import tempfile
