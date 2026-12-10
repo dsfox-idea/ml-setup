@@ -835,7 +835,8 @@ class ReviewFindingsOfProofTest(HermeticTest):
         self.assertEqual(review[::2], ("workspace-write", None))
         self.assertAlmostEqual(review[1], reviewer.TIMEOUT - reviewer.PROOF_TIME, delta=1)
         self.assertEqual((rerun[0], rerun[2]), ("workspace-write", "low"))
-        self.assertLessEqual(rerun[1], reviewer.TIMEOUT)
+        # Rounded: on Windows the clock can return one value twice, and deadline - now is 1800.0000000000002.
+        self.assertLessEqual(round(rerun[1], 3), reviewer.TIMEOUT)
         self.assertTrue(answer["findings"][0]["confirmed"])
 
     def test_a_rerun_that_fails_leaves_the_findings_unconfirmed_with_a_reason(self):
