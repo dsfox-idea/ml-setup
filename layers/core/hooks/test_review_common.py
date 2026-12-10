@@ -588,13 +588,17 @@ class SpecialistPanelTest(HermeticTest):
             return test.answers.get(name, {"completed": True, "summary": f"{name} ok", "findings": []})
 
         self.read = {"current": ["code-review-skill"], "infra": ["openhands-code-review"], "security": ["differential-review", "fp-check"]}
+        for specialist in review_common.SPECIALISTS:  # installed, as ml-setup installs them
+            for name in specialist.skills:
+                Path(specialist.skill_file(name)).parent.mkdir(parents=True, exist_ok=True)
+                Path(specialist.skill_file(name)).write_text("---\nname: x\n---\n")
         patcher = mock.patch.object(review_common.CodexReviewer, "review_and_prove", review_and_prove)
         patcher.start()
         self.addCleanup(patcher.stop)
 
     @staticmethod
     def lens_of(text: str) -> str:
-        return "infra" if "openhands-code-review" in text else "security" if "differential-review" in text else "current"
+        return "infra" if "совместимость" in text else "security" if "безопасность" in text else "current"
 
     def finding(self, title: str, file: str = "a.py", priority: str = "P2") -> dict:
         return {"priority": priority, "file": file, "line": 1, "title": title, "body": "b", "confirmed": True}
@@ -611,6 +615,18 @@ class SpecialistPanelTest(HermeticTest):
             patcher.start()
             self.addCleanup(patcher.stop)
         return review_common.SpecialistPanel(Path("/tmp/repo"), Path("/tmp/repo"), mock.Mock(), "base-sha")
+
+    def test_a_specialist_whose_skills_are_missing_is_not_told_to_apply_them(self):
+        # Told to apply a missing skill, a reviewer stops short and the whole round fails.
+        Path(review_common.Specialist.skill_file("fp-check")).unlink()
+        panel = self.panel()
+        panel.review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        self.assertNotIn("differential-review", self.prompts["security"])
+        self.assertIn("безопасность", self.prompts["security"])
+        self.assertIn(review_common.Specialist.skill_file("blast-radius"), self.prompts["infra"])
+        self.assertTrue(any(warning.startswith("security: ") and "fp-check" in warning and "не установлены" in warning
+                            for warning in panel.warnings), panel.warnings)
+        self.assertFalse(any("не установлены" in warning for warning in panel.warnings if not warning.startswith("security")))
 
     def test_each_specialist_reviews_through_its_own_lens_in_its_own_worktree(self):
         self.answers = {"current": {"completed": True, "summary": "c", "findings": [self.finding("one")]},

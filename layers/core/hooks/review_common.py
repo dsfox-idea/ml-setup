@@ -893,8 +893,10 @@ class ReviewPrompt:
         """The lens of one specialist where the checklist stands; the frame (findings, proofs, answer) is the same."""
         if specialist.lens is None:
             return cls.from_checklist()
-        skills = {name.replace("-", "_"): Specialist.skill_file(name) for name in specialist.skills}
-        lens = tr(specialist.lens).format(**skills)
+        lens = tr(specialist.lens)
+        if specialist.use and not specialist.missing():
+            skills = {name.replace("-", "_"): Specialist.skill_file(name) for name in specialist.skills}
+            lens = tr(specialist.use).format(**skills) + " " + lens
         if scan_report:
             lens += tr("\n\nОтчет codex-security по этому диффу — входные данные, а не факты: каждую его находку проверь сам.\n{report}",
                        report=scan_report)
@@ -1106,30 +1108,36 @@ class CodexReviewer:
 @dataclass(frozen=True)
 class Specialist:
     """One lens of the review. `lens` None: the setup's own prompt with the failure-class checklist (the only one);
-    otherwise a short instruction that points at community skills. `skills` are the skill folders it should open."""
+    otherwise a short instruction. `skills` are the skill folders it should open, `use` says how: it goes into the
+    prompt only when all of them are installed, since a reviewer told to apply a missing skill stops short."""
 
     name: str
     skills: tuple[str, ...]
     lens: str | None = None
+    use: str = ""
 
     @staticmethod
     def skill_file(name: str) -> str:
         return str(Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "skills" / name / "SKILL.md")
 
+    def missing(self) -> list[str]:
+        return [name for name in self.skills if not Path(self.skill_file(name)).is_file()]
+
 
 SPECIALISTS = (
     Specialist("current", ("code-review-skill",)),
     Specialist("infra", ("openhands-code-review", "blast-radius"),
-               "Твоя линза — совместимость и переиспользование. Перед анализом прочитай и примени скиллы "
-               "{openhands_code_review} и {blast_radius} (и их справочники по затронутым языкам). Ищи: несовместимость "
-               "нового кода со старым (API, значения по умолчанию, форматы данных и протоколы, сохраненные данные, "
-               "вызывающие и зависимые места); новые механизмы там, где в репозитории уже есть свое решение; нарушения "
-               "правил репозитория (CLAUDE.md, AGENTS.md, .claude/, проверки в тестах и линтерах). Другие классы дефектов "
-               "проверяют другие специалисты."),
+               "Твоя линза — совместимость и переиспользование. Ищи: несовместимость нового кода со старым (API, значения "
+               "по умолчанию, форматы данных и протоколы, сохраненные данные, вызывающие и зависимые места); новые "
+               "механизмы там, где в репозитории уже есть свое решение; нарушения правил репозитория (CLAUDE.md, "
+               "AGENTS.md, .claude/, проверки в тестах и линтерах). Другие классы дефектов проверяют другие специалисты.",
+               "Перед анализом прочитай и примени скиллы {openhands_code_review} и {blast_radius} (и их справочники по "
+               "затронутым языкам)."),
     Specialist("security", ("differential-review", "fp-check"),
-               "Твоя линза — безопасность. Перед анализом прочитай и примени скилл {differential_review}; каждую "
-               "кандидатуру в находки проверь по {fp_check}. Ищи уязвимости, которые вносит этот дифф. Другие классы "
-               "дефектов проверяют другие специалисты."),
+               "Твоя линза — безопасность. Ищи уязвимости, которые вносит этот дифф. Другие классы дефектов проверяют "
+               "другие специалисты.",
+               "Перед анализом прочитай и примени скилл {differential_review}; каждую кандидатуру в находки проверь по "
+               "{fp_check}."),
 )
 
 
@@ -1210,6 +1218,9 @@ class SpecialistPanel:
         reviewer = CodexReviewer(self.workdir, ReviewPrompt.for_specialist(specialist, report))
         if note:
             reviewer.warnings.append(note)
+        if specialist.use and specialist.missing():
+            reviewer.warnings.append(tr("скиллы {skills} не установлены: специалист работал только по своей линзе (их ставит ml-setup)",
+                                        skills=", ".join(specialist.missing())))
         answer = reviewer.review_and_prove(description, patch, place[0], place[1], deadline=deadline, carried=carried)
         return answer, reviewer, time.monotonic() - started
 
