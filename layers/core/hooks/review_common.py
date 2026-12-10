@@ -1,7 +1,7 @@
 """Shared parts of the review gates: what is being published, its diff, and the reviewers.
 
-Used by codex_publish_gate.py (Codex before a PR is published) and review_evidence.py (review evidence
-before a push: a headless Claude, or Codex when Claude Code is not installed). The core knows git and gh; a workplace layer adds other version control systems
+Used by review_evidence.py (review evidence before a PR is published: Codex when it is signed in, otherwise a
+headless Claude), codex_publish_gate.py and review_gate.py (which check that evidence). The core knows git and gh; a workplace layer adds other version control systems
 through an optional `vcs_workplace.py` beside this file (see VcsRegistry).
 """
 
@@ -926,7 +926,7 @@ class CodexReviewer:
     The model is `review_model` of the person's Codex configuration; without it, Codex uses its `model`."""
 
     EFFORT = "high"
-    TIMEOUT = 780  # inside the 900 s gate hook, with room for the diff, the worktree and the cleanup
+    TIMEOUT = 1800  # a review run from the command line at high effort; no hook runs a reviewer
 
     def __init__(self, workdir: Path, prompt: ReviewPrompt | None = None, model: str | None = None):
         self.workdir = workdir

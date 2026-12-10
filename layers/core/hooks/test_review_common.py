@@ -217,17 +217,6 @@ class ReviewerTest(HermeticTest):
             config.write_bytes("model = \"\u043c\"\n".encode("cp1251"))
             self.assertEqual(review_common.CodexReviewer.configured_models(config), {})
 
-    def test_gate_report_title_names_the_reviewer(self):
-        import tempfile
-
-        import codex_publish_gate
-
-        with tempfile.TemporaryDirectory() as directory, mock.patch.object(codex_publish_gate, "STATE_DIR", Path(directory)):
-            publication = Publication("gh", "publish", Path(directory), "12", None, None)
-            report = codex_publish_gate.PublishGate(publication)._report(
-                review_common.PatchSet(""), {"summary": "s", "findings": []}, 1.0, "Codex (review-model, medium)")
-            self.assertTrue(report.read_text(encoding="utf-8").startswith("# Codex (review-model, medium) review"))
-
     def test_git_bash_drive_paths_on_windows(self):
         with mock.patch.object(review_common.os, "name", "nt"):
             self.assertEqual(review_common.windows_drive_path("/c/Work/junk"), "c:/Work/junk")
