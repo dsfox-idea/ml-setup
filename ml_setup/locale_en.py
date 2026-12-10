@@ -58,6 +58,10 @@ ENGLISH = {
     # installer
     "все уже стояли": "all were installed already",
     "уже стоит": "installed already",
+    "не поставлен": "not installed",
+    "Установка codex-security (отчет для ревьюера безопасности)": "codex-security install (a report for the security reviewer)",
+    "поставь его сам: npm install -g {package}": "install it yourself: npm install -g {package}",
+    "codex-security не поставлен: нужен Node.js 22.13+, 24 или 26, а на PATH {shown}; ревьюер безопасности работает без его отчета": "codex-security is not installed: it needs Node.js 22.13+, 24 or 26, and PATH has {shown}; the security reviewer works without its report",
     "уже есть": "exists already",
     "создан": "created",
     "{file_count} на месте, без изменений": "{file_count} in place, unchanged",

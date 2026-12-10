@@ -19,7 +19,8 @@ AGENT_TITLES = {"claude": "Claude Code", "codex": "Codex"}
 AGENT_NEEDS = {"claude": "подписка Claude Pro/Max/Team или API-ключ", "codex": "подписка ChatGPT или API-ключ"}
 STEP_LABELS = {"plugins": "Плагины Claude Code (bg-watch, task-pane, LSP)",
                "logins": "Входы в аккаунты (в конце сетапа, через браузер)",
-               "gh": "Установка GitHub CLI (без нее GitHub MCP не подключится)"}
+               "gh": "Установка GitHub CLI (без нее GitHub MCP не подключится)",
+               "codex_security": "Установка codex-security (отчет для ревьюера безопасности)"}
 SECTIONS = [
     ("agents", "Агенты (Claude Code / Codex)"),
     ("personal", "Имя, почты, обращение"),
@@ -114,7 +115,8 @@ class Wizard:
     def optional_steps(self, profile: Profile) -> list[str]:
         """The optional steps to skip: the person unticks them; the choice stays for later runs."""
         offered = [key for key in SKIPPABLE_STEPS
-                   if (key != "plugins" or profile.uses("claude")) and (key != "gh" or profile.github_mcp)]
+                   if (key != "plugins" or profile.uses("claude")) and (key != "gh" or profile.github_mcp)
+                   and (key != "codex_security" or profile.uses("codex"))]
         chosen = self.prompter.choose_many(
             "optional_steps",
             tr("Какие необязательные шаги выполнить? Снятые будут пропущены, поменять можно при следующем запуске."),
