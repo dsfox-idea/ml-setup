@@ -1214,10 +1214,12 @@ class SpecialistPanel:
         with ExitStack() as stack:
             stack.enter_context(self._signals())
             places: dict[str, tuple[Path, Path | None]] = {}
+            roots: dict[str, Path] = {}  # the root of each specialist's own worktree
             for index, specialist in enumerate(self.panel):
                 if git and index:
                     sandbox = ReviewSandbox(self.root, self.workdir, self.adapter, revision, status=ReviewSandbox.STATUS)
                     places[specialist.name] = (stack.enter_context(sandbox), sandbox.scratch)
+                    roots[specialist.name] = sandbox.worktree
                 elif git:
                     places[specialist.name] = (cwd, None)
                 else:
@@ -1225,7 +1227,8 @@ class SpecialistPanel:
                     own.mkdir(parents=True, exist_ok=True)
                     places[specialist.name] = (cwd, own)
             with ThreadPoolExecutor(max_workers=len(self.panel) + 1) as pool:
-                scan = (pool.submit(SecurityScan.run, places["security"][0], self.diff_base)
+                # From the worktree's root, the only diff target codex-security takes; the copy opens at the change.
+                scan = (pool.submit(SecurityScan.run, roots.get("security", places["security"][0]), self.diff_base)
                         if git and "security" in places else None)
                 runs = {item.name: pool.submit(self._one, item, description, patch, places[item.name],
                                                [entry for entry in carried

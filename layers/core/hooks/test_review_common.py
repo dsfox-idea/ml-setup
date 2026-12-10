@@ -607,6 +607,7 @@ class SpecialistPanelTest(HermeticTest):
         sandbox = mock.MagicMock()
         sandbox.return_value.__enter__.side_effect = lambda *_: Path(f"/tmp/worktree-{len(sandbox.mock_calls)}")
         sandbox.return_value.scratch = None
+        sandbox.return_value.worktree = Path("/tmp/worktree-root")
         self.sandbox = sandbox
         self.scan = mock.Mock(return_value=scan)
         real = review_common.run
@@ -652,6 +653,8 @@ class SpecialistPanelTest(HermeticTest):
         self.assertNotIn("report of cs", self.prompts["infra"] + self.prompts["current"])
         self.scan.assert_called_once()
         self.assertEqual(self.scan.call_args.args[1], "base-sha")
+        # codex-security takes only a worktree's root as its diff target; the copy itself opens at the change.
+        self.assertEqual(self.scan.call_args.args[0], Path("/tmp/worktree-root"))
         # The first specialist works in the round's own copy, the others each in a worktree of their own.
         self.assertEqual(self.places["current"], (Path("/tmp/outer"), None))
         self.assertEqual(self.sandbox.call_count, 2)
