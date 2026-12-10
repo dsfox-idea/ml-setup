@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from review_common import PatchSet, Publication, PullRequestSource, blocks, run  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_evidence import EvidenceError, ReceiptStore, Repository  # noqa: E402
+from review_evidence import Evidence, ReceiptStore, Repository  # noqa: E402
 
 HOME = Path.home()
 STATE_DIR = HOME / ".claude" / "codex-review"
@@ -98,23 +98,21 @@ class PublishGate:
         return commit if present else None
 
     def recorded_review(self, patches: PatchSet, revision: str | None) -> tuple[dict | None, str]:
-        """(receipt, "") when the review_evidence receipt of the published commit is of exactly this diff and nothing
-        in it stops publishing; otherwise (None, why)."""
-        # An existing PR of a workplace adapter without a named commit is at one this clone may not be at: the "HEAD"
-        # revision() puts in by default says nothing about it. A HEAD named on the command line is that commit.
-        if revision is None or (revision == "HEAD" and self.publication.pr and not self.publication.head):
+        """(receipt, "") when the review_evidence receipt of the published commit lets it out; otherwise (None, why).
+        The receipt is found as review_gate finds it, by the commit (its diff from the publication base was what the
+        reviewer saw). An adapter's PR named without a commit can only be the checked-out branch: its diff must then
+        be the reviewed one."""
+        if revision is None:
             return None, tr("коммита PR нет в этом клоне: выгрузи ветку PR (git fetch, checkout)")
         repository = Repository(self.publication.repo)
-        store = ReceiptStore()
         # review_evidence keys a receipt by Repository.head(); an adapter's resolve may return "HEAD" as it is.
         head = repository.head() if revision == "HEAD" else repository.adapter.resolve(repository.root, revision)
-        pointer = store.review_pointer(head)
-        if not pointer or pointer.get("digest") != patches.digest():
-            return None, tr("нет ревью этого диффа")
-        receipt = store.review_by_digest(pointer["digest"])
+        receipt = Evidence(repository, ReceiptStore()).review_for(head)
         # Reviews of one diff on two commits share a file: it must be this commit's.
         if not receipt or receipt.get("head") != head:
             return None, tr("нет ревью этого диффа")
+        if revision == "HEAD" and self.publication.pr and not self.publication.head and receipt.get("digest") != patches.digest():
+            return None, tr("код PR не совпадает с выгруженной веткой: выгрузи ветку PR и проверь ее")
         if receipt.get("proof_problem"):
             return None, tr("перепроверка доказательств ревью не прошла: запусти review еще раз")
         disputed = receipt.get("disputes") or {}
@@ -166,8 +164,14 @@ def hook() -> int:
     finally:
         watchdog.cancel()
     emit(decision, message)
+    if OVERRUN.is_set():
+        watchdog.join(5)  # the watchdog's denial is being written: the process must not end before it is out
     return 0
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:  # the manual mode is gone: a script that called it must not read success
+        print("codex_publish_gate.py takes no arguments any more: review a PR with review_evidence.py review on its branch",
+              file=sys.stderr)
+        sys.exit(2)
     sys.exit(hook())

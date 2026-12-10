@@ -1169,6 +1169,29 @@ class GateOfProofTest(HermeticTest):
             self.assertEqual(self.gate(Path(directory), revision=None)[0], "deny", "the PR's commit is not in this clone")
             self.assertEqual(self.gate(Path(directory), patch="")[0], "allow", "an empty diff publishes nothing")
 
+    def test_the_review_is_found_by_the_commit_whatever_text_the_pr_diff_has(self):
+        # `gh pr diff` abbreviates object ids that review_evidence's diff spells in full: the commit decides.
+        receipt = {"head": "abc123", "reviewer": "R", "summary": "clean", "findings": [], "digest": "of-the-full-diff"}
+        with tempfile.TemporaryDirectory() as directory, self.recorded(receipt):
+            self.assertEqual(self.gate(Path(directory), patch=self.PUBLISHED.replace("+b", "+b ")[:-1] + "\n")[0], "allow")
+
+    def test_an_adapter_pr_named_without_a_commit_must_be_the_checked_out_branch(self):
+        from review_common import PatchSet
+
+        for digest, decision in ((PatchSet(self.PUBLISHED).digest(), "allow"), ("another diff", "deny")):
+            receipt = {"head": "abc123", "reviewer": "R", "summary": "clean", "findings": [], "digest": digest}
+            with self.subTest(decision=decision), tempfile.TemporaryDirectory() as directory, self.recorded(receipt):
+                answer, message = self.gate(Path(directory), pr="7")
+                self.assertEqual(answer, decision)
+                if decision == "deny":
+                    self.assertIn("не совпадает с выгруженной веткой", message)
+
+    def test_the_removed_manual_mode_fails_instead_of_passing_silently(self):
+        script = Path(__file__).resolve().parent / "codex_publish_gate.py"
+        result = subprocess.run([sys.executable, str(script), "--gh-pr", "7"], input="", capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("review_evidence.py", result.stderr)
+
     def test_a_crash_while_reading_the_review_denies_the_publication(self):
         import codex_publish_gate
 
