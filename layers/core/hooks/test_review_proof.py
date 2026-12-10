@@ -711,6 +711,13 @@ class ReviewRoundsTest(HermeticTest):
         self.commit("c.py", "second = 2\n")
         self.review()
         self.assertIn("30. P2 a.py:1 finding 30", review_common.ReviewPrompt("c").render(self.calls[-1][0], "diff", runs=False))
+        # A long reason for a large diff takes the description's room, not the findings'.
+        self.commit("d.py", "third = 3\n")
+        self.answers.append({"completed": True, "summary": "s", "findings": [finding(priority="P1", title="open", confirmed=True)]})
+        self.review(extra_round="one more")
+        self.commit("e.py", "".join(f"value_{index} = {index}\n" for index in range(900)))
+        self.review(extra_round="fix", large_diff="why " * 5000)
+        self.assertIn("1. P1 a.py:1 open", review_common.ReviewPrompt("c").render(self.calls[-1][0], "diff", runs=False))
 
     def test_a_module_moved_to_a_test_file_is_not_a_change_of_tests_alone(self):
         self.two_clean_rounds()
@@ -1154,10 +1161,10 @@ class CarryTest(HermeticTest):
         findings = []
         review_common.carry(findings, [blocker], [3])
         self.assertEqual(findings, [], "listed as fixed")
-        # Two blockers of one name: one report again stands for one of them.
-        findings = [finding(priority="P1", title="t")]
+        # Two blockers of one name: which one was reported again is a guess, so both stay.
+        findings = [{**finding(priority="P1", title="t"), "line": 80}]
         review_common.carry(findings, [blocker, {**blocker, "line": 80, "_number": 4}], [])
-        self.assertEqual([item["line"] for item in findings if item.get("proof_unchecked")], [80])
+        self.assertEqual(sorted(item["line"] for item in findings if item.get("proof_unchecked")), [1, 80])
 
 
 class GateOfProofTest(HermeticTest):

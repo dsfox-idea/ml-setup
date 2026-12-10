@@ -78,16 +78,14 @@ def carry(findings: list[dict], carried, fixed) -> None:
     """The open P0-P1 of an earlier round (each with its number there, `_number`) join this round's findings, still
     blocking, unless the reviewer listed the number as fixed or reported the finding again itself. Old proofs are not
     run again: their scripts lived in the earlier round's copy, and their exit codes say nothing about a fix."""
-    # Reported again: the same file and title at P0-P1, each report standing for one earlier finding. A P2 of the
-    # same name may be another defect of the file, and so may a second blocker of the same name.
-    seen = Counter((item.get("file"), item.get("title")) for item in findings if item.get("priority") in ("P0", "P1"))
+    # Reported again: the same file and title at P0-P1. A P2 of the same name may be another defect of the file; when
+    # two earlier blockers share a name, which one was reported again is a guess, so both stay.
+    seen = {(item.get("file"), item.get("title")) for item in findings if item.get("priority") in ("P0", "P1")}
+    names = Counter((item.get("file"), item.get("title")) for item in carried)
     checked = {number for number in fixed or [] if isinstance(number, int)}
     for item in carried:
         key = (item.get("file"), item.get("title"))
-        if item.get("_number") in checked:
-            continue
-        if seen[key]:
-            seen[key] -= 1
+        if item.get("_number") in checked or (key in seen and names[key] == 1):
             continue
         kept = {key: value for key, value in item.items() if key not in ("_number", "confirmed", "proof_check")}
         kept["title"] = tr("(круг ранее, не подтверждено исправление) {title}", title=item.get("title", ""))

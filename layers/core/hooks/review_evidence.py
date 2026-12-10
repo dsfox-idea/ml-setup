@@ -542,13 +542,14 @@ class EvidenceCommands:
                     tr("третий круг ревью не нужен: круг {round} (HEAD {head}) не оставил блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR, или, если без них нельзя (например, упал обязательный CI), запусти review --extra-round '<почему>'; P2/P3 — в доработки:\n", round=previous["round"],
                        head=previous["head"][:10])
                     + "\n".join(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}" for item in earlier["findings"]))
-        # The description is cut here, before the earlier round's findings follow it: they must reach the reviewer whole.
-        reviewed, requirements_text = patches, self._requirements(requirements, head)[:DESCRIPTION_CHARS]
+        reviewed, requirements_text = patches, self._requirements(requirements, head)
         if large:
             # First: the reviewer sees only the start of a long description.
             requirements_text = tr("Дифф {size} строк кода больше {split_lines}; автор объяснил, почему его нельзя "
                                    "разделить на PR: {reason}\n\n", size=size, split_lines=SPLIT_LINES,
                                    reason=large) + requirements_text
+        # Cut here, before the earlier round's findings follow: they must reach the reviewer whole.
+        requirements_text = requirements_text[:DESCRIPTION_CHARS]
         number, carried = 1, []
         if previous and earlier is not None:
             delta = self.repository.patch_between(previous["head"])
