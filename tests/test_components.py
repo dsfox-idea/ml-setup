@@ -28,6 +28,7 @@ from ml_setup.oslayout import OsLayout  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
 from ml_setup.runner import CommandError, CommandRunner  # noqa: E402
+from ml_setup.toolchain import ToolchainError  # noqa: E402
 from ml_setup.skills import ExternalSkills  # noqa: E402
 from ml_setup.settings import HookEntry, HookTable, JsonDocument, SettingKeys  # noqa: E402
 from ml_setup.wizard import Wizard  # noqa: E402
@@ -501,9 +502,9 @@ class WizardTest(HermeticTest):
         environment = self.environment(AgentLogin(True, False), AgentLogin(True, True), gh=False)
         wizard = self.wizard(environment, {"agents": ["codex"], "github": "skip", "optional_steps": []})
         profile = wizard.build(wizard.sections(), [])
-        self.assertEqual(profile.skipped_steps, ["logins"], "plugins need Claude, gh needs GitHub MCP")
+        self.assertEqual(profile.skipped_steps, ["logins", "codex_security"], "plugins need Claude, gh needs GitHub MCP")
         later = self.wizard(environment, {"change": []}, previous=profile)
-        self.assertEqual(later.build(later.sections(), []).skipped_steps, ["logins"])
+        self.assertEqual(later.build(later.sections(), []).skipped_steps, ["logins", "codex_security"])
         full = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", github_mcp=True)
         chosen = self.wizard(environment, {"optional_steps": ["plugins"]}).optional_steps(full)
         self.assertEqual(chosen, ["logins", "gh"])
@@ -692,7 +693,7 @@ class NodeTest(HermeticTest):
 class CodexSecurityTest(HermeticTest):
     """OpenAI codex-security for the security reviewer: installed from npm when Node fits, signed in like an agent."""
 
-    def toolchain(self, version: str, system: str = "linux", installed: bool = False):
+    def toolchain(self, version: str, system: str = "linux", installed: bool = False, appears: bool = True):
         from unittest import mock
 
         from ml_setup.runner import CommandRunner
@@ -704,7 +705,14 @@ class CodexSecurityTest(HermeticTest):
         runner = CommandRunner()
         runner.commands = []
         runner.probe = lambda argv, timeout=30: mock.Mock(returncode=0, stdout=version, stderr="")
-        runner.run = lambda argv, **kwargs: runner.commands.append(argv) or ""
+
+        def run(argv, **kwargs):
+            runner.commands.append(argv)
+            if appears and argv[:2] == ["npm", "install"]:
+                environment.tools["codex-security"] = "/tmp/home/.local/bin/codex-security"
+            return ""
+
+        runner.run = run
         return Toolchain(environment, runner, AnswersPrompter({})), runner
 
     def test_it_is_installed_only_with_a_node_it_runs_on(self):
@@ -713,7 +721,9 @@ class CodexSecurityTest(HermeticTest):
         for version, system, expected in (
                 ("v22.13.0", "linux", [["npm", "install", "-g", "--prefix", str(Path("/tmp/home/.local")), CODEX_SECURITY]]),
                 ("v24.1.0", "win32", [["npm", "install", "-g", CODEX_SECURITY]]),
-                ("v22.12.0", "linux", []), ("v23.4.0", "linux", []), ("v20.19.0", "darwin", [])):
+                ("v26.2.0", "darwin", [["npm", "install", "-g", "--prefix", str(Path("/tmp/home/.local")), CODEX_SECURITY]]),
+                ("v22.12.0", "linux", []), ("v23.4.0", "linux", []), ("v25.0.0", "linux", []), ("v27.1.0", "linux", []),
+                ("v20.19.0", "darwin", [])):
             with self.subTest(version=version, system=system), mock.patch("shutil.which", return_value=None):
                 toolchain, runner = self.toolchain(version, system)
                 warning = toolchain.ensure_codex_security()
@@ -722,6 +732,13 @@ class CodexSecurityTest(HermeticTest):
         toolchain, runner = self.toolchain("v18.0.0", installed=True)
         self.assertIsNone(toolchain.ensure_codex_security())
         self.assertEqual(runner.commands, [])
+        toolchain, runner = self.toolchain("v22.12.0")
+        runner.dry_run = True
+        self.assertIsNotNone(toolchain.ensure_codex_security(), "a dry run plans what the real run would do")
+        self.assertNotIn("codex-security", runner.planned_tools)
+        toolchain, runner = self.toolchain("v24.1.0", appears=False)
+        with self.assertRaises(ToolchainError), mock.patch("shutil.which", return_value=None):  # npm succeeded, no program on PATH
+            toolchain.ensure_codex_security()
 
     def test_its_sign_in_is_read_from_the_status_it_prints(self):
         from unittest import mock

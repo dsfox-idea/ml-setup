@@ -40,6 +40,7 @@ APT_NAMES = {"git": "git", "node": "nodejs npm", "gh": "gh"}
 GITHUB_MCP_REPO = "github/github-mcp-server"
 NODE_MINIMUM = (20, 19)
 CODEX_SECURITY = "@openai/codex-security@0.12.1"  # pinned: its scan report feeds the security reviewer
+CODEX_SECURITY_NODE = (((22, 13), (23, 0)), ((24, 0), (25, 0)), ((26, 0), (27, 0)))  # its engines: ^22.13 || ^24 || ^26
 NODESOURCE = ["bash", "-c", "set -o pipefail; curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -"]
 
 
@@ -298,9 +299,9 @@ class Toolchain:
         if self.environment.has("codex-security"):
             return None
         version = self.node_version()
-        if not self.runner.dry_run and (version is None or not ((22, 13) <= version < (23, 0) or version >= (24, 0))):
+        if version is None or not any(low <= version < high for low, high in CODEX_SECURITY_NODE):
             shown = ".".join(map(str, version)) if version else tr("нет")
-            return tr("codex-security не поставлен: нужен Node.js 22.13+ или 24+, а на PATH {shown}; ревьюер безопасности "
+            return tr("codex-security не поставлен: нужен Node.js 22.13+, 24 или 26, а на PATH {shown}; ревьюер безопасности "
                       "работает без его отчета", shown=shown)
         npm = shutil.which("npm") or "npm"
         prefix = [] if self.layout.is_windows else ["--prefix", str(self.layout.home / ".local")]
@@ -310,6 +311,9 @@ class Toolchain:
             self.runner.planned_tools.add("codex-security")
         self.refresh_path()
         self.environment.refresh(self.runner)
+        if not self.environment.has("codex-security") and not self.runner.dry_run:
+            raise ToolchainError(tr("{tool} установлен, но не найден в PATH; открой новый терминал и запусти setup еще раз",
+                                    tool="codex-security"))
         return None
 
     def login(self, agent: str) -> None:
