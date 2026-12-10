@@ -264,7 +264,7 @@ class ReviewerTest(HermeticTest):
         def event(command: str, kind: str = "item.completed", item_type: str = "command_execution") -> str:
             return json.dumps({"type": kind, "item": {"type": item_type, "command": command}})
 
-        home = str(Path.home())
+        home = Path.home().as_posix()  # a POSIX shell line: backslashes there are escapes
         with mock.patch.dict(os.environ, {"CODEX_HOME": "/srv/codex-home"}):
             reads = review_common.SkillReads.parse("\n".join([
                 event("/bin/zsh -lc 'cat ~/.codex/skills/code-review-skill/SKILL.md'"),
