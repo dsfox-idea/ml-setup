@@ -114,22 +114,12 @@ class Leftovers:
         self.sandboxes: list[ReviewSandbox] = []
 
     def abandon(self, budget: float = BUDGET) -> None:
-        import signal
+        import threading
 
         deadline = time.monotonic() + budget
         # The copies first: renaming takes no time, and nothing may see them once the reviewer is gone.
         doomed = [folder for sandbox in list(self.sandboxes) for folder in sandbox.detach()]
-        for pid in list(self.groups):
-            try:
-                if os.name == "nt":
-                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False,
-                                   timeout=max(0.5, min(5.0, deadline - time.monotonic())))
-                else:
-                    os.killpg(pid, signal.SIGKILL)
-            except (OSError, subprocess.TimeoutExpired):
-                pass
-        import threading
-
+        self.end_groups(deadline)
         # Out of the repository at once, then deleted side by side for the rest of the budget.
         for root in {sandbox.root for sandbox in self.sandboxes if sandbox.worktree is not None}:
             try:
@@ -142,6 +132,20 @@ class Leftovers:
             remover.start()
         for remover in removers:
             remover.join(max(0.0, deadline - time.monotonic()))
+
+    def end_groups(self, deadline: float) -> None:
+        """Kills the process groups of the programs still running: each run_tree child has its own."""
+        import signal
+
+        for pid in list(self.groups):
+            try:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, check=False,
+                                   timeout=max(0.5, min(5.0, deadline - time.monotonic())))
+                else:
+                    os.killpg(pid, signal.SIGKILL)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
 
 
 LEFTOVERS = Leftovers()
@@ -1150,17 +1154,17 @@ class SecurityScan:
 
     @staticmethod
     def program() -> str | None:
-        return shutil.which("cs") or shutil.which("codex-security")
+        return shutil.which("codex-security")  # not `cs`: other tools (Coursier) take that name
 
     @classmethod
     def run(cls, cwd: Path, base: str) -> tuple[str, str]:
         """(report, warning): one of them is empty."""
         program = cls.program()
         if not program:
-            return "", tr("codex-security (cs) не установлен: безопасник работал без его отчета")
+            return "", tr("codex-security не установлен: безопасник работал без его отчета")
         try:
             result = run_tree([program, "scan", ".", "--diff", base, "--json"], "", cls.TIMEOUT, None, cwd)
-        except (OSError, subprocess.SubprocessError) as error:
+        except (OSError, subprocess.SubprocessError, ValueError) as error:  # ValueError: output in another encoding
             return "", tr("codex-security не выполнился ({error}): безопасник работал без его отчета", error=type(error).__name__)
         if result.returncode != 0:
             return "", tr("codex-security завершился с кодом {code} ({tail}): безопасник работал без его отчета",
@@ -1187,11 +1191,13 @@ class SpecialistPanel:
     def review_and_prove(self, description: str, patch: str, cwd: Path, scratch: Path | None = None,
                          carried=(), deadline: float | None = None) -> dict:
         git = scratch is None
+        # Every copy at the round's commit: the branch may move while the copies are made.
+        revision = run(["git", "rev-parse", "HEAD"], cwd, 60).stdout.strip() if git else ""
         with ExitStack() as stack:
             places: dict[str, tuple[Path, Path | None]] = {}
             for index, specialist in enumerate(self.panel):
                 if git and index:
-                    sandbox = ReviewSandbox(self.root, self.workdir, self.adapter, status=ReviewSandbox.STATUS)
+                    sandbox = ReviewSandbox(self.root, self.workdir, self.adapter, revision or "HEAD", status=ReviewSandbox.STATUS)
                     places[specialist.name] = (stack.enter_context(sandbox), sandbox.scratch)
                 elif git:
                     places[specialist.name] = (cwd, None)
@@ -1203,11 +1209,39 @@ class SpecialistPanel:
                 scan = (pool.submit(SecurityScan.run, places["security"][0], self.diff_base)
                         if git and "security" in places else None)
                 runs = {item.name: pool.submit(self._one, item, description, patch, places[item.name],
-                                               [entry for entry in carried if entry.get("specialist", "current") == item.name],
+                                               [entry for entry in carried
+                                                if item.name in (entry.get("specialist") or "current").split("+")],
                                                deadline, scan, git)
                         for item in self.panel}
-                results = {name: run.result() for name, run in runs.items()}
+                results = self._gathered(runs)
         return self._joined(results)
+
+    @staticmethod
+    def _gathered(runs: dict) -> dict:
+        """The specialists' answers. Their programs run in pool threads, where run_tree cannot set signal handlers:
+        on a failure, Ctrl+C or SIGTERM/SIGHUP here the programs still running are killed, or they would go on
+        working in the copies after the review ended."""
+        import signal
+        import threading
+
+        previous: dict[int, object] = {}
+        if os.name != "nt" and threading.current_thread() is threading.main_thread():
+            def stop(signum, _frame):
+                raise SystemExit(128 + signum)
+
+            for signum in (signal.SIGTERM, signal.SIGHUP):
+                if signal.getsignal(signum) is signal.SIG_DFL:
+                    previous[signum] = signal.signal(signum, stop)
+        try:
+            return {name: future.result() for name, future in runs.items()}
+        except BaseException:
+            for future in runs.values():
+                future.cancel()
+            LEFTOVERS.end_groups(time.monotonic() + Leftovers.BUDGET)
+            raise
+        finally:
+            for signum, handler in previous.items():
+                signal.signal(signum, handler)
 
     def _one(self, specialist: Specialist, description: str, patch: str, place: tuple[Path, Path | None], carried: list,
              deadline: float | None, scan, git: bool) -> tuple[dict, "CodexReviewer", float]:
@@ -1218,8 +1252,8 @@ class SpecialistPanel:
         reviewer = CodexReviewer(self.workdir, ReviewPrompt.for_specialist(specialist, report))
         if note:
             reviewer.warnings.append(note)
-        if specialist.use and specialist.missing():
-            reviewer.warnings.append(tr("скиллы {skills} не установлены: специалист работал только по своей линзе (их ставит ml-setup)",
+        if specialist.missing():
+            reviewer.warnings.append(tr("скиллы {skills} не установлены (их ставит ml-setup): специалист работал без них",
                                         skills=", ".join(specialist.missing())))
         answer = reviewer.review_and_prove(description, patch, place[0], place[1], deadline=deadline, carried=carried)
         return answer, reviewer, time.monotonic() - started
@@ -1233,19 +1267,32 @@ class SpecialistPanel:
             summaries.append(f"{specialist.name}: {answer.get('summary', '')}")
             self.specialists.append({"name": specialist.name, "label": reviewer.label, "summary": answer.get("summary", ""),
                                      "seconds": round(seconds, 1), "warnings": list(reviewer.warnings),
-                                     "skills": list(specialist.skills), "skills_read": list(reviewer.skills_read)})
+                                     # The skills it was given: none when some were missing (see for_specialist).
+                                     "skills": [] if specialist.missing() else list(specialist.skills),
+                                     "skills_read": list(reviewer.skills_read)})
             self.warnings += [f"{specialist.name}: {warning}" for warning in reviewer.warnings]
             self.skills_read += [read for read in reviewer.skills_read if read not in self.skills_read]
             for item in answer["findings"]:
                 item.setdefault("specialist", specialist.name)
                 key = (item.get("file"), item.get("title"))
-                if key in seen:  # the same defect from two lenses: one finding naming both
-                    if specialist.name not in seen[key]["specialist"].split("+"):
-                        seen[key]["specialist"] += f"+{specialist.name}"
+                prior = seen.get(key)
+                # The same defect from two lenses is one finding naming both; two of one specialist are two defects.
+                if prior is not None and specialist.name not in prior["specialist"].split("+"):
+                    owners = f"{prior['specialist']}+{specialist.name}"
+                    if self.weight(item) < self.weight(prior):  # the graver or the confirmed account stays
+                        prior.clear()
+                        prior.update(item)
+                    prior["specialist"] = owners
                     continue
-                seen[key] = item
+                seen.setdefault(key, item)
                 findings.append(item)
+        cap_minor(findings)  # REV-1's limit holds for the round, not for each specialist
         return {"completed": True, "summary": " ".join(summaries), "findings": findings, "fixed": []}
+
+    @staticmethod
+    def weight(item: dict) -> tuple:
+        """Lower is graver: a blocker first, then the higher priority, then a confirmed one."""
+        return (not blocks(item), item.get("priority", "P3"), not item.get("confirmed"))
 
 
 class SkillReads:

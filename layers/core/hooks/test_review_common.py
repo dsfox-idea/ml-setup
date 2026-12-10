@@ -609,8 +609,18 @@ class SpecialistPanelTest(HermeticTest):
         sandbox.return_value.scratch = None
         self.sandbox = sandbox
         self.scan = mock.Mock(return_value=scan)
+        real = review_common.run
+        self.git_asked = []
+
+        def run(args, cwd, timeout=300):  # the round's copy is at commit c0ffee
+            if args[:3] == ["git", "rev-parse", "HEAD"]:
+                self.git_asked.append(cwd)
+                return subprocess.CompletedProcess(args, 0, "c0ffee\n", "")
+            return real(args, cwd, timeout)
+
         stack = [mock.patch.object(review_common, "ReviewSandbox", sandbox),
-                 mock.patch.object(review_common.SecurityScan, "run", self.scan)]
+                 mock.patch.object(review_common.SecurityScan, "run", self.scan),
+                 mock.patch.object(review_common, "run", run)]
         for patcher in stack:
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -645,6 +655,9 @@ class SpecialistPanelTest(HermeticTest):
         # The first specialist works in the round's own copy, the others each in a worktree of their own.
         self.assertEqual(self.places["current"], (Path("/tmp/outer"), None))
         self.assertEqual(self.sandbox.call_count, 2)
+        # Every copy at the commit of the round's own copy, though the branch may move meanwhile.
+        self.assertEqual([call.args[3] for call in self.sandbox.call_args_list], ["c0ffee", "c0ffee"])
+        self.assertEqual(self.git_asked, [Path("/tmp/outer")])
         self.assertEqual(len({self.places[name][0] for name in ("infra", "security")}), 2)
         self.assertEqual([item["title"] for item in self.carried["security"]], ["old"])
         self.assertEqual([item["title"] for item in self.carried["current"]], ["older"], "an older receipt's blocker is the checklist's")
@@ -668,19 +681,79 @@ class SpecialistPanelTest(HermeticTest):
         self.sandbox.assert_not_called()
         self.scan.assert_not_called()
         self.assertIn("security: codex-security не запускался: рабочая копия не git", panel.warnings)
+        self.assertEqual(self.git_asked, [], "no commit to pin in a working copy used in place")
 
     def test_a_failed_specialist_fails_the_review_and_a_missing_scan_is_a_warning(self):
         self.failing = {"infra"}
         with self.assertRaises(RuntimeError):
             self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None)
         self.failing = set()
-        panel = self.panel(scan=("", "codex-security (cs) не установлен: безопасник работал без его отчета"))
+        panel = self.panel(scan=("", "codex-security не установлен: безопасник работал без его отчета"))
         panel.review_and_prove("req", "diff", Path("/tmp/outer"), None)
-        self.assertIn("security: codex-security (cs) не установлен: безопасник работал без его отчета", panel.warnings)
+        self.assertIn("security: codex-security не установлен: безопасник работал без его отчета", panel.warnings)
         self.assertNotIn("Отчет codex-security", self.prompts["security"])
 
 
+    def test_a_failure_ends_the_programs_the_other_specialists_still_run(self):
+        self.failing = {"infra"}
+        with mock.patch.object(review_common.LEFTOVERS, "end_groups") as end, self.assertRaises(RuntimeError):
+            self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        end.assert_called_once()
+        with mock.patch.object(review_common.LEFTOVERS, "end_groups") as end:
+            self.failing = set()
+            self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        end.assert_not_called()
+
+    def test_a_joint_finding_goes_back_to_each_of_its_specialists(self):
+        self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None, carried=[
+            {**self.finding("joint", priority="P1"), "_number": 1, "specialist": "current+security"}])
+        self.assertEqual({name: [item["title"] for item in items] for name, items in self.carried.items()},
+                         {"current": ["joint"], "infra": [], "security": ["joint"]})
+
+    def test_joining_keeps_the_graver_account_and_two_findings_of_one_specialist(self):
+        unconfirmed = {**self.finding("same", priority="P1"), "confirmed": False}
+        confirmed = {**self.finding("same", priority="P1"), "body": "reproduced"}
+        self.answers = {"current": {"completed": True, "summary": "c", "findings": [unconfirmed, self.finding("twice"),
+                                                                                  {**self.finding("twice"), "line": 9}]},
+                        "security": {"completed": True, "summary": "s", "findings": [confirmed]}}
+        answer = self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        joint = [item for item in answer["findings"] if item["title"] == "same"]
+        self.assertEqual([(item["specialist"], item["confirmed"], item["body"]) for item in joint],
+                         [("current+security", True, "reproduced")])
+        self.assertEqual([item["line"] for item in answer["findings"] if item["title"] == "twice"], [1, 9])
+
+    def test_the_round_keeps_at_most_three_minor_findings(self):
+        self.answers = {name: {"completed": True, "summary": name,
+                               "findings": [self.finding(f"{name} {index}", priority="P3") for index in range(3)]}
+                        for name in ("current", "infra", "security")}
+        answer = self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        self.assertEqual(len(answer["findings"]), review_common.MAX_MINOR)
+
+    def test_the_receipt_names_the_skills_given_and_the_missing_ones_for_every_specialist(self):
+        for name in ("code-review-skill", "fp-check"):
+            Path(review_common.Specialist.skill_file(name)).unlink()
+        panel = self.panel()
+        panel.review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        given = {entry["name"]: entry["skills"] for entry in panel.specialists}
+        self.assertEqual(given, {"current": [], "infra": ["openhands-code-review", "blast-radius"], "security": []})
+        self.assertTrue(any(warning.startswith("current: ") and "code-review-skill" in warning for warning in panel.warnings))
+
+
 class SecurityScanTest(HermeticTest):
+    def test_only_the_program_named_codex_security_runs(self):
+        found = {"cs": "/tools/coursier/cs", "codex-security": "/tools/openai/codex-security"}
+        with mock.patch.object(review_common.shutil, "which", side_effect=found.get):
+            self.assertEqual(review_common.SecurityScan.program(), "/tools/openai/codex-security")
+        with mock.patch.object(review_common.shutil, "which", side_effect={"cs": "/tools/coursier/cs"}.get):
+            self.assertIsNone(review_common.SecurityScan.program())
+
+    def test_output_in_another_encoding_is_a_warning(self):
+        error = UnicodeDecodeError("ascii", b"\xd0", 0, 1, "ordinal not in range")
+        with mock.patch.object(review_common.SecurityScan, "program", return_value="/bin/codex-security"), \
+                mock.patch.object(review_common, "run_tree", side_effect=error):
+            self.assertEqual(review_common.SecurityScan.run(Path("."), "b"),
+                             ("", "codex-security не выполнился (UnicodeDecodeError): безопасник работал без его отчета"))
+
     def test_the_scan_report_or_why_there_is_none(self):
         with mock.patch.object(review_common.SecurityScan, "program", return_value=None):
             self.assertEqual(review_common.SecurityScan.run(Path("."), "b")[0], "")
