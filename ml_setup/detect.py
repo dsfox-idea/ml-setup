@@ -14,7 +14,7 @@ from .runner import CommandRunner
 
 log = logging.getLogger("ml_setup")
 
-TOOLS = ("git", "node", "npx", "gh", "go", "gopls", "cargo", "claude", "codex", "brew", "winget", "apt-get", "uv")
+TOOLS = ("git", "node", "npx", "gh", "go", "gopls", "cargo", "claude", "codex", "codex-security", "brew", "winget", "apt-get", "uv")
 CREDENTIAL_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 
 
@@ -93,6 +93,7 @@ class Environment:
     claude: AgentLogin = AgentLogin(False, False)
     codex: AgentLogin = AgentLogin(False, False)
     gh_logged_in: bool = False
+    security_logged_in: bool = False  # OpenAI codex-security, the security reviewer's scanner
     git_name: str = ""
     git_email: str = ""
 
@@ -125,6 +126,14 @@ class Environment:
         if self.has("gh"):
             status = runner.probe([self.tools["gh"], "auth", "status"])
             self.gh_logged_in = bool(status and status.returncode == 0)
+        self.security_logged_in = False
+        if self.has("codex-security"):
+            status = runner.probe([self.tools["codex-security"], "login", "status", "--json"])
+            try:
+                answer = json.loads(status.stdout) if status else {}
+            except ValueError:
+                answer = {}
+            self.security_logged_in = isinstance(answer, dict) and answer.get("authenticated") is True
         if self.has("git"):
             for key, attribute in (("user.name", "git_name"), ("user.email", "git_email")):
                 result = runner.probe([self.tools["git"], "config", "--global", key])

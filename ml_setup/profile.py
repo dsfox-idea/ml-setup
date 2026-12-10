@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 AGENTS = ("claude", "codex")
-SKIPPABLE_STEPS = ("plugins", "logins", "gh")
+SKIPPABLE_STEPS = ("plugins", "logins", "gh", "codex_security")
 ADDRESS_FORMS = ("male", "female", "neutral")
 LANGUAGES = ("ru", "en")
 PERMISSION_MODES = ("auto", "default")
