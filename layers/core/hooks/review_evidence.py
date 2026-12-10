@@ -33,7 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import shutil  # noqa: E402
 
 from review_common import (  # noqa: E402
-    BLOCKING, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, PatchSet, Publication, PullRequestSource,
+    BLOCKING, DESCRIPTION_CHARS, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, PatchSet, Publication, PullRequestSource,
     ReviewPrompt, ReviewSandbox, SpecialistPanel, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
 from hook_text import tr  # noqa: E402
@@ -542,7 +542,8 @@ class EvidenceCommands:
                     tr("третий круг ревью не нужен: круг {round} (HEAD {head}) не оставил блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR, или, если без них нельзя (например, упал обязательный CI), запусти review --extra-round '<почему>'; P2/P3 — в доработки:\n", round=previous["round"],
                        head=previous["head"][:10])
                     + "\n".join(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}" for item in earlier["findings"]))
-        reviewed, requirements_text = patches, self._requirements(requirements, head)
+        # The description is cut here, before the earlier round's findings follow it: they must reach the reviewer whole.
+        reviewed, requirements_text = patches, self._requirements(requirements, head)[:DESCRIPTION_CHARS]
         if large:
             # First: the reviewer sees only the start of a long description.
             requirements_text = tr("Дифф {size} строк кода больше {split_lines}; автор объяснил, почему его нельзя "

@@ -701,6 +701,17 @@ class ReviewRoundsTest(HermeticTest):
         whole = repository.patch(repository.default_base()).digest()
         self.assertEqual(self.store.review_by_digest(whole)["head"], repository.head())
 
+    def test_a_long_description_does_not_hide_the_earlier_findings(self):
+        # Three specialists can leave dozens of findings: the next round must see every one to mark it fixed.
+        self.requirements.write_text("context " * 3000)
+        self.commit("b.py", "first = 1\n")
+        self.answers.append({"completed": True, "summary": "s",
+                             "findings": [finding(priority="P2", title=f"finding {index}") for index in range(1, 31)]})
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.review()
+        self.assertIn("30. P2 a.py:1 finding 30", review_common.ReviewPrompt("c").render(self.calls[-1][0], "diff", runs=False))
+
     def test_a_module_moved_to_a_test_file_is_not_a_change_of_tests_alone(self):
         self.two_clean_rounds()
         git("mv", "c.py", "test_c.py", cwd=self.work)
@@ -1143,6 +1154,10 @@ class CarryTest(HermeticTest):
         findings = []
         review_common.carry(findings, [blocker], [3])
         self.assertEqual(findings, [], "listed as fixed")
+        # Two blockers of one name: one report again stands for one of them.
+        findings = [finding(priority="P1", title="t")]
+        review_common.carry(findings, [blocker, {**blocker, "line": 80, "_number": 4}], [])
+        self.assertEqual([item["line"] for item in findings if item.get("proof_unchecked")], [80])
 
 
 class GateOfProofTest(HermeticTest):

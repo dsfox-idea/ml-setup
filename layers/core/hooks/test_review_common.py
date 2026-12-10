@@ -704,6 +704,23 @@ class SpecialistPanelTest(HermeticTest):
             self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None)
         end.assert_not_called()
 
+    def test_a_failure_stops_the_specialists_still_running_at_once(self):
+        killed = review_common.threading.Event()
+        real = review_common.CodexReviewer.review_and_prove
+
+        def slow_current(reviewer, *args, **kwargs):
+            if "Проверь каждый класс ошибок" in reviewer.prompt.checklist:
+                killed.wait(10)  # its program runs until the panel kills it
+            return real(reviewer, *args, **kwargs)
+
+        self.failing = {"infra"}
+        started = time.monotonic()
+        with mock.patch.object(review_common.CodexReviewer, "review_and_prove", slow_current), \
+                mock.patch.object(review_common.LEFTOVERS, "end_groups", side_effect=lambda deadline: killed.set()), \
+                self.assertRaises(RuntimeError):
+            self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None)
+        self.assertLess(time.monotonic() - started, 5, "the panel waited for current before stopping it")
+
     def test_a_joint_finding_goes_back_to_each_of_its_specialists(self):
         self.panel().review_and_prove("req", "diff", Path("/tmp/outer"), None, carried=[
             {**self.finding("joint", priority="P1"), "_number": 1, "specialist": "current+security"}])

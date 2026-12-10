@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import hashlib
+from collections import Counter
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -31,6 +32,9 @@ HOOKS = Path(__file__).resolve().parent
 SCHEMA = HOOKS / "codex_review_schema.json"
 CHECKLIST = HOOKS / "review_checklist.md"
 MAX_PATCH_CHARS = 400_000
+# The author's description, and room after it for the findings of the earlier round that a later round must check.
+DESCRIPTION_CHARS = 8000
+EARLIER_CHARS = 32_000
 DOC_SUFFIXES = {".md", ".markdown", ".rst", ".adoc"}
 BLOCKING = {"P0", "P1"}
 
@@ -74,11 +78,16 @@ def carry(findings: list[dict], carried, fixed) -> None:
     """The open P0-P1 of an earlier round (each with its number there, `_number`) join this round's findings, still
     blocking, unless the reviewer listed the number as fixed or reported the finding again itself. Old proofs are not
     run again: their scripts lived in the earlier round's copy, and their exit codes say nothing about a fix."""
-    # Reported again: the same file and title at P0-P1. A P2 of the same name may be another defect of the file.
-    seen = {(item.get("file"), item.get("title")) for item in findings if item.get("priority") in ("P0", "P1")}
+    # Reported again: the same file and title at P0-P1, each report standing for one earlier finding. A P2 of the
+    # same name may be another defect of the file, and so may a second blocker of the same name.
+    seen = Counter((item.get("file"), item.get("title")) for item in findings if item.get("priority") in ("P0", "P1"))
     checked = {number for number in fixed or [] if isinstance(number, int)}
     for item in carried:
-        if item.get("_number") in checked or (item.get("file"), item.get("title")) in seen:
+        key = (item.get("file"), item.get("title"))
+        if item.get("_number") in checked:
+            continue
+        if seen[key]:
+            seen[key] -= 1
             continue
         kept = {key: value for key, value in item.items() if key not in ("_number", "confirmed", "proof_check")}
         kept["title"] = tr("(круг ранее, не подтверждено исправление) {title}", title=item.get("title", ""))
@@ -940,7 +949,7 @@ class ReviewPrompt:
                 where=tr("рабочей копии репозитория с изменением"),
                 files=tr("только в каталоге {scratch}: в рабочей копии не создавай и не меняй ни одного файла, иначе ревью не засчитают; тесты запускай так, чтобы они не писали в рабочую копию", scratch=scratch))
         return tr(self.TEMPLATE).format(checklist=self.checklist, tools=tools if runs else tr(self.READS),
-                                    description=description[:8000], patch=patch)
+                                    description=description[:DESCRIPTION_CHARS + EARLIER_CHARS], patch=patch)
 
 
 def codex_config() -> Path:
@@ -1224,7 +1233,10 @@ class SpecialistPanel:
                         for item in self.panel}
                 futures = [*runs.values(), *([scan] if scan else [])]
                 try:
-                    wait(futures, return_when=FIRST_EXCEPTION)  # a failure ends the round at once, whoever failed
+                    done, _ = wait(futures, return_when=FIRST_EXCEPTION)
+                    for future in done:  # a failure ends the round at once, whoever failed
+                        if future.exception() is not None:
+                            raise future.exception()
                     results = {name: future.result() for name, future in runs.items()}
                 except BaseException:
                     self._stop(futures)
