@@ -28,6 +28,7 @@ ENGLISH = {
     'Публикация PR остановлена: ревью не проверено ({kind}: {error})': 'PR publication stopped: the review was not checked ({kind}: {error})',
     'в ревью есть неоспоренные P0–P1: {listed}': 'the review has undisputed P0–P1: {listed}',
     'GitHub не ответил, какой код у PR: {error}': "GitHub did not say what code the PR has: {error}",
+    'git diff не выполнен: {error}': 'git diff failed: {error}',
     'коммита {missing} нет в этом клоне: git fetch origin': 'commit {missing} is not in this clone: git fetch origin',
     'у {head} и базы {base} нет общего коммита': '{head} and the base {base} share no commit',
     'нет ревью этого диффа': 'no review of this diff',

@@ -689,6 +689,14 @@ class ReviewRoundsTest(HermeticTest):
         whole = repository.patch(repository.default_base()).digest()
         self.assertEqual(self.store.review_by_digest(whole)["head"], repository.head())
 
+    def test_a_module_moved_to_a_test_file_is_not_a_change_of_tests_alone(self):
+        self.two_clean_rounds()
+        git("mv", "c.py", "test_c.py", cwd=self.work)
+        git("commit", "-qm", "move", cwd=self.work)
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "--extra-round"):
+            self.review()
+        self.assertEqual(len(self.calls), 2)
+
     def test_tests_alone_that_take_a_pr_over_the_limit_need_the_reason_too(self):
         self.two_clean_rounds()
         lines = "".join(f"    def test_{index}(self):\n        pass\n" for index in range(review_evidence.SPLIT_LINES // 2))
@@ -1170,11 +1178,29 @@ class GateOfProofTest(HermeticTest):
             git("commit", "-q", "-m", name, cwd=repo)
         return repo
 
-    def published(self, repo: Path, command: str):
+    def published(self, repo: Path, command: str, cwd: Path | None = None, github: dict | None = None, failing: str = ""):
+        """The hook's diff for `command`, with gh answering as GitHub would for this repository: its default branch
+        is main and its branches are the local ones (`github` overrides answers by the first words after gh)."""
         import codex_publish_gate
         from review_common import Publication
 
-        return codex_publish_gate.PublishGate(Publication.parse(command, repo)).published()
+        real = codex_publish_gate.run
+
+        def run(args, cwd, timeout=300):
+            if failing and args[:2] == failing.split():
+                return subprocess.CompletedProcess(args, 128, "", "fatal: bad object")
+            for words, answer in (github or {}).items():
+                if args[1:1 + len(words.split())] == words.split():
+                    return subprocess.CompletedProcess(args, 0 if answer else 1, answer, "")
+            if args[:3] == ["gh", "repo", "view"]:
+                return subprocess.CompletedProcess(args, 0, "main\n", "")
+            if args[:2] == ["gh", "api"]:
+                name = args[2].split("/branches/", 1)[1]
+                return subprocess.CompletedProcess(args, 0, git("rev-parse", name, cwd=repo), "")
+            return real(args, cwd, timeout)
+
+        with mock.patch.object(codex_publish_gate, "run", run):
+            return codex_publish_gate.PublishGate(Publication.parse(command, cwd or repo)).published()
 
     def test_the_published_diff_is_the_one_review_evidence_reviews(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1186,6 +1212,23 @@ class GateOfProofTest(HermeticTest):
             # main moved forward over the PR's first commit: the PR now publishes another, smaller diff.
             git("branch", "-f", "main", "feature~1", cwd=repo)
             self.assertNotEqual(self.published(repo, "gh pr create --base main")[0].digest(), reviewed.digest())
+            # From a subdirectory, with diffs relative to it by configuration: still the whole diff.
+            (repo / "sub").mkdir()
+            git("config", "diff.relative", "true", cwd=repo)
+            self.assertEqual(self.published(repo, "gh pr create", cwd=repo / "sub")[0].files, ["d.py"])
+
+    def test_without_an_answer_from_github_or_git_the_publication_waits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = self.repository(directory)
+            for command, github in (("gh pr create", {"repo view": ""}), ("gh pr create -B main", {"api": ""}),
+                                    ("gh pr ready 5", {"pr view": ""})):
+                with self.subTest(command=command):
+                    patches, why = self.published(repo, command, github=github)
+                    self.assertIsNone(patches)
+                    self.assertIn("GitHub", why)
+            patches, why = self.published(repo, "gh pr create -B main", failing="git diff")
+            self.assertIsNone(patches, "a failed git diff is not an empty diff")
+            self.assertIn("bad object", why)
 
     def test_gh_pr_create_publishes_head_against_the_base_gh_picks(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1198,6 +1241,7 @@ class GateOfProofTest(HermeticTest):
             # --head names the published branch, whatever is checked out.
             git("checkout", "-q", "main", cwd=repo)
             self.assertEqual(self.published(repo, "gh pr create -B main --head feature")[0].files, ["c.py", "d.py"])
+            self.assertEqual(self.published(repo, "gh pr create -Bmain -Hfeature")[0].files, ["c.py", "d.py"], "attached values")
             self.assertEqual(self.published(repo, "gh pr create -B main")[0].files, [])
             patches, why = self.published(repo, "gh pr create -B main -H someone:feature")
             self.assertIsNone(patches)

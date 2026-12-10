@@ -25,7 +25,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from review_common import PatchSet, Publication, PullRequestSource, blocks, run  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_evidence import ReceiptStore, Repository  # noqa: E402
+from review_evidence import ReceiptStore  # noqa: E402
 
 HOME = Path.home()
 STATE_DIR = HOME / ".claude" / "codex-review"
@@ -87,28 +87,40 @@ class PublishGate:
         if p.vcs != "gh":
             return PatchSet(PullRequestSource(p).patch()), ""
         repo = p.repo
-        if p.action == "create":
-            branch = run(["git", "branch", "--show-current"], repo, 30).stdout.strip()
-            configured = run(["git", "config", f"branch.{branch}.gh-merge-base"], repo, 30).stdout.strip() if branch else ""
-            name = p.base or configured
-            base = self.ref(name) if name else Repository(repo).default_base()
-            head = self.ref(p.head) if p.head else "HEAD"
-        else:
-            try:
-                result = run(["gh", "pr", "view", *([p.pr] if p.pr else []), "--json", "headRefOid,baseRefOid", "-q",
-                              '.headRefOid + " " + .baseRefOid'], repo, 60)
-            except (OSError, subprocess.SubprocessError) as error:
-                return None, tr("GitHub не ответил, какой код у PR: {error}", error=str(error)[:200])
-            head, _, base = result.stdout.strip().partition(" ")
-            if result.returncode != 0 or not head or not base:
-                return None, tr("GitHub не ответил, какой код у PR: {error}", error=result.stderr.strip()[:200])
+        try:
+            if p.action == "create":
+                branch = run(["git", "branch", "--show-current"], repo, 30).stdout.strip()
+                configured = run(["git", "config", f"branch.{branch}.gh-merge-base"], repo, 30).stdout.strip() if branch else ""
+                name = p.base or configured or self.github(["repo", "view", "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name"])
+                # The base as GitHub has it now: a local copy of the branch may be behind or ahead of it.
+                base = self.github(["api", f"repos/{{owner}}/{{repo}}/branches/{name}", "--jq", ".commit.sha"])
+                head = self.ref(p.head) if p.head else "HEAD"
+            else:
+                head, _, base = self.github(["pr", "view", *([p.pr] if p.pr else []), "--json", "headRefOid,baseRefOid", "-q",
+                                             '.headRefOid + " " + .baseRefOid']).partition(" ")
+        except (OSError, subprocess.SubprocessError, RuntimeError) as error:
+            return None, tr("GitHub не ответил, какой код у PR: {error}", error=str(error)[:200])
+        if not head or not base:
+            return None, tr("GitHub не ответил, какой код у PR: {error}", error=f"{head!r} {base!r}")
         missing = [name for name in (base, head) if run(["git", "cat-file", "-e", f"{name}^{{commit}}"], repo, 30).returncode != 0]
         if missing:
             return None, tr("коммита {missing} нет в этом клоне: git fetch origin", missing=", ".join(missing))
         start = run(["git", "merge-base", base, head], repo, 30).stdout.strip()
         if not start:
             return None, tr("у {head} и базы {base} нет общего коммита", head=head, base=base)
-        return PatchSet(run(["git", "diff", "--full-index", start, head], repo, 600).stdout), ""
+        # From the root's view whatever directory the command runs in, as review_evidence diffs from the root.
+        diff = run(["git", "diff", "--full-index", "--no-relative", start, head], repo, 600)
+        if diff.returncode != 0:
+            return None, tr("git diff не выполнен: {error}", error=diff.stderr.strip()[:200])
+        return PatchSet(diff.stdout), ""
+
+    def github(self, args: list[str]) -> str:
+        """gh's answer, from the repository gh itself publishes to; RuntimeError when it gives none."""
+        result = run(["gh", *args], self.publication.repo, 60)
+        answer = result.stdout.strip()
+        if result.returncode != 0 or not answer:
+            raise RuntimeError(result.stderr.strip()[:200] or "empty answer")
+        return answer
 
     def ref(self, branch: str) -> str:
         """A branch as this clone knows GitHub's copy of it (origin/NAME) when fetched, else the name as given."""

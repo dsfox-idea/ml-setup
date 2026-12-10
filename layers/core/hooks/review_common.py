@@ -647,6 +647,8 @@ class Publication:
                 return words[index + 1]
             if word.startswith(name + "="):
                 return word.split("=", 1)[1]
+            if len(name) == 2 and name[1] != "-" and word.startswith(name) and len(word) > 2:
+                return word[2:]  # a short option with its value attached: -Bmain
         return None
 
     @classmethod

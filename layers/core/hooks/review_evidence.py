@@ -520,7 +520,9 @@ class EvidenceCommands:
             open_blocking = [item for index, item in enumerate(earlier["findings"], 1)
                              if blocks(item) and str(index) not in earlier.get("disputes", {})]
             delta = self.repository.patch_between(previous["head"])
-            if delta.parts and all(TEST_FILE.search(name) for name in delta.files):
+            # A rename names only its new path: a module moved to a test file is not a change of tests alone.
+            if delta.parts and all(TEST_FILE.search(name) for name in delta.files) and \
+                    not any(re.search(r"^(rename|copy) from ", part, re.MULTILINE) for part in delta.parts):
                 # Tests alone changed since: the round that reviewed the code stands for this HEAD too.
                 return self._reuse(earlier, head, base, tr("после круга {round} менялись только тесты и документы", round=previous['round']),
                                    large, patches.digest())
