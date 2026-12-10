@@ -39,9 +39,9 @@ def blocks(item: dict) -> bool:
     return item.get("priority") in BLOCKING and (bool(item.get("confirmed", True)) or bool(item.get("proof_unchecked")))
 
 
-# Why findings were not run that the next attempt can change: a rerun that failed, a PR commit not fetched yet.
+# Why findings were not run that the next attempt can change: a rerun that failed.
 # A machine without a sandbox is not among them: it will not run findings next time either.
-TRANSIENT = ("перепроверка не прошла", "коммита PR нет")  # in the language the warning was written in: both()
+TRANSIENT = ("перепроверка не прошла",)  # in the language the warning was written in: both()
 
 
 def settled(warnings: list[str]) -> bool:
@@ -709,7 +709,9 @@ class GitAdapter(VcsAdapter):
             return Publication("gh", "publish", directory, pr, None, None)
         if words[1:3] == ["pr", "create"] and not set(words[3:]) & {"--draft", "-d"}:
             base = Publication._option(words, "--base") or Publication._option(words, "-B")
-            return Publication("gh", "create", directory, None, base, Publication._file(words, directory, ("--body-file", "-F")))
+            head = Publication._option(words, "--head") or Publication._option(words, "-H")
+            return Publication("gh", "create", directory, None, base, Publication._file(words, directory, ("--body-file", "-F")),
+                               head=head)
         return None
 
     def status_command(self, untracked: bool) -> list[str]:

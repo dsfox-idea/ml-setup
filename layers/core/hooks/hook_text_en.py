@@ -27,15 +27,14 @@ ENGLISH = {
     'Публикация PR остановлена: проверка ревью не уложилась в {hook_limit} с. Повтори команду.': 'PR publication stopped: checking the review took longer than {hook_limit} s. Run the command again.',
     'Публикация PR остановлена: ревью не проверено ({kind}: {error})': 'PR publication stopped: the review was not checked ({kind}: {error})',
     'в ревью есть неоспоренные P0–P1: {listed}': 'the review has undisputed P0–P1: {listed}',
-    'коммита PR нет в этом клоне: выгрузи ветку PR (git fetch, checkout)': "the PR's commit is not in this clone: check out the PR's branch (git fetch, checkout)",
+    'GitHub не ответил, какой код у PR: {error}': "GitHub did not say what code the PR has: {error}",
+    'коммита {missing} нет в этом клоне: git fetch origin': 'commit {missing} is not in this clone: git fetch origin',
+    'у {head} и базы {base} нет общего коммита': '{head} and the base {base} share no commit',
     'нет ревью этого диффа': 'no review of this diff',
-    'ревью было от другой базы: дифф PR от {base} не тот, что видел ревьюер; запусти review от базы PR (--base)': "the review started from another base: the PR's diff from {base} is not the one the reviewer saw; run review from the PR's base (--base)",
-    'код PR не совпадает с выгруженной веткой: выгрузи ветку PR и проверь ее': "the PR's code is not the checked-out branch: check out the PR's branch and review it",
     'перепроверка доказательств ревью не прошла: запусти review еще раз': "the rerun of the review's proofs failed: run review again",
     'проверка ревью перед публикацией не выполнена: {error}': 'the review check before publishing did not run: {error}',
     'ревью этого диффа есть ({reviewer}): {summary}': 'this diff is reviewed ({reviewer}): {summary}',
     "перепроверка не прошла": "the rerun failed",
-    "коммита PR нет": "the PR's commit is not in",
     "Ты независимый ревьюер кода. Ниже дифф pull request перед публикацией ревьюерам и его описание — это источник "
     "требований. Найди реальные дефекты.\n\nНаходка — реальный дефект: дискретный и исправимый, внесенный этим "
     "изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо "

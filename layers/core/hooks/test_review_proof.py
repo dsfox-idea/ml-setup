@@ -685,6 +685,9 @@ class ReviewRoundsTest(HermeticTest):
         repository = review_evidence.Repository(self.work)
         receipt = review_evidence.Evidence(repository, self.store).review_for(repository.head())
         self.assertTrue(any("только тесты" in warning for warning in receipt["warnings"]))
+        # The publish hook finds a review by the diff it publishes: HEAD's whole diff, tests included.
+        whole = repository.patch(repository.default_base()).digest()
+        self.assertEqual(self.store.review_by_digest(whole)["head"], repository.head())
 
     def test_tests_alone_that_take_a_pr_over_the_limit_need_the_reason_too(self):
         self.two_clean_rounds()
@@ -1110,82 +1113,118 @@ class CodexHookFailureTest(HermeticTest):
 
 
 class GateOfProofTest(HermeticTest):
-    """The publish gate reads the review on record for the published diff and commit; it runs no reviewer."""
+    """The publish gate reads the review on record for the diff the command publishes; it runs no reviewer."""
 
     PUBLISHED = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n"
 
-    def gate(self, directory: Path, pr=None, revision="HEAD", head=None, patch=None, base=None, reviewed=True):
+    def gate(self, receipt=None, published=None, why="", store=None):
         import codex_publish_gate
-        from review_common import Publication
+        from review_common import PatchSet, Publication
 
-        publication = Publication("gh", "create", directory, pr, "main", None, head=head)
-        source = mock.Mock(**{"patch.return_value": self.PUBLISHED if patch is None else patch})
-        with mock.patch.object(codex_publish_gate, "STATE_DIR", directory), \
-                mock.patch.object(codex_publish_gate, "LOG", directory / "gate.log"), \
-                mock.patch.object(codex_publish_gate, "PullRequestSource", return_value=source), \
-                mock.patch.object(codex_publish_gate.PublishGate, "target", return_value=(revision, base)), \
-                mock.patch.object(codex_publish_gate.PublishGate, "reviewed_from", return_value=reviewed):
-            return codex_publish_gate.PublishGate(publication).check()
+        patches = PatchSet(self.PUBLISHED if published is None else published)
+        reviewed = PatchSet(self.PUBLISHED).digest()
+        store = store or mock.Mock(**{"review_by_digest.side_effect": lambda digest: receipt if digest == reviewed else None})
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(codex_publish_gate, "STATE_DIR", Path(directory)), \
+                mock.patch.object(codex_publish_gate, "LOG", Path(directory) / "gate.log"), \
+                mock.patch.object(codex_publish_gate, "ReceiptStore", return_value=store), \
+                mock.patch.object(codex_publish_gate.PublishGate, "published", return_value=(None if why else patches, why)):
+            return codex_publish_gate.PublishGate(Publication("gh", "create", Path(directory), None, "main", None)).check()
 
-    def recorded(self, receipt, pointer=True):
-        """review_evidence's receipt store holding `receipt` for the published commit (`pointer` False: for another
-        commit only)."""
-        import codex_publish_gate
-        from review_common import PatchSet
-
-        digest = PatchSet(self.PUBLISHED).digest()
-        self.store = mock.Mock(**{"review_by_digest.return_value": receipt,
-                                  "review_pointer.side_effect": lambda head: {"digest": digest, "base": "b"}
-                                  if pointer and head == "abc123" else None})
-        # An adapter's default resolve returns "HEAD" as it is; review_evidence keys receipts by Repository.head().
-        repository = mock.Mock(root=Path("/tmp"), **{"adapter.resolve.side_effect": lambda root, revision: revision,
-                                                     "head.return_value": "abc123"})
-        return mock.patch.multiple(codex_publish_gate, ReceiptStore=mock.Mock(return_value=self.store),
-                                   Repository=mock.Mock(return_value=repository))
-
-    def test_a_review_of_this_diff_and_commit_lets_the_publication_through(self):
-        for receipt in ({"head": "abc123", "reviewer": "Codex: current, infra, security (gpt, high)", "summary": "clean",
-                         "findings": [finding(priority="P3")]},
-                        {"head": "abc123", "reviewer": "Claude (claude-opus-5-5, high)", "summary": "clean", "findings": []},
-                        {"head": "abc123", "reviewer": "Codex (gpt, high)", "summary": "clean",
-                         "findings": [finding(priority="P1", confirmed=True)], "disputes": {"1": "not a defect"}}):
-            with self.subTest(receipt=receipt), tempfile.TemporaryDirectory() as directory, self.recorded(receipt):
-                decision, message = self.gate(Path(directory))
+    def test_a_review_of_exactly_this_diff_lets_the_publication_through(self):
+        for receipt in ({"reviewer": "Codex: current, infra, security (gpt, high)", "summary": "clean", "findings": [finding(priority="P3")]},
+                        {"reviewer": "Claude (claude-opus-5-5, high)", "summary": "clean", "findings": []},
+                        {"reviewer": "Codex (gpt, high)", "summary": "clean", "findings": [finding(priority="P1", confirmed=True)],
+                         "disputes": {"1": "not a defect"}}):
+            with self.subTest(receipt=receipt):
+                decision, message = self.gate(receipt)
                 self.assertEqual(decision, "allow")
                 self.assertIn("clean", message)
 
-    def test_without_a_review_of_exactly_this_diff_and_commit_the_publication_waits(self):
+    def test_without_a_clean_review_of_exactly_this_diff_the_publication_waits(self):
         blocker = finding(priority="P1", confirmed=True)
-        for receipt, pointer, why in ((None, True, "нет ревью этого диффа"), ({"head": "abc123", "findings": []}, False, "нет ревью этого диффа"),
-                                      ({"head": "other", "reviewer": "R", "findings": []}, True, "нет ревью этого диффа"),
-                                      ({"head": "abc123", "reviewer": "R", "findings": [], "proof_problem": True}, True, "перепроверка"),
-                                      ({"head": "abc123", "reviewer": "R", "findings": [blocker]}, True, "неоспоренные P0–P1")):
-            with self.subTest(receipt=receipt, pointer=pointer), tempfile.TemporaryDirectory() as directory, \
-                    self.recorded(receipt, pointer):
-                decision, message = self.gate(Path(directory))
+        for receipt, why in ((None, "нет ревью этого диффа"),
+                             ({"reviewer": "R", "findings": [], "proof_problem": True}, "перепроверка"),
+                             ({"reviewer": "R", "findings": [blocker]}, "неоспоренные P0–P1")):
+            with self.subTest(receipt=receipt):
+                decision, message = self.gate(receipt)
                 self.assertEqual(decision, "deny")
                 self.assertIn(why, message)
                 self.assertIn("review_evidence.py", message)
-        with tempfile.TemporaryDirectory() as directory, self.recorded({"head": "abc123", "findings": []}):
-            self.assertEqual(self.gate(Path(directory), revision=None)[0], "deny", "the PR's commit is not in this clone")
-            self.assertEqual(self.gate(Path(directory), patch="")[0], "allow", "an empty diff publishes nothing")
+        clean = {"reviewer": "R", "summary": "clean", "findings": []}
+        self.assertEqual(self.gate(clean, published=self.PUBLISHED.replace("+b", "+c"))[0], "deny", "another diff")
+        decision, message = self.gate(clean, why="коммита abc нет в этом клоне: git fetch origin")
+        self.assertEqual(decision, "deny")
+        self.assertIn("git fetch origin", message)
+        self.assertEqual(self.gate(None, published="")[0], "allow", "an empty diff publishes nothing")
 
-    def test_the_review_is_found_by_the_commit_whatever_text_the_pr_diff_has(self):
-        # `gh pr diff` abbreviates object ids that review_evidence's diff spells in full: the commit decides.
-        receipt = {"head": "abc123", "reviewer": "R", "summary": "clean", "findings": [], "digest": "of-the-full-diff"}
-        with tempfile.TemporaryDirectory() as directory, self.recorded(receipt):
-            self.assertEqual(self.gate(Path(directory), patch=self.PUBLISHED.replace("+b", "+b ")[:-1] + "\n")[0], "allow")
+    def repository(self, directory: str) -> Path:
+        """main: a, b; feature (checked out): c, d."""
+        repo = Path(directory)
+        git("init", "-q", "-b", "main", cwd=repo)
+        for name in ("a", "b", "c", "d"):
+            if name == "c":
+                git("checkout", "-q", "-b", "feature", cwd=repo)
+            (repo / f"{name}.py").write_text(f"{name} = 1\n")
+            git("add", ".", cwd=repo)
+            git("commit", "-q", "-m", name, cwd=repo)
+        return repo
 
-    def test_an_adapter_pr_named_without_a_commit_must_be_the_checked_out_branch(self):
-        from review_common import PatchSet
+    def published(self, repo: Path, command: str):
+        import codex_publish_gate
+        from review_common import Publication
 
-        for digest, decision in ((PatchSet(self.PUBLISHED).digest(), "allow"), ("another diff", "deny")):
-            receipt = {"head": "abc123", "reviewer": "R", "summary": "clean", "findings": [], "digest": digest}
-            with self.subTest(decision=decision), tempfile.TemporaryDirectory() as directory, self.recorded(receipt):
-                answer, message = self.gate(Path(directory), pr="7")
-                self.assertEqual(answer, decision)
-                if decision == "deny":
-                    self.assertIn("не совпадает с выгруженной веткой", message)
+        return codex_publish_gate.PublishGate(Publication.parse(command, repo)).published()
+
+    def test_the_published_diff_is_the_one_review_evidence_reviews(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = self.repository(directory)
+            reviewed = review_evidence.Repository(repo).patch("main")
+            patches, why = self.published(repo, "gh pr create --base main")
+            self.assertEqual((patches.digest(), why), (reviewed.digest(), ""))
+            self.assertEqual(patches.files, ["c.py", "d.py"])
+            # main moved forward over the PR's first commit: the PR now publishes another, smaller diff.
+            git("branch", "-f", "main", "feature~1", cwd=repo)
+            self.assertNotEqual(self.published(repo, "gh pr create --base main")[0].digest(), reviewed.digest())
+
+    def test_gh_pr_create_publishes_head_against_the_base_gh_picks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = self.repository(directory)
+            git("branch", "release", "main~1", cwd=repo)
+            # Without --base gh takes the branch's gh-merge-base.
+            git("config", "branch.feature.gh-merge-base", "release", cwd=repo)
+            self.assertEqual(self.published(repo, "gh pr create")[0].files, ["b.py", "c.py", "d.py"])
+            self.assertEqual(self.published(repo, "gh pr create -B main")[0].files, ["c.py", "d.py"])
+            # --head names the published branch, whatever is checked out.
+            git("checkout", "-q", "main", cwd=repo)
+            self.assertEqual(self.published(repo, "gh pr create -B main --head feature")[0].files, ["c.py", "d.py"])
+            self.assertEqual(self.published(repo, "gh pr create -B main")[0].files, [])
+            patches, why = self.published(repo, "gh pr create -B main -H someone:feature")
+            self.assertIsNone(patches)
+            self.assertIn("git fetch origin", why)
+
+    def test_gh_pr_ready_publishes_the_pr_as_github_has_it(self):
+        import codex_publish_gate
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = self.repository(directory)
+            head, base = git("rev-parse", "feature", cwd=repo).strip(), git("rev-parse", "main", cwd=repo).strip()
+            git("checkout", "-q", "main", cwd=repo)  # the local branch is not the PR's: GitHub's commits decide
+            real = codex_publish_gate.run
+
+            def run(args, cwd, timeout=300, answer=f"{head} {base}\n"):
+                if args[:3] == ["gh", "pr", "view"]:
+                    return subprocess.CompletedProcess(args, 0, answer, "")
+                return real(args, cwd, timeout)
+
+            with mock.patch.object(codex_publish_gate, "run", run):
+                self.assertEqual(self.published(repo, "gh pr ready 5")[0].files, ["c.py", "d.py"])
+            with mock.patch.object(codex_publish_gate, "run", lambda args, cwd, timeout=300: run(args, cwd, timeout, f"{head} {'f' * 40}\n")):
+                patches, why = self.published(repo, "gh pr ready 5")
+                self.assertIsNone(patches)
+                self.assertIn("f" * 40, why, "the missing base commit is named")
+            with mock.patch.object(codex_publish_gate, "run", lambda args, cwd, timeout=300: run(args, cwd, timeout, "")):
+                self.assertIsNone(self.published(repo, "gh pr ready")[0])
 
     def test_the_removed_manual_mode_fails_instead_of_passing_silently(self):
         script = Path(__file__).resolve().parent / "codex_publish_gate.py"
@@ -1196,88 +1235,8 @@ class GateOfProofTest(HermeticTest):
     def test_a_crash_while_reading_the_review_denies_the_publication(self):
         import codex_publish_gate
 
-        with tempfile.TemporaryDirectory() as directory, \
-                mock.patch.object(codex_publish_gate, "Repository", side_effect=OSError("disk")):
-            with self.assertRaises(OSError):
-                self.gate(Path(directory))
-
-    def test_a_pr_whose_diff_starts_elsewhere_than_the_reviewed_one_waits(self):
-        # A gh PR's base is known: the review counts only when the PR's diff lies within the reviewed one.
-        receipt = {"head": "abc123", "reviewer": "R", "summary": "clean", "findings": []}
-        for reviewed, decision in ((True, "allow"), (False, "deny")):
-            with self.subTest(reviewed=reviewed), tempfile.TemporaryDirectory() as directory, self.recorded(receipt):
-                answer, message = self.gate(Path(directory), base="origin/main", reviewed=reviewed)
-                self.assertEqual(answer, decision)
-                if decision == "deny":
-                    self.assertIn("другой базы", message)
-
-    def test_the_reviewed_diff_must_start_where_the_prs_does_counted_from_the_prs_commit(self):
-        import codex_publish_gate
-        from review_common import Publication
-
-        with tempfile.TemporaryDirectory() as directory:
-            repo = Path(directory)
-            git("init", "-q", "-b", "main", cwd=repo)
-            for name in ("a", "b"):
-                (repo / f"{name}.py").write_text(name)
-                git("add", ".", cwd=repo)
-                git("commit", "-q", "-m", name, cwd=repo)
-            old, new = git("rev-parse", "HEAD~1", cwd=repo).strip(), git("rev-parse", "HEAD", cwd=repo).strip()
-            git("checkout", "-q", "-b", "feature", cwd=repo)
-            (repo / "c.py").write_text("c")
-            git("add", ".", cwd=repo)
-            git("commit", "-q", "-m", "c", cwd=repo)
-            head = git("rev-parse", "HEAD", cwd=repo).strip()
-            git("checkout", "-q", old, cwd=repo)  # the local branch is older than the review's base: the PR's commit decides
-            gate = codex_publish_gate.PublishGate(Publication("gh", "ready", repo, "5", None, None))
-            self.assertTrue(gate.reviewed_from(new, head, new))
-            self.assertTrue(gate.reviewed_from(new, head, "main"), "a name and a commit of one start")
-            self.assertFalse(gate.reviewed_from(new, head, old), "the PR's base moved to an older commit after the review")
-            self.assertFalse(gate.reviewed_from(old, head, new), "a newer base may revert what the reviewed diff did not hold")
-            self.assertFalse(gate.reviewed_from("no-such-ref", head, new))
-
-    def test_the_commit_and_base_of_a_pr_are_used_only_when_this_clone_has_them(self):
-        import codex_publish_gate
-        from review_common import Publication
-
-        def answers(found=True, present=(), configured=""):
-            def fake(args, cwd, timeout=300):
-                if args[:3] == ["gh", "pr", "view"]:
-                    return subprocess.CompletedProcess(args, 0 if found else 1, "head1 base1\n" if found else "", "")
-                if args[:2] == ["git", "cat-file"]:
-                    return subprocess.CompletedProcess(args, 0 if args[3].split("^")[0] in present else 128, "", "")
-                if args[:2] == ["git", "branch"]:
-                    return subprocess.CompletedProcess(args, 0, "feature\n", "")
-                if args[:2] == ["git", "config"]:
-                    return subprocess.CompletedProcess(args, 0 if configured else 1, configured, "")
-                return subprocess.CompletedProcess(args, 0, "", "")  # git rev-parse: origin/NAME is known
-            return fake
-
-        ready = Publication("gh", "ready", Path("/tmp"), "5", None, None)
-        for found, present, expected in ((True, ("head1", "base1"), ("head1", "base1")), (True, ("head1",), (None, None)),
-                                         (True, ("base1",), (None, None)), (False, ("head1", "base1"), (None, None))):
-            with self.subTest(found=found, present=present), mock.patch.object(codex_publish_gate, "run", answers(found, present)):
-                self.assertEqual(codex_publish_gate.PublishGate(ready).target(), expected)
-        with mock.patch.object(codex_publish_gate, "run", answers()):
-            self.assertEqual(codex_publish_gate.PublishGate(Publication("gh", "create", Path("/tmp"), None, "main", None)).target(),
-                             ("HEAD", "origin/main"))
-            self.assertEqual(codex_publish_gate.PublishGate(Publication("arc", "create", Path("/tmp"), None, "trunk", None)).target(),
-                             ("HEAD", None))
-        # Without --base gh pr create takes the branch's gh-merge-base, then the default branch.
-        with mock.patch.object(codex_publish_gate, "run", answers(configured="release\n")):
-            self.assertEqual(codex_publish_gate.PublishGate(Publication("gh", "create", Path("/tmp"), None, None, None)).target(),
-                             ("HEAD", "origin/release"))
-        with mock.patch.object(codex_publish_gate, "run", answers()), \
-                mock.patch.object(codex_publish_gate, "Repository", return_value=mock.Mock(**{"default_base.return_value": "origin/main"})):
-            self.assertEqual(codex_publish_gate.PublishGate(Publication("gh", "create", Path("/tmp"), None, None, None)).target(),
-                             ("HEAD", "origin/main"))
-        # `gh pr ready` without a number publishes the current branch's PR as GitHub has it.
-        asked = []
-        with mock.patch.object(codex_publish_gate, "run", lambda args, cwd, timeout=300: asked.append(args) or
-                               subprocess.CompletedProcess(args, 0, "head1 base1\n", "")):
-            self.assertEqual(codex_publish_gate.PublishGate(Publication("gh", "publish", Path("/tmp"), None, None, None)).target(),
-                             ("head1", "base1"))
-        self.assertEqual(asked[0][:4], ["gh", "pr", "view", "--json"])
+        with self.assertRaises(OSError):
+            self.gate(store=mock.Mock(**{"review_by_digest.side_effect": OSError("disk")}))
 
 
 
