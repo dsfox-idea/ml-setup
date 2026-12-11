@@ -144,9 +144,26 @@ class ExternalSkillsTest(TempDirTest):
             contents = skills.contents(["claude", "codex"])
             base = layout.codex_dir / "skills" / "review"
         self.assertEqual(contents, {base / "SKILL.md": b"pinned", base / "reference" / "go.md": b"go"})
-        # Only the pinned commit is fetched: the newer one and the history stay upstream.
-        clone = ["git", "-C", str(layout.data_dir / "skills" / "upstream")]
-        self.assertEqual(subprocess.run([*clone, "rev-list", "--all", "--count"], capture_output=True, text=True, check=True).stdout.strip(), "1")
+
+    def test_a_clone_takes_file_contents_only_of_the_commits_it_checks_out(self):
+        upstream, first = self.upstream({"SKILL.md": "first"})
+        git = ["git", "-C", str(upstream), "-c", "user.name=t", "-c", "user.email=t@t"]
+        commits = [first]
+        for text in ("pinned", "newer"):
+            (upstream / "SKILL.md").write_text(text, encoding="utf-8")
+            subprocess.run([*git, "commit", "-qam", text], check=True)
+            commits.append(subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip())
+        subprocess.run([*git, "config", "uploadpack.allowFilter", "true"], check=True)  # as GitHub serves
+        catalog = self.root / "catalog.json"
+        catalog.write_text(json.dumps([{"name": "review", "repo": upstream.as_uri(), "commit": commits[1], "agents": ["codex"]}]))
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "home" / ".codex")}):
+            layout = OsLayout(self.root / "home", sys.platform)
+            contents = ExternalSkills(layout, CommandRunner(), Ledger(), "git", catalog).contents(["codex"])
+            skill = layout.codex_dir / "skills" / "review" / "SKILL.md"
+        self.assertEqual(contents, {skill: b"pinned"})
+        objects = subprocess.run(["git", "-C", str(layout.data_dir / "skills" / "pack"), "rev-list", "--objects", "--missing=print", "--all"],
+                                 capture_output=True, text=True, check=True).stdout
+        self.assertIn("?", objects, "the first commit's file stays upstream")
 
 
     def upstream(self, files: dict[str, str]) -> tuple[Path, str]:
@@ -218,7 +235,7 @@ class ExternalSkillsTest(TempDirTest):
         catalog.write_text(json.dumps(entries))
         planner = CommandRunner(dry_run=True)
         ExternalSkills(layout, planner, Ledger(), "git", catalog).contents(["codex"])
-        self.assertEqual(sum(" init " in step for step in planner.planned), 1)
+        self.assertEqual(sum(" clone " in step for step in planner.planned), 1)
         ExternalSkills(layout, CommandRunner(), Ledger(), "git", catalog).contents(["codex"])
         moved = self.root / "moved" / "pack"
         shutil.copytree(upstream, moved)
