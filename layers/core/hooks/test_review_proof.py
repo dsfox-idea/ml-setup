@@ -1253,7 +1253,7 @@ class GateOfProofTest(HermeticTest):
             if args[0] == "gh":
                 if repos is not None:
                     repos.append((env or {}).get("GH_REPO"))
-                asked = args[:3] == ["gh", "pr", "view"] and "headRefOid,baseRefOid" in args
+                asked = args[:3] == ["gh", "pr", "view"] and "headRefOid,baseRefOid,url" in args
                 return subprocess.CompletedProcess(args, 0 if reply and asked else 1, reply if asked else "", "")
             if failing and args[:2] == failing.split():
                 return subprocess.CompletedProcess(args, 128, "", "fatal: bad object")
@@ -1297,7 +1297,7 @@ class GateOfProofTest(HermeticTest):
             self.assertIsNone(patches)
             self.assertIn("-R", why)
 
-    def stacked(self, repo: Path, base: str, reviewed: dict | None):
+    def stacked(self, repo: Path, base: str, reviewed: dict | None, url: str = "https://github.com/o/r/pull/5"):
         """check() of `gh pr ready 5` for the PR feature -> `base`, the default branch main, and a review on record
         only of the diff named in `reviewed` (digest -> receipt)."""
         import codex_publish_gate
@@ -1308,8 +1308,9 @@ class GateOfProofTest(HermeticTest):
 
         def run(args, cwd, timeout=300, env=None):
             if args[:3] == ["gh", "pr", "view"]:
-                return subprocess.CompletedProcess(args, 0, f"{commit['feature']} {commit[base]}\n", "")
-            if args[:2] == ["gh", "api"] and args[2] == "repos/{owner}/{repo}/commits/HEAD":
+                return subprocess.CompletedProcess(args, 0, f"{commit['feature']} {commit[base]} {url}\n", "")
+            host, owner, name = url.split("/")[2:5]
+            if args[:5] == ["gh", "api", "--hostname", host, f"repos/{owner}/{name}/commits/HEAD"]:
                 return subprocess.CompletedProcess(args, 0, commit["main"] + "\n", "")
             return real(args, cwd, timeout, env)
 
@@ -1327,6 +1328,8 @@ class GateOfProofTest(HermeticTest):
             decision, message = self.stacked(repo, "lower", {whole: clean})
             self.assertEqual(decision, "allow")
             self.assertIn("stack reviewed", message)
+            # The default branch is asked where the PR lives: its host and repository, from GitHub's address of it.
+            self.assertEqual(self.stacked(repo, "lower", {whole: clean}, url="https://ghe.example.org/team/tool/pull/5")[0], "allow")
             blocked = {**clean, "findings": [finding(priority="P1", confirmed=True)]}
             self.assertEqual(self.stacked(repo, "lower", {whole: blocked})[0], "deny", "the stack's blockers count")
             self.assertEqual(self.stacked(repo, "lower", None)[0], "deny")

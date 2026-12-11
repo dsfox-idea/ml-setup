@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -82,6 +83,7 @@ class PublishGate:
     def __init__(self, publication: Publication):
         self.publication = publication
         self.commits: tuple[str, str] | None = None  # the PR's (head, base) once GitHub named them
+        self.url = ""  # the PR's address: its host and repository, whatever -R, GH_REPO or a URL argument named
 
     def published(self) -> tuple[PatchSet | None, str]:
         """The diff the command publishes, spelled as review_evidence spells the diff it reviews; (None, why) when this
@@ -94,8 +96,8 @@ class PublishGate:
             return None, tr("репозиторий задан в команде через GH_REPO или GH_HOST: назови его через -R")
         repo = p.repo
         try:
-            head, _, base = self.github(["pr", "view", *([p.pr] if p.pr else []), "--json", "headRefOid,baseRefOid", "-q",
-                                         '.headRefOid + " " + .baseRefOid']).partition(" ")
+            head, base, self.url = (self.github(["pr", "view", *([p.pr] if p.pr else []), "--json", "headRefOid,baseRefOid,url",
+                                                 "-q", '.headRefOid + " " + .baseRefOid + " " + .url']).split() + ["", "", ""])[:3]
         except (OSError, subprocess.SubprocessError, RuntimeError) as error:
             return None, tr("GitHub не ответил, какой код у PR: {error}", error=str(error)[:200])
         if not head or not base:
@@ -130,8 +132,12 @@ class PublishGate:
             return None
         head, base = self.commits
         repo = self.publication.repo
+        where = re.match(r"https?://([^/]+)/([^/]+)/([^/]+)/pull/\d+$", self.url)
+        if not where:
+            return None
+        host, owner, name = where.groups()
         try:
-            default = self.github(["api", "repos/{owner}/{repo}/commits/HEAD", "--jq", ".sha"])
+            default = self.github(["api", "--hostname", host, f"repos/{owner}/{name}/commits/HEAD", "--jq", ".sha"])
         except (OSError, subprocess.SubprocessError, RuntimeError):
             return None
         if default == base or run(["git", "cat-file", "-e", f"{default}^{{commit}}"], repo, 30).returncode != 0:
