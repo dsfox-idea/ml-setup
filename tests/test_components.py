@@ -145,6 +145,38 @@ class ExternalSkillsTest(TempDirTest):
             base = layout.codex_dir / "skills" / "review"
         self.assertEqual(contents, {base / "SKILL.md": b"pinned", base / "reference" / "go.md": b"go"})
 
+    def test_a_clone_takes_file_contents_only_of_the_commits_it_checks_out(self):
+        upstream, first = self.upstream({"SKILL.md": "first"})
+        git = ["git", "-C", str(upstream), "-c", "user.name=t", "-c", "user.email=t@t"]
+        commits = [first]
+        for text in ("pinned", "newer"):
+            (upstream / "SKILL.md").write_text(text, encoding="utf-8")
+            subprocess.run([*git, "commit", "-qam", text], check=True)
+            commits.append(subprocess.run([*git, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip())
+        subprocess.run([*git, "config", "uploadpack.allowFilter", "true"], check=True)  # as GitHub serves
+        catalog = self.root / "catalog.json"
+        catalog.write_text(json.dumps([{"name": "review", "repo": upstream.as_uri(), "commit": commits[1], "agents": ["codex"]}]))
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "home" / ".codex")}):
+            layout = OsLayout(self.root / "home", sys.platform)
+            contents = ExternalSkills(layout, CommandRunner(), Ledger(), "git", catalog).contents(["codex"])
+            skill = layout.codex_dir / "skills" / "review" / "SKILL.md"
+        self.assertEqual(contents, {skill: b"pinned"})
+        objects = subprocess.run(["git", "-C", str(layout.data_dir / "skills" / "pack"), "rev-list", "--objects", "--missing=print", "--all"],
+                                 capture_output=True, text=True, check=True).stdout
+        self.assertIn("?", objects, "the first commit's file stays upstream")
+        # A clone pinned at the branch tip is checked out too, though HEAD is at the commit before any checkout.
+        catalog.write_text(json.dumps([{"name": "review", "repo": upstream.as_uri(), "commit": commits[2], "agents": ["codex"]}]))
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "tip" / ".codex")}):
+            tip = OsLayout(self.root / "tip", sys.platform)
+            self.assertEqual(ExternalSkills(tip, CommandRunner(), Ledger(), "git", catalog).contents(["codex"]),
+                             {tip.codex_dir / "skills" / "review" / "SKILL.md": b"newer"})
+        clone = layout.data_dir / "skills" / "pack"
+        catalog.write_text(json.dumps([{"name": "review", "repo": upstream.as_uri(), "commit": commits[1], "agents": ["codex"]}]))
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "home" / ".codex")}):
+            # An edit in the clone stays.
+            (clone / "SKILL.md").write_text("edited", encoding="utf-8")
+            self.assertEqual(ExternalSkills(layout, CommandRunner(), Ledger(), "git", catalog).contents(["codex"]), {skill: b"edited"})
+
 
     def upstream(self, files: dict[str, str]) -> tuple[Path, str]:
         upstream = self.root / "upstream" / "pack"

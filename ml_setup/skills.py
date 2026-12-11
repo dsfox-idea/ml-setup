@@ -83,7 +83,11 @@ class ExternalSkills:
             if not source.exists():  # a folder of the person's there stays theirs
                 self.ledger.created(source)  # on record before it exists: a killed run's clone is the setup's
                 self.journal.save()
-            self.runner.run([self.git, "clone", "--quiet", entry["repo"], str(source)], timeout=DOWNLOAD)
+            # Without file contents (blob:none) and without the branch tip's files: the checkout below fetches those
+            # of the pinned commit only, so a large history fits DOWNLOAD. A server without partial clone sends
+            # everything, as a plain clone.
+            self.runner.run([self.git, "clone", "--quiet", "--filter=blob:none", "--no-checkout", entry["repo"], str(source)],
+                            timeout=DOWNLOAD)
         origin = self.runner.probe([self.git, "-C", str(source), "remote", "get-url", "origin"])
         if origin and origin.stdout.strip() and origin.stdout.strip() != entry["repo"]:
             # The catalog moved the skill to another repository of the same name: fetch from the new one.
@@ -91,7 +95,9 @@ class ExternalSkills:
         current = self.runner.probe([self.git, "-C", str(source), "rev-parse", "HEAD"])
         if not current or current.stdout.strip() != entry["commit"]:
             self.runner.run([self.git, "-C", str(source), "fetch", "--quiet", "origin"], timeout=DOWNLOAD)
-            self.runner.run([self.git, "-C", str(source), "checkout", "--quiet", entry["commit"]], timeout=DOWNLOAD)
+        # Every run, also at the commit: it fills a clone made without checkout (one cut off before it, too) and keeps
+        # edits. Git fetches the file contents before it writes any, so a broken connection leaves no half checkout.
+        self.runner.run([self.git, "-C", str(source), "checkout", "--quiet", entry["commit"]], timeout=DOWNLOAD)
         log.info("skill %s at %s", entry["name"], entry["commit"])
         self.checked[name] = source
         return source
