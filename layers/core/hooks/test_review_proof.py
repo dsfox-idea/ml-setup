@@ -646,8 +646,9 @@ class ReviewRoundsTest(HermeticTest):
         self.commit("c.py", "second = 2\n")
         self.answers.append({"summary": "s", "findings": [finding("P1", title="a blocker", confirmed=True)]})
         self.review()
+        self.assertIn("до новых коммитов", self.output, "the person decides while dispute still works on this HEAD")
         self.commit("c.py", "second = 3\n")
-        with self.assertRaisesRegex(review_evidence.EvidenceError, "a blocker") as refused:
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "#1 P1") as refused:
             self.review()
         self.assertIn("пользовател", str(refused.exception))
         self.review(extra_round="the user agreed to check the fix")
