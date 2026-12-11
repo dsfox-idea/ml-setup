@@ -1226,36 +1226,6 @@ class GateOfProofTest(HermeticTest):
             git("commit", "-q", "-m", name, cwd=repo)
         return repo
 
-    def published(self, repo: Path, command: str, cwd: Path | None = None, github: dict | None = None, failing: str = "",
-                  branches: dict | None = None, repos: list | None = None):
-        """The hook's diff for `command`, with gh answering as GitHub would for this repository: its default branch
-        is main and its branches are the local ones, unless `branches` gives GitHub's commit of one (None: GitHub has
-        no such branch). `github` overrides answers by the first words after gh; `repos` collects GH_REPO of each gh call."""
-        import codex_publish_gate
-        from review_common import Publication
-
-        real = codex_publish_gate.run
-
-        def run(args, cwd, timeout=300, env=None):
-            if args[0] == "gh" and repos is not None:
-                repos.append((env or {}).get("GH_REPO"))
-            if failing and args[:2] == failing.split():
-                return subprocess.CompletedProcess(args, 128, "", "fatal: bad object")
-            for words, answer in (github or {}).items():
-                if args[1:1 + len(words.split())] == words.split():
-                    return subprocess.CompletedProcess(args, 0 if answer else 1, answer, "")
-            if args[:3] == ["gh", "repo", "view"]:
-                return subprocess.CompletedProcess(args, 0, "main\n", "")
-            if args[:2] == ["gh", "api"]:
-                name = args[2].split("/branches/", 1)[1]
-                found = (branches or {}).get(name, "missing") if name in (branches or {}) else \
-                    real(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{name}"], repo, 30).stdout
-                return subprocess.CompletedProcess(args, 0 if found else 1, found or "", "" if found else "Branch not found")
-            return real(args, cwd, timeout, env)
-
-        with mock.patch.object(codex_publish_gate, "run", run):
-            return codex_publish_gate.PublishGate(Publication.parse(command, cwd or repo)).published()
-
     def test_a_direct_gh_pr_create_is_refused_for_a_draft_and_gh_pr_ready(self):
         import codex_publish_gate
         from review_common import Publication
@@ -1270,7 +1240,7 @@ class GateOfProofTest(HermeticTest):
             run.assert_not_called()  # nothing is guessed about a PR that does not exist yet
 
     def ready(self, repo: Path, command: str, head: str = "feature", base: str = "main", repos: list | None = None,
-              answer: str | None = None, failing: str = ""):
+              answer: str | None = None, failing: str = "", cwd: Path | None = None):
         """The hook's diff for `command`, with GitHub's PR at `head` against `base` (`answer` overrides gh's reply);
         `repos` collects GH_REPO of each gh call."""
         import codex_publish_gate
@@ -1283,13 +1253,14 @@ class GateOfProofTest(HermeticTest):
             if args[0] == "gh":
                 if repos is not None:
                     repos.append((env or {}).get("GH_REPO"))
-                return subprocess.CompletedProcess(args, 0 if reply else 1, reply, "")
+                asked = args[:3] == ["gh", "pr", "view"] and "headRefOid,baseRefOid" in args
+                return subprocess.CompletedProcess(args, 0 if reply and asked else 1, reply if asked else "", "")
             if failing and args[:2] == failing.split():
                 return subprocess.CompletedProcess(args, 128, "", "fatal: bad object")
             return real(args, cwd, timeout, env)
 
         with mock.patch.object(codex_publish_gate, "run", run):
-            return codex_publish_gate.PublishGate(Publication.parse(command, repo)).published()
+            return codex_publish_gate.PublishGate(Publication.parse(command, cwd or repo)).published()
 
     def test_the_published_diff_is_the_one_review_evidence_reviews(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1301,7 +1272,7 @@ class GateOfProofTest(HermeticTest):
             # From a subdirectory, with diffs relative to it by configuration: still the whole diff.
             (repo / "sub").mkdir()
             git("config", "diff.relative", "true", cwd=repo)
-            self.assertEqual(self.ready(repo, "gh pr ready 5", base="feature~1")[0].files, ["d.py"])
+            self.assertEqual(self.ready(repo, "gh pr ready 5", base="feature~1", cwd=repo / "sub")[0].files, ["d.py"])
 
     def test_without_an_answer_from_github_or_git_the_publication_waits(self):
         with tempfile.TemporaryDirectory() as directory:

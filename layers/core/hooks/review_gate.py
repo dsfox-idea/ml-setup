@@ -755,10 +755,7 @@ def gated_directory(command: str, cwd: Path, pull_requests=OpenPullRequest) -> P
     """The directory of the first command of the line that publishes code to reviewers, or None."""
     for words, directory in ShellCommand(command).launched(cwd, {"git", "gh"}):
         if Path(words[0]).name == "gh":
-            words = GitAdapter.gh_words(words)[0]  # gh takes -R before the command group too: `gh -R o/r pr ready 7`
-            if words[1:3] == ["pr", "ready"] and "--undo" not in words:
-                return directory
-            if words[1:3] == ["pr", "create"] and not set(words[3:]) & {"--draft", "-d"}:
+            if GitAdapter().match(words, directory):  # gh pr create (not a draft) or gh pr ready, as gh reads the options
                 return directory
             continue
         subcommand, directory = git_subcommand(words, directory)

@@ -648,7 +648,8 @@ class Publication:
             found = cls._match(program, directory)
             if found:
                 # Quotes and escapes do not hide the name: `export GH_\REPO=x` exports GH_REPO.
-                if found.vcs == "gh" and re.search(r"\bGH_(?:REPO|HOST)=", re.sub(r"[\\'\"]", "", command)):
+                # No word boundary either: `export "$x"GH_REPO=...` assigns GH_REPO when $x is empty.
+                if found.vcs == "gh" and re.search(r"GH_(?:REPO|HOST)=", re.sub(r"[\\'\"]", "", command)):
                     found.slug = cls.UNKNOWN_REPO  # the shell hands gh a repository the hook does not see
                 return found
         return None
@@ -680,6 +681,58 @@ class Publication:
                 path = Path(os.path.expanduser(value))
                 return path if path.is_absolute() else directory / path
         return None
+
+
+class GhPrOptions:
+    """The options of `gh pr create` (alias `gh pr new`) and `gh pr ready` as gh reads them: the switches a call sets and
+    its plain arguments. A value is never taken for a switch (`--title --draft` titles the PR "--draft"), and an option
+    gh does not have makes the call unknown (None), so nothing is assumed about it."""
+
+    # Short options with a value, long ones with a value, short switches (letter -> long name), long switches.
+    SPECS = {
+        "create": ("aBbFHlmprTtR",
+                   {"assignee", "attach", "base", "body", "body-file", "head", "label", "milestone", "project", "recover",
+                    "reviewer", "template", "title", "repo"},
+                   {"d": "draft", "e": "editor", "f": "fill", "w": "web", "h": "help"},
+                   {"draft", "dry-run", "editor", "fill", "fill-first", "fill-verbose", "no-maintainer-edit", "web", "help"}),
+        "ready": ("R", {"repo"}, {"h": "help"}, {"undo", "help"}),
+    }
+    TRUE = {"1", "t", "T", "TRUE", "true", "True"}  # what gh's flag parser takes for a switch's value
+    FALSE = {"0", "f", "F", "FALSE", "false", "False"}
+
+    @classmethod
+    def read(cls, kind: str, args: list[str]) -> tuple[set[str], list[str]] | None:
+        valued_short, valued_long, switch_short, switch_long = cls.SPECS[kind]
+        switches: set[str] = set()
+        plain: list[str] = []
+        index = 0
+        while index < len(args):
+            word = args[index]
+            index += 1
+            if word == "--":
+                plain += args[index:]
+                break
+            if word.startswith("--"):
+                name, has_value, value = word[2:].partition("=")
+                if name in valued_long:
+                    index += 0 if has_value else 1
+                elif name in switch_long and (not has_value or value in cls.TRUE):
+                    switches.add(name)
+                elif name in switch_long and value in cls.FALSE:
+                    switches.discard(name)
+                else:
+                    return None
+            elif word.startswith("-") and word != "-":
+                for position, letter in enumerate(word[1:], 1):
+                    if letter in valued_short:
+                        index += 0 if position + 1 < len(word) else 1  # -tTitle carries its value, -t takes the next word
+                        break
+                    if letter not in switch_short:
+                        return None
+                    switches.add(switch_short[letter])
+            else:
+                plain.append(word)
+        return switches, plain
 
 
 class VcsAdapter:
@@ -746,15 +799,19 @@ class GitAdapter(VcsAdapter):
     def match(self, words: list[str], directory: Path) -> Publication | None:
         if Path(words[0]).name != "gh":
             return None
-        words, slug = self.gh_words(words)
-        if words[1:3] == ["pr", "ready"]:
-            pr = words[3] if len(words) > 3 and not words[3].startswith("-") else None
-            return Publication("gh", "publish", directory, pr, None, None, slug=slug)
-        if words[1:3] == ["pr", "create"] and not set(words[3:]) & {"--draft", "-d"}:
-            base = Publication._option(words, "--base") or Publication._option(words, "-B")
-            return Publication("gh", "create", directory, None, base, Publication._file(words, directory, ("--body-file", "-F")),
-                               slug=slug)
-        return None
+        plain, slug = self.gh_words(words)
+        if plain[1:2] != ["pr"] or plain[2:3] not in (["create"], ["new"], ["ready"]):
+            return None
+        kind = "ready" if plain[2] == "ready" else "create"
+        # gh's own reading of the options after the subcommand; -R before it is the only option gh takes there.
+        read = GhPrOptions.read(kind, words[words.index(plain[2], words.index("pr") + 1) + 1:])
+        switches, arguments = read if read is not None else (set(), [])
+        if switches & {"help", "dry-run", "undo", "draft"}:
+            return None  # help, a dry run, back to draft, or a draft: nothing is published
+        if kind == "ready":
+            return Publication("gh", "publish", directory, arguments[0] if arguments else None, None, None, slug=slug)
+        base = Publication._option(plain, "--base") or Publication._option(plain, "-B")
+        return Publication("gh", "create", directory, None, base, Publication._file(plain, directory, ("--body-file", "-F")), slug=slug)
 
     def status_command(self, untracked: bool) -> list[str]:
         return ["git", "status", "--porcelain"] + ([] if untracked else ["--untracked-files=no"])

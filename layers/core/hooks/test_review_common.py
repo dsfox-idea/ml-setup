@@ -64,7 +64,7 @@ class GitPublicationTest(HermeticTest):
         self.assertIsNone(self.parse("gh pr ready 12").slug)
         # The shell hands gh a repository from the line: the hook cannot see which.
         for command in ("GH_REPO=o/r gh pr ready 12", "export GH_HOST=h; gh pr create", "export GH_\\REPO=o/r; gh pr ready 12",
-                        "export 'GH_'\"REPO\"=o/r; gh pr ready 12"):
+                        "export 'GH_'\"REPO\"=o/r; gh pr ready 12", 'export "$x"GH_REPO=o/r; gh pr ready 12'):
             with self.subTest(command=command):
                 self.assertEqual(self.parse(command).slug, Publication.UNKNOWN_REPO)
 
@@ -77,9 +77,20 @@ class GitPublicationTest(HermeticTest):
                 self.assertEqual(self.parse(command).pr, "12")
 
     def test_drafts_and_other_commands_are_not_publications(self):
-        for command in ("gh pr create --draft", "gh pr view 3", "git push", "echo 'gh pr ready'", "vcsx pr publish 7"):
+        for command in ("gh pr create --draft", "gh pr view 3", "git push", "echo 'gh pr ready'", "vcsx pr publish 7",
+                        "gh pr create --draft=true --fill", "gh pr create -fd", "gh pr new -d", "gh pr create -tTitle -d",
+                        "gh pr create --help", "gh pr create -h", "gh pr create --dry-run -H topic", "gh pr ready --help",
+                        "gh pr ready 5 --undo", "gh -R o/r pr create --draft"):
             with self.subTest(command=command):
                 self.assertIsNone(self.parse(command))
+
+    def test_an_option_value_is_never_taken_for_a_switch(self):
+        # gh reads these as a PR titled "--draft", a value of -t, and switches it does not have: all publish.
+        for command in ("gh pr create --title --draft", "gh pr create -t -d", "gh pr create --body -d", "gh pr new --fill",
+                        "gh pr create --draft=false", "gh pr create --bogus --draft", "gh pr create -dx"):
+            with self.subTest(command=command):
+                self.assertEqual(self.parse(command).action, "create")
+        self.assertEqual(self.parse("gh pr ready --undo=false 5").pr, "5")
 
 
 class ShellCommandOrderTest(HermeticTest):
