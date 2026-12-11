@@ -32,6 +32,8 @@ ENGLISH = {
     'коммита {missing} нет в этом клоне: git fetch origin': 'commit {missing} is not in this clone: git fetch origin',
     'у {head} и базы {base} нет общего коммита': '{head} and the base {base} share no commit',
     'нет ревью этого диффа': 'no review of this diff',
+    'репозиторий задан в команде через GH_REPO или GH_HOST: назови его через -R': 'the command sets the repository with GH_REPO or GH_HOST: name it with -R',
+    'не на ветке: назови ветку PR через --head': "not on a branch: name the PR's branch with --head",
     'перепроверка доказательств ревью не прошла: запусти review еще раз': "the rerun of the review's proofs failed: run review again",
     'проверка ревью перед публикацией не выполнена: {error}': 'the review check before publishing did not run: {error}',
     'ревью этого диффа есть ({reviewer}): {summary}': 'this diff is reviewed ({reviewer}): {summary}',

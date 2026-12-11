@@ -1226,15 +1226,19 @@ class GateOfProofTest(HermeticTest):
             git("commit", "-q", "-m", name, cwd=repo)
         return repo
 
-    def published(self, repo: Path, command: str, cwd: Path | None = None, github: dict | None = None, failing: str = ""):
+    def published(self, repo: Path, command: str, cwd: Path | None = None, github: dict | None = None, failing: str = "",
+                  branches: dict | None = None, repos: list | None = None):
         """The hook's diff for `command`, with gh answering as GitHub would for this repository: its default branch
-        is main and its branches are the local ones (`github` overrides answers by the first words after gh)."""
+        is main and its branches are the local ones, unless `branches` gives GitHub's commit of one (None: GitHub has
+        no such branch). `github` overrides answers by the first words after gh; `repos` collects GH_REPO of each gh call."""
         import codex_publish_gate
         from review_common import Publication
 
         real = codex_publish_gate.run
 
-        def run(args, cwd, timeout=300):
+        def run(args, cwd, timeout=300, env=None):
+            if args[0] == "gh" and repos is not None:
+                repos.append((env or {}).get("GH_REPO"))
             if failing and args[:2] == failing.split():
                 return subprocess.CompletedProcess(args, 128, "", "fatal: bad object")
             for words, answer in (github or {}).items():
@@ -1244,8 +1248,10 @@ class GateOfProofTest(HermeticTest):
                 return subprocess.CompletedProcess(args, 0, "main\n", "")
             if args[:2] == ["gh", "api"]:
                 name = args[2].split("/branches/", 1)[1]
-                return subprocess.CompletedProcess(args, 0, git("rev-parse", name, cwd=repo), "")
-            return real(args, cwd, timeout)
+                found = (branches or {}).get(name, "missing") if name in (branches or {}) else \
+                    real(["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{name}"], repo, 30).stdout
+                return subprocess.CompletedProcess(args, 0 if found else 1, found or "", "" if found else "Branch not found")
+            return real(args, cwd, timeout, env)
 
         with mock.patch.object(codex_publish_gate, "run", run):
             return codex_publish_gate.PublishGate(Publication.parse(command, cwd or repo)).published()
@@ -1293,7 +1299,54 @@ class GateOfProofTest(HermeticTest):
             self.assertEqual(self.published(repo, "gh pr create -B main")[0].files, [])
             patches, why = self.published(repo, "gh pr create -B main -H someone:feature")
             self.assertIsNone(patches)
-            self.assertIn("git fetch origin", why)
+            self.assertIn("Branch not found", why)
+
+    def test_gh_pr_create_publishes_the_head_github_has(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = self.repository(directory)
+            # Another clone pushed e on top of feature: GitHub's feature is ahead of this clone's.
+            git("checkout", "-q", "-b", "elsewhere", cwd=repo)
+            (repo / "e.py").write_text("e = 1\n")
+            git("add", ".", cwd=repo)
+            git("commit", "-q", "-m", "e", cwd=repo)
+            pushed = git("rev-parse", "HEAD", cwd=repo).strip()
+            git("checkout", "-q", "feature", cwd=repo)
+            git("update-ref", "refs/remotes/origin/feature", "feature", cwd=repo)  # the stale local copy of GitHub's
+            for command in ("gh pr create -B main", "gh pr create -B main --head feature"):
+                with self.subTest(command=command):
+                    patches, _ = self.published(repo, command, branches={"feature": pushed})
+                    self.assertEqual(patches.files, ["c.py", "d.py", "e.py"])
+            patches, why = self.published(repo, "gh pr create -B main", branches={"feature": None})
+            self.assertIsNone(patches, "a branch GitHub does not have publishes nothing the hook can check")
+            self.assertIn("GitHub", why)
+            # Without --head gh takes the branch the current one pushes to, which may have another name.
+            git("remote", "add", "origin", str(repo), cwd=repo)
+            git("config", "push.default", "upstream", cwd=repo)
+            git("config", "branch.feature.remote", "origin", cwd=repo)
+            git("config", "branch.feature.merge", "refs/heads/topic", cwd=repo)
+            self.assertEqual(self.published(repo, "gh pr create -B main", branches={"topic": pushed, "feature": None})[0].files,
+                             ["c.py", "d.py", "e.py"])
+            git("checkout", "-q", "--detach", cwd=repo)
+            patches, why = self.published(repo, "gh pr create -B main")
+            self.assertIsNone(patches)
+            self.assertIn("--head", why)
+
+    def test_the_repository_the_command_names_is_the_one_asked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = self.repository(directory)
+            for command in ("gh pr create -R o/r -B main", "gh -R o/r pr create", "gh pr ready 5 --repo o/r"):
+                with self.subTest(command=command):
+                    repos = []
+                    head, base = git("rev-parse", "feature", cwd=repo).strip(), git("rev-parse", "main", cwd=repo).strip()
+                    self.published(repo, command, github={"pr view": f"{head} {base}\n"}, repos=repos)
+                    self.assertTrue(repos)
+                    self.assertEqual(set(repos), {"o/r"}, "every gh call asks the named repository")
+            repos = []
+            self.published(repo, "gh pr create -B main", repos=repos)
+            self.assertEqual(set(repos), {None})
+            patches, why = self.published(repo, "GH_REPO=o/r gh pr ready 5")
+            self.assertIsNone(patches)
+            self.assertIn("-R", why)
 
     def test_gh_pr_ready_publishes_the_pr_as_github_has_it(self):
         import codex_publish_gate
@@ -1304,18 +1357,18 @@ class GateOfProofTest(HermeticTest):
             git("checkout", "-q", "main", cwd=repo)  # the local branch is not the PR's: GitHub's commits decide
             real = codex_publish_gate.run
 
-            def run(args, cwd, timeout=300, answer=f"{head} {base}\n"):
+            def run(args, cwd, timeout=300, env=None, answer=f"{head} {base}\n"):
                 if args[:3] == ["gh", "pr", "view"]:
                     return subprocess.CompletedProcess(args, 0, answer, "")
-                return real(args, cwd, timeout)
+                return real(args, cwd, timeout, env)
 
             with mock.patch.object(codex_publish_gate, "run", run):
                 self.assertEqual(self.published(repo, "gh pr ready 5")[0].files, ["c.py", "d.py"])
-            with mock.patch.object(codex_publish_gate, "run", lambda args, cwd, timeout=300: run(args, cwd, timeout, f"{head} {'f' * 40}\n")):
+            with mock.patch.object(codex_publish_gate, "run", lambda args, cwd, timeout=300, env=None: run(args, cwd, timeout, env, f"{head} {'f' * 40}\n")):
                 patches, why = self.published(repo, "gh pr ready 5")
                 self.assertIsNone(patches)
                 self.assertIn("f" * 40, why, "the missing base commit is named")
-            with mock.patch.object(codex_publish_gate, "run", lambda args, cwd, timeout=300: run(args, cwd, timeout, "")):
+            with mock.patch.object(codex_publish_gate, "run", lambda args, cwd, timeout=300, env=None: run(args, cwd, timeout, env, "")):
                 self.assertIsNone(self.published(repo, "gh pr ready")[0])
 
     def test_the_removed_manual_mode_fails_instead_of_passing_silently(self):

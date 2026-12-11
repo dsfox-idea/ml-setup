@@ -183,6 +183,7 @@ class ReviewGateTest(HermeticTest):
 
     def test_merging_a_pull_request_asks_in_claude_and_is_denied_in_codex(self):
         for command in ("gh pr merge 3", "gh pr merge --squash", "gh pr -R owner/repo merge 3", "env gh pr merge 3",
+                        "gh -R owner/repo pr merge 3", "gh --repo=owner/repo pr merge 3",
                         "sh -c 'gh pr merge 3'", "git status && gh pr merge 3", "gh api -X PUT repos/o/r/pulls/3/merge",
                         'gh api -X PUT "repos/o/r/pulls/$PR/merge"',
                         "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
@@ -293,7 +294,8 @@ class ReviewGateTest(HermeticTest):
 
     def test_publishing_without_evidence_is_denied(self):
         for command in ("gh pr create --fill", "gh pr ready 12", "x=`gh pr create -t a -b b`", 'echo "$(gh pr ready)"',
-                        "cd /tmp/other && sudo -u ann gh pr create", "env -i gh pr create"):
+                        "cd /tmp/other && sudo -u ann gh pr create", "env -i gh pr create", "gh -R o/r pr ready 12",
+                        "gh --repo o/r pr create --fill"):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(self.decide(command, self.missing)))
         self.assertTrue(self.denied(self.decide("git push", self.missing, open_in=["/tmp/repo"])))

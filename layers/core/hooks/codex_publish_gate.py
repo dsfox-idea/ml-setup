@@ -81,20 +81,26 @@ class PublishGate:
     def published(self) -> tuple[PatchSet | None, str]:
         """The diff the command publishes, spelled as review_evidence spells the diff it reviews; (None, why) when this
         clone cannot tell. For gh: from the commit where the PR's base and head meet to the head, with full object ids.
-        `gh pr create` publishes `--head` or the local branch against `--base`, else the branch's gh-merge-base, else the
-        default branch; `gh pr ready [N]` the PR as GitHub has it. An adapter gives its own diff."""
+        `gh pr create` publishes the branch `--head` names, else the one the current branch pushes to, against `--base`,
+        else the branch's gh-merge-base, else the default branch; both as GitHub has them now, in the repository gh
+        publishes to (-R). A local copy of either may be behind or ahead of GitHub's. `gh pr ready [N]` publishes the PR
+        as GitHub has it. An adapter gives its own diff."""
         p = self.publication
         if p.vcs != "gh":
             return PatchSet(PullRequestSource(p).patch()), ""
+        if p.slug == Publication.UNKNOWN_REPO:
+            return None, tr("репозиторий задан в команде через GH_REPO или GH_HOST: назови его через -R")
         repo = p.repo
         try:
             if p.action == "create":
                 branch = run(["git", "branch", "--show-current"], repo, 30).stdout.strip()
                 configured = run(["git", "config", f"branch.{branch}.gh-merge-base"], repo, 30).stdout.strip() if branch else ""
                 name = p.base or configured or self.github(["repo", "view", "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name"])
-                # The base as GitHub has it now: a local copy of the branch may be behind or ahead of it.
                 base = self.github(["api", f"repos/{{owner}}/{{repo}}/branches/{name}", "--jq", ".commit.sha"])
-                head = self.ref(p.head) if p.head else "HEAD"
+                pushed = p.head or self.pushed_branch(branch)
+                if not pushed:
+                    return None, tr("не на ветке: назови ветку PR через --head")
+                head = self.github(["api", f"repos/{{owner}}/{{repo}}/branches/{pushed}", "--jq", ".commit.sha"])
             else:
                 head, _, base = self.github(["pr", "view", *([p.pr] if p.pr else []), "--json", "headRefOid,baseRefOid", "-q",
                                              '.headRefOid + " " + .baseRefOid']).partition(" ")
@@ -115,18 +121,23 @@ class PublishGate:
         return PatchSet(diff.stdout), ""
 
     def github(self, args: list[str]) -> str:
-        """gh's answer, from the repository gh itself publishes to; RuntimeError when it gives none."""
-        result = run(["gh", *args], self.publication.repo, 60)
+        """gh's answer, from the repository the command publishes to; RuntimeError when it gives none."""
+        slug = self.publication.slug
+        result = run(["gh", *args], self.publication.repo, 60, {**os.environ, "GH_REPO": slug} if slug else None)
         answer = result.stdout.strip()
         if result.returncode != 0 or not answer:
             raise RuntimeError(result.stderr.strip()[:200] or "empty answer")
         return answer
 
-    def ref(self, branch: str) -> str:
-        """A branch as this clone knows GitHub's copy of it (origin/NAME) when fetched, else the name as given."""
-        remote = f"origin/{branch}"
-        known = run(["git", "rev-parse", "--verify", "--quiet", f"{remote}^{{commit}}"], self.publication.repo, 30)
-        return remote if known.returncode == 0 else branch
+    def pushed_branch(self, branch: str) -> str:
+        """The remote branch `branch` pushes to (git's @{push}), as gh picks the head of a PR without --head; the
+        branch's own name when it pushes nowhere yet."""
+        if not branch:
+            return ""
+        found = run(["git", "for-each-ref", "--format=%(push:remotename) %(push)", f"refs/heads/{branch}"], self.publication.repo, 30)
+        remote, _, ref = found.stdout.strip().partition(" ")
+        prefix = f"refs/remotes/{remote}/"
+        return ref[len(prefix):] if remote and ref.startswith(prefix) else branch
 
     @staticmethod
     def recorded_review(patches: PatchSet) -> tuple[dict | None, str]:

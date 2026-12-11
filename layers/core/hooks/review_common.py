@@ -638,12 +638,17 @@ class Publication:
     base: str | None
     message_file: Path | None
     head: str | None = None
+    slug: str | None = None  # gh's -R/--repo: [HOST/]OWNER/REPO, UNKNOWN_REPO when the line sets GH_REPO or GH_HOST
+
+    UNKNOWN_REPO = "\0unknown"
 
     @classmethod
     def parse(cls, command: str, cwd: Path) -> "Publication | None":
         for program, directory in ShellCommand(command).programs(cwd):
             found = cls._match(program, directory)
             if found:
+                if found.vcs == "gh" and re.search(r"\bGH_(?:REPO|HOST)=", command):
+                    found.slug = cls.UNKNOWN_REPO  # the shell hands gh a repository the hook does not see
                 return found
         return None
 
@@ -718,17 +723,37 @@ class GitAdapter(VcsAdapter):
     names = ("git", "gh")
     root_command = ["git", "rev-parse", "--show-toplevel"]
 
+    @staticmethod
+    def gh_words(words: list[str]) -> tuple[list[str], str | None]:
+        """A gh call's words without its -R/--repo option, and the repository the option names. gh takes the option
+        before or after the command group: `gh -R o/r pr ready 7`, `gh pr -R o/r ready 7`, `gh pr ready 7 -R o/r`."""
+        kept, slug, index = words[:1], None, 1
+        while index < len(words):
+            word = words[index]
+            if word in ("-R", "--repo"):
+                slug, index = (words[index + 1] if index + 1 < len(words) else ""), index + 2
+                continue
+            if word.startswith("--repo="):
+                slug = word.partition("=")[2]
+            elif word.startswith("-R") and len(word) > 2:
+                slug = word[2:].removeprefix("=")  # -Ro/r, -R=o/r
+            else:
+                kept.append(word)
+            index += 1
+        return kept, slug
+
     def match(self, words: list[str], directory: Path) -> Publication | None:
         if Path(words[0]).name != "gh":
             return None
+        words, slug = self.gh_words(words)
         if words[1:3] == ["pr", "ready"]:
             pr = words[3] if len(words) > 3 and not words[3].startswith("-") else None
-            return Publication("gh", "publish", directory, pr, None, None)
+            return Publication("gh", "publish", directory, pr, None, None, slug=slug)
         if words[1:3] == ["pr", "create"] and not set(words[3:]) & {"--draft", "-d"}:
             base = Publication._option(words, "--base") or Publication._option(words, "-B")
             head = Publication._option(words, "--head") or Publication._option(words, "-H")
             return Publication("gh", "create", directory, None, base, Publication._file(words, directory, ("--body-file", "-F")),
-                               head=head)
+                               head=head, slug=slug)
         return None
 
     def status_command(self, untracked: bool) -> list[str]:
