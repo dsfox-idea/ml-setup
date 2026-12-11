@@ -63,7 +63,8 @@ class GitPublicationTest(HermeticTest):
         self.assertEqual((created.action, created.base, created.slug), ("create", "main", "o/r"))
         self.assertIsNone(self.parse("gh pr ready 12").slug)
         # The shell hands gh a repository from the line: the hook cannot see which.
-        for command in ("GH_REPO=o/r gh pr ready 12", "export GH_HOST=h; gh pr create"):
+        for command in ("GH_REPO=o/r gh pr ready 12", "export GH_HOST=h; gh pr create", "export GH_\\REPO=o/r; gh pr ready 12",
+                        "export 'GH_'\"REPO\"=o/r; gh pr ready 12"):
             with self.subTest(command=command):
                 self.assertEqual(self.parse(command).slug, Publication.UNKNOWN_REPO)
 

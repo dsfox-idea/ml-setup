@@ -647,7 +647,8 @@ class Publication:
         for program, directory in ShellCommand(command).programs(cwd):
             found = cls._match(program, directory)
             if found:
-                if found.vcs == "gh" and re.search(r"\bGH_(?:REPO|HOST)=", command):
+                # Quotes and escapes do not hide the name: `export GH_\REPO=x` exports GH_REPO.
+                if found.vcs == "gh" and re.search(r"\bGH_(?:REPO|HOST)=", re.sub(r"[\\'\"]", "", command)):
                     found.slug = cls.UNKNOWN_REPO  # the shell hands gh a repository the hook does not see
                 return found
         return None
@@ -751,9 +752,8 @@ class GitAdapter(VcsAdapter):
             return Publication("gh", "publish", directory, pr, None, None, slug=slug)
         if words[1:3] == ["pr", "create"] and not set(words[3:]) & {"--draft", "-d"}:
             base = Publication._option(words, "--base") or Publication._option(words, "-B")
-            head = Publication._option(words, "--head") or Publication._option(words, "-H")
             return Publication("gh", "create", directory, None, base, Publication._file(words, directory, ("--body-file", "-F")),
-                               head=head, slug=slug)
+                               slug=slug)
         return None
 
     def status_command(self, untracked: bool) -> list[str]:
