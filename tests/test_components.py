@@ -144,6 +144,9 @@ class ExternalSkillsTest(TempDirTest):
             contents = skills.contents(["claude", "codex"])
             base = layout.codex_dir / "skills" / "review"
         self.assertEqual(contents, {base / "SKILL.md": b"pinned", base / "reference" / "go.md": b"go"})
+        # Only the pinned commit is fetched: the newer one and the history stay upstream.
+        clone = ["git", "-C", str(layout.data_dir / "skills" / "upstream")]
+        self.assertEqual(subprocess.run([*clone, "rev-list", "--all", "--count"], capture_output=True, text=True, check=True).stdout.strip(), "1")
 
 
     def upstream(self, files: dict[str, str]) -> tuple[Path, str]:
@@ -215,7 +218,7 @@ class ExternalSkillsTest(TempDirTest):
         catalog.write_text(json.dumps(entries))
         planner = CommandRunner(dry_run=True)
         ExternalSkills(layout, planner, Ledger(), "git", catalog).contents(["codex"])
-        self.assertEqual(sum(" clone " in step for step in planner.planned), 1)
+        self.assertEqual(sum(" init " in step for step in planner.planned), 1)
         ExternalSkills(layout, CommandRunner(), Ledger(), "git", catalog).contents(["codex"])
         moved = self.root / "moved" / "pack"
         shutil.copytree(upstream, moved)
