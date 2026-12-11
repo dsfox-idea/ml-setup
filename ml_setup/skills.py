@@ -83,9 +83,11 @@ class ExternalSkills:
             if not source.exists():  # a folder of the person's there stays theirs
                 self.ledger.created(source)  # on record before it exists: a killed run's clone is the setup's
                 self.journal.save()
-            # Without file contents (blob:none): checkout fetches those of the commit it needs, so a large history
-            # fits DOWNLOAD. A server without partial clone sends everything, as a plain clone.
-            self.runner.run([self.git, "clone", "--quiet", "--filter=blob:none", entry["repo"], str(source)], timeout=DOWNLOAD)
+            # Without file contents (blob:none) and without the branch tip's files: the checkout below fetches those
+            # of the pinned commit only, so a large history fits DOWNLOAD. A server without partial clone sends
+            # everything, as a plain clone.
+            self.runner.run([self.git, "clone", "--quiet", "--filter=blob:none", "--no-checkout", entry["repo"], str(source)],
+                            timeout=DOWNLOAD)
         origin = self.runner.probe([self.git, "-C", str(source), "remote", "get-url", "origin"])
         if origin and origin.stdout.strip() and origin.stdout.strip() != entry["repo"]:
             # The catalog moved the skill to another repository of the same name: fetch from the new one.
@@ -94,6 +96,11 @@ class ExternalSkills:
         if not current or current.stdout.strip() != entry["commit"]:
             self.runner.run([self.git, "-C", str(source), "fetch", "--quiet", "origin"], timeout=DOWNLOAD)
             self.runner.run([self.git, "-C", str(source), "checkout", "--quiet", entry["commit"]], timeout=DOWNLOAD)
+        else:
+            # At the commit but with files missing: a fresh clone, or a checkout cut off while it fetched file contents.
+            missing = self.runner.probe([self.git, "-C", str(source), "status", "--porcelain", "--untracked-files=no"])
+            if not missing or missing.returncode != 0 or missing.stdout.strip():
+                self.runner.run([self.git, "-C", str(source), "checkout", "--quiet", "--force", entry["commit"]], timeout=DOWNLOAD)
         log.info("skill %s at %s", entry["name"], entry["commit"])
         self.checked[name] = source
         return source

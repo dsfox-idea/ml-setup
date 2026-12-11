@@ -164,6 +164,10 @@ class ExternalSkillsTest(TempDirTest):
         objects = subprocess.run(["git", "-C", str(layout.data_dir / "skills" / "pack"), "rev-list", "--objects", "--missing=print", "--all"],
                                  capture_output=True, text=True, check=True).stdout
         self.assertIn("?", objects, "the first commit's file stays upstream")
+        # A checkout cut off while it fetched file contents leaves HEAD at the commit and the files missing.
+        (layout.data_dir / "skills" / "pack" / "SKILL.md").unlink()
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "home" / ".codex")}):
+            self.assertEqual(ExternalSkills(layout, CommandRunner(), Ledger(), "git", catalog).contents(["codex"]), {skill: b"pinned"})
 
 
     def upstream(self, files: dict[str, str]) -> tuple[Path, str]:
