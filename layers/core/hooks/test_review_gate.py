@@ -183,6 +183,7 @@ class ReviewGateTest(HermeticTest):
 
     def test_merging_a_pull_request_asks_in_claude_and_is_denied_in_codex(self):
         for command in ("gh pr merge 3", "gh pr merge --squash", "gh pr -R owner/repo merge 3", "env gh pr merge 3",
+                        "gh -R owner/repo pr merge 3", "gh --repo=owner/repo pr merge 3",
                         "sh -c 'gh pr merge 3'", "git status && gh pr merge 3", "gh api -X PUT repos/o/r/pulls/3/merge",
                         'gh api -X PUT "repos/o/r/pulls/$PR/merge"',
                         "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
@@ -293,7 +294,8 @@ class ReviewGateTest(HermeticTest):
 
     def test_publishing_without_evidence_is_denied(self):
         for command in ("gh pr create --fill", "gh pr ready 12", "x=`gh pr create -t a -b b`", 'echo "$(gh pr ready)"',
-                        "cd /tmp/other && sudo -u ann gh pr create", "env -i gh pr create"):
+                        "cd /tmp/other && sudo -u ann gh pr create", "env -i gh pr create", "gh -R o/r pr ready 12",
+                        "gh --repo o/r pr create --fill", "gh pr create --title --draft", "gh pr new --fill"):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(self.decide(command, self.missing)))
         self.assertTrue(self.denied(self.decide("git push", self.missing, open_in=["/tmp/repo"])))
@@ -393,7 +395,8 @@ class ReviewGateTest(HermeticTest):
 
     def test_drafts_pushes_without_a_pr_and_mentions_pass(self):
         for command in ("gh pr create --draft", "gh pr create -d", "gh pr view", "git push", "git push --dry-run",
-                        "gh pr ready 5 --undo", "echo '# not a comment' && git status",
+                        "gh pr ready 5 --undo", "gh pr create --draft=true --fill", "gh pr create --help",
+                        "echo '# not a comment' && git status",
                         "git commit -m 'never `gh pr create` here'", "echo 'gh pr ready'", "git status"):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, self.missing, open_in=[] if "push" in command else ["/tmp/repo"]))

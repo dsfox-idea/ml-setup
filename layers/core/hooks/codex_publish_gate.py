@@ -4,9 +4,11 @@ Publishing makes a PR visible to reviewers: `gh pr create` without --draft, `gh 
 publishing commands of a workplace version control adapter (review_common.VcsRegistry). Drafts and pushes
 are not checked here (review_gate.py checks pushes, for git and gh only).
 
-The hook runs no reviewer: it builds the diff the command publishes, spelled as review_evidence.py spells the diff it
-reviews (`gh pr ready N` publishes the PR's head against its base as GitHub has them, not the local branch), and lets
-the command through when a review of exactly that diff is on record with no undisputed P0-P1. It has no exemption: a
+A gh PR is published in two steps: `gh pr create --draft`, then `gh pr ready N`. `gh pr create` without --draft is
+refused: which code it sends (a fork's branch, local commits it pushes, a refspec, another host) can only be guessed
+before the PR exists. `gh pr ready N` publishes the PR's head against its base as GitHub has them, in the repository
+-R names. The hook runs no reviewer: it builds that diff, spelled as review_evidence.py spells the diff it reviews, and
+lets the command through when a review of exactly that diff is on record with no undisputed P0-P1. It has no exemption: a
 repository that may take direct pushes still gets its PRs reviewed. A crash before the command is recognised as a
 publication lets it through with a warning; a failure after that denies it.
 """
@@ -80,24 +82,17 @@ class PublishGate:
 
     def published(self) -> tuple[PatchSet | None, str]:
         """The diff the command publishes, spelled as review_evidence spells the diff it reviews; (None, why) when this
-        clone cannot tell. For gh: from the commit where the PR's base and head meet to the head, with full object ids.
-        `gh pr create` publishes `--head` or the local branch against `--base`, else the branch's gh-merge-base, else the
-        default branch; `gh pr ready [N]` the PR as GitHub has it. An adapter gives its own diff."""
+        clone cannot tell. For `gh pr ready [N]`: the PR's head and base as GitHub has them, in the repository -R names,
+        from the commit where they meet to the head, with full object ids. An adapter gives its own diff."""
         p = self.publication
         if p.vcs != "gh":
             return PatchSet(PullRequestSource(p).patch()), ""
+        if p.slug == Publication.UNKNOWN_REPO:
+            return None, tr("репозиторий задан в команде через GH_REPO или GH_HOST: назови его через -R")
         repo = p.repo
         try:
-            if p.action == "create":
-                branch = run(["git", "branch", "--show-current"], repo, 30).stdout.strip()
-                configured = run(["git", "config", f"branch.{branch}.gh-merge-base"], repo, 30).stdout.strip() if branch else ""
-                name = p.base or configured or self.github(["repo", "view", "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name"])
-                # The base as GitHub has it now: a local copy of the branch may be behind or ahead of it.
-                base = self.github(["api", f"repos/{{owner}}/{{repo}}/branches/{name}", "--jq", ".commit.sha"])
-                head = self.ref(p.head) if p.head else "HEAD"
-            else:
-                head, _, base = self.github(["pr", "view", *([p.pr] if p.pr else []), "--json", "headRefOid,baseRefOid", "-q",
-                                             '.headRefOid + " " + .baseRefOid']).partition(" ")
+            head, _, base = self.github(["pr", "view", *([p.pr] if p.pr else []), "--json", "headRefOid,baseRefOid", "-q",
+                                         '.headRefOid + " " + .baseRefOid']).partition(" ")
         except (OSError, subprocess.SubprocessError, RuntimeError) as error:
             return None, tr("GitHub не ответил, какой код у PR: {error}", error=str(error)[:200])
         if not head or not base:
@@ -115,18 +110,13 @@ class PublishGate:
         return PatchSet(diff.stdout), ""
 
     def github(self, args: list[str]) -> str:
-        """gh's answer, from the repository gh itself publishes to; RuntimeError when it gives none."""
-        result = run(["gh", *args], self.publication.repo, 60)
+        """gh's answer, from the repository the command publishes to; RuntimeError when it gives none."""
+        slug = self.publication.slug
+        result = run(["gh", *args], self.publication.repo, 60, {**os.environ, "GH_REPO": slug} if slug else None)
         answer = result.stdout.strip()
         if result.returncode != 0 or not answer:
             raise RuntimeError(result.stderr.strip()[:200] or "empty answer")
         return answer
-
-    def ref(self, branch: str) -> str:
-        """A branch as this clone knows GitHub's copy of it (origin/NAME) when fetched, else the name as given."""
-        remote = f"origin/{branch}"
-        known = run(["git", "rev-parse", "--verify", "--quiet", f"{remote}^{{commit}}"], self.publication.repo, 30)
-        return remote if known.returncode == 0 else branch
 
     @staticmethod
     def recorded_review(patches: PatchSet) -> tuple[dict | None, str]:
@@ -146,6 +136,9 @@ class PublishGate:
 
     def check(self) -> tuple[str, str]:
         """Returns (decision, message): decision is allow or deny."""
+        if self.publication.vcs == "gh" and self.publication.action == "create":
+            return "deny", tr("PR публикуется в два шага: gh pr create --draft, затем gh pr ready <номер>. Хук проверяет "
+                              "ревью диффа PR таким, каким его видит GitHub, а до создания PR этот дифф можно только угадать.")
         patches, why = self.published()
         if patches is not None and not patches.parts:
             return "allow", ""
