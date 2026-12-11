@@ -8,7 +8,9 @@ A gh PR is published in two steps: `gh pr create --draft`, then `gh pr ready N`.
 refused: which code it sends (a fork's branch, local commits it pushes, a refspec, another host) can only be guessed
 before the PR exists. `gh pr ready N` publishes the PR's head against its base as GitHub has them, in the repository
 -R names. The hook runs no reviewer: it builds that diff, spelled as review_evidence.py spells the diff it reviews, and
-lets the command through when a review of exactly that diff is on record with no undisputed P0-P1. It has no exemption: a
+lets the command through when a review of exactly that diff is on record with no undisputed P0-P1. A PR stacked on
+another one's branch may instead have the whole stack reviewed, from where the default branch meets its head, as the
+review rules ask: that diff holds every change of the PR. It has no exemption: a
 repository that may take direct pushes still gets its PRs reviewed. A crash before the command is recognised as a
 publication lets it through with a warning; a failure after that denies it.
 """
@@ -79,6 +81,7 @@ class PublishGate:
 
     def __init__(self, publication: Publication):
         self.publication = publication
+        self.commits: tuple[str, str] | None = None  # the PR's (head, base) once GitHub named them
 
     def published(self) -> tuple[PatchSet | None, str]:
         """The diff the command publishes, spelled as review_evidence spells the diff it reviews; (None, why) when this
@@ -100,6 +103,7 @@ class PublishGate:
         missing = [name for name in (base, head) if run(["git", "cat-file", "-e", f"{name}^{{commit}}"], repo, 30).returncode != 0]
         if missing:
             return None, tr("коммита {missing} нет в этом клоне: git fetch origin", missing=", ".join(missing))
+        self.commits = (head, base)
         start = run(["git", "merge-base", base, head], repo, 30).stdout.strip()
         if not start:
             return None, tr("у {head} и базы {base} нет общего коммита", head=head, base=base)
@@ -117,6 +121,27 @@ class PublishGate:
         if result.returncode != 0 or not answer:
             raise RuntimeError(result.stderr.strip()[:200] or "empty answer")
         return answer
+
+    def stack(self) -> PatchSet | None:
+        """The diff of the whole stack under a PR whose base is not the default branch: from where the default branch
+        (as GitHub has it) meets the PR's head. None when the PR goes into the default branch, or when the stack does
+        not hold every commit of the PR (a base older than the default branch)."""
+        if self.commits is None:
+            return None
+        head, base = self.commits
+        repo = self.publication.repo
+        try:
+            default = self.github(["api", "repos/{owner}/{repo}/commits/HEAD", "--jq", ".sha"])
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            return None
+        if default == base or run(["git", "cat-file", "-e", f"{default}^{{commit}}"], repo, 30).returncode != 0:
+            return None
+        start = run(["git", "merge-base", default, head], repo, 30).stdout.strip()
+        own = run(["git", "merge-base", base, head], repo, 30).stdout.strip()
+        if not start or run(["git", "merge-base", "--is-ancestor", start, own], repo, 30).returncode != 0:
+            return None
+        diff = run(["git", "diff", "--full-index", "--no-relative", start, head], repo, 600)
+        return PatchSet(diff.stdout) if diff.returncode == 0 else None
 
     @staticmethod
     def recorded_review(patches: PatchSet) -> tuple[dict | None, str]:
@@ -145,6 +170,10 @@ class PublishGate:
         receipt = None
         if patches is not None:
             receipt, why = self.recorded_review(patches)
+            stack = self.stack() if receipt is None and why == tr("нет ревью этого диффа") else None
+            if stack is not None and ReceiptStore().review_by_digest(stack.digest()):
+                patches = stack  # the stack's review decides, blockers and all
+                receipt, why = self.recorded_review(stack)
         if receipt is None:
             log(f"{self.publication.repo}: not published: {why}")
             return "deny", tr("Публикация PR остановлена: {why}. Сначала на ветке PR: review_evidence.py test -- <раннер> и "
