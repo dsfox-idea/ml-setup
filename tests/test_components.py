@@ -164,12 +164,16 @@ class ExternalSkillsTest(TempDirTest):
         objects = subprocess.run(["git", "-C", str(layout.data_dir / "skills" / "pack"), "rev-list", "--objects", "--missing=print", "--all"],
                                  capture_output=True, text=True, check=True).stdout
         self.assertIn("?", objects, "the first commit's file stays upstream")
-        # A checkout cut off while it fetched file contents leaves HEAD at the commit and the files missing.
+        # A clone pinned at the branch tip is checked out too, though HEAD is at the commit before any checkout.
+        catalog.write_text(json.dumps([{"name": "review", "repo": upstream.as_uri(), "commit": commits[2], "agents": ["codex"]}]))
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "tip" / ".codex")}):
+            tip = OsLayout(self.root / "tip", sys.platform)
+            self.assertEqual(ExternalSkills(tip, CommandRunner(), Ledger(), "git", catalog).contents(["codex"]),
+                             {tip.codex_dir / "skills" / "review" / "SKILL.md": b"newer"})
         clone = layout.data_dir / "skills" / "pack"
-        (clone / "SKILL.md").unlink()
+        catalog.write_text(json.dumps([{"name": "review", "repo": upstream.as_uri(), "commit": commits[1], "agents": ["codex"]}]))
         with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / "home" / ".codex")}):
-            self.assertEqual(ExternalSkills(layout, CommandRunner(), Ledger(), "git", catalog).contents(["codex"]), {skill: b"pinned"})
-            # An edit in the clone is not a missing file: it stays.
+            # An edit in the clone stays.
             (clone / "SKILL.md").write_text("edited", encoding="utf-8")
             self.assertEqual(ExternalSkills(layout, CommandRunner(), Ledger(), "git", catalog).contents(["codex"]), {skill: b"edited"})
 

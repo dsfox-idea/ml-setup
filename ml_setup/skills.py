@@ -72,13 +72,6 @@ class ExternalSkills:
             raise ValueError(f"skills catalog: {entry['name']} points outside its repository: {relative}")
         return path
 
-    def _only_missing_files(self, source: Path) -> bool:
-        """Whether the clone's only changes are files missing from the work tree or the index; edits stay untouched.
-        Read without taking the index lock, so a dry run writes nothing."""
-        status = self.runner.probe([self.git, "--no-optional-locks", "-C", str(source), "status", "--porcelain", "--untracked-files=no"])
-        lines = status.stdout.splitlines() if status and status.returncode == 0 else []
-        return bool(lines) and all(set(line[:2]) <= {"D", " "} for line in lines)
-
     def _checkout(self, entry: dict) -> Path:
         name = self.clone_name(entry)
         if name in self.checked:
@@ -102,10 +95,9 @@ class ExternalSkills:
         current = self.runner.probe([self.git, "-C", str(source), "rev-parse", "HEAD"])
         if not current or current.stdout.strip() != entry["commit"]:
             self.runner.run([self.git, "-C", str(source), "fetch", "--quiet", "origin"], timeout=DOWNLOAD)
-            self.runner.run([self.git, "-C", str(source), "checkout", "--quiet", entry["commit"]], timeout=DOWNLOAD)
-        elif self._only_missing_files(source):
-            # A fresh clone, or a checkout cut off while it fetched file contents: nothing but deletions to lose.
-            self.runner.run([self.git, "-C", str(source), "checkout", "--quiet", "--force", entry["commit"]], timeout=DOWNLOAD)
+        # Every run, also at the commit: it fills a clone made without checkout (one cut off before it, too) and keeps
+        # edits. Git fetches the file contents before it writes any, so a broken connection leaves no half checkout.
+        self.runner.run([self.git, "-C", str(source), "checkout", "--quiet", entry["commit"]], timeout=DOWNLOAD)
         log.info("skill %s at %s", entry["name"], entry["commit"])
         self.checked[name] = source
         return source
