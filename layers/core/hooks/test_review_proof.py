@@ -80,8 +80,13 @@ class SpacedPathsTest(HermeticTest):
     def test_a_header_that_does_not_parse_is_kept(self):
         from review_common import PatchSet
 
-        odd = "diff --git a/x b/y z\n@@ -1 +1 @@\n-a\n+b\n"
-        self.assertEqual(len(PatchSet(odd).parts), 1)
+        for odd in ("diff --git a/x b/y z\n@@ -1 +1 @@\n-a\n+b\n", "diff --git unknown format.md\n@@ -1 +1 @@\n-a\n+b\n"):
+            with self.subTest(odd=odd):
+                self.assertEqual(len(PatchSet(odd).parts), 1, "a header that does not parse stays, .md or not")
+        renamed = ('diff --git a/old one.py b/new one.py\n--- a/old one.py\n+++ b/new one.py\n@@ -1 +1 @@\n-a\n+b\n'
+                   'diff --git a/a b.txt b/c d.md\nsimilarity index 100%\nrename from a b.txt\nrename to "c d.md"\n'
+                   'diff --git a/x\u2028y.py b/x\u2028y.py\n--- a/x\u2028y.py\n+++ b/x\u2028y.py\n@@ -1 +1 @@\n-a\n+b\n')
+        self.assertEqual(PatchSet(renamed).files, ["new one.py", "x\u2028y.py"], "the new name; a document renamed to stays out")
 
 
 class MinorFindingsTest(HermeticTest):

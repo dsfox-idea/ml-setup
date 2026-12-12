@@ -895,17 +895,20 @@ class PatchSet:
             if not chunk.startswith("diff --git "):
                 continue
             name = self.name(chunk)
-            if Path(name).suffix.lower() in DOC_SUFFIXES:
+            if name is None:  # a header that does not parse: kept whole, whatever it seems to end with
+                name = chunk.split("\n", 1)[0][len("diff --git "):]
+            elif Path(name).suffix.lower() in DOC_SUFFIXES:
                 continue
             self.parts.append(chunk)
             self.files.append(name)
 
     @staticmethod
-    def name(chunk: str) -> str:
-        """The file a per-file patch changes. A header that does not parse is never dropped: a file left out of the
-        parts would be out of the review and the digest, so a change to it would pass unreviewed. `diff --git a/x y
-        b/x y` (git quotes no spaces) names the file twice; a rename with spaces names it in its --- / +++ lines."""
-        lines = chunk.splitlines()
+    def name(chunk: str) -> str | None:
+        """The file a per-file patch changes, or None when its header does not parse; the caller keeps such a patch
+        whole: a file left out of the parts would be out of the review and the digest, so a change to it would pass
+        unreviewed. `diff --git a/x y b/x y` (git quotes no spaces) names the file twice; a rename with spaces names its
+        new path in the +++ or `rename to` line. Only a newline ends a line: a path may hold U+2028."""
+        lines = chunk.split("\n")
         header = HEADER.match(lines[0])
         if header:
             return header.group("quoted") or header.group("plain")
@@ -913,13 +916,13 @@ class PatchSet:
         middle = len(rest) // 2
         if rest[:2] == "a/" and rest[middle:middle + 3] == " b/" and rest[2:middle] == rest[middle + 3:]:
             return rest[middle + 3:]
-        for line in lines[1:]:
-            if line.startswith("@@"):
-                break
-            for prefix in ("+++ b/", "rename to ", "copy to ", "--- a/"):
+        meta = lines[1:next((index for index, line in enumerate(lines) if line.startswith("@@")), len(lines))]
+        for prefix in ("+++ b/", "rename to ", "copy to ", "--- a/"):  # the new path first
+            for line in meta:
                 if line.startswith(prefix):
-                    return line[len(prefix):].rstrip("\t")
-        return rest
+                    name = line[len(prefix):].rstrip("\t")
+                    return name[1:-1] if len(name) > 1 and name[0] == name[-1] == '"' else name
+        return None
 
     @property
     def truncated(self) -> bool:
