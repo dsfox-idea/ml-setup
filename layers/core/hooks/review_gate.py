@@ -1,9 +1,9 @@
 """PreToolUse hook for Claude Code and Codex: a PR is published only with recorded evidence for HEAD.
 
-Gated: `gh pr create` (not --draft), `gh pr ready`, and `git push` from a branch with an open non-draft PR.
-Evidence comes from review_evidence.py, which runs the tests and an independent review itself: a passing test
-run on HEAD and a review of the diff without undisputed P0-P1 (the Codex specialists when Codex is signed in,
-otherwise Claude). The agent cannot write either. A push to main, master or the remote's default branch is
+Gated: `gh pr create` (not --draft) and `gh pr ready` need a passing test run on HEAD and a review of the diff
+without undisputed P0-P1 (one Codex with the setup's checklist when it is signed in, otherwise Claude); a `git push`
+from a branch with an open non-draft PR needs the test run only. Evidence comes from review_evidence.py, which runs
+the tests and the review itself: the agent cannot write either. A push to main, master or the remote's default branch is
 denied: code reaches it only through a PR (an empty remote may take its first branch). Other pushes without a
 PR are not gated. Merging a PR (`gh pr merge`, or the merge through `gh api`) asks the person in Claude Code and is
 denied in Codex, which has no question to ask.
@@ -751,21 +751,33 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
     return found
 
 
-def gated_directory(command: str, cwd: Path, pull_requests=OpenPullRequest) -> Path | None:
-    """The directory of the first command of the line that publishes code to reviewers, or None."""
+PUBLICATION = ("test", "review")
+PUSH_TO_PR = ("test",)  # a push to the branch of an open PR: the review was needed when the PR was published
+
+
+def gated(command: str, cwd: Path, pull_requests=OpenPullRequest) -> tuple[Path, tuple[str, ...]] | None:
+    """Where the line publishes code to reviewers and the evidence it needs: a PR publication anywhere in the line
+    needs the review (`git push && gh pr ready` must not pass on the push's rule), else the first push to an open PR."""
+    pushed = None
     for words, directory in ShellCommand(command).launched(cwd, {"git", "gh"}):
         if Path(words[0]).name == "gh":
             if GitAdapter().match(words, directory):  # gh pr create (not a draft) or gh pr ready, as gh reads the options
-                return directory
+                return directory, PUBLICATION
             continue
         subcommand, directory = git_subcommand(words, directory)
         if subcommand != "push":
             continue
         branches = pushed_branches(words[words.index("push") + 1:])
         # A directory the hook cannot resolve says nothing about open PRs: the evidence check decides.
-        if branches and (unresolved(str(directory)) or any(pull_requests.exists(directory, branch) for branch in branches)):
-            return directory
-    return None
+        if pushed is None and branches and (unresolved(str(directory))
+                                            or any(pull_requests.exists(directory, branch) for branch in branches)):
+            pushed = directory, PUSH_TO_PR
+    return pushed
+
+
+def gated_directory(command: str, cwd: Path, pull_requests=OpenPullRequest) -> Path | None:
+    found = gated(command, cwd, pull_requests)
+    return found[0] if found else None
 
 
 def deny(reason: str) -> dict:
@@ -838,8 +850,9 @@ def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: 
 
     if any(action == "write" and not exempt(slug, host, directory) for action, slug, host, directory in actions):
         return deny(tr("Запись кода или веток через `gh api` заблокирована: код попадает в репозиторий через push рабочей ветки и PR."))
-    directory = gated_directory(command, cwd, pull_requests)
-    if directory is not None:
+    found = gated(command, cwd, pull_requests)
+    if found is not None:
+        directory, kinds = found
         # Evidence first: an exempt repository is asked about (GitHub may be asked) only when evidence is missing,
         # inside what is left of the budget. The exemption lifts the evidence requirement only.
         def exempt_in_time() -> bool:
@@ -847,7 +860,7 @@ def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: 
             return bool(done and answer)
 
         try:
-            finished, verdict = within(DEADLINE - (time.monotonic() - started), lambda: Evidence(Repository(directory)).verdict())
+            finished, verdict = within(DEADLINE - (time.monotonic() - started), lambda: Evidence(Repository(directory)).verdict(kinds))
         except Exception as error:  # noqa: BLE001 - a publication whose evidence was not checked does not go out
             if not exempt_in_time():
                 return deny(tr("Публикация PR заблокирована: доказательства не проверены ({name}: {error})", name=type(error).__name__, error=error))

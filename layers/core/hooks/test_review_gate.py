@@ -292,6 +292,15 @@ class ReviewGateTest(HermeticTest):
         self.missing = mock.Mock(**{"verdict.return_value": mock.Mock(passed=False, problems=["нет ревью"], warnings=[])})
         self.present = mock.Mock(**{"verdict.return_value": mock.Mock(passed=True, problems=[], warnings=[])})
 
+    def test_a_push_to_an_open_pr_needs_the_tests_and_a_publication_also_the_review(self):
+        for command, open_in, kinds in (("git push", ["/tmp/repo"], ("test",)), ("gh pr ready 12", [], ("test", "review")),
+                                        ("gh pr create --fill", [], ("test", "review")),
+                                        ("git push && gh pr ready 12", ["/tmp/repo"], ("test", "review"))):
+            with self.subTest(command=command):
+                evidence = mock.Mock(**{"verdict.return_value": mock.Mock(passed=True, problems=[], warnings=[])})
+                self.decide(command, evidence, open_in=open_in)
+                evidence.verdict.assert_called_once_with(kinds)
+
     def test_publishing_without_evidence_is_denied(self):
         for command in ("gh pr create --fill", "gh pr ready 12", "x=`gh pr create -t a -b b`", 'echo "$(gh pr ready)"',
                         "cd /tmp/other && sudo -u ann gh pr create", "env -i gh pr create", "gh -R o/r pr ready 12",
@@ -361,7 +370,7 @@ class ReviewGateTest(HermeticTest):
 
         stdout = io.StringIO()
         # The push goes to a work branch: the protected-branch rule is not what this test is about.
-        with mock.patch.object(review_gate, "DEADLINE", 0.2), mock.patch.object(review_gate, "gated_directory", slow), \
+        with mock.patch.object(review_gate, "DEADLINE", 0.2), mock.patch.object(review_gate, "gated", slow), \
                 mock.patch.object(review_gate, "protected_push", lambda *args, **kwargs: None), \
                 mock.patch.object(sys, "stdin", io.StringIO('{"tool_name": "Bash", "tool_input": {"command": "git push"}}')), \
                 contextlib.redirect_stdout(stdout):
@@ -369,7 +378,7 @@ class ReviewGateTest(HermeticTest):
         self.assertEqual(stdout.getvalue(), "")
 
     def test_slow_evidence_of_a_recognised_publication_is_denied_in_time(self):
-        slow = mock.Mock(**{"verdict.side_effect": lambda: time.sleep(2)})
+        slow = mock.Mock(**{"verdict.side_effect": lambda *_: time.sleep(2)})
         started = time.monotonic()
         with mock.patch.object(review_gate, "DEADLINE", 0.2):
             answer = self.decide("gh pr create", slow)
@@ -380,13 +389,13 @@ class ReviewGateTest(HermeticTest):
         crashed = mock.Mock(**{"verdict.side_effect": KeyError("digest")})
         answer = self.decide("gh pr create --fill && gh pr merge --squash", crashed, branches=Branches(exempt={"origin"}))
         self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "ask")
-        slow = mock.Mock(**{"verdict.side_effect": lambda: time.sleep(2)})
+        slow = mock.Mock(**{"verdict.side_effect": lambda *_: time.sleep(2)})
         with mock.patch.object(review_gate, "DEADLINE", 0.2):
             self.assertTrue(self.denied(self.decide("gh pr create", slow, branches=Branches(exempt={"origin"}))))
 
     def test_a_crash_before_a_publication_is_recognised_lets_the_command_through(self):
         stdout, stderr = io.StringIO(), io.StringIO()
-        with mock.patch.object(review_gate, "gated_directory", side_effect=ValueError("parser bug")), \
+        with mock.patch.object(review_gate, "gated", side_effect=ValueError("parser bug")), \
                 mock.patch.object(sys, "stdin", io.StringIO('{"tool_name": "Bash", "tool_input": {"command": "ls"}}')), \
                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
             review_gate.main()

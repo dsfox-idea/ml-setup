@@ -613,8 +613,8 @@ class EvidenceCommands:
             # dispute works on this HEAD's receipt: the person decides before a new commit moves HEAD.
             print(tr("Круги ревью исчерпаны, а P0–P1 остались. Покажи их пользователю до новых коммитов: по его решению "
                      "оспорь (dispute N --reason) или исправь и запусти review --extra-round '<решение пользователя>'."))
-        if number >= MAX_ROUNDS and follow_ups:
-            print(tr("Доработки (в описание PR, отдельной задачей; новый круг ревью ради них не нужен):"))
+        if follow_ups:
+            print(tr("Доработки (в описание PR; в этом PR их не исправляй, новый круг ради них не нужен):"))
             for item in follow_ups:
                 print(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}")
         print(f"round {number}; receipt {path}")
