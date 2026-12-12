@@ -53,6 +53,42 @@ class ChangedLinesTest(HermeticTest):
         self.assertEqual(PatchSet(patch).changed_lines(), 5)
 
 
+class SpacedPathsTest(HermeticTest):
+    """A file whose path holds a space is in the review and the digest like any other: git does not quote spaces,
+    and a header that did not parse used to drop the file, so a change to it passed unreviewed."""
+
+    def test_a_file_with_a_space_counts_in_a_real_diff(self):
+        from review_common import PatchSet
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            git("init", "-q", "-b", "main", cwd=repo)
+            (repo / "two words.py").write_text("a = 1\n")
+            (repo / "old name.py").write_text("x = 1\n" * 20)
+            git("add", ".", cwd=repo)
+            git("commit", "-q", "-m", "base", cwd=repo)
+            git("checkout", "-q", "-b", "feature", cwd=repo)
+            (repo / "two words.py").write_text("a = 2\n")
+            git("mv", "old name.py", "new name.py", cwd=repo)
+            (repo / "new name.py").write_text("x = 1\n" * 19 + "x = 2\n")
+            git("commit", "-qam", "change", cwd=repo)
+            patches = review_evidence.Repository(repo).patch("main")
+            self.assertEqual(sorted(patches.files), ["new name.py", "two words.py"])
+            changed = PatchSet(patches.text().replace("a = 2", "a = 3"))
+            self.assertNotEqual(changed.digest(), patches.digest(), "a change to the spaced file changes the digest")
+
+    def test_a_header_that_does_not_parse_is_kept(self):
+        from review_common import PatchSet
+
+        for odd in ("diff --git a/x b/y z\n@@ -1 +1 @@\n-a\n+b\n", "diff --git unknown format.md\n@@ -1 +1 @@\n-a\n+b\n"):
+            with self.subTest(odd=odd):
+                self.assertEqual(len(PatchSet(odd).parts), 1, "a header that does not parse stays, .md or not")
+        renamed = ('diff --git a/old one.py b/new one.py\n--- a/old one.py\n+++ b/new one.py\n@@ -1 +1 @@\n-a\n+b\n'
+                   'diff --git a/a b.txt b/c d.md\nsimilarity index 100%\nrename from a b.txt\nrename to "c d.md"\n'
+                   'diff --git a/x\u2028y.py b/x\u2028y.py\n--- a/x\u2028y.py\n+++ b/x\u2028y.py\n@@ -1 +1 @@\n-a\n+b\n')
+        self.assertEqual(PatchSet(renamed).files, ["new one.py", "x\u2028y.py"], "the new name; a document renamed to stays out")
+
+
 class MinorFindingsTest(HermeticTest):
     def test_at_most_three_p3_stay_and_none_of_them_is_run(self):
         findings = [finding("P3", command=f"python3 p{index}.py", observed="x") for index in range(5)]
