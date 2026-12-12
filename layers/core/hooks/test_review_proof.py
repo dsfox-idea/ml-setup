@@ -464,7 +464,7 @@ class TestsFailOnBaseTest(HermeticTest):
 
 class ReviewRoundsTest(HermeticTest):
     """Two rounds: a full review, then one of the changes since it with the earlier findings to check. A third one
-    only when the second left a P0-P1 open; otherwise the rest goes to follow-ups."""
+    only on the person's decision (--extra-round), also when the second left a P0-P1 open; the rest goes to follow-ups."""
 
     real_programs = ("git",)
 
@@ -640,14 +640,18 @@ class ReviewRoundsTest(HermeticTest):
         with self.assertRaisesRegex(review_evidence.EvidenceError, "третий круг"):
             self.review()
 
-    def test_a_third_round_checks_the_fix_of_a_blocker_the_second_found(self):
+    def test_a_blocker_left_by_the_second_round_goes_to_the_person_before_a_third(self):
         self.commit("b.py", "first = 1\n")
         self.review()
         self.commit("c.py", "second = 2\n")
         self.answers.append({"summary": "s", "findings": [finding("P1", title="a blocker", confirmed=True)]})
         self.review()
+        self.assertIn("до новых коммитов", self.output, "the person decides while dispute still works on this HEAD")
         self.commit("c.py", "second = 3\n")
-        self.review()
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "#1 P1") as refused:
+            self.review()
+        self.assertIn("пользовател", str(refused.exception))
+        self.review(extra_round="the user agreed to check the fix")
         self.assertIn("a blocker", self.calls[2][0])
 
     def test_an_open_blocker_of_the_first_round_is_run_again_in_the_second(self):

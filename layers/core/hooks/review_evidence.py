@@ -119,7 +119,7 @@ class Repository:
         return hashlib.sha256(f"{self.root}\n{merge}".encode()).hexdigest() if merge else None
 
 
-MAX_ROUNDS = 2  # a full review and one of the changes made after it (see review)
+MAX_ROUNDS = 2  # a full review and one of the changes made after it; more only with --extra-round (see review)
 SPLIT_LINES = 800  # a diff above this many changed lines of code is not reviewed without --large-diff REASON
 REVIEW_SECONDS = 1800  # a review run from the command line: no hook limit, and Codex reviews with high effort
 TEST_FILE = re.compile(r"(^|/)(tests?/|__tests__/|spec/|test_[^/]*$|[^/]*_(test|spec)\.[A-Za-z]+$|[^/]*\.(test|spec)\.[A-Za-z]+$)")
@@ -528,7 +528,7 @@ class EvidenceCommands:
             # example the first one after receipts began to record `completed`) restarts the count.
             previous = {**previous, "round": earlier.get("round", previous["round"])}
         if previous and earlier is not None and previous["round"] >= MAX_ROUNDS:
-            open_blocking = [item for index, item in enumerate(earlier["findings"], 1)
+            open_blocking = [(index, item) for index, item in enumerate(earlier["findings"], 1)
                              if blocks(item) and str(index) not in earlier.get("disputes", {})]
             delta = self.repository.patch_between(previous["head"])
             # A rename names only its new path: a module moved to a test file is not a change of tests alone.
@@ -537,6 +537,13 @@ class EvidenceCommands:
                 # Tests alone changed since: the round that reviewed the code stands for this HEAD too.
                 return self._reuse(earlier, head, base, tr("после круга {round} менялись только тесты и документы", round=previous['round']),
                                    large, patches.digest())
+            if open_blocking and not (extra_round and extra_round.strip()):
+                # Two rounds are the limit: what they leave open is the person's call, not another automatic round.
+                raise EvidenceError(
+                    tr("круги ревью исчерпаны: круг {round} (HEAD {head}) оставил P0–P1. Исправление проверит только еще один "
+                       "круг по решению пользователя: review --extra-round '<решение пользователя>':\n", round=previous["round"],
+                       head=previous["head"][:10])
+                    + "\n".join(f"- #{index} {item['priority']} {item['file']}:{item['line']} {item['title']}" for index, item in open_blocking))
             if not open_blocking and not (extra_round and extra_round.strip()):
                 raise EvidenceError(
                     tr("третий круг ревью не нужен: круг {round} (HEAD {head}) не оставил блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR, или, если без них нельзя (например, упал обязательный CI), запусти review --extra-round '<почему>'; P2/P3 — в доработки:\n", round=previous["round"],
@@ -614,6 +621,10 @@ class EvidenceCommands:
             mark = tr("✔ подтверждена: {command}", command=proof.get("command", "")) if item.get("confirmed") else proof_label(item)
             print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']} [{mark}]\n   {item['body']}")
         follow_ups = [item for item in receipt["findings"] if not blocks(item)]
+        if number >= MAX_ROUNDS and any(blocks(item) for item in receipt["findings"]):
+            # dispute works on this HEAD's receipt: the person decides before a new commit moves HEAD.
+            print(tr("Круги ревью исчерпаны, а P0–P1 остались. Покажи их пользователю до новых коммитов: по его решению "
+                     "оспорь (dispute N --reason) или исправь и запусти review --extra-round '<решение пользователя>'."))
         if number >= MAX_ROUNDS and follow_ups:
             print(tr("Доработки (в описание PR, отдельной задачей; новый круг ревью ради них не нужен):"))
             for item in follow_ups:
@@ -697,8 +708,8 @@ def main(arguments: list[str]) -> int:
             sub.add_argument("--base", help="an earlier commit to review from, e.g. after a push; it must hold every "
                                             "commit not yet in the publication base")
             sub.add_argument("--extra-round", metavar="REASON",
-                             help="one more round after the last one left no blocker, when the change cannot wait "
-                                  "(a required CI failed); the reason is shown at the gate")
+                             help="one more round after the last allowed one, on the person's decision: when it left "
+                                  "P0-P1, or when the change cannot wait (a required CI failed); the reason is shown at the gate")
             sub.add_argument("--large-diff", metavar="REASON",
                              help=f"review a diff over {SPLIT_LINES} lines of code that cannot be split into PRs; the "
                                   "reason goes to the reviewer and is shown at the gate; give it in every round")

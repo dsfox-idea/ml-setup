@@ -34,6 +34,8 @@ ENGLISH = {
     'нет ревью этого диффа': 'no review of this diff',
     'репозиторий задан в команде через GH_REPO или GH_HOST: назови его через -R': 'the command sets the repository with GH_REPO or GH_HOST: name it with -R',
     'PR публикуется в два шага: gh pr create --draft, затем gh pr ready <номер>. Хук проверяет ревью диффа PR таким, каким его видит GitHub, а до создания PR этот дифф можно только угадать.': "A PR is published in two steps: gh pr create --draft, then gh pr ready <number>. The hook checks the review of the PR's diff as GitHub has it, and before the PR exists that diff can only be guessed.",
+    'круги ревью исчерпаны: круг {round} (HEAD {head}) оставил P0–P1. Исправление проверит только еще один круг по решению пользователя: review --extra-round \'<решение пользователя>\':\n': "review rounds are used up: round {round} (HEAD {head}) left P0–P1. Only one more round, on the user's decision, checks a fix: review --extra-round '<the user\'s decision>':\n",
+    'Круги ревью исчерпаны, а P0–P1 остались. Покажи их пользователю до новых коммитов: по его решению оспорь (dispute N --reason) или исправь и запусти review --extra-round \'<решение пользователя>\'.': "Review rounds are used up and P0–P1 remain. Show them to the user before any new commit: on their decision dispute them (dispute N --reason), or fix them and run review --extra-round '<the user\'s decision>'.",
     'перепроверка доказательств ревью не прошла: запусти review еще раз': "the rerun of the review's proofs failed: run review again",
     'проверка ревью перед публикацией не выполнена: {error}': 'the review check before publishing did not run: {error}',
     'ревью этого диффа есть ({reviewer}): {summary}': 'this diff is reviewed ({reviewer}): {summary}',
@@ -41,7 +43,7 @@ ENGLISH = {
     "Ты независимый ревьюер кода. Ниже дифф pull request перед публикацией ревьюерам и его описание — это источник "
     "требований. Найди реальные дефекты.\n\nНаходка — реальный дефект: дискретный и исправимый, внесенный этим "
     "изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо "
-    "затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. Перечисли все "
+    "затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. P0–P1 — только для сценария, который случается при обычной работе человека или агента с этим кодом; дефекту, которому нужно надуманное состояние (вручную испорченные служебные файлы, команда, нарочно составленная в обход проверки, редкая настройка сервера или окружения), — не выше P2. Перечисли все "
     "находки P0–P2; P3 — не больше трех самых полезных, по убыванию пользы, body одной строкой, proof пустой. Без похвал и пересказа диффа. Запуск неинтерактивный: собеседника нет, не жди согласования "
     "плана или ответов на вопросы, сразу выполни ревью и верни ответ по схеме.\n\n{checklist}\n\n{tools}\n\nОтвет — JSON по схеме: completed (true, если ты проверил "
     "весь дифф; false, если остановился раньше, например ждешь согласования или ответа), summary "
@@ -52,7 +54,7 @@ ENGLISH = {
         "reviewers, and its description: the source of the requirements. Find real defects.\n\nA finding is a real "
         "defect: discrete and fixable, introduced by this change, affecting correctness, performance, security or "
         "maintainability, with provably affected code rather than a guess. Levels: P0 blocks, P1 urgent, P2 normal, "
-        "P3 nice to have. List every P0–P2 finding; P3: at most the three most useful, most useful first, body on one line, proof empty. "
+        "P3 nice to have. P0–P1 only for a scenario that happens when a person or an agent uses this code in an ordinary way; a defect that needs a contrived state (hand-corrupted service files, a command spelled on purpose to slip past a check, a rare server or environment setting) is P2 at most. List every P0–P2 finding; P3: at most the three most useful, most useful first, body on one line, proof empty. "
         "No praise and no retelling of the diff. The run is non-interactive: nobody will answer, so do not wait for a "
         "plan approval or answers to questions; review right away and return the answer by the schema.\n\n{checklist}"
         "\n\n{tools}\n\nThe answer is JSON by the schema: completed (true if you checked the whole diff; false if you "
