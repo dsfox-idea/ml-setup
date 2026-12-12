@@ -1253,7 +1253,7 @@ class GateOfProofTest(HermeticTest):
             if args[0] == "gh":
                 if repos is not None:
                     repos.append((env or {}).get("GH_REPO"))
-                asked = args[:3] == ["gh", "pr", "view"] and "headRefOid,baseRefOid" in args
+                asked = args[:3] == ["gh", "pr", "view"] and "headRefOid,baseRefOid,url" in args
                 return subprocess.CompletedProcess(args, 0 if reply and asked else 1, reply if asked else "", "")
             if failing and args[:2] == failing.split():
                 return subprocess.CompletedProcess(args, 128, "", "fatal: bad object")
@@ -1296,6 +1296,46 @@ class GateOfProofTest(HermeticTest):
             patches, why = self.ready(repo, "GH_REPO=o/r gh pr ready 5")
             self.assertIsNone(patches)
             self.assertIn("-R", why)
+
+    def stacked(self, repo: Path, base: str, reviewed: dict | None, url: str = "https://github.com/o/r/pull/5"):
+        """check() of `gh pr ready 5` for the PR feature -> `base`, the default branch main, and a review on record
+        only of the diff named in `reviewed` (digest -> receipt)."""
+        import codex_publish_gate
+        from review_common import Publication
+
+        real = codex_publish_gate.run
+        commit = {name: git("rev-parse", name, cwd=repo).strip() for name in ("feature", base, "main")}
+
+        def run(args, cwd, timeout=300, env=None):
+            if args[:3] == ["gh", "pr", "view"]:
+                return subprocess.CompletedProcess(args, 0, f"{commit['feature']} {commit[base]} {url}\n", "")
+            host, owner, name = url.split("/")[2:5]
+            if args[:5] == ["gh", "api", "--hostname", host, f"repos/{owner}/{name}/commits/HEAD"]:
+                return subprocess.CompletedProcess(args, 0, commit["main"] + "\n", "")
+            return real(args, cwd, timeout, env)
+
+        store = mock.Mock(**{"review_by_digest.side_effect": lambda digest: (reviewed or {}).get(digest)})
+        with mock.patch.object(codex_publish_gate, "run", run), mock.patch.object(codex_publish_gate, "ReceiptStore", return_value=store), \
+                mock.patch.object(codex_publish_gate, "STATE_DIR", repo / ".state"), mock.patch.object(codex_publish_gate, "LOG", repo / ".state" / "log"):
+            return codex_publish_gate.PublishGate(Publication.parse("gh pr ready 5", repo)).check()
+
+    def test_a_stacked_pr_may_have_the_whole_stack_reviewed(self):
+        clean = {"reviewer": "R", "summary": "stack reviewed", "findings": []}
+        with tempfile.TemporaryDirectory() as directory:
+            repo = self.repository(directory)
+            git("branch", "lower", "feature~1", cwd=repo)  # the PR under this one: c; this PR: d
+            whole = review_evidence.Repository(repo).patch("main").digest()  # review on the top branch, from main
+            decision, message = self.stacked(repo, "lower", {whole: clean})
+            self.assertEqual(decision, "allow")
+            self.assertIn("stack reviewed", message)
+            # The default branch is asked where the PR lives: its host and repository, from GitHub's address of it.
+            self.assertEqual(self.stacked(repo, "lower", {whole: clean}, url="https://ghe.example.org/team/tool/pull/5")[0], "allow")
+            blocked = {**clean, "findings": [finding(priority="P1", confirmed=True)]}
+            self.assertEqual(self.stacked(repo, "lower", {whole: blocked})[0], "deny", "the stack's blockers count")
+            self.assertEqual(self.stacked(repo, "lower", None)[0], "deny")
+            # A base older than the default branch: the stack from main lacks the PR's commit b.
+            git("branch", "old", "main~1", cwd=repo)
+            self.assertEqual(self.stacked(repo, "old", {whole: clean})[0], "deny")
 
     def test_gh_pr_ready_publishes_the_pr_as_github_has_it(self):
         with tempfile.TemporaryDirectory() as directory:
