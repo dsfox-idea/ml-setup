@@ -894,14 +894,32 @@ class PatchSet:
         for chunk in re.split(r"(?=^diff --git )", patch, flags=re.MULTILINE):
             if not chunk.startswith("diff --git "):
                 continue
-            header = HEADER.match(chunk.splitlines()[0])
-            if header is None:
-                continue
-            name = header.group("quoted") or header.group("plain")
+            name = self.name(chunk)
             if Path(name).suffix.lower() in DOC_SUFFIXES:
                 continue
             self.parts.append(chunk)
             self.files.append(name)
+
+    @staticmethod
+    def name(chunk: str) -> str:
+        """The file a per-file patch changes. A header that does not parse is never dropped: a file left out of the
+        parts would be out of the review and the digest, so a change to it would pass unreviewed. `diff --git a/x y
+        b/x y` (git quotes no spaces) names the file twice; a rename with spaces names it in its --- / +++ lines."""
+        lines = chunk.splitlines()
+        header = HEADER.match(lines[0])
+        if header:
+            return header.group("quoted") or header.group("plain")
+        rest = lines[0][len("diff --git "):]
+        middle = len(rest) // 2
+        if rest[:2] == "a/" and rest[middle:middle + 3] == " b/" and rest[2:middle] == rest[middle + 3:]:
+            return rest[middle + 3:]
+        for line in lines[1:]:
+            if line.startswith("@@"):
+                break
+            for prefix in ("+++ b/", "rename to ", "copy to ", "--- a/"):
+                if line.startswith(prefix):
+                    return line[len(prefix):].rstrip("\t")
+        return rest
 
     @property
     def truncated(self) -> bool:

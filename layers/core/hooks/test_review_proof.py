@@ -53,6 +53,37 @@ class ChangedLinesTest(HermeticTest):
         self.assertEqual(PatchSet(patch).changed_lines(), 5)
 
 
+class SpacedPathsTest(HermeticTest):
+    """A file whose path holds a space is in the review and the digest like any other: git does not quote spaces,
+    and a header that did not parse used to drop the file, so a change to it passed unreviewed."""
+
+    def test_a_file_with_a_space_counts_in_a_real_diff(self):
+        from review_common import PatchSet
+
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            git("init", "-q", "-b", "main", cwd=repo)
+            (repo / "two words.py").write_text("a = 1\n")
+            (repo / "old name.py").write_text("x = 1\n" * 20)
+            git("add", ".", cwd=repo)
+            git("commit", "-q", "-m", "base", cwd=repo)
+            git("checkout", "-q", "-b", "feature", cwd=repo)
+            (repo / "two words.py").write_text("a = 2\n")
+            git("mv", "old name.py", "new name.py", cwd=repo)
+            (repo / "new name.py").write_text("x = 1\n" * 19 + "x = 2\n")
+            git("commit", "-qam", "change", cwd=repo)
+            patches = review_evidence.Repository(repo).patch("main")
+            self.assertEqual(sorted(patches.files), ["new name.py", "two words.py"])
+            changed = PatchSet(patches.text().replace("a = 2", "a = 3"))
+            self.assertNotEqual(changed.digest(), patches.digest(), "a change to the spaced file changes the digest")
+
+    def test_a_header_that_does_not_parse_is_kept(self):
+        from review_common import PatchSet
+
+        odd = "diff --git a/x b/y z\n@@ -1 +1 @@\n-a\n+b\n"
+        self.assertEqual(len(PatchSet(odd).parts), 1)
+
+
 class MinorFindingsTest(HermeticTest):
     def test_at_most_three_p3_stay_and_none_of_them_is_run(self):
         findings = [finding("P3", command=f"python3 p{index}.py", observed="x") for index in range(5)]
