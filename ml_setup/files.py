@@ -142,6 +142,7 @@ class FileWriter:
         Files edited by hand stay.
         """
         pending = set(self.ledger.pending)  # writes a killed run started: the setup's, whatever the digest says
+        removed: list[Path] = []
         for name in [*self.ledger.files, *(name for name in self.ledger.pending if name not in self.ledger.files)]:
             path = Path(name)
             if path in keep:
@@ -156,12 +157,28 @@ class FileWriter:
                 else:
                     self.changes.append(Change(ChangeKind.REMOVED, tr("удален (больше не входит в сетап): {path}", path=path)))
                     self.journal.remove(path)
+                    removed.append(path)
             elif path.exists():
                 self.changes.append(Change(ChangeKind.KEPT, tr("оставлен, есть твои правки: {path}", path=path)))
             self.ledger.files.pop(name, None)
             self.ledger.replaced_files.pop(name, None)
             if name in self.ledger.pending:
                 self.ledger.pending.remove(name)
+        self._prune(removed)
+
+    def _prune(self, removed: list[Path]) -> None:
+        """Folders the removal left empty (a dropped skill's ~/.codex/skills/<name>), up the path. Never a folder within
+        two levels of home (~/.codex, ~/.codex/skills): the agents and the person own those."""
+        if self.dry_run:
+            return
+        for path in removed:
+            folder = path.parent
+            while folder.is_relative_to(self.home) and len(folder.relative_to(self.home).parts) > 2:
+                try:
+                    folder.rmdir()  # only an empty folder goes
+                except OSError:
+                    break
+                folder = folder.parent
 
 
 class ManagedBlock:
