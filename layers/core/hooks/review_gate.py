@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import ShellCommand, run, windows_drive_path  # noqa: E402
+from review_common import GitAdapter, ShellCommand, run, windows_drive_path  # noqa: E402
 from review_evidence import Evidence, EvidenceError, Repository  # noqa: E402
 
 DEADLINE = 50  # seconds, inside the hook timeout of layer.json (tests/test_hook_budgets.py)
@@ -736,10 +736,10 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
         if topic_edit(words):
             # Values can arrive as globs, CSV quoting or through xargs: an agent adds no topics at all.
             found.append(("topic", None, default_host, directory))
-        elif words[1:2] == ["pr"]:
-            rest, index = words[2:], 0
+        elif (plain := GitAdapter.gh_words(words)[0])[1:2] == ["pr"]:  # -R may stand before the command group too
+            rest, index = plain[2:], 0
             while index < len(rest) and rest[index].startswith("-"):
-                index += 2 if rest[index] in ("-R", "--repo") else 1
+                index += 1
             if rest[index:index + 1] == ["merge"]:
                 found.append(("merge", None, default_host, directory))
         elif words[1:2] == ["api"]:
@@ -755,9 +755,7 @@ def gated_directory(command: str, cwd: Path, pull_requests=OpenPullRequest) -> P
     """The directory of the first command of the line that publishes code to reviewers, or None."""
     for words, directory in ShellCommand(command).launched(cwd, {"git", "gh"}):
         if Path(words[0]).name == "gh":
-            if words[1:3] == ["pr", "ready"] and "--undo" not in words:
-                return directory
-            if words[1:3] == ["pr", "create"] and not set(words[3:]) & {"--draft", "-d"}:
+            if GitAdapter().match(words, directory):  # gh pr create (not a draft) or gh pr ready, as gh reads the options
                 return directory
             continue
         subcommand, directory = git_subcommand(words, directory)

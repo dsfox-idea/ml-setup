@@ -32,6 +32,8 @@ ENGLISH = {
     'коммита {missing} нет в этом клоне: git fetch origin': 'commit {missing} is not in this clone: git fetch origin',
     'у {head} и базы {base} нет общего коммита': '{head} and the base {base} share no commit',
     'нет ревью этого диффа': 'no review of this diff',
+    'репозиторий задан в команде через GH_REPO или GH_HOST: назови его через -R': 'the command sets the repository with GH_REPO or GH_HOST: name it with -R',
+    'PR публикуется в два шага: gh pr create --draft, затем gh pr ready <номер>. Хук проверяет ревью диффа PR таким, каким его видит GitHub, а до создания PR этот дифф можно только угадать.': "A PR is published in two steps: gh pr create --draft, then gh pr ready <number>. The hook checks the review of the PR's diff as GitHub has it, and before the PR exists that diff can only be guessed.",
     'круги ревью исчерпаны: круг {round} (HEAD {head}) оставил P0–P1. Исправление проверит только еще один круг по решению пользователя: review --extra-round \'<решение пользователя>\':\n': "review rounds are used up: round {round} (HEAD {head}) left P0–P1. Only one more round, on the user's decision, checks a fix: review --extra-round '<the user\'s decision>':\n",
     'Круги ревью исчерпаны, а P0–P1 остались. Покажи их пользователю до новых коммитов: по его решению оспорь (dispute N --reason) или исправь и запусти review --extra-round \'<решение пользователя>\'.': "Review rounds are used up and P0–P1 remain. Show them to the user before any new commit: on their decision dispute them (dispute N --reason), or fix them and run review --extra-round '<the user\'s decision>'.",
     'перепроверка доказательств ревью не прошла: запусти review еще раз': "the rerun of the review's proofs failed: run review again",

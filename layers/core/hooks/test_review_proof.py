@@ -1189,7 +1189,7 @@ class GateOfProofTest(HermeticTest):
                 mock.patch.object(codex_publish_gate, "LOG", Path(directory) / "gate.log"), \
                 mock.patch.object(codex_publish_gate, "ReceiptStore", return_value=store), \
                 mock.patch.object(codex_publish_gate.PublishGate, "published", return_value=(None if why else patches, why)):
-            return codex_publish_gate.PublishGate(Publication("gh", "create", Path(directory), None, "main", None)).check()
+            return codex_publish_gate.PublishGate(Publication("gh", "publish", Path(directory), "5", None, None)).check()
 
     def test_a_review_of_exactly_this_diff_lets_the_publication_through(self):
         for receipt in ({"reviewer": "Codex: current, infra, security (gpt, high)", "summary": "clean", "findings": [finding(priority="P3")]},
@@ -1230,26 +1230,38 @@ class GateOfProofTest(HermeticTest):
             git("commit", "-q", "-m", name, cwd=repo)
         return repo
 
-    def published(self, repo: Path, command: str, cwd: Path | None = None, github: dict | None = None, failing: str = ""):
-        """The hook's diff for `command`, with gh answering as GitHub would for this repository: its default branch
-        is main and its branches are the local ones (`github` overrides answers by the first words after gh)."""
+    def test_a_direct_gh_pr_create_is_refused_for_a_draft_and_gh_pr_ready(self):
+        import codex_publish_gate
+        from review_common import Publication
+
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(codex_publish_gate, "run") as run:
+            for command in ("gh pr create --fill", "gh pr create -B main --head feature", "gh -R o/r pr create"):
+                with self.subTest(command=command):
+                    decision, message = codex_publish_gate.PublishGate(Publication.parse(command, Path(directory))).check()
+                    self.assertEqual(decision, "deny")
+                    self.assertIn("gh pr create --draft", message)
+                    self.assertIn("gh pr ready", message)
+            run.assert_not_called()  # nothing is guessed about a PR that does not exist yet
+
+    def ready(self, repo: Path, command: str, head: str = "feature", base: str = "main", repos: list | None = None,
+              answer: str | None = None, failing: str = "", cwd: Path | None = None):
+        """The hook's diff for `command`, with GitHub's PR at `head` against `base` (`answer` overrides gh's reply);
+        `repos` collects GH_REPO of each gh call."""
         import codex_publish_gate
         from review_common import Publication
 
         real = codex_publish_gate.run
+        reply = answer if answer is not None else f"{git('rev-parse', head, cwd=repo).strip()} {git('rev-parse', base, cwd=repo).strip()}\n"
 
-        def run(args, cwd, timeout=300):
+        def run(args, cwd, timeout=300, env=None):
+            if args[0] == "gh":
+                if repos is not None:
+                    repos.append((env or {}).get("GH_REPO"))
+                asked = args[:3] == ["gh", "pr", "view"] and "headRefOid,baseRefOid,url" in args
+                return subprocess.CompletedProcess(args, 0 if reply and asked else 1, reply if asked else "", "")
             if failing and args[:2] == failing.split():
                 return subprocess.CompletedProcess(args, 128, "", "fatal: bad object")
-            for words, answer in (github or {}).items():
-                if args[1:1 + len(words.split())] == words.split():
-                    return subprocess.CompletedProcess(args, 0 if answer else 1, answer, "")
-            if args[:3] == ["gh", "repo", "view"]:
-                return subprocess.CompletedProcess(args, 0, "main\n", "")
-            if args[:2] == ["gh", "api"]:
-                name = args[2].split("/branches/", 1)[1]
-                return subprocess.CompletedProcess(args, 0, git("rev-parse", name, cwd=repo), "")
-            return real(args, cwd, timeout)
+            return real(args, cwd, timeout, env)
 
         with mock.patch.object(codex_publish_gate, "run", run):
             return codex_publish_gate.PublishGate(Publication.parse(command, cwd or repo)).published()
@@ -1258,69 +1270,87 @@ class GateOfProofTest(HermeticTest):
         with tempfile.TemporaryDirectory() as directory:
             repo = self.repository(directory)
             reviewed = review_evidence.Repository(repo).patch("main")
-            patches, why = self.published(repo, "gh pr create --base main")
+            patches, why = self.ready(repo, "gh pr ready 5")
             self.assertEqual((patches.digest(), why), (reviewed.digest(), ""))
             self.assertEqual(patches.files, ["c.py", "d.py"])
-            # main moved forward over the PR's first commit: the PR now publishes another, smaller diff.
-            git("branch", "-f", "main", "feature~1", cwd=repo)
-            self.assertNotEqual(self.published(repo, "gh pr create --base main")[0].digest(), reviewed.digest())
             # From a subdirectory, with diffs relative to it by configuration: still the whole diff.
             (repo / "sub").mkdir()
             git("config", "diff.relative", "true", cwd=repo)
-            self.assertEqual(self.published(repo, "gh pr create", cwd=repo / "sub")[0].files, ["d.py"])
+            self.assertEqual(self.ready(repo, "gh pr ready 5", base="feature~1", cwd=repo / "sub")[0].files, ["d.py"])
 
     def test_without_an_answer_from_github_or_git_the_publication_waits(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = self.repository(directory)
-            for command, github in (("gh pr create", {"repo view": ""}), ("gh pr create -B main", {"api": ""}),
-                                    ("gh pr ready 5", {"pr view": ""})):
-                with self.subTest(command=command):
-                    patches, why = self.published(repo, command, github=github)
-                    self.assertIsNone(patches)
-                    self.assertIn("GitHub", why)
-            patches, why = self.published(repo, "gh pr create -B main", failing="git diff")
+            patches, why = self.ready(repo, "gh pr ready 5", answer="")
+            self.assertIsNone(patches)
+            self.assertIn("GitHub", why)
+            patches, why = self.ready(repo, "gh pr ready 5", failing="git diff")
             self.assertIsNone(patches, "a failed git diff is not an empty diff")
             self.assertIn("bad object", why)
 
-    def test_gh_pr_create_publishes_head_against_the_base_gh_picks(self):
+    def test_the_repository_the_command_names_is_the_one_asked(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = self.repository(directory)
-            git("branch", "release", "main~1", cwd=repo)
-            # Without --base gh takes the branch's gh-merge-base.
-            git("config", "branch.feature.gh-merge-base", "release", cwd=repo)
-            self.assertEqual(self.published(repo, "gh pr create")[0].files, ["b.py", "c.py", "d.py"])
-            self.assertEqual(self.published(repo, "gh pr create -B main")[0].files, ["c.py", "d.py"])
-            # --head names the published branch, whatever is checked out.
-            git("checkout", "-q", "main", cwd=repo)
-            self.assertEqual(self.published(repo, "gh pr create -B main --head feature")[0].files, ["c.py", "d.py"])
-            self.assertEqual(self.published(repo, "gh pr create -Bmain -Hfeature")[0].files, ["c.py", "d.py"], "attached values")
-            self.assertEqual(self.published(repo, "gh pr create -B main")[0].files, [])
-            patches, why = self.published(repo, "gh pr create -B main -H someone:feature")
+            for command, slug in (("gh pr ready 5 --repo o/r", "o/r"), ("gh -R ghe.example.org/o/r pr ready 5", "ghe.example.org/o/r"),
+                                  ("gh pr ready 5", None)):
+                with self.subTest(command=command):
+                    repos = []
+                    self.assertIsNotNone(self.ready(repo, command, repos=repos)[0])
+                    self.assertEqual(repos, [slug], "gh asks the named repository, on its host")
+            patches, why = self.ready(repo, "GH_REPO=o/r gh pr ready 5")
             self.assertIsNone(patches)
-            self.assertIn("git fetch origin", why)
+            self.assertIn("-R", why)
+
+    def stacked(self, repo: Path, base: str, reviewed: dict | None, url: str = "https://github.com/o/r/pull/5"):
+        """check() of `gh pr ready 5` for the PR feature -> `base`, the default branch main, and a review on record
+        only of the diff named in `reviewed` (digest -> receipt)."""
+        import codex_publish_gate
+        from review_common import Publication
+
+        real = codex_publish_gate.run
+        commit = {name: git("rev-parse", name, cwd=repo).strip() for name in ("feature", base, "main")}
+
+        def run(args, cwd, timeout=300, env=None):
+            if args[:3] == ["gh", "pr", "view"]:
+                return subprocess.CompletedProcess(args, 0, f"{commit['feature']} {commit[base]} {url}\n", "")
+            host, owner, name = url.split("/")[2:5]
+            if args[:5] == ["gh", "api", "--hostname", host, f"repos/{owner}/{name}/commits/HEAD"]:
+                return subprocess.CompletedProcess(args, 0, commit["main"] + "\n", "")
+            return real(args, cwd, timeout, env)
+
+        store = mock.Mock(**{"review_by_digest.side_effect": lambda digest: (reviewed or {}).get(digest)})
+        with mock.patch.object(codex_publish_gate, "run", run), mock.patch.object(codex_publish_gate, "ReceiptStore", return_value=store), \
+                mock.patch.object(codex_publish_gate, "STATE_DIR", repo / ".state"), mock.patch.object(codex_publish_gate, "LOG", repo / ".state" / "log"):
+            return codex_publish_gate.PublishGate(Publication.parse("gh pr ready 5", repo)).check()
+
+    def test_a_stacked_pr_may_have_the_whole_stack_reviewed(self):
+        clean = {"reviewer": "R", "summary": "stack reviewed", "findings": []}
+        with tempfile.TemporaryDirectory() as directory:
+            repo = self.repository(directory)
+            git("branch", "lower", "feature~1", cwd=repo)  # the PR under this one: c; this PR: d
+            whole = review_evidence.Repository(repo).patch("main").digest()  # review on the top branch, from main
+            decision, message = self.stacked(repo, "lower", {whole: clean})
+            self.assertEqual(decision, "allow")
+            self.assertIn("stack reviewed", message)
+            # The default branch is asked where the PR lives: its host and repository, from GitHub's address of it.
+            self.assertEqual(self.stacked(repo, "lower", {whole: clean}, url="https://ghe.example.org/team/tool/pull/5")[0], "allow")
+            blocked = {**clean, "findings": [finding(priority="P1", confirmed=True)]}
+            self.assertEqual(self.stacked(repo, "lower", {whole: blocked})[0], "deny", "the stack's blockers count")
+            self.assertEqual(self.stacked(repo, "lower", None)[0], "deny")
+            # A base older than the default branch: the stack from main lacks the PR's commit b.
+            git("branch", "old", "main~1", cwd=repo)
+            self.assertEqual(self.stacked(repo, "old", {whole: clean})[0], "deny")
 
     def test_gh_pr_ready_publishes_the_pr_as_github_has_it(self):
-        import codex_publish_gate
-
         with tempfile.TemporaryDirectory() as directory:
             repo = self.repository(directory)
-            head, base = git("rev-parse", "feature", cwd=repo).strip(), git("rev-parse", "main", cwd=repo).strip()
+            head = git("rev-parse", "feature", cwd=repo).strip()
             git("checkout", "-q", "main", cwd=repo)  # the local branch is not the PR's: GitHub's commits decide
-            real = codex_publish_gate.run
-
-            def run(args, cwd, timeout=300, answer=f"{head} {base}\n"):
-                if args[:3] == ["gh", "pr", "view"]:
-                    return subprocess.CompletedProcess(args, 0, answer, "")
-                return real(args, cwd, timeout)
-
-            with mock.patch.object(codex_publish_gate, "run", run):
-                self.assertEqual(self.published(repo, "gh pr ready 5")[0].files, ["c.py", "d.py"])
-            with mock.patch.object(codex_publish_gate, "run", lambda args, cwd, timeout=300: run(args, cwd, timeout, f"{head} {'f' * 40}\n")):
-                patches, why = self.published(repo, "gh pr ready 5")
-                self.assertIsNone(patches)
-                self.assertIn("f" * 40, why, "the missing base commit is named")
-            with mock.patch.object(codex_publish_gate, "run", lambda args, cwd, timeout=300: run(args, cwd, timeout, "")):
-                self.assertIsNone(self.published(repo, "gh pr ready")[0])
+            self.assertEqual(self.ready(repo, "gh pr ready 5")[0].files, ["c.py", "d.py"])
+            patches, why = self.ready(repo, "gh pr ready 5", answer=f"{head} {'f' * 40}\n")
+            self.assertIsNone(patches)
+            self.assertIn("f" * 40, why, "the missing base commit is named")
+            self.assertIsNone(self.ready(repo, "gh pr ready", answer="")[0])
 
     def test_the_removed_manual_mode_fails_instead_of_passing_silently(self):
         script = Path(__file__).resolve().parent / "codex_publish_gate.py"

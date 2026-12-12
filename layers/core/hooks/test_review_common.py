@@ -53,6 +53,21 @@ class GitPublicationTest(HermeticTest):
         ready = self.parse("cd /tmp/other && gh pr ready 12")
         self.assertEqual((ready.action, ready.pr, ready.repo), ("publish", "12", Path("/tmp/other")))
 
+    def test_the_repository_option_is_read_wherever_gh_takes_it(self):
+        for command in ("gh -R o/r pr ready 12", "gh pr -R o/r ready 12", "gh pr ready -R o/r 12", "gh pr ready 12 --repo o/r",
+                        "gh pr ready --repo=o/r 12", "gh pr ready -Ro/r 12", "gh pr ready -R=o/r 12"):
+            with self.subTest(command=command):
+                ready = self.parse(command)
+                self.assertEqual((ready.action, ready.pr, ready.slug), ("publish", "12", "o/r"))
+        created = self.parse("gh --repo o/r pr create -B main")
+        self.assertEqual((created.action, created.base, created.slug), ("create", "main", "o/r"))
+        self.assertIsNone(self.parse("gh pr ready 12").slug)
+        # The shell hands gh a repository from the line: the hook cannot see which.
+        for command in ("GH_REPO=o/r gh pr ready 12", "export GH_HOST=h; gh pr create", "export GH_\\REPO=o/r; gh pr ready 12",
+                        "export 'GH_'\"REPO\"=o/r; gh pr ready 12", 'export "$x"GH_REPO=o/r; gh pr ready 12'):
+            with self.subTest(command=command):
+                self.assertEqual(self.parse(command).slug, Publication.UNKNOWN_REPO)
+
     def test_timeout_options_do_not_hide_the_program(self):
         for command in ("timeout 60 gh pr ready 12", "timeout -k 5 60 gh pr ready 12",
                         "timeout --preserve-status -s KILL 1m gh pr ready 12", "timeout -vk 5 60 gh pr ready 12",
@@ -62,9 +77,20 @@ class GitPublicationTest(HermeticTest):
                 self.assertEqual(self.parse(command).pr, "12")
 
     def test_drafts_and_other_commands_are_not_publications(self):
-        for command in ("gh pr create --draft", "gh pr view 3", "git push", "echo 'gh pr ready'", "vcsx pr publish 7"):
+        for command in ("gh pr create --draft", "gh pr view 3", "git push", "echo 'gh pr ready'", "vcsx pr publish 7",
+                        "gh pr create --draft=true --fill", "gh pr create -fd", "gh pr new -d", "gh pr create -tTitle -d",
+                        "gh pr create --help", "gh pr create -h", "gh pr create --dry-run -H topic", "gh pr ready --help",
+                        "gh pr ready 5 --undo", "gh -R o/r pr create --draft"):
             with self.subTest(command=command):
                 self.assertIsNone(self.parse(command))
+
+    def test_an_option_value_is_never_taken_for_a_switch(self):
+        # gh reads these as a PR titled "--draft", a value of -t, and switches it does not have: all publish.
+        for command in ("gh pr create --title --draft", "gh pr create -t -d", "gh pr create --body -d", "gh pr new --fill",
+                        "gh pr create --draft=false", "gh pr create --bogus --draft", "gh pr create -dx"):
+            with self.subTest(command=command):
+                self.assertEqual(self.parse(command).action, "create")
+        self.assertEqual(self.parse("gh pr ready --undo=false 5").pr, "5")
 
 
 class ShellCommandOrderTest(HermeticTest):
