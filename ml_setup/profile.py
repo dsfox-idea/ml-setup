@@ -7,7 +7,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 AGENTS = ("claude", "codex")
-SKIPPABLE_STEPS = ("plugins", "logins", "gh", "codex_security")
+SKIPPABLE_STEPS = ("plugins", "logins", "gh")
+RETIRED_STEPS = ("codex_security",)  # steps the setup no longer has: a saved choice of them is dropped
 ADDRESS_FORMS = ("male", "female", "neutral")
 LANGUAGES = ("ru", "en")
 PERMISSION_MODES = ("auto", "default")
@@ -61,6 +62,8 @@ class Profile:
             return None
         data = json.loads(path.read_text(encoding="utf-8"))
         known = {key: value for key, value in data.items() if key in cls.__dataclass_fields__}
+        if isinstance(known.get("skipped_steps"), list):
+            known["skipped_steps"] = [step for step in known["skipped_steps"] if step not in RETIRED_STEPS]
         return cls(**known)
 
     @classmethod
