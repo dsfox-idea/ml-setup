@@ -39,7 +39,9 @@ SAYS = {
 LANGUAGE = "ru"
 
 
-CATALOG_SKILLS = ("code-review-skill", "openhands-code-review", "blast-radius", "differential-review", "fp-check")
+# The skills the catalog ships, read from it: a list kept here drifted from it.
+CATALOG = json.loads((REPOSITORY / "skills" / "catalog.json").read_text(encoding="utf-8"))
+CATALOG_SKILLS = tuple(entry["name"] for entry in CATALOG)
 
 def says(what: str) -> str:
     return SAYS[what][LANGUAGE]
@@ -98,8 +100,9 @@ def check_installed(agents: list[str]) -> None:
         assert {"context7", "playwright", "chrome-devtools", "excalidraw"} <= codex_servers(), f"Codex MCP: {codex_servers()}"
         for skill in ("use-statem", *CATALOG_SKILLS):
             assert (CODEX / "skills" / skill / "SKILL.md").is_file(), f"Codex skill {skill} missing"
-        for skill in CATALOG_SKILLS[1:]:  # a folder of a larger repository carries that repository's license
-            assert (CODEX / "skills" / skill / "LICENSE").is_file(), f"Codex skill {skill} without its license"
+        for entry in CATALOG:  # a folder of a larger repository carries that repository's license
+            if entry.get("license"):
+                assert (CODEX / "skills" / entry["name"] / "LICENSE").is_file(), f"Codex skill {entry['name']} without its license"
         assert any("review_gate.py" in command for command in hook_commands(CODEX / "hooks.json")), "Codex review gate missing"
     for hooks in (HOME / ".claude" / "settings.json", CODEX / "hooks.json"):
         for command in hook_commands(hooks):
