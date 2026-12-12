@@ -177,8 +177,8 @@ ENGLISH = {
     "--base {base} не покрывает коммиты HEAD, которых нет в {default}":
         "--base {base} does not cover the commits of HEAD that are not in {default}",
     "✔ подтверждена: {command}": "✔ confirmed: {command}",
-    "Доработки (в описание PR, отдельной задачей; новый круг ревью ради них не нужен):":
-        "Follow-ups (into the PR description, as a separate task; they need no new review round):",
+    "Доработки (в описание PR; в этом PR их не исправляй, новый круг ради них не нужен):":
+        "Follow-ups (into the PR description; do not fix them in this PR, they need no new review round):",
     "на базе {base} тесты падают и без новых тестов (копии не хватает файлов вне git?): проверка на старом коде "
     "невозможна":
         "on the base {base} the tests fail without the new tests too (the copy lacks files outside git?): the check "
