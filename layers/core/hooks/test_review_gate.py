@@ -294,7 +294,8 @@ class ReviewGateTest(HermeticTest):
 
     def test_a_push_to_an_open_pr_needs_the_tests_and_a_publication_also_the_review(self):
         for command, open_in, kinds in (("git push", ["/tmp/repo"], ("test",)), ("gh pr ready 12", [], ("test", "review")),
-                                        ("gh pr create --fill", [], ("test", "review"))):
+                                        ("gh pr create --fill", [], ("test", "review")),
+                                        ("git push && gh pr ready 12", ["/tmp/repo"], ("test", "review"))):
             with self.subTest(command=command):
                 evidence = mock.Mock(**{"verdict.return_value": mock.Mock(passed=True, problems=[], warnings=[])})
                 self.decide(command, evidence, open_in=open_in)

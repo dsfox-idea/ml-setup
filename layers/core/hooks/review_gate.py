@@ -756,7 +756,9 @@ PUSH_TO_PR = ("test",)  # a push to the branch of an open PR: the review was nee
 
 
 def gated(command: str, cwd: Path, pull_requests=OpenPullRequest) -> tuple[Path, tuple[str, ...]] | None:
-    """The directory of the first command of the line that publishes code to reviewers and the evidence it needs."""
+    """Where the line publishes code to reviewers and the evidence it needs: a PR publication anywhere in the line
+    needs the review (`git push && gh pr ready` must not pass on the push's rule), else the first push to an open PR."""
+    pushed = None
     for words, directory in ShellCommand(command).launched(cwd, {"git", "gh"}):
         if Path(words[0]).name == "gh":
             if GitAdapter().match(words, directory):  # gh pr create (not a draft) or gh pr ready, as gh reads the options
@@ -767,9 +769,10 @@ def gated(command: str, cwd: Path, pull_requests=OpenPullRequest) -> tuple[Path,
             continue
         branches = pushed_branches(words[words.index("push") + 1:])
         # A directory the hook cannot resolve says nothing about open PRs: the evidence check decides.
-        if branches and (unresolved(str(directory)) or any(pull_requests.exists(directory, branch) for branch in branches)):
-            return directory, PUSH_TO_PR
-    return None
+        if pushed is None and branches and (unresolved(str(directory))
+                                            or any(pull_requests.exists(directory, branch) for branch in branches)):
+            pushed = directory, PUSH_TO_PR
+    return pushed
 
 
 def gated_directory(command: str, cwd: Path, pull_requests=OpenPullRequest) -> Path | None:
