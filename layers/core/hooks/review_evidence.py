@@ -34,7 +34,7 @@ import shutil  # noqa: E402
 
 from review_common import (  # noqa: E402
     BLOCKING, DESCRIPTION_CHARS, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, PatchSet, Publication, PullRequestSource,
-    ReviewPrompt, ReviewSandbox, SpecialistPanel, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
+    ReviewPrompt, ReviewSandbox, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
 from hook_text import tr  # noqa: E402
 
@@ -223,21 +223,17 @@ def stated_reason(store: "ReceiptStore", head: str) -> str:
 
 
 class ReviewerChoice:
-    """The Codex specialists (review_common.SPECIALISTS) when Codex is installed and signed in, otherwise a fresh
-    headless Claude with the setup's own checklist only.
+    """One Codex with the setup's checklist when Codex is installed and signed in, otherwise a fresh headless Claude
+    with the same checklist.
 
     A Codex that fails during the review is an error to retry, never a silent switch to Claude."""
 
     @staticmethod
     def make(workdir: Path, repository: "Repository | None" = None, diff_base: str | None = None):
         if CodexReviewer.available():
-            if repository is None:
-                return CodexReviewer(workdir, ReviewPrompt.from_checklist())
-            return SpecialistPanel(workdir, repository.root, repository.adapter, diff_base or repository.default_base())
+            return CodexReviewer(workdir, ReviewPrompt.from_checklist())
         if shutil.which("claude"):
-            reviewer = ClaudeReviewer(workdir)
-            reviewer.warnings.append(tr("специалисты работают только в Codex: ревью сделал Claude с основным чек-листом"))
-            return reviewer
+            return ClaudeReviewer(workdir)
         raise EvidenceError("no reviewer: Codex is not installed or not signed in (codex login), and claude is not on PATH")
 
 
@@ -406,12 +402,6 @@ class Evidence:
             read = receipt["skills_read"]
             verdict.summary.append(tr("прочитаны скиллы: {skills}", skills=", ".join(read)) if read
                                    else tr("ревьюер не открыл ни одного скилла"))
-        for specialist in receipt.get("specialists", []):
-            opened = {read.split("/", 1)[0] for read in specialist.get("skills_read", [])}
-            missed = [skill for skill in specialist.get("skills", []) if skill not in opened]
-            if missed:
-                verdict.warnings.append(tr("специалист {name} не открыл свои скиллы: {skills}", name=specialist.get("name"),
-                                           skills=", ".join(missed)))
         for index in unconfirmed:
             item = findings[index - 1]
             verdict.warnings.append(tr("не подтверждена запуском, публикацию не останавливает: #{index} {priority} {file}:{line} — {title}", index=index, priority=item['priority'], file=item['file'], line=item['line'], title=item['title']))
@@ -597,8 +587,6 @@ class EvidenceCommands:
             "warnings": list(reviewer.warnings),
             # Skill files the reviewer opened (Codex only): which instructions it actually followed.
             **observed,
-            # Each specialist of the panel: its summary, time, warnings, the skills it was given and the ones it opened.
-            **({"specialists": reviewer.specialists} if isinstance(getattr(reviewer, "specialists", None), list) else {}),
             "large_diff": large,
             "round": number,
             "extra_round": (extra_round or "").strip() if number > MAX_ROUNDS else "",
