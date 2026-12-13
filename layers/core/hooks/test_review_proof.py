@@ -90,13 +90,19 @@ class SpacedPathsTest(HermeticTest):
 
 
 class MinorFindingsTest(HermeticTest):
-    def test_at_most_three_p3_stay_and_none_of_them_is_run(self):
+    def test_at_most_three_p3_stay_and_only_p0_p1_are_run(self):
         findings = [finding("P3", command=f"python3 p{index}.py", observed="x") for index in range(5)]
         findings.insert(2, finding("P2", command="python3 two.py", observed="y"))
         findings.append(finding("P1", command="python3 one.py", observed="z"))
+        findings.append(finding("P0", command="python3 zero.py", observed="w"))
         review_common.cap_minor(findings)
-        self.assertEqual([item["priority"] for item in findings], ["P3", "P3", "P2", "P3", "P1"])
-        self.assertEqual([item["proof"]["command"] for item in findings], ["", "", "python3 two.py", "", "python3 one.py"])
+        self.assertEqual([item["priority"] for item in findings], ["P3", "P3", "P2", "P3", "P1", "P0"])
+        self.assertEqual([item["proof"]["command"] for item in findings], ["", "", "", "", "python3 one.py", "python3 zero.py"])
+
+    def test_p2_p3_carry_no_proof_label(self):
+        self.assertEqual(review_common.proof_label({"priority": "P2", "confirmed": False}), "")
+        self.assertEqual(review_common.proof_label({"priority": "P3", "confirmed": True}), "")
+        self.assertTrue(review_common.proof_label({"priority": "P1", "confirmed": False}))
 
     def test_the_first_three_p3_stay_in_place_even_when_two_are_equal(self):
         findings = [finding("P3", title=title) for title in ("A", "B", "C", "A")]

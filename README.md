@@ -160,8 +160,8 @@ uv run --no-project --python 3.12 python -m unittest discover -s layers/core/hoo
 Changes are verified locally with the `verify-ml-setup` skill (`.claude/skills/verify-ml-setup`): both suites
 and a dry run on macOS, and in a Linux VM, for a fresh user each time, an install with the network closed off
 that must stop with a report, the install that continues it, a rerun that must change nothing, `status` and
-`uninstall`. Windows is covered only by the unit tests that simulate it: no change has been run on a real
-Windows machine. `tests/test_resilience.py`
+`uninstall`. On Windows the same runs in a Windows VM over SSH (its `scripts/windows.sh`: both suites, a hook
+started as the setup registers it, the install). `tests/test_resilience.py`
 makes every external command of a full install fail, hang or get Ctrl+C in turn and checks that a rerun brings
 the machine to the same state as an install that never failed. Codex, signed-in agents, the GitHub MCP server and the answers to conflicts are covered by the
 scenario tests with a simulated command line, not by a real install.

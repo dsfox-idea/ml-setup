@@ -538,7 +538,7 @@ class EvidenceCommands:
                     + "\n".join(f"- #{index} {item['priority']} {item['file']}:{item['line']} {item['title']}" for index, item in open_blocking))
             if not open_blocking and not (extra_round and extra_round.strip()):
                 raise EvidenceError(
-                    tr("третий круг ревью не нужен: круг {round} (HEAD {head}) не оставил блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR, или, если без них нельзя (например, упал обязательный CI), запусти review --extra-round '<почему>'; P2/P3 — в доработки:\n", round=previous["round"],
+                    tr("третий круг ревью не нужен: круг {round} (HEAD {head}) не оставил блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR, или, если без них нельзя, запусти review --extra-round '<почему>'; P2/P3 — в доработки:\n", round=previous["round"],
                        head=previous["head"][:10])
                     + "\n".join(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}" for item in earlier["findings"]))
         reviewed, requirements_text = patches, self._requirements(requirements, head)
@@ -609,7 +609,7 @@ class EvidenceCommands:
         for index, item in enumerate(receipt["findings"], 1):
             proof = item.get("proof") or {}
             mark = tr("✔ подтверждена: {command}", command=proof.get("command", "")) if item.get("confirmed") else proof_label(item)
-            print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']} [{mark}]\n   {item['body']}")
+            print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']}{f' [{mark}]' if mark else ''}\n   {item['body']}")
         follow_ups = [item for item in receipt["findings"] if not blocks(item)]
         if number >= MAX_ROUNDS and any(blocks(item) for item in receipt["findings"]):
             # dispute works on this HEAD's receipt: the person decides before a new commit moves HEAD.
@@ -699,7 +699,7 @@ def main(arguments: list[str]) -> int:
                                             "commit not yet in the publication base")
             sub.add_argument("--extra-round", metavar="REASON",
                              help="one more round after the last allowed one, on the person's decision: when it left "
-                                  "P0-P1, or when the change cannot wait (a required CI failed); the reason is shown at the gate")
+                                  "P0-P1, or when the change cannot wait; the reason is shown at the gate")
             sub.add_argument("--large-diff", metavar="REASON",
                              help=f"review a diff over {SPLIT_LINES} lines of code that cannot be split into PRs; the "
                                   "reason goes to the reviewer and is shown at the gate; give it in every round")

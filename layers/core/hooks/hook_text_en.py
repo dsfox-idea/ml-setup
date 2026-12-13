@@ -72,15 +72,15 @@ ENGLISH = {
         "description; tests that check the implementation instead of the behaviour.",
     "Ты работаешь в {where}: можно читать файлы, запускать тесты и писать свои скрипты воспроизведения {files}. "
     "Исходники проекта не исправляй. Сети нет. Не запускай рекурсивный поиск от корня большого монорепозитория: читай "
-    "файлы из диффа и соседние каталоги.\n\nКаждую находку P0–P2 подтверди запуском, P3 не воспроизводи. В proof: command — одна строка для shell "
+    "файлы из диффа и соседние каталоги.\n\nКаждую находку P0–P1 подтверди запуском, P2 и P3 не воспроизводи: их proof оставь пустым. В proof: command — одна строка для shell "
     "из текущего каталога, которая показывает дефект (тест, скрипт воспроизведения, вызов); observed — дословный кусок "
     "ее вывода, который показывает дефект; expected — что должно было получиться. Команду потом выполнят заново и "
     "сверят вывод с observed. Не смог воспроизвести — оставь command, observed и expected пустыми строками: находку "
     "покажут как неподтвержденную, публикацию она не остановит.":
         "You work in {where}: you may read files, run tests and write your own reproduction scripts {files}. Do not "
         "fix the project's sources. There is no network. Do not run a recursive search from the root of a large "
-        "monorepo: read the files of the diff and the directories next to them.\n\nConfirm every P0–P2 finding with a "
-        "run, do not reproduce P3. In proof: command is one shell line from the current directory that shows the defect (a test, a "
+        "monorepo: read the files of the diff and the directories next to them.\n\nConfirm every P0–P1 finding with a "
+        "run, do not reproduce P2 and P3: leave their proof empty. In proof: command is one shell line from the current directory that shows the defect (a test, a "
         "reproduction script, a call); observed is a verbatim piece of its output that shows the defect; expected "
         "is what should have come out. The command is run again later and its output compared with observed. If "
         "you could not reproduce it, leave command, observed and expected as empty strings: the finding is shown "
@@ -189,10 +189,10 @@ ENGLISH = {
         "--base {base} does not cover the commits of HEAD that are not in {default}: a diff from it would hide them",
     "после круга {round} менялись только тесты и документы": "only tests and documents changed after round {round}",
     "третий круг ревью не нужен: круг {round} (HEAD {head}) не оставил блокирующих находок. Публикуй его HEAD, а новые "
-    "изменения вынеси в отдельный PR, или, если без них нельзя (например, упал обязательный CI), запусти review "
+    "изменения вынеси в отдельный PR, или, если без них нельзя, запусти review "
     "--extra-round '<почему>'; P2/P3 — в доработки:\n":
         "a third review round is not needed: round {round} (HEAD {head}) left no blocking findings. Publish its HEAD "
-        "and move new changes into a separate PR, or, if they cannot wait (a required CI failed, for example), run "
+        "and move new changes into a separate PR, or, if they cannot wait, run "
         "review --extra-round '<why>'; P2/P3 go to the follow-ups:\n",
     "дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа сходится за 1-2 круга; "
     "если разделить нельзя, запусти review --large-diff '<почему>'":
