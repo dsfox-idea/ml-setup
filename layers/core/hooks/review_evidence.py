@@ -531,7 +531,7 @@ class EvidenceCommands:
         large = (large_diff or "").strip() if size > SPLIT_LINES else ""
         if size > SPLIT_LINES and not large:
             raise EvidenceError(tr("дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа "
-                                   "сходится за 1-2 круга; если разделить нельзя, запусти review --large-diff '<почему>'",
+                                   "сходится за 1-2 круга; если разделить нельзя, запусти publish --large-diff '<почему>'",
                                    size=size, split_lines=SPLIT_LINES))
         known = self.store.review_by_digest(patches.digest())
         if known and not known.get("proof_problem") and known.get("behavior_reason", "") == stated_reason(self.store, head):
@@ -726,7 +726,13 @@ class EvidenceCommands:
             requirements = run.path("spec") if run and run.digest("spec") else None
         if requirements is None:
             raise EvidenceError(tr("нет ТЗ для ревьюера: ни spec.md активного запуска, ни --description FILE"))
+        head = self.repository.head()
         for argv in runners:
+            recorded = [receipt for receipt in self.store.tests(head) if receipt.get("command") == argv]
+            # Whether some test fails on the base is judged once for all runs below (verdict).
+            if recorded and recorded[-1]["exit_code"] == 0 and recorded[-1].get("clean") is True:
+                print(tr("тесты `{command}` уже прошли на этом HEAD: квитанция переиспользована", command=" ".join(argv)))
+                continue
             if self.test(argv, None, 3600, no_behavior_change) != 0:
                 print(tr("publish остановлен: тесты не прошли"))
                 return 1

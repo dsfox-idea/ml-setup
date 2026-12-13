@@ -1212,6 +1212,15 @@ class PublishTest(HermeticTest):
         self.assertIn("## Follow-ups", body)
         self.assertIn("P2 a.py:1 a nicety", body)
 
+    def test_a_second_publish_reuses_the_passing_test_run(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="x", confirmed=True)]})
+        self.assertEqual(self.publish(), 1)
+        head = git("rev-parse", "HEAD", cwd=self.work).strip()
+        runs = len(self.store.tests(head))
+        self.publish()
+        self.assertEqual(len(self.store.tests(head)), runs, "the tests ran again on the same HEAD")
+
     def test_failing_tests_stop_it_before_the_review(self):
         self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(2)})
         self.assertEqual(self.publish(), 1)

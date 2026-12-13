@@ -24,6 +24,8 @@ ENGLISH = {
     'записано: правки без ТЗ и плана, поведение не меняется ({reason}); довод проверит ревьюер':
         'recorded: edits without a spec and a plan, the behaviour stays ({reason}); the reviewer checks the reason',
     # publish and merge (review_evidence), review_gate
+    'тесты `{command}` уже прошли на этом HEAD: квитанция переиспользована':
+        'the tests `{command}` already passed on this HEAD: the receipt is reused',
     "PR публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и создает готовый PR (открытый обновляет). Прямые gh pr create и gh pr ready не используются.":
         "Only review_evidence.py publish --tests '<runner>' publishes a PR: it runs the tests, gets the review and creates a ready PR (or updates the open one). Direct gh pr create and gh pr ready are not used.",
     'publish остановлен:':
@@ -217,9 +219,9 @@ ENGLISH = {
         "and move new changes into a separate PR, or, if they cannot wait, run "
         "review --extra-round '<why>'; P2/P3 go to the follow-ups:\n",
     "дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа сходится за 1-2 круга; "
-    "если разделить нельзя, запусти review --large-diff '<почему>'":
+    "если разделить нельзя, запусти publish --large-diff '<почему>'":
         "the diff has {size} lines of code (more than {split_lines}): split the PR by topic, a smaller diff's review "
-        "converges in 1-2 rounds; if it cannot be split, run review --large-diff '<why>'",
+        "converges in 1-2 rounds; if it cannot be split, run publish --large-diff '<why>'",
     "Дифф {size} строк кода больше {split_lines}; автор объяснил, почему его нельзя разделить на PR: {reason}\n\n":
         "The diff has {size} lines of code, more than {split_lines}; the author explained why it cannot be split "
         "into PRs: {reason}\n\n",
