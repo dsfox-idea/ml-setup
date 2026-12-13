@@ -245,8 +245,8 @@
   <h2><span lang="ru">StateM: многошаговая задача</span><span lang="en">StateM: a multi-step task</span></h2>
   <div class="card" data-step="statem">
     <div class="statem">
-      <span class="node">plan</span><span class="arrow">→</span><span class="node">execute</span><span class="arrow">→</span>
-      <span class="node">verify</span><span class="arrow">→</span><span class="node">review</span><span class="arrow">→</span><span class="node">handoff</span>
+      <span class="node">spec</span><span class="arrow">→</span><span class="node">plan</span><span class="arrow">→</span>
+      <span class="node">build</span><span class="arrow">→</span><span class="node">publish</span><span class="arrow">→</span><span class="node">report</span>
     </div>
     <div>
       <span lang="ru">Ранбук <code>dev-task</code>: переход из plan требует сохраненного плана, из verify — квитанции тестов (<code>check test</code>), из review — тестов и ревью (<code>check all</code>). Пока запуск этой сессии не в конечном узле, Claude не может остановиться.</span>
@@ -254,6 +254,9 @@
     </div>
     <div class="row">
       <span class="hook" data-hook="statem_stop.py" data-event="Stop" data-agents="claude" data-timeout="30">statem_stop.py · Stop · <span class="agent-claude">claude</span> · 30 s</span>
+      <span class="hook" data-hook="task_gate.py" data-event="UserPromptSubmit" data-agents="claude codex" data-timeout="10">task_gate.py · UserPromptSubmit · <span class="agent-claude">claude</span> <span class="agent-codex">codex</span> · 10 s</span>
+      <span class="hook" data-hook="task_gate.py" data-event="PostToolUse" data-agents="claude codex" data-timeout="10">task_gate.py · PostToolUse AskUserQuestion / request_user_input · <span class="agent-claude">claude</span> <span class="agent-codex">codex</span> · 10 s</span>
+      <span class="hook" data-hook="task_gate.py" data-event="PreToolUse" data-agents="claude codex" data-timeout="10">task_gate.py · PreToolUse Edit|Write / apply_patch · <span class="agent-claude">claude</span> <span class="agent-codex">codex</span> · 10 s</span>
     </div>
   </div>
 

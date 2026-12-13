@@ -9,6 +9,8 @@ workplace layer may gate its own push command on it.
     review_evidence.py dispute N --reason TEXT [--repo DIR]
     review_evidence.py check  test|review|all [--repo DIR]
     review_evidence.py status [--repo DIR]
+    review_evidence.py approved spec|plan [--repo DIR]   (did the person approve it in the active StateM run)
+    review_evidence.py no-spec REASON [--repo DIR]       (edits without a spec: the change keeps behaviour)
 
 Receipts live in ~/.claude/review-gate/receipts: tests by HEAD commit, reviews by diff digest (a rebase or
 cherry-pick with the same diff reuses the review on the next `review`), plus a HEAD -> review pointer.
@@ -37,6 +39,7 @@ from review_common import (  # noqa: E402
     ReviewPrompt, ReviewSandbox, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
 from hook_text import tr  # noqa: E402
+from task_run import TaskRun  # noqa: E402
 
 def gate_dir() -> Path:
     """Read at each use: a test (or a run) with another home keeps its receipts and log there."""
@@ -680,6 +683,10 @@ class EvidenceCommands:
         reason = stated_reason(self.store, head)
         if reason:
             text += (tr("\n\nАвтор заявил, что изменение не меняет поведение, поэтому ни один тест не падает на старом коде: {reason}. Проверь это утверждение: изменение поведения без теста — находка.", reason=reason))
+        run = TaskRun.active(self.repository.root)
+        exception = run.exception() if run else None
+        if exception:
+            text += tr("\n\nАгент начал правки без утвержденных ТЗ и плана, заявив, что изменение не меняет поведение: {reason}. Проверь это утверждение: изменение поведения без ТЗ — находка.", reason=exception)
         return text
 
     def dispute(self, number: int, reason: str) -> int:
@@ -704,9 +711,36 @@ class EvidenceCommands:
         return 0 if verdict.passed else 1
 
 
+def task_command(options) -> int:
+    """approved spec|plan, no-spec REASON: the task's approvals in the project's active StateM run."""
+    run = TaskRun.active(Path(options.repo))
+    if run is None:
+        print(tr("нет активного запуска StateM: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>"), file=sys.stderr)
+        return 1
+    if options.action == "no-spec":
+        run.declare_exception(options.reason)
+        print(tr("записано: правки без ТЗ и плана, поведение не меняется ({reason}); довод проверит ревьюер", reason=options.reason))
+        return 0
+    if run.approved(options.kind):
+        print(f"{TaskRun.FILES[options.kind]}: approved")
+        return 0
+    if run.exception():
+        print(f"{TaskRun.FILES[options.kind]}: not needed, the change keeps behaviour ({run.exception()})")
+        return 0
+    print(tr("{name} не утвержден человеком или изменен после утверждения: {path}", name=TaskRun.FILES[options.kind],
+             path=str(run.path(options.kind))), file=sys.stderr)
+    return 1
+
+
 def main(arguments: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="action", required=True)
+    approved = commands.add_parser("approved", help="whether the person approved the spec or the plan of the active run")
+    approved.add_argument("kind", choices=("spec", "plan"))
+    approved.add_argument("--repo", default=os.getcwd())
+    no_spec = commands.add_parser("no-spec", help="edit without a spec and a plan: the change keeps behaviour")
+    no_spec.add_argument("reason")
+    no_spec.add_argument("--repo", default=os.getcwd())
     for name in ("test", "review", "dispute", "check", "status"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo", default=os.getcwd())
@@ -733,6 +767,8 @@ def main(arguments: list[str]) -> int:
         if name == "check":
             sub.add_argument("kind", choices=("test", "review", "all"))
     options = parser.parse_args(arguments)
+    if options.action in ("approved", "no-spec"):
+        return task_command(options)
     try:
         cli = EvidenceCommands(Repository(Path(options.repo)))
         if options.action == "test":

@@ -1,0 +1,102 @@
+"""The active StateM run of a project and what the person approved in it: the spec and the plan of the task.
+
+A run keeps `spec.md` and `plan.md` in its folder (~/.local/state/statem/<project>/runs/<id>). An approval records
+the sha256 of the file the person approved; editing the file afterwards voids it. `no-spec.json` records the
+agent's statement that a change does not alter behaviour, which the reviewer then checks.
+
+Only hooks write approvals: task_gate.py records them from the person's answer to a question form or from the
+person's own message. review_evidence.py reads them (`approved`) and records the exception (`no-spec`).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from project_state import ProjectState  # noqa: E402
+
+
+class TaskRun:
+    FILES = {"spec": "spec.md", "plan": "plan.md"}
+    APPROVALS = "approvals.json"
+    EXCEPTION = "no-spec.json"
+
+    def __init__(self, directory: Path):
+        self.directory = directory
+
+    FINAL = ("report", "cancel")  # dev-task's final nodes: a finished task approves nothing any more
+
+    @classmethod
+    def active(cls, cwd: Path) -> "TaskRun | None":
+        """The run StateM is checking a transition of (STATEM_RUN_ID), else the project's active run; None when there is
+        none or it reached a final node."""
+        state = ProjectState(cwd).state_dir()
+        run_id = os.environ.get("STATEM_RUN_ID", "").strip()
+        if not run_id:
+            try:
+                run_id = (state / "active_run").read_text(encoding="utf-8").strip()
+            except OSError:
+                return None
+        directory = state / "runs" / run_id
+        if not run_id or not directory.is_dir():
+            return None
+        try:
+            current = json.loads((directory / "state.json").read_text(encoding="utf-8")).get("current")
+        except (OSError, ValueError, AttributeError):
+            current = None
+        return None if current in cls.FINAL else cls(directory)
+
+    def path(self, kind: str) -> Path:
+        return self.directory / self.FILES[kind]
+
+    def digest(self, kind: str) -> str | None:
+        """sha256 of the spec or plan, None when the file is missing or empty."""
+        try:
+            data = self.path(kind).read_bytes()
+        except OSError:
+            return None
+        return hashlib.sha256(data).hexdigest() if data.strip() else None
+
+    def _read(self, name: str) -> dict:
+        try:
+            value = json.loads((self.directory / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def _write(self, name: str, value: dict) -> None:
+        target = self.directory / name
+        temporary = target.with_suffix(".tmp")
+        temporary.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(temporary, target)
+
+    def approve(self, kind: str, source: str) -> str | None:
+        """Records the person's approval of the file as it is now; None when there is no file to approve."""
+        digest = self.digest(kind)
+        if digest is None:
+            return None
+        approvals = self._read(self.APPROVALS)
+        approvals[kind] = {"sha256": digest, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "source": source}
+        self._write(self.APPROVALS, approvals)
+        return digest
+
+    def approved(self, kind: str) -> bool:
+        record = self._read(self.APPROVALS).get(kind)
+        digest = self.digest(kind)
+        return isinstance(record, dict) and digest is not None and record.get("sha256") == digest
+
+    def declare_exception(self, reason: str) -> None:
+        self._write(self.EXCEPTION, {"reason": reason, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+
+    def exception(self) -> str | None:
+        reason = self._read(self.EXCEPTION).get("reason")
+        return reason if isinstance(reason, str) and reason.strip() else None
+
+    def ready_to_edit(self) -> bool:
+        return bool(self.exception()) or (self.approved("spec") and self.approved("plan"))

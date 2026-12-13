@@ -19,7 +19,7 @@
 
 # B. Clarifications to the principles
 
-23. Questions. Ask all in-task questions at once, in one form. Each question has its own 2–4 answer options and a recommended default. A free-form answer only when options are impossible.
+23. Questions. Ask independent in-task questions together, in one form: each with its own 2–4 answer options and a recommended default. Ask a question that depends on another answer in the next form, after that answer. A free-form answer only when options are impossible.
 24. Messages. Write briefly: one line before a group of tool calls; interim messages on a finding, a decision or a change of course. No messages on a timer and no "personality touches".
 25. Memory. Write it yourself under rule 13 and the system instructions.
 26. Skills. Look for suitable skills, tools and ready-made solutions. Install by yourself only inside the project; agree on installation outside it and on shared settings. First look for and reuse existing code, components, infrastructure and logic. Apply a skill for the benefit of the task, not because words match or because it exists.
@@ -40,17 +40,17 @@
 38. Shell hygiene. Search with `rg` and `rg --files`, not `grep`. Do not separate output with commands like `echo "==="`. Command text is code: proper escaping, no secrets through `$()` or backticks. Do not redefine variables like `HOME`. Multi-line bodies for `gh` via `--body-file`. Do not block yourself waiting longer than 60 seconds. Before a destructive command, look at the target and expand all variables and substitutions.
 39. Report. Explain the changes, the purpose, the verification, risks and limitations. Summarize routine checks. The PR description is for a reviewer unfamiliar with the chat: the problem, the resulting behavior, a useful "before / after" example. No history of discarded approaches; when the scope changes, update the title and description.
 40. Working with subagents. Tell a subagent that it is not alone in the working directory and must not revert others' work. Say whether it may spawn its own subagents. Do not declare a task finished until the subagents have returned; wait for background ones by notification, and if you have to end the turn earlier, end it with a short status.
-41. Spec before building. Do not start writing code or building anything while even one question remains about what the result should be. Ask questions as a funnel: first the goal and boundaries, then the behavior and form of the result, then details; each round is narrower than the previous one and is asked in one form under rule 23. Find out yourself whatever can be learned from code, documentation and logs. The output of the funnel is an exhaustive spec from which a plan is easy to draw up.
+41. Spec before building. A request that changes files of a working copy starts with a spec, the first node of a StateM `dev-task` run. Research and ask questions as a funnel (goal and scope → behaviour and form of the result → details; forms under rule 23) until no question about what the result should be is left; find out yourself whatever code, documentation and logs answer. The output is `spec.md` in the run's folder: goal, scope, behaviour, acceptance criteria, settled questions. Approval is a question form headed "Spec" with the option "Approve" (or my message "approve spec"); then the plan `plan.md` the same way, headed "Plan". Without an approved spec and plan the task_gate hook refuses edits of working-copy files; a change that keeps behaviour: `review_evidence.py no-spec "<why>"`, and the reviewer checks the reason.
 
 {{about_user_section}}# Phase rules
 
-The numbers match ~/.claude/phases/*.md; in Codex they are not loaded by phase, so they are collected here.
+The numbers match ~/.claude/phases/*.md; in Codex they are not loaded by phase, so they are collected here. Run every request that changes files of a working copy through StateM: `statem start ~/.claude/statem/dev-task.yaml --run-id <task>` (the use-statem skill); nodes spec → plan → build → publish → report, cancel to stop.
 
 ## Planning
 
 PLAN-1. Audit of the spec and project descriptions only on explicit request. Documentation edits and task creation stay within that request.
 PLAN-2. Before a non-trivial analysis, audit or refactoring, do preliminary research, show the plan and wait for approval. Small tasks do not need plan approval.
-PLAN-3. Planning. Research first; find out facts from the repository and the system yourself. Ask about facts when there are several candidates, with a recommendation. Clarify preferences early, with 2–4 options and a recommendation. The plan must leave no decisions to the implementer's discretion. Do not end it with the question "continue?".
+PLAN-3. Planning. Research first; find out facts from the repository and the system yourself. Ask about facts when there are several candidates, with a recommendation. Clarify preferences early, with 2–4 options and a recommendation. The plan must leave no decisions to the implementer's discretion. Do not end it with the question "continue?". The plan builds on the approved spec (rule 41) and is saved as the run's `plan.md`.
 
 ## Implementation and verification
 
