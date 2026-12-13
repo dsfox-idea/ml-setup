@@ -50,7 +50,7 @@
 
 {{about_user_section}}# Phase rules
 
-Rules for individual phases are in `~/.claude/phases/`; the `phase_context.py` hook adds them to the context at the start of a phase: plan.md (PLAN-n, plan mode), build.md (BUILD-n, first file edit), review.md (REV-n, code review and publishing), publish.md (PUB-n, first commit, push or PR: the command is rejected once with the rules){{corporate_phase_note}}. If a phase has started and its rules are not in the context, read the file yourself. Run every request that changes files of a working copy through StateM: `statem start ~/.claude/statem/dev-task.yaml --run-id <task>` (the use-statem skill); nodes spec → plan → build → publish → report, cancel to stop.
+Rules for individual phases are in `~/.claude/phases/`; the `phase_context.py` hook adds them to the context at the start of a phase: plan.md (PLAN-n, plan mode), build.md (BUILD-n, first file edit), review.md (REV-n, code review and publishing), publish.md (PUB-n, first commit, push or PR){{corporate_phase_note}}. If a phase has started and its rules are not in the context, read the file yourself. Run every request that changes files of a working copy through StateM: `statem start ~/.claude/statem/dev-task.yaml --run-id <task>` (the use-statem skill); nodes spec → plan → build → publish → report, cancel to stop.
 
 # Decision stability
 

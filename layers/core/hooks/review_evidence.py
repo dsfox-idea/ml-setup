@@ -11,6 +11,8 @@ workplace layer may gate its own push command on it.
     review_evidence.py status [--repo DIR]
     review_evidence.py approved spec|plan [--repo DIR]   (did the person approve it in the active StateM run)
     review_evidence.py no-spec REASON [--repo DIR]       (edits without a spec: the change keeps behaviour)
+    review_evidence.py publish --tests RUNNER [--tests RUNNER] [--description FILE] [--title T]
+    review_evidence.py merge N [--repo DIR]
 
 Receipts live in ~/.claude/review-gate/receipts: tests by HEAD commit, reviews by diff digest (a rebase or
 cherry-pick with the same diff reuses the review on the next `review`), plus a HEAD -> review pointer.
@@ -24,8 +26,10 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -362,8 +366,8 @@ class Evidence:
             return None
         return self.store.review_by_digest(pointer["digest"])
 
-    def verdict(self, kinds: tuple[str, ...] = ("test", "review")) -> Verdict:
-        head = self.repository.head()
+    def verdict(self, kinds: tuple[str, ...] = ("test", "review"), head: str | None = None) -> Verdict:
+        head = head or self.repository.head()
         verdict = Verdict([], [], [])
         if "test" in kinds:
             self._judge_tests(head, verdict)
@@ -703,6 +707,75 @@ class EvidenceCommands:
         print(f"finding #{number} disputed; the gate will show the reason to the user")
         return 0
 
+    PUBLISH_RULES = (
+        "publish: тесты на HEAD и на базе → ревью диффа (требования — ТЗ запуска или --description) → при "
+        "подтвержденных P0–P1 остановка со списком: исправь и запусти publish снова (второй круг смотрит только "
+        "изменения) или, по решению человека, dispute N --reason → иначе push ветки и готовый PR (открытый PR "
+        "обновляется). P2 и P3 уходят в доработки описания PR. Мерж — только по просьбе человека: review_evidence.py "
+        "merge <номер>."
+    )
+
+    def publish(self, runners: list[list[str]], description: Path | None, title: str | None, extra_round: str | None,
+                large_diff: str | None, no_behavior_change: str | None) -> int:
+        """Tests, review and the PR in one command; stops at the first step that is not through."""
+        print(tr(self.PUBLISH_RULES) + "\n")
+        if not runners:
+            raise EvidenceError("publish needs --tests '<runner>' (repeat it for every suite)")
+        requirements = description
+        if requirements is None:
+            run = TaskRun.active(self.repository.root)
+            requirements = run.path("spec") if run and run.digest("spec") else None
+        if requirements is None:
+            raise EvidenceError(tr("нет ТЗ для ревьюера: ни spec.md активного запуска, ни --description FILE"))
+        for argv in runners:
+            if self.test(argv, None, 3600, no_behavior_change) != 0:
+                print(tr("publish остановлен: тесты не прошли"))
+                return 1
+        tests = Evidence(self.repository, self.store).verdict(("test",))
+        if not tests.passed:
+            print(tr("publish остановлен:") + "\n- " + "\n- ".join(tests.problems))
+            return 1
+        if self.review(requirements, None, extra_round, large_diff) != 0:
+            print(tr("publish остановлен: в ревью есть P0–P1 (список выше)"))
+            return 1
+        verdict = Evidence(self.repository, self.store).verdict(("test", "review"))
+        if not verdict.passed:
+            print(tr("publish остановлен:") + "\n- " + "\n- ".join(verdict.problems))
+            return 1
+        head = self.repository.head()
+        receipt = self.store.review_by_digest(self.store.review_pointer(head)["digest"]) or {}
+        text = requirements.read_text(encoding="utf-8", errors="replace").strip()
+        heading = next((line.lstrip("#").strip() for line in text.splitlines() if line.strip()), "")
+        follow_ups = [f"- {item['priority']} {item['file']}:{item['line']} {item['title']}"
+                      for item in receipt.get("findings", []) if not blocks(item)]
+        body = text + ("\n\n## Follow-ups\n\n" + "\n".join(follow_ups) if follow_ups else "") + "\n"
+        with tempfile.TemporaryDirectory() as folder:
+            body_file = Path(folder) / "body.md"
+            body_file.write_text(body, encoding="utf-8")
+            try:
+                url = self.repository.adapter.publish(self.repository.root, title or heading or head[:10], body_file)
+            except (RuntimeError, NotImplementedError) as error:
+                raise EvidenceError(str(error)) from error
+        log(f"publish {head[:10]} -> {url}")
+        print(tr("опубликовано: {url} (HEAD {head})", url=url, head=head[:10]))
+        return 0
+
+    def merge(self, number: str) -> int:
+        """Merges the PR when its head, as the PR tool has it, has a passing test run and a review without open P0-P1."""
+        try:
+            head, command = self.repository.adapter.merge(self.repository.root, number)
+        except (RuntimeError, NotImplementedError) as error:
+            raise EvidenceError(str(error)) from error
+        verdict = Evidence(self.repository, self.store).verdict(("test", "review"), head=head)
+        if not verdict.passed:
+            print(tr("мерж PR {number} остановлен, у его head {head} нет доказательств:", number=number, head=head[:10])
+                  + "\n- " + "\n- ".join(verdict.problems))
+            return 1
+        result = run(command, self.repository.root, 120)
+        print((result.stdout + result.stderr).strip())
+        log(f"merge {number} head={head[:10]} exit={result.returncode}")
+        return 0 if result.returncode == 0 else 1
+
     def check(self, kind: str) -> int:
         kinds = ("test", "review") if kind == "all" else (kind,)
         verdict = Evidence(self.repository, self.store).verdict(kinds)
@@ -741,6 +814,19 @@ def main(arguments: list[str]) -> int:
     no_spec = commands.add_parser("no-spec", help="edit without a spec and a plan: the change keeps behaviour")
     no_spec.add_argument("reason")
     no_spec.add_argument("--repo", default=os.getcwd())
+    publish = commands.add_parser("publish", help="tests, review and the PR in one command")
+    publish.add_argument("--repo", default=os.getcwd())
+    publish.add_argument("--tests", action="append", default=[], metavar="RUNNER",
+                         help="a test command, as one string; repeat it for every suite")
+    publish.add_argument("--description", type=Path, help="the PR description and the reviewer's requirements "
+                                                          "(default: spec.md of the active StateM run)")
+    publish.add_argument("--title")
+    publish.add_argument("--extra-round", metavar="REASON")
+    publish.add_argument("--large-diff", metavar="REASON")
+    publish.add_argument("--no-behavior-change", metavar="REASON")
+    merge = commands.add_parser("merge", help="merge a PR whose head has tests and a review on record")
+    merge.add_argument("number")
+    merge.add_argument("--repo", default=os.getcwd())
     for name in ("test", "review", "dispute", "check", "status"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo", default=os.getcwd())
@@ -779,6 +865,12 @@ def main(arguments: list[str]) -> int:
                               options.large_diff)
         if options.action == "dispute":
             return cli.dispute(options.number, options.reason)
+        if options.action == "publish":
+            return cli.publish([shlex.split(runner) for runner in options.tests],
+                               options.description.expanduser().resolve() if options.description else None,
+                               options.title, options.extra_round, options.large_diff, options.no_behavior_change)
+        if options.action == "merge":
+            return cli.merge(options.number)
         return cli.check("all" if options.action == "status" else options.kind)
     except EvidenceError as error:
         print(f"refused: {error}", file=sys.stderr)

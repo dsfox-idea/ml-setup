@@ -31,10 +31,6 @@ ENGLISH = {
         "~/.claude/statem/dev-task.yaml --run-id <id> --json`, save the plan to $STATEM_STATE_DIR/runs/<id>/plan.md "
         "(`statem cur --json` shows the path), transitions: `statem goto <node> --yes --json`.",
     "Правила фазы из {path}:\n\n{rules}": "Phase rules from {path}:\n\n{rules}",
-    "Первая публикующая команда в сессии: сначала прочитай правила фазы ниже, проверь команду по ним и повтори ее, "
-    "если она им соответствует.\n\n":
-        "The first publishing command of the session: read the phase rules below first, check the command against "
-        "them and repeat it if it follows them.\n\n",
     # review_common
     "Выполни по очереди каждую команду ниже, дословно, в текущем каталоге, инструментом для shell. Ничего не "
     "исправляй, не добавляй и не пропускай. Верни JSON: для каждой команды index (номер из списка), exit_code и "

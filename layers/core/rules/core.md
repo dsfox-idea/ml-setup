@@ -50,7 +50,7 @@
 
 {{about_user_section}}# Фазовые правила
 
-Правила отдельных фаз лежат в `~/.claude/phases/`, хук `phase_context.py` добавляет их в контекст в начале фазы: plan.md (PLAN-n, режим планирования), build.md (BUILD-n, первая правка файла), review.md (REV-n, код-ревью и публикация), publish.md (PUB-n, первый commit, push или PR: команда один раз отклоняется с правилами){{corporate_phase_note}}. Если фаза началась, а ее правил в контексте нет, прочитай файл сама. Каждое поручение, которое меняет файлы рабочей копии, веди через StateM: `statem start ~/.claude/statem/dev-task.yaml --run-id <задача>` (скилл use-statem); узлы spec → plan → build → publish → report, отмена — cancel.
+Правила отдельных фаз лежат в `~/.claude/phases/`, хук `phase_context.py` добавляет их в контекст в начале фазы: plan.md (PLAN-n, режим планирования), build.md (BUILD-n, первая правка файла), review.md (REV-n, код-ревью и публикация), publish.md (PUB-n, первый commit, push или PR){{corporate_phase_note}}. Если фаза началась, а ее правил в контексте нет, прочитай файл сама. Каждое поручение, которое меняет файлы рабочей копии, веди через StateM: `statem start ~/.claude/statem/dev-task.yaml --run-id <задача>` (скилл use-statem); узлы spec → plan → build → publish → report, отмена — cancel.
 
 # Decision stability
 

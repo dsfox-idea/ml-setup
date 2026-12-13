@@ -778,6 +778,14 @@ class VcsAdapter:
         """Extra test runners this system's projects use (see review_evidence.RunnerPolicy)."""
         return False
 
+    def publish(self, root: Path, title: str, body: Path) -> str:
+        """Sends the reviewed HEAD to reviewers (a new PR, or the open one updated) and returns its address."""
+        raise NotImplementedError(f"{self.names[0] if self.names else 'this system'}: publish is not supported")
+
+    def merge(self, root: Path, number: str) -> tuple[str, list[str]]:
+        """(the head commit the PR has, the command that merges it)."""
+        raise NotImplementedError(f"{self.names[0] if self.names else 'this system'}: merge is not supported")
+
 
 class GitAdapter(VcsAdapter):
     names = ("git", "gh")
@@ -828,6 +836,36 @@ class GitAdapter(VcsAdapter):
 
     def covers(self, root: Path, base: str, default: str) -> bool:
         return all(run(["git", "merge-base", "--is-ancestor", base, tip], root, 30).returncode == 0 for tip in (default, "HEAD"))
+
+    @staticmethod
+    def _checked(result: subprocess.CompletedProcess, what: str) -> str:
+        if result.returncode != 0:
+            raise RuntimeError(f"{what}: {(result.stderr or result.stdout).strip()[-600:]}")
+        return result.stdout.strip()
+
+    def publish(self, root: Path, title: str, body: Path) -> str:
+        """Pushes the working branch and opens a ready PR for it, or updates the description of the open one."""
+        branch = self._checked(run(["git", "rev-parse", "--abbrev-ref", "HEAD"], root, 30), "git rev-parse")
+        default = self.default_base(root).removeprefix("origin/")
+        if branch in ("HEAD", default, "main", "master"):
+            raise RuntimeError(f"HEAD is on {branch}: commit to a working branch, code reaches {default} through a PR")
+        self._checked(run(["git", "push", "-u", "origin", f"HEAD:refs/heads/{branch}"], root, 300), "git push")
+        view = run(["gh", "pr", "view", branch, "--json", "url,state", "-q", '.state + " " + .url'], root, 60)
+        state, _, url = view.stdout.strip().partition(" ")
+        if view.returncode == 0 and state == "OPEN":
+            self._checked(run(["gh", "pr", "edit", branch, "--title", title, "--body-file", str(body)], root, 60), "gh pr edit")
+            return url
+        created = self._checked(run(["gh", "pr", "create", "--head", branch, "--base", default, "--title", title,
+                                     "--body-file", str(body)], root, 120), "gh pr create")
+        return created.splitlines()[-1] if created else ""
+
+    def merge(self, root: Path, number: str) -> tuple[str, list[str]]:
+        head = self._checked(run(["gh", "pr", "view", number, "--json", "headRefOid,state", "-q",
+                                  '.headRefOid + " " + .state'], root, 60), "gh pr view")
+        oid, _, state = head.partition(" ")
+        if state != "OPEN":
+            raise RuntimeError(f"PR {number} is {state.lower() or 'unknown'}, not open")
+        return oid, ["gh", "pr", "merge", number, "--squash", "--match-head-commit", oid]
 
     def resolve(self, root: Path, revision: str) -> str:
         result = run(["git", "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"], root, 30)
