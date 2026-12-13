@@ -101,6 +101,33 @@ class TaskGateTest(HermeticTest):
         self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "я не утверждаю ТЗ"})
         self.assertFalse(run.approved("spec"))
 
+    def test_only_the_approving_option_approves(self):
+        run = self.start_run()
+        self.claude_answer("ТЗ", "Утверждаю, но поменяй пункт 3")
+        self.assertFalse(run.approved("spec"))
+        self.claude_answer("ТЗ", "Утверждаю (Recommended)")
+        self.assertTrue(run.approved("spec"))
+
+    def test_a_finished_or_cancelled_task_approves_nothing(self):
+        run = self.start_run()
+        self.claude_answer("ТЗ", "Утверждаю")
+        self.claude_answer("План", "Утверждаю")
+        self.assertIsNone(self.edit())
+        for final in ("report", "cancel"):
+            (run.directory / "state.json").write_text(json.dumps({"current": final}), encoding="utf-8")
+            with self.subTest(final=final):
+                self.assertTrue(self.denied(self.edit()))
+
+    def test_a_transition_check_reads_the_run_statem_names(self):
+        self.start_run()
+        other = self.state / "runs" / "other"
+        other.mkdir()
+        (other / "no-spec.json").write_text(json.dumps({"reason": "rename"}), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(review_evidence.main(["approved", "spec", "--repo", str(self.repo)]), 1)
+            with mock.patch.dict(os.environ, {"STATEM_RUN_ID": "other"}):
+                self.assertEqual(review_evidence.main(["approved", "spec", "--repo", str(self.repo)]), 0)
+
     def test_an_edit_of_the_spec_after_approval_closes_the_gate(self):
         run = self.start_run()
         self.claude_answer("ТЗ", "Утверждаю")

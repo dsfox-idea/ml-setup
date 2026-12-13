@@ -42,7 +42,9 @@ def kind_of(header: str) -> str | None:
 
 
 def approves(answer: str) -> bool:
-    return answer.strip().casefold().startswith(APPROVE_WORDS)
+    """Only the approving option itself: a free answer that starts with it may approve a part and ask to change the rest."""
+    label = re.sub(r"\s*\((?:recommended|рекомендуется)\)\s*$", "", answer.strip(), flags=re.IGNORECASE)
+    return label.casefold() in APPROVE_WORDS
 
 
 def _loaded(value):
@@ -71,8 +73,8 @@ def answers_of(payload: dict) -> list[tuple[str, list[str]]]:
                     break
         if isinstance(answer, dict):  # Codex: {"answers": ["label"]}
             answer = answer.get("answers")
-        if isinstance(answer, str):
-            answer = [part.strip() for part in answer.split(",")]
+        if isinstance(answer, str):  # several options of a multi-select question come joined by commas
+            answer = [part.strip() for part in answer.split(",")] if question.get("multiSelect") else [answer]
         if answer is None and isinstance(response, str):  # Claude's text form: "question"="answer"
             match = re.search(re.escape(f'"{question.get("question", "")}"') + r'="([^"]*)"', response)
             answer = [match.group(1)] if match else None

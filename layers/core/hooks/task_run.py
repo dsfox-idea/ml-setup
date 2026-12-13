@@ -30,16 +30,27 @@ class TaskRun:
     def __init__(self, directory: Path):
         self.directory = directory
 
+    FINAL = ("report", "cancel")  # dev-task's final nodes: a finished task approves nothing any more
+
     @classmethod
     def active(cls, cwd: Path) -> "TaskRun | None":
-        """The project's active run (the `active_run` marker StateM keeps), or None."""
+        """The run StateM is checking a transition of (STATEM_RUN_ID), else the project's active run; None when there is
+        none or it reached a final node."""
         state = ProjectState(cwd).state_dir()
-        try:
-            run_id = (state / "active_run").read_text(encoding="utf-8").strip()
-        except OSError:
-            return None
+        run_id = os.environ.get("STATEM_RUN_ID", "").strip()
+        if not run_id:
+            try:
+                run_id = (state / "active_run").read_text(encoding="utf-8").strip()
+            except OSError:
+                return None
         directory = state / "runs" / run_id
-        return cls(directory) if run_id and directory.is_dir() else None
+        if not run_id or not directory.is_dir():
+            return None
+        try:
+            current = json.loads((directory / "state.json").read_text(encoding="utf-8")).get("current")
+        except (OSError, ValueError, AttributeError):
+            current = None
+        return None if current in cls.FINAL else cls(directory)
 
     def path(self, kind: str) -> Path:
         return self.directory / self.FILES[kind]
