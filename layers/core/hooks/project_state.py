@@ -14,7 +14,7 @@ import subprocess
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from hook_config import HookConfig  # noqa: E402
 
@@ -28,11 +28,15 @@ class ProjectState:
         self.cwd = cwd.expanduser().resolve()
 
     def root(self) -> Path:
+        return self.working_copy() or self.cwd
+
+    def working_copy(self) -> Path | None:
+        """The root of the git or workplace working copy holding the folder, or None outside any."""
         for command in [["git", "rev-parse", "--show-toplevel"], *HookConfig().root_commands()]:
             found = self._probe(command)
             if found:
                 return found
-        return self.cwd
+        return None
 
     def state_dir(self) -> Path:
         explicit = os.environ.get("STATEM_STATE_DIR")

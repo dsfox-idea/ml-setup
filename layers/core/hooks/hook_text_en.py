@@ -1,6 +1,28 @@
 """English texts of the hooks, keyed by the Russian ones in the code (see hook_text.tr)."""
 
 ENGLISH = {
+    # task_gate, task_run and the task commands of review_evidence
+    "ТЗ": "Spec",
+    "План": "Plan",
+    "Утверждаю": "Approve",
+    '{name} утвержден человеком ({digest})':
+        '{name} approved by the person ({digest})',
+    'Правка {path} остановлена: в запуске {run} не утверждены {missing} (или файл изменен после утверждения). Покажи их человеку и спроси формой: заголовок «ТЗ» или «План», вариант «Утверждаю». Правка без смены поведения: review_evidence.py no-spec "<почему>".':
+        'Editing {path} stopped: in the run {run}, {missing} are not approved (or the file changed after the approval). Show them to the person and ask with a form: header «Spec» or «Plan», option «Approve». A change that keeps behaviour: review_evidence.py no-spec "<why>".',
+    'утверждение {name} не записано: нет активного запуска StateM (statem start ~/.claude/statem/dev-task.yaml --run-id <задача>)':
+        'the approval of {name} was not recorded: there is no active StateM run (statem start ~/.claude/statem/dev-task.yaml --run-id <task>)',
+    'утверждение не записано: в запуске нет {path}':
+        'the approval was not recorded: the run has no {path}',
+    'Правка {path} остановлена: у задачи нет запуска StateM с утвержденными ТЗ и планом (правило 41). Начни запуск: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог spec.md и plan.md и получи утверждение: вопрос формой с заголовком «ТЗ» или «План» и вариантом «Утверждаю», либо сообщение человека «утверждаю ТЗ». Правка без смены поведения: review_evidence.py no-spec "<почему>" (после statem start).':
+        'Editing {path} stopped: the task has no StateM run with an approved spec and plan (rule 41). Start a run: statem start ~/.claude/statem/dev-task.yaml --run-id <task>, write spec.md and plan.md in its folder and get them approved: a question form headed «ТЗ» or «План» with the option «Утверждаю», or the person\'s message «утверждаю ТЗ». A change that keeps behaviour: review_evidence.py no-spec "<why>" (after statem start).',
+    '{name} не утвержден человеком или изменен после утверждения: {path}':
+        '{name} is not approved by the person or changed after the approval: {path}',
+    '\n\nАгент начал правки без утвержденных ТЗ и плана, заявив, что изменение не меняет поведение: {reason}. Проверь это утверждение: изменение поведения без ТЗ — находка.':
+        '\n\nThe agent started editing without an approved spec and plan, stating that the change keeps behaviour: {reason}. Check the claim: a change of behaviour without a spec is a finding.',
+    'нет активного запуска StateM: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>':
+        'there is no active StateM run: statem start ~/.claude/statem/dev-task.yaml --run-id <task>',
+    'записано: правки без ТЗ и плана, поведение не меняется ({reason}); довод проверит ревьюер':
+        'recorded: edits without a spec and a plan, the behaviour stays ({reason}); the reviewer checks the reason',
     # phase_context
     "План утвержден. Если задача многошаговая, веди ее через StateM: `statem start ~/.claude/statem/dev-task.yaml "
     "--run-id <id> --json`, сохрани план в $STATEM_STATE_DIR/runs/<id>/plan.md (путь покажет `statem cur --json`), "

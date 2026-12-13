@@ -1,61 +1,94 @@
 name: dev-task
-initial: plan
+initial: spec
+
+# The path of a task that edits a working copy (rules 41, REV-2): spec, plan, build, publish, report.
+# The spec and the plan live in the run's folder; the person approves each through a question form (header "ТЗ" /
+# "План", answer "Утверждаю") or by writing "утверждаю ТЗ" / "утверждаю план": the task_gate hook records it with the
+# file's sha256, and edits of the working copy wait for both (or for `review_evidence.py no-spec "<why>"`).
 
 nodes:
-  plan:
+  spec:
     prompt: |
       Phase rules: ~/.claude/phases/plan.md (read it unless it is already in context).
-      Research the task and write the plan. Save the approved plan (or the path of the plan-mode
-      file plus the user's decisions) to $STATEM_STATE_DIR/runs/$STATEM_RUN_ID/plan.md.
-    before_transfer:
-      - type: command
-        run: 'test -s "$STATEM_STATE_DIR/runs/$STATEM_RUN_ID/plan.md"'
+      Research the task and ask the person until no question about the result is left (rules 23, 41).
+      Write $STATEM_STATE_DIR/runs/$STATEM_RUN_ID/spec.md: goal, scope, behaviour, acceptance criteria, settled
+      questions. Ask for approval with a question form headed "ТЗ" with the option "Утверждаю".
+      A change that keeps behaviour needs no spec: review_evidence.py no-spec "<why>", then go to build.
 
-  execute:
+  plan:
+    prompt: |
+      Write $STATEM_STATE_DIR/runs/$STATEM_RUN_ID/plan.md from the approved spec: every step decided (PLAN-3).
+      Ask for approval with a question form headed "План" with the option "Утверждаю".
+
+  build:
     prompt: |
       Phase rules: ~/.claude/phases/build.md (read it unless it is already in context).
-      Implement the plan in $STATEM_PROJECT_DIR. Keep the diff scoped. Commit finished steps.
+      Implement the plan in $STATEM_PROJECT_DIR with tests (BUILD-3, BUILD-4). Commit finished steps.
 
-  verify:
+  publish:
     prompt: |
-      Run the behavior tests and edge cases for the change (BUILD-3, BUILD-4) on the committed HEAD
-      through the evidence tool, so the result is recorded:
-      python3 ~/.claude/hooks/review_evidence.py test --repo "$STATEM_PROJECT_DIR" -- <runner>.
-      Return to execute on a failure.
-    before_transfer:
-      - type: command
-        run: 'python3 -I -S "$HOME/.claude/hooks/review_evidence.py" check test --repo "$STATEM_PROJECT_DIR"'
+      Phase rules: ~/.claude/phases/review.md and publish.md (read them unless they are already in context).
+      Record the tests and get the review (REV-2), publish the PR; fix P0-P1 in build or dispute them on the
+      person's decision.
 
-  review:
+  report:
     prompt: |
-      Phase rules: ~/.claude/phases/review.md (read it unless it is already in context).
-      Get the independent review of the diff:
-      python3 ~/.claude/hooks/review_evidence.py review --repo "$STATEM_PROJECT_DIR" --requirements <file>.
-      Fix P0-P1 in execute (new commit, new tests, new review) or dispute them with a reason.
-    before_transfer:
-      - type: command
-        run: 'python3 -I -S "$HOME/.claude/hooks/review_evidence.py" check all --repo "$STATEM_PROJECT_DIR"'
+      Report what changed, why, how it was verified, risks and limits (rule 39). The run ends here.
 
-  handoff:
+  cancel:
     prompt: |
-      Report what changed, why, how it was verified, risks and limits (rule 39).
+      The task was stopped: say what was done and what was not. The run ends here.
 
 edges:
+  - from: spec
+    to: plan
+    condition:
+      - type: manual
+        text: "The person approved spec.md."
+      - type: command
+        run: 'python3 -I -S "$HOME/.claude/hooks/review_evidence.py" approved spec --repo "$STATEM_PROJECT_DIR"'
+  - from: spec
+    to: build
+    condition:
+      - type: manual
+        text: "The change keeps behaviour: no-spec is recorded with the reason."
+      - type: command
+        run: 'python3 -I -S "$HOME/.claude/hooks/review_evidence.py" approved spec --repo "$STATEM_PROJECT_DIR"'
   - from: plan
-    to: execute
-    condition: "The plan is approved and saved."
-  - from: execute
-    to: verify
-    condition: "The planned change is implemented and committed."
-  - from: verify
-    to: execute
-    condition: "Verification found a defect to fix."
-  - from: verify
-    to: review
-    condition: "Tests pass on the committed HEAD."
-  - from: review
-    to: execute
-    condition: "Review found changes to make."
-  - from: review
-    to: handoff
-    condition: "Tests and review evidence exist for HEAD; findings are fixed or disputed."
+    to: spec
+    condition: "Planning found a question about the result: back to the spec."
+  - from: plan
+    to: build
+    condition:
+      - type: manual
+        text: "The person approved plan.md."
+      - type: command
+        run: 'python3 -I -S "$HOME/.claude/hooks/review_evidence.py" approved plan --repo "$STATEM_PROJECT_DIR"'
+  - from: build
+    to: publish
+    condition: "The planned change is implemented, tested and committed."
+  - from: publish
+    to: build
+    condition: "The tests or the review found something to fix."
+  - from: publish
+    to: report
+    condition:
+      - type: manual
+        text: "Tests and review evidence exist for the published HEAD; findings are fixed or disputed."
+      - type: command
+        run: 'python3 -I -S "$HOME/.claude/hooks/review_evidence.py" check all --repo "$STATEM_PROJECT_DIR"'
+  - from: build
+    to: report
+    condition: "Nothing to publish: a repository without a remote, or a work project without an assignment to push."
+  - from: spec
+    to: cancel
+    condition: "The person stopped the task."
+  - from: plan
+    to: cancel
+    condition: "The person stopped the task."
+  - from: build
+    to: cancel
+    condition: "The person stopped the task."
+  - from: publish
+    to: cancel
+    condition: "The person stopped the task."

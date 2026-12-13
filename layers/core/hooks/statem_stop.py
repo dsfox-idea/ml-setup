@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 HOME = Path.home()
-sys.path.insert(0, str(HOME / ".claude" / "statem"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from project_state import ProjectState  # noqa: E402
 
