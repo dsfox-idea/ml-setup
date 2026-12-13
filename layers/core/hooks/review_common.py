@@ -890,11 +890,16 @@ class PullRequestSource:
 
 
 class PatchSet:
-    """Per-file patches without documents."""
+    """Per-file patches. `parts` and `files` are what the digest, the size limit and the rounds count: the code, or the
+    documents when nothing else changed. The reviewer also reads the documents of a change with code (`doc_parts`):
+    rules and phase files are what a setup installs. A document edit after the review keeps the digest, and the
+    receipt with it."""
 
     def __init__(self, patch: str):
         self.parts: list[str] = []
         self.files: list[str] = []
+        self.doc_parts: list[str] = []
+        doc_files: list[str] = []
         for chunk in re.split(r"(?=^diff --git )", patch, flags=re.MULTILINE):
             if not chunk.startswith("diff --git "):
                 continue
@@ -902,9 +907,13 @@ class PatchSet:
             if name is None:  # a header that does not parse: kept whole, whatever it seems to end with
                 name = chunk.split("\n", 1)[0][len("diff --git "):]
             elif Path(name).suffix.lower() in DOC_SUFFIXES:
+                self.doc_parts.append(chunk)
+                doc_files.append(name)
                 continue
             self.parts.append(chunk)
             self.files.append(name)
+        if not self.parts:
+            self.parts, self.files, self.doc_parts = self.doc_parts, doc_files, []
 
     @staticmethod
     def name(chunk: str) -> str | None:
@@ -930,10 +939,10 @@ class PatchSet:
 
     @property
     def truncated(self) -> bool:
-        return len("".join(self.parts)) > MAX_PATCH_CHARS
+        return len("".join(self.parts + self.doc_parts)) > MAX_PATCH_CHARS
 
     def text(self) -> str:
-        joined = "".join(self.parts)
+        joined = "".join(self.parts + self.doc_parts)
         if len(joined) > MAX_PATCH_CHARS:
             return joined[:MAX_PATCH_CHARS] + "\n# [patch truncated]\n"
         return joined
