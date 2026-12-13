@@ -43,7 +43,7 @@ def kind_of(header: str) -> str | None:
 
 def approves(answer: str) -> bool:
     """Only the approving option itself: a free answer that starts with it may approve a part and ask to change the rest."""
-    label = re.sub(r"\s*\((?:recommended|рекомендуется)\)\s*$", "", answer.strip(), flags=re.IGNORECASE)
+    label = re.sub(r"\s*\([^()]*\)\s*$", "", answer.strip())  # the form's own mark: "(Recommended)"
     return label.casefold() in APPROVE_WORDS
 
 
