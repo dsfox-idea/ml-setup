@@ -97,7 +97,6 @@ ENGLISH = {
     "на Windows у Claude Code нет песочницы для команд": "Claude Code has no command sandbox on Windows",
     "для песочницы Claude Code на Linux нужны bubblewrap и socat: sudo apt-get install bubblewrap socat":
         "the Claude Code sandbox on Linux needs bubblewrap and socat: sudo apt-get install bubblewrap socat",
-    "песочница Codex на Windows не проверена": "the Codex sandbox on Windows is not verified",
     "Проверь каждый класс ошибок из чек-листа (каждый пункт уже находил реальные дефекты):\n":
         "Check every failure class of the checklist (each item has found real defects before):\n",
     "находки не подтверждались запуском: {reason}": "findings were not confirmed by a run: {reason}",

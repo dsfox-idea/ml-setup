@@ -273,7 +273,14 @@ class ReviewerTest(HermeticTest):
         self.assertEqual(calls["command"][0], r"C:\npm\codex.cmd")
         self.assertEqual((calls["env"]["RECORDER_OFF"], calls["env"]["REVIEW_CHILD"]), ("1", "1"))
         self.assertIn('model_reasoning_effort="high"', calls["command"])
-        self.assertIn("--json", calls["command"])
+        self.assertNotIn('windows.sandbox="unelevated"', calls["command"])  # elsewhere Codex sandboxes by itself
+
+    def test_on_windows_codex_reviews_in_its_own_sandbox(self):
+        with mock.patch.object(review_common.os, "name", "nt"):
+            options = review_common.CodexReviewer.sandbox_options()
+            self.assertIsNone(review_common.SandboxSupport.codex(), "proofs run on Windows too")
+        self.assertEqual(options, ["-c", 'windows.sandbox="unelevated"'])
+        self.assertEqual(review_common.CodexReviewer.sandbox_options(), [])
 
     def test_the_skill_files_codex_opened_are_named(self):
         def event(command: str, kind: str = "item.completed", item_type: str = "command_execution") -> str:
