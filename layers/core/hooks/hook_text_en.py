@@ -1,7 +1,6 @@
 """English texts of the hooks, keyed by the Russian ones in the code (see hook_text.tr)."""
 
 ENGLISH = {
-    # codex_publish_gate
     # phase_context
     "План утвержден. Если задача многошаговая, веди ее через StateM: `statem start ~/.claude/statem/dev-task.yaml "
     "--run-id <id> --json`, сохрани план в $STATEM_STATE_DIR/runs/<id>/plan.md (путь покажет `statem cur --json`), "
@@ -24,7 +23,6 @@ ENGLISH = {
         "stdout and stderr word for word: the whole output if it is shorter than 12000 characters, otherwise the "
         "first 4000 and the last 8000 characters.\n\n{commands}\n",
     'Публикация PR остановлена: {why}. Сначала на ветке PR: review_evidence.py test -- <раннер> и review --requirements <описание PR>; находки P0–P1 исправь или оспорь (dispute).': "PR publication stopped: {why}. First, on the PR's branch: review_evidence.py test -- <runner> and review --requirements <PR description>; fix P0–P1 findings or dispute them (dispute).",
-    'Публикация PR остановлена: проверка ревью не уложилась в {hook_limit} с. Повтори команду.': 'PR publication stopped: checking the review took longer than {hook_limit} s. Run the command again.',
     'Публикация PR остановлена: ревью не проверено ({kind}: {error})': 'PR publication stopped: the review was not checked ({kind}: {error})',
     'в ревью есть неоспоренные P0–P1: {listed}': 'the review has undisputed P0–P1: {listed}',
     'GitHub не ответил, какой код у PR: {error}': "GitHub did not say what code the PR has: {error}",
@@ -37,7 +35,6 @@ ENGLISH = {
     'круги ревью исчерпаны: круг {round} (HEAD {head}) оставил P0–P1. Исправление проверит только еще один круг по решению пользователя: review --extra-round \'<решение пользователя>\':\n': "review rounds are used up: round {round} (HEAD {head}) left P0–P1. Only one more round, on the user's decision, checks a fix: review --extra-round '<the user\'s decision>':\n",
     'Круги ревью исчерпаны, а P0–P1 остались. Покажи их пользователю до новых коммитов: по его решению оспорь (dispute N --reason) или исправь и запусти review --extra-round \'<решение пользователя>\'.': "Review rounds are used up and P0–P1 remain. Show them to the user before any new commit: on their decision dispute them (dispute N --reason), or fix them and run review --extra-round '<the user\'s decision>'.",
     'перепроверка доказательств ревью не прошла: запусти review еще раз': "the rerun of the review's proofs failed: run review again",
-    'проверка ревью перед публикацией не выполнена: {error}': 'the review check before publishing did not run: {error}',
     'ревью этого диффа есть ({reviewer}): {summary}': 'this diff is reviewed ({reviewer}): {summary}',
     "перепроверка не прошла": "the rerun failed",
     "Ты независимый ревьюер кода. Ниже дифф pull request перед публикацией ревьюерам и его описание — это источник "

@@ -15,11 +15,10 @@ HOOKS = Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"
 sys.path.insert(0, str(HOOKS))
 from test_support import HermeticTest  # noqa: E402
 
-import codex_publish_gate  # noqa: E402
 import review_gate  # noqa: E402
 
 # Seconds a gate needs beyond its main budget: printing its answer.
-MARGIN = {"review_gate.py": 5, "codex_publish_gate.py": 5}
+MARGIN = {"review_gate.py": 5}
 
 
 class HookBudgetTest(HermeticTest):
@@ -28,7 +27,7 @@ class HookBudgetTest(HermeticTest):
         return [hook["timeout"] for hook in layer["hooks"] if hook["script"] == script]
 
     def test_each_gate_finishes_before_its_hook_times_out(self):
-        budgets = {"review_gate.py": review_gate.DEADLINE, "codex_publish_gate.py": codex_publish_gate.HOOK_LIMIT}
+        budgets = {"review_gate.py": review_gate.DEADLINE}
         for script, budget in budgets.items():
             timeouts = self.registered(script)
             with self.subTest(script=script):
@@ -38,9 +37,9 @@ class HookBudgetTest(HermeticTest):
                                             f"{script}: hook timeout {timeout} s leaves no room for its {budget} s budget")
 
 
-    def test_the_publish_gate_denies_by_itself_before_its_hook_is_dropped(self):
+    def test_the_gate_denies_a_publication_by_itself_before_its_hook_is_dropped(self):
         # Its slowest path: the PR's commit (gh, 60 s) and whether this clone has it (git, 30 s), then the PR's diff.
-        self.assertGreaterEqual(codex_publish_gate.HOOK_LIMIT, 60 + 30 + 60)
+        self.assertGreaterEqual(review_gate.DEADLINE, 60 + 30 + 60)
 
 
 if __name__ == "__main__":

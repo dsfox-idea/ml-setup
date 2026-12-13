@@ -1067,56 +1067,59 @@ class SecondReviewOfProofTest(HermeticTest):
 
 
 class CodexHookFailureTest(HermeticTest):
-    """A failure of the Codex gate itself: before a publication is recognised it lets the command through,
+    """A failure of the publication check: before a publication is recognised it lets the command through,
     after that it denies."""
 
     real_programs = ("git",)
+    PAYLOAD = {"tool_name": "Bash", "tool_input": {"command": "gh pr ready 5"}, "cwd": "/tmp"}
 
-    def hook(self, parse=None, check=None, log=None) -> dict:
-        import codex_publish_gate
+    def decide(self, check, log=None) -> dict:
+        import review_gate
 
-        stdout = io.StringIO()
-        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr create"}, "cwd": "/tmp"})
-        with tempfile.TemporaryDirectory() as directory, \
-                mock.patch.object(codex_publish_gate, "LOG", log or Path(directory) / "gate.log"), \
-                mock.patch.object(codex_publish_gate, "STATE_DIR", log.parent if log else Path(directory)), \
-                mock.patch.object(codex_publish_gate.Publication, "parse", **parse), \
-                mock.patch.object(codex_publish_gate, "PublishGate", **(check or {})), \
-                mock.patch.object(sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(stdout):
-            self.assertEqual(codex_publish_gate.hook(), 0)
-        return json.loads(stdout.getvalue() or "{}")
+        with mock.patch.object(review_gate.Publication, "parse", return_value=mock.Mock()), \
+                mock.patch.object(review_gate, "PublishGate", **check), \
+                mock.patch.object(review_gate, "evidence_log", **(log or {"return_value": None})):
+            return review_gate.decide(dict(self.PAYLOAD)) or {}
 
-    @staticmethod
-    def wait_for(leave: mock.Mock) -> None:
-        """The watchdog runs in its own thread: it must reach os._exit while that is still replaced."""
-        deadline = time.monotonic() + 20
-        while not leave.called and time.monotonic() < deadline:
-            time.sleep(0.05)
+    def test_a_crash_while_recognising_the_command_lets_it_through(self):
+        import review_gate
 
-    def test_a_crash_while_recognising_the_command_lets_it_through_with_a_warning(self):
-        answer = self.hook(parse={"side_effect": ValueError("parser bug")})
-        self.assertNotIn("hookSpecificOutput", answer)
-        self.assertIn("parser bug", answer["systemMessage"])
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(review_gate.Publication, "parse", side_effect=ValueError("parser bug")), \
+                mock.patch.object(sys, "stdin", io.StringIO(json.dumps(self.PAYLOAD))), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            review_gate.main()
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("parser bug", stderr.getvalue())
 
     def test_a_failing_log_does_not_turn_a_denial_into_a_pass(self):
-        import codex_publish_gate
-
         failing = mock.Mock(**{"return_value.check.side_effect": OSError("disk full")})
-        with tempfile.TemporaryDirectory() as directory:
-            blocked = Path(directory) / "file"
-            blocked.write_text("")  # a file where the log folder should be: writing the log fails
-            answer = self.hook(parse={"return_value": mock.Mock()}, check={"new": failing}, log=blocked / "state" / "gate.log")
+        answer = self.decide({"new": failing}, log={"side_effect": OSError("no room for the log")})
         self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
 
-    def test_a_gate_past_its_hook_limit_denies_before_the_hook_is_dropped(self):
-        import codex_publish_gate
+    def test_a_check_past_the_deadline_denies(self):
+        import review_gate
 
         slow = mock.Mock(**{"return_value.check.side_effect": lambda: time.sleep(2) or ("allow", "")})
-        with mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.2), \
-                mock.patch.object(codex_publish_gate.os, "_exit") as leave:
-            answer = self.hook(parse={"return_value": mock.Mock()}, check={"new": slow})
+        with mock.patch.object(review_gate, "DEADLINE", 0.2):
+            answer = self.decide({"new": slow})
         self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
-        leave.assert_called_once_with(0)
+
+    def test_a_crash_of_the_review_denies_the_publication(self):
+        failing = mock.Mock(**{"return_value.check.side_effect": RuntimeError("codex: not logged in")})
+        answer = self.decide({"new": failing})
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertIn("not logged in", answer["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_codex_gets_the_same_check(self):
+        import review_gate
+
+        gate = mock.Mock(**{"return_value.check.return_value": ("deny", "no review of this diff")})
+        with mock.patch.object(review_gate.Publication, "parse", return_value=mock.Mock()) as parse, \
+                mock.patch.object(review_gate, "PublishGate", gate):
+            answer = review_gate.decide({"tool_name": "exec_command", "tool_input": {"cmd": "gh pr ready 5", "workdir": "/tmp"}})
+        self.assertEqual(answer["hookSpecificOutput"]["permissionDecisionReason"], "no review of this diff")
+        self.assertEqual(parse.call_args.args, ("gh pr ready 5", Path("/tmp")))
 
     @unittest.skipIf(os.name == "nt", "process groups and a sleeping child are POSIX here")
     def test_a_copy_locked_by_a_killed_add_goes_with_the_watchdog_and_with_the_next_review(self):
@@ -1180,33 +1183,6 @@ class CodexHookFailureTest(HermeticTest):
                 for leftover in Path(tempfile.gettempdir()).glob(f"{sandbox.worktree.name}*"):
                     real_rmtree(leftover, ignore_errors=True)
 
-    def test_a_gate_that_answers_after_the_watchdog_prints_one_answer(self):
-        import codex_publish_gate
-
-        def late():
-            time.sleep(0.6)
-            return "deny", "Публикация PR остановлена:\nнаходка"
-
-        gate = mock.Mock(**{"return_value.check.side_effect": late})
-        stdout = io.StringIO()
-        with mock.patch.object(codex_publish_gate, "HOOK_LIMIT", 0.2), \
-                mock.patch.object(codex_publish_gate.os, "_exit") as leave, \
-                mock.patch.object(review_common.LEFTOVERS, "abandon", lambda *args, **kwargs: time.sleep(1)), \
-                contextlib.redirect_stdout(stdout):
-            payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "gh pr create"}, "cwd": "/tmp"})
-            with mock.patch.object(codex_publish_gate.Publication, "parse", return_value=mock.Mock()), \
-                    mock.patch.object(codex_publish_gate, "PublishGate", gate), \
-                    mock.patch.object(sys, "stdin", io.StringIO(payload)):
-                codex_publish_gate.hook()
-            self.wait_for(leave)
-        self.assertEqual(len([line for line in stdout.getvalue().splitlines() if line.strip()]), 1, stdout.getvalue())
-
-    def test_a_crash_of_the_review_denies_the_publication(self):
-        failing = mock.Mock(**{"return_value.check.side_effect": RuntimeError("codex: not logged in")})
-        answer = self.hook(parse={"return_value": mock.Mock()}, check={"new": failing})
-        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertIn("not logged in", answer["hookSpecificOutput"]["permissionDecisionReason"])
-
 
 class CarryTest(HermeticTest):
     def test_a_carried_blocker_stands_unless_reported_again_as_one(self):
@@ -1231,18 +1207,16 @@ class GateOfProofTest(HermeticTest):
     PUBLISHED = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n"
 
     def gate(self, receipt=None, published=None, why="", store=None):
-        import codex_publish_gate
+        import review_gate
         from review_common import PatchSet, Publication
 
         patches = PatchSet(self.PUBLISHED if published is None else published)
         reviewed = PatchSet(self.PUBLISHED).digest()
         store = store or mock.Mock(**{"review_by_digest.side_effect": lambda digest: receipt if digest == reviewed else None})
         with tempfile.TemporaryDirectory() as directory, \
-                mock.patch.object(codex_publish_gate, "STATE_DIR", Path(directory)), \
-                mock.patch.object(codex_publish_gate, "LOG", Path(directory) / "gate.log"), \
-                mock.patch.object(codex_publish_gate, "ReceiptStore", return_value=store), \
-                mock.patch.object(codex_publish_gate.PublishGate, "published", return_value=(None if why else patches, why)):
-            return codex_publish_gate.PublishGate(Publication("gh", "publish", Path(directory), "5", None, None)).check()
+                mock.patch.object(review_gate, "ReceiptStore", return_value=store), \
+                mock.patch.object(review_gate.PublishGate, "published", return_value=(None if why else patches, why)):
+            return review_gate.PublishGate(Publication("gh", "publish", Path(directory), "5", None, None)).check()
 
     def test_a_review_of_exactly_this_diff_lets_the_publication_through(self):
         for receipt in ({"reviewer": "Codex: current, infra, security (gpt, high)", "summary": "clean", "findings": [finding(priority="P3")]},
@@ -1286,13 +1260,13 @@ class GateOfProofTest(HermeticTest):
         return repo
 
     def test_a_direct_gh_pr_create_is_refused_for_a_draft_and_gh_pr_ready(self):
-        import codex_publish_gate
+        import review_gate
         from review_common import Publication
 
-        with tempfile.TemporaryDirectory() as directory, mock.patch.object(codex_publish_gate, "run") as run:
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(review_gate, "run") as run:
             for command in ("gh pr create --fill", "gh pr create -B main --head feature", "gh -R o/r pr create"):
                 with self.subTest(command=command):
-                    decision, message = codex_publish_gate.PublishGate(Publication.parse(command, Path(directory))).check()
+                    decision, message = review_gate.PublishGate(Publication.parse(command, Path(directory))).check()
                     self.assertEqual(decision, "deny")
                     self.assertIn("gh pr create --draft", message)
                     self.assertIn("gh pr ready", message)
@@ -1302,10 +1276,10 @@ class GateOfProofTest(HermeticTest):
               answer: str | None = None, failing: str = "", cwd: Path | None = None):
         """The hook's diff for `command`, with GitHub's PR at `head` against `base` (`answer` overrides gh's reply);
         `repos` collects GH_REPO of each gh call."""
-        import codex_publish_gate
+        import review_gate
         from review_common import Publication
 
-        real = codex_publish_gate.run
+        real = review_gate.run
         reply = answer if answer is not None else f"{git('rev-parse', head, cwd=repo).strip()} {git('rev-parse', base, cwd=repo).strip()}\n"
 
         def run(args, cwd, timeout=300, env=None):
@@ -1318,8 +1292,8 @@ class GateOfProofTest(HermeticTest):
                 return subprocess.CompletedProcess(args, 128, "", "fatal: bad object")
             return real(args, cwd, timeout, env)
 
-        with mock.patch.object(codex_publish_gate, "run", run):
-            return codex_publish_gate.PublishGate(Publication.parse(command, cwd or repo)).published()
+        with mock.patch.object(review_gate, "run", run):
+            return review_gate.PublishGate(Publication.parse(command, cwd or repo)).published()
 
     def test_the_published_diff_is_the_one_review_evidence_reviews(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1359,10 +1333,10 @@ class GateOfProofTest(HermeticTest):
     def stacked(self, repo: Path, base: str, reviewed: dict | None, url: str = "https://github.com/o/r/pull/5"):
         """check() of `gh pr ready 5` for the PR feature -> `base`, the default branch main, and a review on record
         only of the diff named in `reviewed` (digest -> receipt)."""
-        import codex_publish_gate
+        import review_gate
         from review_common import Publication
 
-        real = codex_publish_gate.run
+        real = review_gate.run
         commit = {name: git("rev-parse", name, cwd=repo).strip() for name in ("feature", base, "main")}
 
         def run(args, cwd, timeout=300, env=None):
@@ -1374,9 +1348,8 @@ class GateOfProofTest(HermeticTest):
             return real(args, cwd, timeout, env)
 
         store = mock.Mock(**{"review_by_digest.side_effect": lambda digest: (reviewed or {}).get(digest)})
-        with mock.patch.object(codex_publish_gate, "run", run), mock.patch.object(codex_publish_gate, "ReceiptStore", return_value=store), \
-                mock.patch.object(codex_publish_gate, "STATE_DIR", repo / ".state"), mock.patch.object(codex_publish_gate, "LOG", repo / ".state" / "log"):
-            return codex_publish_gate.PublishGate(Publication.parse("gh pr ready 5", repo)).check()
+        with mock.patch.object(review_gate, "run", run), mock.patch.object(review_gate, "ReceiptStore", return_value=store):
+            return review_gate.PublishGate(Publication.parse("gh pr ready 5", repo)).check()
 
     def test_a_stacked_pr_may_have_the_whole_stack_reviewed(self):
         clean = {"reviewer": "R", "summary": "stack reviewed", "findings": []}
@@ -1407,14 +1380,8 @@ class GateOfProofTest(HermeticTest):
             self.assertIn("f" * 40, why, "the missing base commit is named")
             self.assertIsNone(self.ready(repo, "gh pr ready", answer="")[0])
 
-    def test_the_removed_manual_mode_fails_instead_of_passing_silently(self):
-        script = Path(__file__).resolve().parent / "codex_publish_gate.py"
-        result = subprocess.run([sys.executable, str(script), "--gh-pr", "7"], input="", capture_output=True, text=True, timeout=60)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("review_evidence.py", result.stderr)
-
     def test_a_crash_while_reading_the_review_denies_the_publication(self):
-        import codex_publish_gate
+        import review_gate
 
         with self.assertRaises(OSError):
             self.gate(store=mock.Mock(**{"review_by_digest.side_effect": OSError("disk")}))

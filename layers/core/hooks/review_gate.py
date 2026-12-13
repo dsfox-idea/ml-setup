@@ -2,7 +2,9 @@
 
 Gated: `gh pr create` (not --draft) and `gh pr ready` need a passing test run on HEAD and a review of the diff
 without undisputed P0-P1 (one Codex with the setup's checklist when it is signed in, otherwise Claude); a `git push`
-from a branch with an open non-draft PR needs the test run only. Evidence comes from review_evidence.py, which runs
+from a branch with an open non-draft PR needs the test run only. A PR is published in two steps, `gh pr create
+--draft` and then `gh pr ready N` (a direct `gh pr create` is refused): `gh pr ready` and a workplace adapter's
+publishing commands also need a review of exactly the diff the PR has on GitHub (PublishGate), with no exemption. Evidence comes from review_evidence.py, which runs
 the tests and the review itself: the agent cannot write either. A push to main, master or the remote's default branch is
 denied: code reaches it only through a PR (an empty remote may take its first branch). Other pushes without a
 PR are not gated. Merging a PR (`gh pr merge`, or the merge through `gh api`) asks the person in Claude Code and is
@@ -30,10 +32,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import GitAdapter, ShellCommand, run, windows_drive_path  # noqa: E402
-from review_evidence import Evidence, EvidenceError, Repository  # noqa: E402
+from review_common import (  # noqa: E402
+    GitAdapter, PatchSet, Publication, PullRequestSource, ShellCommand, blocks, run, windows_drive_path,
+)
+from review_evidence import Evidence, EvidenceError, ReceiptStore, Repository, log as evidence_log  # noqa: E402
 
-DEADLINE = 50  # seconds, inside the hook timeout of layer.json (tests/test_hook_budgets.py)
+# Seconds, inside the hook timeout of layer.json (tests/test_hook_budgets.py). A PR's publication asks GitHub for its
+# commits (gh, 60 s), whether this clone has them (git, 30 s) and its diff: past the hook's timeout the agent would run
+# the command unchecked.
+DEADLINE = 170
 GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
 
 
@@ -751,6 +758,126 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
     return found
 
 
+def gate_log(message: str) -> None:
+    """Best effort: a full disk must not turn a denial into an exception, which lets the command through."""
+    try:
+        evidence_log(message)
+    except OSError:
+        pass
+
+
+class PublishGate:
+    """Lets a publication through when a review on record covers exactly its diff."""
+
+    def __init__(self, publication: Publication):
+        self.publication = publication
+        self.commits: tuple[str, str] | None = None  # the PR's (head, base) once GitHub named them
+        self.url = ""  # the PR's address: its host and repository, whatever -R, GH_REPO or a URL argument named
+
+    def published(self) -> tuple[PatchSet | None, str]:
+        """The diff the command publishes, spelled as review_evidence spells the diff it reviews; (None, why) when this
+        clone cannot tell. For `gh pr ready [N]`: the PR's head and base as GitHub has them, in the repository -R names,
+        from the commit where they meet to the head, with full object ids. An adapter gives its own diff."""
+        p = self.publication
+        if p.vcs != "gh":
+            return PatchSet(PullRequestSource(p).patch()), ""
+        if p.slug == Publication.UNKNOWN_REPO:
+            return None, tr("репозиторий задан в команде через GH_REPO или GH_HOST: назови его через -R")
+        repo = p.repo
+        try:
+            head, base, self.url = (self.github(["pr", "view", *([p.pr] if p.pr else []), "--json", "headRefOid,baseRefOid,url",
+                                                 "-q", '.headRefOid + " " + .baseRefOid + " " + .url']).split() + ["", "", ""])[:3]
+        except (OSError, subprocess.SubprocessError, RuntimeError) as error:
+            return None, tr("GitHub не ответил, какой код у PR: {error}", error=str(error)[:200])
+        if not head or not base:
+            return None, tr("GitHub не ответил, какой код у PR: {error}", error=f"{head!r} {base!r}")
+        missing = [name for name in (base, head) if run(["git", "cat-file", "-e", f"{name}^{{commit}}"], repo, 30).returncode != 0]
+        if missing:
+            return None, tr("коммита {missing} нет в этом клоне: git fetch origin", missing=", ".join(missing))
+        self.commits = (head, base)
+        start = run(["git", "merge-base", base, head], repo, 30).stdout.strip()
+        if not start:
+            return None, tr("у {head} и базы {base} нет общего коммита", head=head, base=base)
+        # From the root's view whatever directory the command runs in, as review_evidence diffs from the root.
+        diff = run(["git", "diff", "--full-index", "--no-relative", start, head], repo, 600)
+        if diff.returncode != 0:
+            return None, tr("git diff не выполнен: {error}", error=diff.stderr.strip()[:200])
+        return PatchSet(diff.stdout), ""
+
+    def github(self, args: list[str]) -> str:
+        """gh's answer, from the repository the command publishes to; RuntimeError when it gives none."""
+        slug = self.publication.slug
+        result = run(["gh", *args], self.publication.repo, 60, {**os.environ, "GH_REPO": slug} if slug else None)
+        answer = result.stdout.strip()
+        if result.returncode != 0 or not answer:
+            raise RuntimeError(result.stderr.strip()[:200] or "empty answer")
+        return answer
+
+    def stack(self) -> PatchSet | None:
+        """The diff of the whole stack under a PR whose base is not the default branch: from where the default branch
+        (as GitHub has it) meets the PR's head. None when the PR goes into the default branch, or when the stack does
+        not hold every commit of the PR (a base older than the default branch)."""
+        if self.commits is None:
+            return None
+        head, base = self.commits
+        repo = self.publication.repo
+        where = re.match(r"https?://([^/]+)/([^/]+)/([^/]+)/pull/\d+$", self.url)
+        if not where:
+            return None
+        host, owner, name = where.groups()
+        try:
+            default = self.github(["api", "--hostname", host, f"repos/{owner}/{name}/commits/HEAD", "--jq", ".sha"])
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            return None
+        if default == base or run(["git", "cat-file", "-e", f"{default}^{{commit}}"], repo, 30).returncode != 0:
+            return None
+        start = run(["git", "merge-base", default, head], repo, 30).stdout.strip()
+        own = run(["git", "merge-base", base, head], repo, 30).stdout.strip()
+        if not start or run(["git", "merge-base", "--is-ancestor", start, own], repo, 30).returncode != 0:
+            return None
+        diff = run(["git", "diff", "--full-index", "--no-relative", start, head], repo, 600)
+        return PatchSet(diff.stdout) if diff.returncode == 0 else None
+
+    @staticmethod
+    def recorded_review(patches: PatchSet) -> tuple[dict | None, str]:
+        """(receipt, "") when review_evidence recorded a review of exactly this diff and it lets it out; otherwise
+        (None, why). The same diff is the same reviewed change wherever it sits, as review_evidence's reuse has it."""
+        receipt = ReceiptStore().review_by_digest(patches.digest())
+        if not receipt:
+            return None, tr("нет ревью этого диффа")
+        if receipt.get("proof_problem"):
+            return None, tr("перепроверка доказательств ревью не прошла: запусти review еще раз")
+        disputed = receipt.get("disputes") or {}
+        open_blocking = [item for index, item in enumerate(receipt["findings"], 1) if blocks(item) and str(index) not in disputed]
+        if open_blocking:
+            listed = "; ".join(f"{item['priority']} {item['file']}:{item['line']} {item['title']}" for item in open_blocking)
+            return None, tr("в ревью есть неоспоренные P0–P1: {listed}", listed=listed)
+        return receipt, ""
+
+    def check(self) -> tuple[str, str]:
+        """Returns (decision, message): decision is allow or deny."""
+        if self.publication.vcs == "gh" and self.publication.action == "create":
+            return "deny", tr("PR публикуется в два шага: gh pr create --draft, затем gh pr ready <номер>. Хук проверяет "
+                              "ревью диффа PR таким, каким его видит GitHub, а до создания PR этот дифф можно только угадать.")
+        patches, why = self.published()
+        if patches is not None and not patches.parts:
+            return "allow", ""
+        receipt = None
+        if patches is not None:
+            receipt, why = self.recorded_review(patches)
+            stack = self.stack() if receipt is None and why == tr("нет ревью этого диффа") else None
+            if stack is not None and ReceiptStore().review_by_digest(stack.digest()):
+                patches = stack  # the stack's review decides, blockers and all
+                receipt, why = self.recorded_review(stack)
+        if receipt is None:
+            gate_log(f"publish {self.publication.repo}: not published: {why}")
+            return "deny", tr("Публикация PR остановлена: {why}. Сначала на ветке PR: review_evidence.py test -- <раннер> и "
+                              "review --requirements <описание PR>; находки P0–P1 исправь или оспорь (dispute).", why=why)
+        gate_log(f"publish {self.publication.repo}: diff {patches.digest()[:12]} reviewed by {receipt['reviewer']}")
+        return "allow", tr("ревью этого диффа есть ({reviewer}): {summary}", reviewer=receipt["reviewer"],
+                           summary=receipt.get("summary", ""))
+
+
 PUBLICATION = ("test", "review")
 PUSH_TO_PR = ("test",)  # a push to the branch of an open PR: the review was needed when the PR was published
 
@@ -850,6 +977,20 @@ def decide(payload: dict, pull_requests=OpenPullRequest, protected=None, agent: 
 
     if any(action == "write" and not exempt(slug, host, directory) for action, slug, host, directory in actions):
         return deny(tr("Запись кода или веток через `gh api` заблокирована: код попадает в репозиторий через push рабочей ветки и PR."))
+    publication = Publication.parse(command, cwd)  # gh pr create / ready, and a workplace adapter's publishing commands
+    if publication is not None:
+        # The review of exactly the diff the PR has on GitHub; no exemption: an exempt repository still gets its PRs reviewed.
+        try:
+            finished, outcome = within(DEADLINE - (time.monotonic() - started), lambda: PublishGate(publication).check())
+        except Exception as error:  # noqa: BLE001 - a publication whose review was not checked does not go out
+            gate_log(f"publish gate error: {error!r}")
+            return deny(tr("Публикация PR остановлена: ревью не проверено ({kind}: {error})", kind=type(error).__name__,
+                           error=str(error)[:300]))
+        if not finished:
+            return deny(tr("Публикация PR заблокирована: доказательства не проверены за {deadline} с. Повтори команду.", deadline=DEADLINE))
+        decision, message = outcome
+        if decision == "deny":
+            return deny(message)
     found = gated(command, cwd, pull_requests)
     if found is not None:
         directory, kinds = found
