@@ -99,7 +99,10 @@ class Branches:
 class ReviewGateTest(HermeticTest):
     def decide(self, command, evidence, open_in=(), tool="Bash", key="command", branches=None, agent=None) -> dict | None:
         payload = {"tool_name": tool, "tool_input": {key: command}, "cwd": "/tmp/repo"}
-        with mock.patch.object(review_gate, "Repository"), mock.patch.object(review_gate, "Evidence", return_value=evidence):
+        # The review of the PR's GitHub diff (PublishGate) passes here: test_review_proof checks it.
+        publish = mock.Mock(**{"return_value.check.return_value": ("allow", "")})
+        with mock.patch.object(review_gate, "Repository"), mock.patch.object(review_gate, "Evidence", return_value=evidence), \
+                mock.patch.object(review_gate, "PublishGate", publish):
             return review_gate.decide(payload, PullRequests({Path(path) for path in open_in}), branches or Branches(),
                                       agent or ("codex" if tool == "exec_command" else "claude"))
 

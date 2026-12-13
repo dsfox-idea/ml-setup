@@ -1,7 +1,7 @@
 """Shared parts of the review gates: what is being published, its diff, and the reviewers.
 
 Used by review_evidence.py (review evidence before a PR is published: one Codex with the setup's checklist when
-Codex is signed in, otherwise a headless Claude), codex_publish_gate.py and review_gate.py (which check that evidence). The core knows git and gh; a workplace layer adds other version control systems
+Codex is signed in, otherwise a headless Claude) and review_gate.py (which checks that evidence). The core knows git and gh; a workplace layer adds other version control systems
 through an optional `vcs_workplace.py` beside this file (see VcsRegistry).
 """
 
@@ -648,7 +648,9 @@ class Publication:
 
     @classmethod
     def parse(cls, command: str, cwd: Path) -> "Publication | None":
-        for program, directory in ShellCommand(command).programs(cwd):
+        # The same reading as review_gate's: `url=$(gh pr create)` and wrappers publish too.
+        names = {name for adapter in VcsRegistry.adapters() for name in adapter.names}
+        for program, directory in ShellCommand(command).launched(cwd, names):
             found = cls._match(program, directory)
             if found:
                 # Quotes and escapes do not hide the name: `export GH_\REPO=x` exports GH_REPO.

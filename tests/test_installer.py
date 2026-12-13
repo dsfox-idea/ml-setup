@@ -420,7 +420,7 @@ class InstallerTest(InstallerBase):
         self.assertFalse((self.home / ".claude/hooks/test_phase_context.py").exists())
         commands = self.hook_commands(self.settings())
         self.assertIn("their-stop-hook", commands)
-        for script in ("phase_context.py", "codex_publish_gate.py", "statem_stop.py", "workplace_gate.py", "review_gate.py",
+        for script in ("phase_context.py", "statem_stop.py", "workplace_gate.py", "review_gate.py",
                        "shell_quoting.py"):
             self.assertTrue(any(script in command for command in commands), script)
         self.assertEqual(self.settings()["permissions"]["defaultMode"], "auto")
@@ -457,7 +457,7 @@ class InstallerTest(InstallerBase):
         # The workplace layer's hook settings left with it; the hooks keep reading the setup's language.
         self.assertEqual(json.loads(self.read(".config/ml-setup/hooks.json")), {"language": "ru"})
         commands = self.hook_commands(self.settings())
-        self.assertFalse(any("codex_publish_gate.py" in command or "workplace_gate.py" in command for command in commands))
+        self.assertFalse(any("workplace_gate.py" in command for command in commands))
         self.assertNotIn("Bash(vcsx push *)", self.settings()["permissions"]["allow"])
         self.assertEqual(self.runner.codex_servers, {})
 
