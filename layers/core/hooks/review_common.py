@@ -1,7 +1,7 @@
 """Shared parts of the review gates: what is being published, its diff, and the reviewers.
 
-Used by review_evidence.py (review evidence before a PR is published: the Codex specialists when Codex is signed
-in, otherwise a headless Claude), codex_publish_gate.py and review_gate.py (which check that evidence). The core knows git and gh; a workplace layer adds other version control systems
+Used by review_evidence.py (review evidence before a PR is published: one Codex with the setup's checklist when
+Codex is signed in, otherwise a headless Claude), codex_publish_gate.py and review_gate.py (which check that evidence). The core knows git and gh; a workplace layer adds other version control systems
 through an optional `vcs_workplace.py` beside this file (see VcsRegistry).
 """
 
@@ -59,14 +59,15 @@ MAX_MINOR = 3
 
 
 def cap_minor(findings: list[dict]) -> None:
-    """At most MAX_MINOR P3 findings stay, in the reviewer's order, and none of them is run: a nicety is not worth a
-    reproduction, and a long list of them costs rounds and follow-ups."""
+    """At most MAX_MINOR P3 findings stay, in the reviewer's order, and no P2-P3 is run: they go to the follow-ups
+    whatever a run would show, so a reproduction of them only costs time."""
     kept, minor = [], 0
     for item in findings:
         if item.get("priority") == "P3":
             minor += 1
             if minor > MAX_MINOR:
                 continue
+        if item.get("priority") not in BLOCKING:
             item["proof"] = {"command": "", "observed": "", "expected": ""}
         kept.append(item)
     findings[:] = kept
@@ -91,6 +92,9 @@ def carry(findings: list[dict], carried, fixed) -> None:
 
 
 def proof_label(item: dict) -> str:
+    """How a finding was checked; empty for P2-P3, which no run checks."""
+    if item.get("priority") not in BLOCKING:
+        return ""
     if item.get("confirmed"):
         return tr("подтверждена запуском")
     if item.get("proof_unchecked"):
@@ -1014,7 +1018,7 @@ class ReviewPrompt:
         "Ты работаешь в {where}: можно читать файлы, запускать тесты и писать свои скрипты воспроизведения {files}. "
         "Исходники проекта не исправляй. Сети нет. Не запускай рекурсивный поиск от корня большого монорепозитория: "
         "читай файлы из диффа и соседние каталоги.\n\n"
-        "Каждую находку P0–P2 подтверди запуском, P3 не воспроизводи. В proof: command — одна строка для shell из текущего каталога, которая "
+        "Каждую находку P0–P1 подтверди запуском, P2 и P3 не воспроизводи: их proof оставь пустым. В proof: command — одна строка для shell из текущего каталога, которая "
         "показывает дефект (тест, скрипт воспроизведения, вызов); observed — дословный кусок ее вывода, который "
         "показывает дефект; expected — что должно было получиться. Команду потом выполнят заново и сверят вывод с "
         "observed. Не смог воспроизвести — оставь command, observed и expected пустыми строками: находку покажут как "

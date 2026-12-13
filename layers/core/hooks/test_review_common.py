@@ -338,7 +338,7 @@ class ReviewerTest(HermeticTest):
             timeouts.append(claude.timeout)
             if len(timeouts) == 1:
                 return {"completed": True, "summary": "s", "findings": [
-                    {"priority": "P2", "file": "a", "line": 1, "title": "t", "body": "b",
+                    {"priority": "P1", "file": "a", "line": 1, "title": "t", "body": "b",
                      "proof": {"command": "pwd", "observed": "x", "expected": "y"}}], "fixed": []}, 0.1
             return {"results": []}, None
 
