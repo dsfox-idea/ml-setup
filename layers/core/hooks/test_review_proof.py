@@ -692,6 +692,29 @@ class ReviewRoundsTest(HermeticTest):
         self.review()
         self.assertEqual([item["title"] for item in self.carried[1]], ["a blocker"])
 
+    def test_the_reviewer_reads_the_documents_of_a_change_with_code(self):
+        self.commit("b.py", "first = 1\n")
+        self.commit("RULES.md", "REV-9. A new rule.\n")
+        self.assertEqual(self.review(), 0)
+        self.assertIn("REV-9. A new rule.", self.calls[-1][1])
+        self.assertEqual(self.receipt()["files"], ["b.py"], "the code decides the digest")
+
+    def test_a_document_edit_after_the_review_keeps_the_receipt(self):
+        self.commit("b.py", "first = 1\n")
+        self.commit("RULES.md", "REV-9. A new rule.\n")
+        self.review()
+        self.commit("RULES.md", "REV-9. A new rule, reworded.\n")
+        self.assertEqual(self.review(), 0)
+        self.assertEqual(len(self.calls), 1, "a document edit after the review was reviewed again")
+
+    def test_a_change_of_documents_alone_is_reviewed(self):
+        self.commit("RULES.md", "REV-9. A new rule.\n")
+        self.assertEqual(self.review(), 0)
+        self.assertIn("REV-9. A new rule.", self.calls[-1][1])
+        self.commit("RULES.md", "REV-9. A new rule, reworded.\n")
+        self.review()
+        self.assertEqual(len(self.calls), 2, "without code the documents decide the digest")
+
     def test_documents_after_a_clean_second_round_need_no_third(self):
         self.commit("b.py", "first = 1\n")
         self.review()
@@ -1247,6 +1270,8 @@ class GateOfProofTest(HermeticTest):
         self.assertEqual(decision, "deny")
         self.assertIn("git fetch origin", message)
         self.assertEqual(self.gate(None, published="")[0], "allow", "an empty diff publishes nothing")
+        documents = "diff --git a/RULES.md b/RULES.md\n--- a/RULES.md\n+++ b/RULES.md\n@@ -1 +1 @@\n-a\n+b\n"
+        self.assertEqual(self.gate(None, published=documents)[0], "deny", "a PR of documents alone needs its review")
 
     def repository(self, directory: str) -> Path:
         """main: a, b; feature (checked out): c, d."""
