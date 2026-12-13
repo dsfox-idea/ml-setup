@@ -203,6 +203,17 @@ class ChangeKindTest(InstallerBase):
         self.assertEqual([change for change in recorded if not isinstance(change, Change)], [])
 
 
+class HookCommandTest(InstallerBase):
+    def test_hooks_run_in_utf8_mode_on_every_os(self):
+        # -I ignores PYTHONUTF8: without -X utf8 a hook on Windows writes the ANSI code page and crashes on Russian.
+        self.install(self.profile(["claude"], False))
+        commands = [command for command in self.hook_commands(self.settings()) if '"' in command]
+        self.assertTrue(commands)
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertIn('" -X utf8 -I -S "', command)
+
+
 class SupersededHookTest(InstallerBase):
     """A layer names the hooks its own replace (a guard installed by hand before the layer had one): the install
     takes them out of the agent's settings and uninstall puts them back."""

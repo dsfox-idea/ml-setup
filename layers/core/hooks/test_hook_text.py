@@ -12,6 +12,7 @@ import json
 import os
 import re
 import string
+import subprocess
 import sys
 from pathlib import Path
 
@@ -114,3 +115,23 @@ class HookLanguageTest(HermeticTest):
         self.assertFalse(review_common.settled(["находки не подтверждались запуском: перепроверка не прошла"]))
         self.assertTrue(review_common.settled([tr("на Windows у Claude Code нет песочницы для команд")]))
         self.assertEqual(both("перепроверка не прошла"), ("перепроверка не прошла", "the rerun failed"))
+
+
+class Utf8OutputTest(HermeticTest):
+    """On Windows a pipe is written in the ANSI code page: a hook printing Russian crashed, and the agent ran the
+    command the hook could not stop."""
+
+    def test_a_hook_writes_utf8_into_a_pipe_of_another_code_page(self):
+        code = "import json, hook_text; print(json.dumps({'reason': 'отказ'}, ensure_ascii=False))"
+        environment = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+        result = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parent, capture_output=True,
+                                env=environment, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", "replace"))
+        self.assertEqual(json.loads(result.stdout.decode("utf-8"))["reason"], "отказ")
+
+    def test_tool_output_is_read_as_utf8(self):
+        from unittest import mock
+
+        with mock.patch.object(review_common.subprocess, "run") as run:
+            review_common.run(["git", "status"], Path("."))
+        self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")

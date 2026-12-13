@@ -7,8 +7,17 @@ named fields: tr("создан: {path}", path=path). test_hook_text.py keeps eve
 
 from __future__ import annotations
 
+import sys
+
 from hook_config import HookConfig
 from hook_text_en import ENGLISH
+
+# Every hook and review_evidence imports this module. On Windows a pipe is written in the ANSI code page unless Python
+# runs in UTF-8 mode (`-X utf8`; PYTHONUTF8 is ignored under -I), and a Russian message would crash the hook: the
+# agents read UTF-8 anyway.
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure") and (_stream.encoding or "").lower().replace("-", "") != "utf8":
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 SOURCE = "ru"  # the language of the texts in the code
 
