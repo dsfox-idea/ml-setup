@@ -15,6 +15,8 @@ esac
 
 repository=$(git rev-parse --show-toplevel)
 cd "$repository"
+# The same on every OS: on Windows a pipe is in the ANSI code page otherwise (the wizard runs with it, see setup.ps1).
+export PYTHONUTF8=1
 uv run --no-project --python 3.12 python -m unittest discover -s tests >/dev/null 2>&1 \
   || { printf '%s\n' 'Refusing push: wizard tests fail.' >&2; exit 1; }
 uv run --no-project --python 3.12 python -m unittest discover -s layers/core/hooks >/dev/null 2>&1 \

@@ -31,6 +31,11 @@ that step and the Codex path in full. Say which hosts were unreachable in the re
   run them in a VM another session is using for something else.
 - macOS: a throwaway `HOME`, `XDG_CONFIG_HOME` and `CODEX_HOME` under `/tmp/verify-ml-setup/`; uv keeps its real
   cache. Only `--dry-run` runs here: a real install on macOS would install programs system-wide (Homebrew).
+- Windows: a Windows 11 VM (UTM on Apple Silicon) with OpenSSH Server, Git for Windows, Python 3.12 and uv
+  (winget). Set `VERIFY_WINDOWS=<user>@<host>` and, when the key is not `~/.ssh/winvm`, `VERIFY_WINDOWS_KEY`. Each
+  run copies this checkout to `%USERPROFILE%\verify-<time>` and removes it afterwards. `hooks` starts a hook the
+  way the setup registers it, without PYTHONUTF8: that is how a hook once crashed on Windows and let every command
+  through. `install` runs the real wizard for the VM's user: take a UTM snapshot before it and roll back after.
 
 ## Drive
 
@@ -39,6 +44,7 @@ VERIFY_LIMA_VM=<vm> .claude/skills/verify-ml-setup/scripts/linux.sh all tests/ci
 VERIFY_LIMA_VM=<vm> .claude/skills/verify-ml-setup/scripts/linux.sh offline tests/ci-answers.json
 .claude/skills/verify-ml-setup/scripts/macos.sh unit
 .claude/skills/verify-ml-setup/scripts/macos.sh dry-run
+VERIFY_WINDOWS=<user>@<host> .claude/skills/verify-ml-setup/scripts/windows.sh all tests/ci-answers-codex.json
 ```
 
 `linux.sh` scenarios: `unit` (unit and hook tests), `offline` (install with the network closed off must stop

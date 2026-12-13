@@ -22,5 +22,5 @@ stronger wording.
 | No backtick inside a double-quoted interpreter script | `layers/core/hooks/shell_quoting.py` |
 | Every Russian text of the hooks has an English one with the same fields; marks the hooks search for are found in either language | `layers/core/hooks/test_hook_text.py` |
 
-Verification runs locally: `.claude/skills/verify-ml-setup` (both suites, a dry run on macOS, a Linux VM).
+Verification runs locally: `.claude/skills/verify-ml-setup` (both suites, a dry run on macOS, a Linux VM, a Windows VM).
 There is no CI on GitHub: in a fresh clone run `git config core.hooksPath .githooks` first, so every push runs both suites (`.githooks/publication-checks`).

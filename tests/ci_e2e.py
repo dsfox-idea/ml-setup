@@ -106,7 +106,7 @@ def check_installed(agents: list[str]) -> None:
         assert any("review_gate.py" in command for command in hook_commands(CODEX / "hooks.json")), "Codex review gate missing"
     for hooks in (HOME / ".claude" / "settings.json", CODEX / "hooks.json"):
         for command in hook_commands(hooks):
-            if '"' in command:  # the setup's own hooks: "python" -I -S "script"
+            if '"' in command:  # the setup's own hooks: "python" -X utf8 -I -S "script"
                 assert Path(command.rsplit('"', 2)[-2]).is_file(), f"hook script missing: {command}"
     # Phase rules, review evidence and StateM are shared: the Codex rules point at them too.
     for relative in ("phases/plan.md", "hooks/review_evidence.py", "hooks/review_checklist.md", "statem/dev-task.yaml"):

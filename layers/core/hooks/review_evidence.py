@@ -195,7 +195,8 @@ class BaseRun:
             first = [str(path) for path in (top, top / "src") if path.is_dir()]
             environment = {**os.environ, "PYTHONPATH": os.pathsep.join([*first, os.environ.get("PYTHONPATH", "")]).rstrip(os.pathsep)}
         try:
-            result = subprocess.run(argv, cwd=folder, capture_output=True, text=True, timeout=timeout, env=environment)
+            result = subprocess.run(argv, cwd=folder, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                    timeout=timeout, env=environment)
             return result.returncode, result.stdout + result.stderr
         except subprocess.TimeoutExpired:
             return 124, f"timed out after {timeout}s"
@@ -438,7 +439,8 @@ class EvidenceCommands:
             raise EvidenceError("uncommitted or untracked files: commit or remove them, tests must run on the published HEAD")
         started = time.time()
         try:
-            result = subprocess.run(argv, cwd=directory, capture_output=True, text=True, timeout=timeout)
+            result = subprocess.run(argv, cwd=directory, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                    timeout=timeout)
             exit_code, output = result.returncode, (result.stdout + result.stderr)
         except subprocess.TimeoutExpired as error:
             exit_code, output = 124, f"timed out after {timeout}s\n{error.stdout or ''}"

@@ -192,7 +192,7 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
                 if signal.getsignal(signum) is default:
                     previous[signum] = signal.signal(signum, stop)
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   text=True, env=env, cwd=cwd, start_new_session=posix)
+                                   text=True, encoding="utf-8", errors="replace", env=env, cwd=cwd, start_new_session=posix)
         LEFTOVERS.groups.add(process.pid)
         if deferred:
             stop(deferred[0], None)
@@ -227,7 +227,9 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
 
 
 def run(args: list[str], cwd: Path, timeout: int = 300, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace", timeout=timeout, env=env)
+    # git, gh and arc speak UTF-8; Windows would decode their output in its ANSI code page without UTF-8 mode.
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                          env=env)
 
 
 class ShellCommand:

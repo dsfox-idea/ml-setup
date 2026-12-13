@@ -562,7 +562,7 @@ class Installer:
     def _hook_entries(self, profile: Profile, stack: LayerStack, agent: str) -> list[HookEntry]:
         directory = (self.layout.claude_dir if agent == "claude" else self.layout.codex_dir) / "hooks"
         python = self.hook_python.as_posix()
-        return [HookEntry(hook.event, hook.matcher, f'"{python}" -I -S "{(directory / hook.script).as_posix()}"', hook.timeout)
+        return [HookEntry(hook.event, hook.matcher, f'"{python}" -X utf8 -I -S "{(directory / hook.script).as_posix()}"', hook.timeout)
                 for _layer, hook in stack.hooks(profile.agents) if hook.agent == agent]
 
     @staticmethod
