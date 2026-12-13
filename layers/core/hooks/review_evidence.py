@@ -534,7 +534,9 @@ class EvidenceCommands:
                                    "сходится за 1-2 круга; если разделить нельзя, запусти publish --large-diff '<почему>'",
                                    size=size, split_lines=SPLIT_LINES))
         known = self.store.review_by_digest(patches.digest())
-        if known and not known.get("proof_problem") and known.get("behavior_reason", "") == stated_reason(self.store, head):
+        requirements_sha = hashlib.sha256(requirements.read_bytes()).hexdigest()
+        if known and not known.get("proof_problem") and known.get("behavior_reason", "") == stated_reason(self.store, head) \
+                and known.get("requirements_sha") == requirements_sha:
             known.update(head=head, base=base, large_diff=large)
             self.store.put_review(known)
             log(f"review {head[:10]} reuses digest={known['digest'][:12]}")
@@ -614,7 +616,8 @@ class EvidenceCommands:
             # Who reviewed each round: a later round sees only the changes since the earlier one.
             "reviewers": [*(self._reviewers(earlier) if number > 1 and earlier else []), reviewer.label],
             "cost_usd": reviewer.cost_usd, "seconds": round(time.time() - started, 1),
-            "requirements": str(requirements), "summary": answer.get("summary", ""), "findings": answer["findings"],
+            "requirements": str(requirements), "requirements_sha": hashlib.sha256(requirements.read_bytes()).hexdigest(),
+            "summary": answer.get("summary", ""), "findings": answer["findings"],
             "completed": True,  # the reviewer said so (performed): receipts without it are not reused
             "warnings": list(reviewer.warnings),
             # Skill files the reviewer opened (Codex only): which instructions it actually followed.
@@ -728,7 +731,8 @@ class EvidenceCommands:
             raise EvidenceError(tr("нет ТЗ для ревьюера: ни spec.md активного запуска, ни --description FILE"))
         head = self.repository.head()
         for argv in runners:
-            recorded = [receipt for receipt in self.store.tests(head) if receipt.get("command") == argv]
+            recorded = [receipt for receipt in self.store.tests(head)
+                        if receipt.get("command") == argv and receipt.get("cwd") == str(self.repository.path)]
             # Whether some test fails on the base is judged once for all runs below (verdict).
             if recorded and recorded[-1]["exit_code"] == 0 and recorded[-1].get("clean") is True:
                 print(tr("тесты `{command}` уже прошли на этом HEAD: квитанция переиспользована", command=" ".join(argv)))
@@ -872,7 +876,10 @@ def main(arguments: list[str]) -> int:
             return cli.dispute(options.number, options.reason)
         if options.action == "publish":
             # A runner is one command: the shell reader splits it as the shell would (no shell runs it).
-            return cli.publish([ShellCommand(runner).commands()[0] for runner in options.tests if ShellCommand(runner).commands()],
+            runners = [ShellCommand(runner).commands() for runner in options.tests]
+            if any(len(commands) != 1 for commands in runners):
+                raise EvidenceError("--tests takes one command; give --tests once per command")
+            return cli.publish([commands[0] for commands in runners],
                                options.description.expanduser().resolve() if options.description else None,
                                options.title, options.extra_round, options.large_diff, options.no_behavior_change)
         if options.action == "merge":

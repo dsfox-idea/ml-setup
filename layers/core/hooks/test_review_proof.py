@@ -1152,6 +1152,9 @@ class CarryTest(HermeticTest):
         self.assertEqual(sorted(item["line"] for item in findings if item.get("proof_unchecked")), [1, 80])
 
 
+REAL_PUBLISH = review_common.GitAdapter.publish  # PublishTest replaces it for the publish runs
+
+
 class PublishTest(HermeticTest):
     """publish runs the tests and the review and publishes only when both are through; merge checks the PR's head."""
 
@@ -1179,6 +1182,7 @@ class PublishTest(HermeticTest):
             return self.answers.pop(0) if self.answers else {"completed": True, "summary": "ok", "findings": []}
         reviewer = mock.Mock(label="R", cost_usd=0, warnings=[])
         reviewer.review_and_prove.side_effect = review_and_prove
+        self.reviewer = reviewer
         self.enterContext(mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=reviewer))
         self.published = []
         self.enterContext(mock.patch.object(review_common.GitAdapter, "publish",
@@ -1220,6 +1224,37 @@ class PublishTest(HermeticTest):
         runs = len(self.store.tests(head))
         self.publish()
         self.assertEqual(len(self.store.tests(head)), runs, "the tests ran again on the same HEAD")
+
+    def test_new_requirements_get_a_new_review(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.publish(), 0)
+        self.assertEqual(self.reviewer.review_and_prove.call_count, 1, "the same requirements reuse the review")
+        self.description.write_text("# Return two\n\nf returns 2, and now also 7.\n")
+        self.publish()
+        self.assertEqual(self.reviewer.review_and_prove.call_count, 2, "other requirements were not reviewed")
+
+    def test_tests_take_one_command_each(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = review_evidence.main(["publish", "--repo", str(self.work), "--description", str(self.description),
+                                         "--tests", "python -m unittest a && python -m unittest b"])
+        self.assertEqual(code, 2)
+        self.assertIn("one command", err.getvalue())
+
+    def test_an_open_draft_is_made_ready(self):
+        calls = []
+        answers = {("git", "rev-parse", "--abbrev-ref"): "feature", ("gh", "pr", "view"): "OPEN true https://x/pull/3"}
+
+        def run(args, cwd, timeout=300, env=None):
+            calls.append(args[:3])
+            return subprocess.CompletedProcess(args, 0, answers.get(tuple(args[:3]), ""), "")
+
+        with mock.patch.object(review_common, "run", run), \
+                mock.patch.object(review_common.GitAdapter, "default_base", return_value="origin/main"):
+            url = REAL_PUBLISH(review_common.GitAdapter(), self.work, "t", self.description)
+        self.assertEqual(url, "https://x/pull/3")
+        self.assertIn(["gh", "pr", "ready"], calls)
+        self.assertNotIn(["gh", "pr", "create"], calls)
 
     def test_failing_tests_stop_it_before_the_review(self):
         self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(2)})

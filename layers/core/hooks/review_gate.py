@@ -684,8 +684,8 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
             rest, index = plain[2:], 0
             while index < len(rest) and rest[index].startswith("-"):
                 index += 1
-            if rest[index:index + 1] in (["create"], ["ready"], ["merge"]):
-                found.append((rest[index], None, default_host, directory))
+            if rest[index:index + 1] in (["create"], ["new"], ["ready"], ["merge"]):  # `new` is gh's alias of create
+                found.append(({"new": "create"}.get(rest[index], rest[index]), None, default_host, directory))
         elif words[1:2] == ["api"]:
             call = GhApiCall(words)
             action = call.action()

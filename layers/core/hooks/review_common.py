@@ -850,10 +850,13 @@ class GitAdapter(VcsAdapter):
         if branch in ("HEAD", default, "main", "master"):
             raise RuntimeError(f"HEAD is on {branch}: commit to a working branch, code reaches {default} through a PR")
         self._checked(run(["git", "push", "-u", "origin", f"HEAD:refs/heads/{branch}"], root, 300), "git push")
-        view = run(["gh", "pr", "view", branch, "--json", "url,state", "-q", '.state + " " + .url'], root, 60)
-        state, _, url = view.stdout.strip().partition(" ")
+        view = run(["gh", "pr", "view", branch, "--json", "url,state,isDraft", "-q",
+                    '.state + " " + (.isDraft | tostring) + " " + .url'], root, 60)
+        state, draft, url = (view.stdout.strip().split(" ", 2) + ["", "", ""])[:3]
         if view.returncode == 0 and state == "OPEN":
             self._checked(run(["gh", "pr", "edit", branch, "--title", title, "--body-file", str(body)], root, 60), "gh pr edit")
+            if draft == "true":  # a draft from the old two-step publication
+                self._checked(run(["gh", "pr", "ready", branch], root, 60), "gh pr ready")
             return url
         created = self._checked(run(["gh", "pr", "create", "--head", branch, "--base", default, "--title", title,
                                      "--body-file", str(body)], root, 120), "gh pr create")

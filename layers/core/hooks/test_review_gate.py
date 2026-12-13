@@ -85,7 +85,7 @@ class ReviewGateTest(HermeticTest):
         return review_gate.decide(payload, branches or Branches())
 
     def test_pr_commands_go_through_the_evidence_tool_in_both_harnesses(self):
-        for command in ("gh pr create --fill", "gh pr create --draft", "gh pr ready 5", "gh -R o/r pr ready 5",
+        for command in ("gh pr create --fill", "gh pr new --fill", "gh pr create --draft", "gh pr ready 5", "gh -R o/r pr ready 5",
                         "gh pr merge 5 --squash", "git commit -m x && gh pr create", 'URL="$(gh pr create --fill)"',
                         "bash -c 'gh pr merge 3'", "gh api -X PUT repos/o/r/pulls/3/merge"):
             for tool, key in (("Bash", "command"), ("exec_command", "cmd")):
