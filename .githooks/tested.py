@@ -20,15 +20,16 @@ RUNNER = ["uv", "run", "--no-project", "--python", "3.12", "python", "-m", "unit
 
 
 def tested(root: Path, commit: str, suite: str) -> bool:
-    for receipt in ReceiptStore().tests(commit):
+    """The latest run of the suite in this copy decides: a pass followed by a failure is a failure."""
+    latest = None
+    for receipt in ReceiptStore().tests(commit):  # oldest first
         try:
             same_copy = Path(receipt.get("cwd", "")).resolve() == root.resolve()
         except OSError:
             continue
-        if receipt.get("exit_code") == 0 and receipt.get("clean") is True and same_copy \
-                and receipt.get("command") == [*RUNNER, suite]:
-            return True
-    return False
+        if same_copy and receipt.get("command") == [*RUNNER, suite]:
+            latest = receipt
+    return latest is not None and latest.get("exit_code") == 0 and latest.get("clean") is True
 
 
 if __name__ == "__main__":

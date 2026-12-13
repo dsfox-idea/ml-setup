@@ -110,6 +110,13 @@ class PublicationChecksTest(HermeticTest):
         self.push()
         self.assertEqual(len(self.suite_runs()), 2)
 
+    def test_a_later_failure_of_the_same_suite_wins_over_an_earlier_pass(self):
+        self.record(*SUITES)
+        self.record("tests", exit_code=1)
+        self.push()
+        self.assertEqual(len(self.suite_runs()), 1)
+        self.assertIn("discover -s tests", self.suite_runs()[0])
+
     def test_a_failing_suite_refuses_the_push(self):
         result = self.push(fail=True)
         self.assertEqual(result.returncode, 1)

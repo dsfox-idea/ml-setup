@@ -621,10 +621,11 @@ class CoreRunnerPolicyTest(HermeticTest):
     def test_uv_run_is_accepted_only_in_front_of_an_accepted_runner(self):
         policy = review_evidence.RunnerPolicy()
         for argv in (["uv", "run", "--no-project", "--python", "3.12", "python", "-m", "unittest", "discover", "-s", "tests"],
-                     ["uv", "run", "--python=3.12", "pytest", "-q"], ["uv", "run", "python3", "-m", "pytest"]):
+                     ["uv", "run", "--no-project", "--python=3.12", "pytest", "-q"], ["uv", "run", "--no-project", "python3", "-m", "pytest"]):
             with self.subTest(argv=argv):
                 self.assertIsNone(policy.refusal(argv))
-        for argv in (["uv", "run", "true"], ["uv", "run", "--with", "pytest", "true"], ["uv", "run", "--python", "3.12"],
+        for argv in (["uv", "run", "true"], ["uv", "run", "--no-project", "--with", "pytest", "true"], ["uv", "run", "--python", "3.12"],
+                     ["uv", "run", "python3", "-m", "pytest"],  # a project run would sync the .venv the base run shares
                      ["uv", "run", "--script", "x.py", "pytest"], ["uv", "pip", "install", "pytest"],
                      ["uv", "run", "uv", "run", "pytest"]):
             with self.subTest(argv=argv):

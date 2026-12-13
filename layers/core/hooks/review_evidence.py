@@ -243,7 +243,8 @@ class RunnerPolicy:
     A version control adapter may accept its own build system's runners (VcsAdapter.accepts_test_runner)."""
 
     # `uv run` options a test run needs: none of them names another program to run (--with, --script and the rest are
-    # refused), so the runner after them is what runs.
+    # refused), so the runner after them is what runs. --no-project is required: the run on the base links HEAD's
+    # .venv into the base's copy, and a project run would sync it to the base's dependencies.
     UV_FLAGS = {"--no-project", "--frozen", "--locked", "--offline", "--isolated", "--no-sync", "-q", "--quiet"}
     UV_VALUE_OPTIONS = ("--python", "-p")
 
@@ -267,7 +268,8 @@ class RunnerPolicy:
         rest = argv[1:]
         if tool == "uv" and rest[:1] == ["run"]:
             runner = self._uv_runner(rest)
-            if runner and Path(runner[0]).name != "uv" and self.refusal(runner) is None:
+            if runner and "--no-project" in rest[:len(rest) - len(runner)] and Path(runner[0]).name != "uv" \
+                    and self.refusal(runner) is None:
                 return None
         if any(adapter.accepts_test_runner(argv) for adapter in VcsRegistry.adapters()):
             return None
@@ -282,7 +284,7 @@ class RunnerPolicy:
         if tool.startswith("python") and rest[:2] in (["-m", "pytest"], ["-m", "unittest"]):
             return None
         return (f"'{' '.join(argv[:3])}' is not an accepted test runner; use go test, pytest, "
-                "python -m pytest|unittest (also after uv run --no-project --python X), cargo test or npm test")
+                "python -m pytest|unittest (also after uv run --no-project [--python X]), cargo test or npm test")
 
 
 class ReceiptStore:
