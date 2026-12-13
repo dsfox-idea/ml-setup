@@ -17,10 +17,25 @@ repository=$(git rev-parse --show-toplevel)
 cd "$repository"
 # The same on every OS: on Windows a pipe is in the ANSI code page otherwise (the wizard runs with it, see setup.ps1).
 export PYTHONUTF8=1
-uv run --no-project --python 3.12 python -m unittest discover -s tests >/dev/null 2>&1 \
-  || { printf '%s\n' 'Refusing push: wizard tests fail.' >&2; exit 1; }
-uv run --no-project --python 3.12 python -m unittest discover -s layers/core/hooks >/dev/null 2>&1 \
-  || { printf '%s\n' 'Refusing push: hook tests fail.' >&2; exit 1; }
+# A suite already run on the pushed commit, the same way, in this clean copy (review_evidence.py test -- <the command
+# below>) is not run again. Only when every pushed commit is HEAD and the copy is clean.
+head=$(git rev-parse HEAD)
+reuse=true
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [[ "$local_sha" =~ ^0+$ || "$local_sha" == "$head" ]] || reuse=false
+done
+[[ -z "$(git status --porcelain)" ]] || reuse=false
+
+suite() {  # suite <folder> <what fails>
+  if [[ "$reuse" == true ]] && uv run --no-project --python 3.12 python -I "$repository/.githooks/tested.py" "$repository" "$head" "$1" >/dev/null 2>&1; then
+    printf '%s\n' "suite $1: reused test receipt of ${head:0:10}" >&2
+    return 0
+  fi
+  uv run --no-project --python 3.12 python -m unittest discover -s "$1" >/dev/null 2>&1 \
+    || { printf '%s\n' "Refusing push: $2 tests fail." >&2; exit 1; }
+}
+suite tests wizard
+suite layers/core/hooks hook
 if command -v gitleaks >/dev/null 2>&1; then
   gitleaks git --no-banner --redact . >/dev/null 2>&1 || { printf '%s\n' 'Refusing push: gitleaks found a secret.' >&2; exit 1; }
 fi

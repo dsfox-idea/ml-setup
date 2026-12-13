@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en" data-lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ml-setup: the path of a change</title>
+<!-- Kept current by tests/test_pipeline_page.py: every hook of layers/core/layer.json, the flow's constants and the
+     pre-push suites must be on this page, in both languages. Edit the page together with the code. -->
+<style>
+  :root {
+    --bg: #f7f7f5; --card: #ffffff; --ink: #1d1d1f; --muted: #5f6368; --line: #d9d9d4;
+    --claude: #c15f3c; --codex: #2f7d5b; --human: #2f5fb3; --block: #b3261e; --pass: #3d7a33; --chip: #efefeb;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161618; --card: #202023; --ink: #ececea; --muted: #a2a2a6; --line: #36363a;
+      --claude: #e08a66; --codex: #5fbf92; --human: #7fa6ee; --block: #f07a72; --pass: #8cc97f; --chip: #2c2c30;
+    }
+  }
+  html[data-lang="ru"] [lang="en"], html[data-lang="en"] [lang="ru"] { display: none; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 32px 20px 64px; }
+  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 19px; margin: 40px 0 12px; }
+  .lead { color: var(--muted); margin: 0; }
+  button.lang { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 8px;
+                padding: 6px 12px; font: inherit; cursor: pointer; white-space: nowrap; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 20px 0 8px; color: var(--muted); font-size: 13px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  ol.flow { list-style: none; margin: 0; padding: 0; position: relative; }
+  ol.flow::before { content: ""; position: absolute; left: 17px; top: 8px; bottom: 8px; width: 2px; background: var(--line); }
+  ol.flow > li { position: relative; padding-left: 52px; margin: 0 0 14px; }
+  .num { position: absolute; left: 0; top: 10px; width: 36px; height: 36px; border-radius: 50%; background: var(--card);
+         border: 2px solid var(--line); display: grid; place-items: center; font-weight: 600; font-size: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .card h3 { margin: 0 0 6px; font-size: 16px; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip { font-size: 12px; border-radius: 999px; padding: 2px 9px; background: var(--chip); color: var(--muted); }
+  .who-human { color: var(--human); } .who-claude { color: var(--claude); } .who-codex { color: var(--codex); }
+  .hook { font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; border-radius: 6px; padding: 1px 7px;
+          border: 1px solid var(--line); background: var(--chip); }
+  .hook .agent-claude { color: var(--claude); } .hook .agent-codex { color: var(--codex); }
+  .blocks { color: var(--block); font-weight: 600; } .passes { color: var(--pass); }
+  .time { font-variant-numeric: tabular-nums; }
+  details { margin-top: 8px; color: var(--muted); }
+  details summary { cursor: pointer; }
+  details p, details ul { margin: 6px 0 0; }
+  code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--chip); border-radius: 4px; padding: 0 4px; }
+  table { border-collapse: collapse; width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); font-size: 13px; }
+  td.n { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .statem { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
+  .node { border: 1px solid var(--line); background: var(--chip); border-radius: 8px; padding: 2px 10px; font-size: 13px; }
+  .arrow { color: var(--muted); }
+  ul.gaps li { margin-bottom: 6px; }
+  footer { margin-top: 40px; color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1><span lang="ru">ml-setup: путь изменения</span><span lang="en">ml-setup: the path of a change</span></h1>
+      <p class="lead">
+        <span lang="ru">От задачи до кода в <code>~/.claude</code> и <code>~/.codex</code>: кто действует, какой хук срабатывает, что блокирует и сколько это стоит.</span>
+        <span lang="en">From a task to code in <code>~/.claude</code> and <code>~/.codex</code>: who acts, which hook fires, what blocks and what it costs.</span>
+      </p>
+    </div>
+    <button class="lang" id="lang" type="button" title="Русский / English"><span lang="ru">EN</span><span lang="en">RU</span></button>
+  </header>
+
+  <div class="legend">
+    <span><i class="dot" style="background: var(--human)"></i><span lang="ru">человек</span><span lang="en">person</span></span>
+    <span><i class="dot" style="background: var(--claude)"></i>Claude Code</span>
+    <span><i class="dot" style="background: var(--codex)"></i>Codex</span>
+    <span><span class="blocks">■</span> <span lang="ru">блокирует</span><span lang="en">blocks</span></span>
+    <span><code>hook.py</code> <span lang="ru">хук: событие, агенты, тайм-аут</span><span lang="en">hook: event, agents, timeout</span></span>
+  </div>
+
+  <ol class="flow">
+    <li data-step="task">
+      <div class="num">1</div>
+      <div class="card">
+        <h3><span lang="ru">Задача и план</span><span lang="en">Task and plan</span></h3>
+        <div>
+          <span lang="ru"><b class="who-human">Человек</b> ставит задачу. В режиме плана агент получает правила планирования, после утверждения плана — правила реализации и подсказку про StateM.</span>
+          <span lang="en"><b class="who-human">A person</b> sets the task. In plan mode the agent gets the planning rules; after the plan is approved, the build rules and a StateM hint.</span>
+        </div>
+        <div class="row">
+          <span class="hook" data-hook="phase_context.py" data-event="UserPromptSubmit" data-agents="claude" data-timeout="10">phase_context.py · UserPromptSubmit · <span class="agent-claude">claude</span> · 10 s</span>
+          <span class="hook" data-hook="phase_context.py" data-event="PostToolUse" data-agents="claude" data-timeout="10">phase_context.py · PostToolUse ExitPlanMode · <span class="agent-claude">claude</span> · 10 s</span>
+          <span class="hook" data-hook="phase_context.py" data-event="SessionStart" data-agents="claude" data-timeout="10">phase_context.py · SessionStart · <span class="agent-claude">claude</span> · 10 s</span>
+        </div>
+        <details>
+          <summary><span lang="ru">Подробнее</span><span lang="en">More</span></summary>
+          <p><span lang="ru">Каждая фаза показывается один раз за сессию; после сжатия контекста — снова. У Codex хуков фаз нет: правила фаз записаны прямо в <code>AGENTS.md</code>.</span>
+             <span lang="en">Each phase is shown once per session, and again after the context is compacted. Codex has no phase hooks: its phase rules are inline in <code>AGENTS.md</code>.</span></p>
+        </details>
+      </div>
+    </li>
+
+    <li data-step="code">
+      <div class="num">2</div>
+      <div class="card">
+        <h3><span lang="ru">Код</span><span lang="en">Code</span></h3>
+        <div>
+          <span lang="ru"><b class="who-claude">Агент</b> пишет код в рабочей ветке. Первая правка файла приносит правила реализации; обратная кавычка внутри <code>python -c "…"</code> <span class="blocks">отклоняется</span>, потому что shell выполнил бы ее как команду.</span>
+          <span lang="en"><b class="who-claude">The agent</b> writes code on a working branch. The first file edit brings the build rules; a backtick inside <code>python -c "…"</code> is <span class="blocks">refused</span>, since the shell would run it as a command.</span>
+        </div>
+        <div class="row">
+          <span class="hook" data-hook="phase_context.py" data-event="PreToolUse" data-agents="claude" data-timeout="10">phase_context.py · PreToolUse Edit|Write|Bash|… · <span class="agent-claude">claude</span> · 10 s</span>
+          <span class="hook" data-hook="shell_quoting.py" data-event="PreToolUse" data-agents="claude" data-timeout="10">shell_quoting.py · PreToolUse Bash · <span class="agent-claude">claude</span> · 10 s</span>
+        </div>
+      </div>
+    </li>
+
+    <li data-step="test">
+      <div class="num">3</div>
+      <div class="card">
+        <h3><span lang="ru">Запись прогона тестов</span><span lang="en">Recorded test run</span></h3>
+        <div>
+          <span lang="ru"><code>review_evidence.py test -- &lt;раннер&gt;</code> сам прогоняет тесты на HEAD и пишет квитанцию. Затем прогоняет их на коде базы: хотя бы один тест должен там упасть, иначе тесты не проверяют изменение (для рефакторинга — <code>--no-behavior-change "&lt;почему&gt;"</code>).</span>
+          <span lang="en"><code>review_evidence.py test -- &lt;runner&gt;</code> runs the tests on HEAD itself and writes a receipt. Then it runs them on the base code: at least one test must fail there, or the tests do not check the change (a refactoring: <code>--no-behavior-change "&lt;why&gt;"</code>).</span>
+        </div>
+        <div class="row"><span class="chip time"><span lang="ru">≈ 4 мин на оба набора ml-setup с базой</span><span lang="en">≈ 4 min for both ml-setup suites with the base</span></span></div>
+      </div>
+    </li>
+
+    <li data-step="review">
+      <div class="num">4</div>
+      <div class="card">
+        <h3><span lang="ru">Независимое ревью</span><span lang="en">Independent review</span></h3>
+        <div>
+          <span lang="ru"><code>review_evidence.py review --requirements &lt;описание PR&gt;</code>: один Codex с высоким усилием и чек-листом сетапа (без Codex — Claude). Ревьюер видит код и Markdown. <span class="blocks">Блокируют</span> только <span data-const="BLOCKING">P0, P1</span>, подтвержденные запуском; P2 и P3 уходят в доработки описания PR и в нем не исправляются.</span>
+          <span lang="en"><code>review_evidence.py review --requirements &lt;PR description&gt;</code>: one Codex at high effort with the setup's checklist (without Codex, Claude). The reviewer sees code and Markdown. Only <span data-const="BLOCKING">P0, P1</span> confirmed by a run <span class="blocks">block</span>; P2 and P3 go to the PR's follow-ups and are not fixed in it.</span>
+        </div>
+        <div class="row">
+          <span class="chip"><span lang="ru">кругов не больше</span><span lang="en">rounds at most</span> <b data-const="MAX_ROUNDS">2</b></span>
+          <span class="chip"><span lang="ru">дифф до</span><span lang="en">diff up to</span> <b data-const="SPLIT_LINES">800</b> <span lang="ru">строк кода</span><span lang="en">lines of code</span></span>
+          <span class="chip time"><span lang="ru">≈ 2–3 мин на круг</span><span lang="en">≈ 2–3 min a round</span></span>
+        </div>
+        <details>
+          <summary><span lang="ru">Подробнее</span><span lang="en">More</span></summary>
+          <ul>
+            <li><span lang="ru">Второй круг смотрит только изменения после первого и проверяет исправления P0–P1. P0–P1 после второго круга решает человек: <code>dispute N --reason</code> или <code>--extra-round</code>.</span><span lang="en">The second round reads only the changes since the first and checks the P0–P1 fixes. P0–P1 left after it are the person's call: <code>dispute N --reason</code> or <code>--extra-round</code>.</span></li>
+            <li><span lang="ru">Квитанция привязана к дайджесту кода: правка только документов или тестов после ревью ее сохраняет.</span><span lang="en">The receipt is bound to the code's digest: an edit of documents or tests alone after the review keeps it.</span></li>
+            <li><span lang="ru">Дифф больше лимита — раздели на PR или <code>--large-diff "&lt;почему&gt;"</code>.</span><span lang="en">A diff over the limit: split it into PRs, or <code>--large-diff "&lt;why&gt;"</code>.</span></li>
+          </ul>
+        </details>
+      </div>
+    </li>
+
+    <li data-step="commit">
+      <div class="num">5</div>
+      <div class="card">
+        <h3><span lang="ru">Коммит</span><span lang="en">Commit</span></h3>
+        <div>
+          <span lang="ru">Первая публикующая команда в сессии (commit, push, PR) <span class="blocks">отклоняется один раз</span> с правилами публикации и ревью; агент читает их и повторяет команду.</span>
+          <span lang="en">The first publishing command of a session (commit, push, PR) is <span class="blocks">refused once</span> with the publishing and review rules; the agent reads them and repeats the command.</span>
+        </div>
+      </div>
+    </li>
+
+    <li data-step="push">
+      <div class="num">6</div>
+      <div class="card">
+        <h3>Push</h3>
+        <div>
+          <span lang="ru">Push в main, master или ветку remote по умолчанию <span class="blocks">отклоняется</span>: код попадает туда только через PR. Push в ветку открытого PR требует квитанции тестов на HEAD. В самом ml-setup pre-push гоняет оба набора тестов (набор с готовой квитанцией этого коммита не гоняется повторно) и gitleaks.</span>
+          <span lang="en">A push to main, master or the remote's default branch is <span class="blocks">refused</span>: code reaches it only through a PR. A push to an open PR's branch needs a test receipt for HEAD. In ml-setup itself, pre-push runs both test suites (a suite with a receipt of this commit is not run again) and gitleaks.</span>
+        </div>
+        <div class="row">
+          <span class="hook" data-hook="review_gate.py" data-event="PreToolUse" data-agents="claude codex" data-timeout="180">review_gate.py · PreToolUse Bash · <span class="agent-claude">claude</span> <span class="agent-codex">codex</span> · 180 s</span>
+          <span class="chip">pre-push: <code data-suite="tests">tests</code> <code data-suite="layers/core/hooks">layers/core/hooks</code></span>
+        </div>
+        <details>
+          <summary><span lang="ru">Подробнее</span><span lang="en">More</span></summary>
+          <p><span lang="ru">Исключения: первый push в пустой remote и репозитории из <code>direct_push_repos</code> или с темой <code>agent-direct-push</code> (ее добавляет только человек). Запись кода через <code>gh api</code> отклоняется.</span>
+             <span lang="en">Exceptions: the first push to an empty remote, and repositories in <code>direct_push_repos</code> or with the <code>agent-direct-push</code> topic (only a person adds it). Writing code through <code>gh api</code> is refused.</span></p>
+        </details>
+      </div>
+    </li>
+
+    <li data-step="draft">
+      <div class="num">7</div>
+      <div class="card">
+        <h3><span lang="ru">Черновик PR</span><span lang="en">Draft PR</span></h3>
+        <div>
+          <span lang="ru"><code>gh pr create --draft</code> проходит свободно. Прямой <code>gh pr create</code> <span class="blocks">отклоняется</span>: до создания PR его дифф можно только угадать.</span>
+          <span lang="en"><code>gh pr create --draft</code> goes through. A direct <code>gh pr create</code> is <span class="blocks">refused</span>: before the PR exists its diff can only be guessed.</span>
+        </div>
+      </div>
+    </li>
+
+    <li data-step="ready">
+      <div class="num">8</div>
+      <div class="card">
+        <h3><span lang="ru">Публикация: gh pr ready</span><span lang="en">Publication: gh pr ready</span></h3>
+        <div>
+          <span lang="ru"><code>gh pr ready N</code> проходит, только если есть ревью ровно того диффа, который PR имеет на GitHub (или всего стека), без неоспоренных P0–P1, и квитанция тестов на HEAD. Хук сам ревьюера не запускает и укладывается в <b data-const="DEADLINE">170</b> с, иначе <span class="blocks">отклоняет</span>.</span>
+          <span lang="en"><code>gh pr ready N</code> goes through only with a review of exactly the diff the PR has on GitHub (or of its whole stack), without undisputed P0–P1, and a test receipt for HEAD. The hook runs no reviewer and decides within <b data-const="DEADLINE">170</b> s, or <span class="blocks">refuses</span>.</span>
+        </div>
+      </div>
+    </li>
+
+    <li data-step="merge">
+      <div class="num">9</div>
+      <div class="card">
+        <h3><span lang="ru">Мерж</span><span lang="en">Merge</span></h3>
+        <div>
+          <span lang="ru">Только по просьбе <b class="who-human">человека</b>: в Claude Code хук спрашивает подтверждение, в Codex <span class="blocks">отклоняет</span>, и мержит человек. CI на GitHub нет: проверки идут локально.</span>
+          <span lang="en">Only at <b class="who-human">a person's</b> request: in Claude Code the hook asks for confirmation, in Codex it <span class="blocks">refuses</span> and a person merges. There is no CI on GitHub: checks run locally.</span>
+        </div>
+      </div>
+    </li>
+
+    <li data-step="install">
+      <div class="num">10</div>
+      <div class="card">
+        <h3><span lang="ru">Установка мастером</span><span lang="en">Install with the wizard</span></h3>
+        <div>
+          <span lang="ru"><code>./setup.sh install</code> (Windows: <code>setup.ps1</code>) копирует правила, фазы, хуки и StateM в <code>~/.claude</code> и <code>~/.codex</code> и регистрирует хуки. Повторный запуск ничего не меняет, если ничего не изменилось; удаленные из сетапа файлы и хуки уходят.</span>
+          <span lang="en"><code>./setup.sh install</code> (Windows: <code>setup.ps1</code>) copies the rules, phases, hooks and StateM to <code>~/.claude</code> and <code>~/.codex</code> and registers the hooks. A rerun changes nothing when nothing changed; files and hooks dropped from the setup go away.</span>
+        </div>
+      </div>
+    </li>
+
+    <li data-step="verify">
+      <div class="num">11</div>
+      <div class="card">
+        <h3><span lang="ru">Проверка на других ОС</span><span lang="en">Check on other systems</span></h3>
+        <div>
+          <span lang="ru">Скилл <code>verify-ml-setup</code>: оба набора и пробный запуск на macOS, установка в Linux-ВМ, наборы, живой хук и установка в Windows-ВМ (<code>windows.sh</code>). Запускается по запросу перед мержем изменений хуков, кодировок, путей и мастера.</span>
+          <span lang="en">The <code>verify-ml-setup</code> skill: both suites and a dry run on macOS, an install in a Linux VM, the suites, a live hook and an install in a Windows VM (<code>windows.sh</code>). Run on request before merging changes to hooks, encodings, paths and the wizard.</span>
+        </div>
+      </div>
+    </li>
+  </ol>
+
+  <h2><span lang="ru">StateM: многошаговая задача</span><span lang="en">StateM: a multi-step task</span></h2>
+  <div class="card" data-step="statem">
+    <div class="statem">
+      <span class="node">plan</span><span class="arrow">→</span><span class="node">execute</span><span class="arrow">→</span>
+      <span class="node">verify</span><span class="arrow">→</span><span class="node">review</span><span class="arrow">→</span><span class="node">handoff</span>
+    </div>
+    <div>
+      <span lang="ru">Ранбук <code>dev-task</code>: переход из plan требует сохраненного плана, из verify — квитанции тестов (<code>check test</code>), из review — тестов и ревью (<code>check all</code>). Пока запуск этой сессии не в конечном узле, Claude не может остановиться.</span>
+      <span lang="en">The <code>dev-task</code> runbook: leaving plan needs a saved plan, verify a test receipt (<code>check test</code>), review tests and a review (<code>check all</code>). While this session's run is not in a final state, Claude cannot stop.</span>
+    </div>
+    <div class="row">
+      <span class="hook" data-hook="statem_stop.py" data-event="Stop" data-agents="claude" data-timeout="30">statem_stop.py · Stop · <span class="agent-claude">claude</span> · 30 s</span>
+    </div>
+  </div>
+
+  <h2><span lang="ru">Сколько это стоит</span><span lang="en">What it costs</span></h2>
+  <table data-step="costs">
+    <tr>
+      <th></th>
+      <th><span lang="ru">раньше</span><span lang="en">before</span></th>
+      <th><span lang="ru">сейчас</span><span lang="en">now</span></th>
+    </tr>
+    <tr><td><span lang="ru">минут ревью на PR (панель из трех → один Codex, 12.12)</span><span lang="en">review minutes per PR (a panel of three → one Codex, 12 Dec)</span></td><td class="n">17–111</td><td class="n">2–8</td></tr>
+    <tr><td><span lang="ru">кругов на PR</span><span lang="en">rounds per PR</span></td><td class="n"><span lang="ru">до 5–6</span><span lang="en">up to 5–6</span></td><td class="n">1–2</td></tr>
+    <tr><td><span lang="ru">находок P1 / P2 на PR</span><span lang="en">P1 / P2 findings per PR</span></td><td class="n">2–27 / 4–52</td><td class="n">0–1 / 0–11</td></tr>
+    <tr><td><span lang="ru">тесты на коммит в ml-setup (pre-push берет готовую квитанцию, 13.12)</span><span lang="en">tests per commit in ml-setup (pre-push reuses the receipt, 13 Dec)</span></td><td class="n"><span lang="ru">≈ 8 мин: три прогона</span><span lang="en">≈ 8 min: three runs</span></td><td class="n"><span lang="ru">≈ 4 мин: один прогон с базой</span><span lang="en">≈ 4 min: one run with the base</span></td></tr>
+  </table>
+  <p class="lead"><span lang="ru">Замеры по квитанциям ревью и тестов на 2026-12-13.</span><span lang="en">Measured from the review and test receipts as of 2026-12-13.</span></p>
+
+  <h2><span lang="ru">Что флоу не проверяет</span><span lang="en">What the flow does not check</span></h2>
+  <ul class="gaps" data-step="gaps">
+    <li><span lang="ru">Push в ветку уже открытого PR требует только тестов, а при мерже ревью последнего коммита не проверяется — сознательный выбор ради скорости.</span><span lang="en">A push to an open PR's branch needs tests only, and the merge does not check the review of the last commit: a deliberate trade for speed.</span></li>
+    <li><span lang="ru">Находка P0–P1 в документе PR с кодом: исправление документа не меняет дайджест, поэтому ее закрывают <code>dispute N --reason "исправлено в &lt;коммит&gt;"</code>.</span><span lang="en">A P0–P1 in a document of a PR with code: fixing the document keeps the digest, so it is closed with <code>dispute N --reason "fixed in &lt;commit&gt;"</code>.</span></li>
+    <li><span lang="ru">Квитанции — локальные файлы в <code>~/.claude/review-gate</code>, не подписанные: защита от ошибки агента, а не от подлога.</span><span lang="en">Receipts are local, unsigned files in <code>~/.claude/review-gate</code>: a guard against an agent's slip, not against forgery.</span></li>
+    <li><span lang="ru">Прогон на базе, который нельзя выполнить (нет копии базы, нет общей базы), принимается.</span><span lang="en">A base run that cannot be done (no copy of the base, no common base) is accepted.</span></li>
+    <li><span lang="ru">Linux и Windows проверяются в ВМ по запросу, а не на каждом push.</span><span lang="en">Linux and Windows are checked in VMs on request, not on every push.</span></li>
+  </ul>
+
+  <footer>
+    <span lang="ru">Источник правды — код: <code>layers/core/layer.json</code>, <code>layers/core/hooks</code>, <code>.githooks</code>. Тест <code>tests/test_pipeline_page.py</code> сверяет с ним эту страницу.</span>
+    <span lang="en">The code is the source of truth: <code>layers/core/layer.json</code>, <code>layers/core/hooks</code>, <code>.githooks</code>. <code>tests/test_pipeline_page.py</code> checks this page against it.</span>
+  </footer>
+</main>
+<script>
+  (function () {
+    var root = document.documentElement;
+    var saved = null;
+    try { saved = localStorage.getItem("pipeline-lang"); } catch (error) { saved = null; }
+    var language = saved || ((navigator.language || "en").toLowerCase().indexOf("ru") === 0 ? "ru" : "en");
+    function apply(value) {
+      root.setAttribute("data-lang", value);
+      root.setAttribute("lang", value);
+      try { localStorage.setItem("pipeline-lang", value); } catch (error) { /* a file:// page may have no storage */ }
+    }
+    apply(language);
+    document.getElementById("lang").addEventListener("click", function () {
+      apply(root.getAttribute("data-lang") === "ru" ? "en" : "ru");
+    });
+  })();
+</script>
+</body>
+</html>

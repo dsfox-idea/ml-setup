@@ -242,11 +242,33 @@ class RunnerPolicy:
     """Test commands accepted as evidence; anything else (true, echo, scripts) is refused.
     A version control adapter may accept its own build system's runners (VcsAdapter.accepts_test_runner)."""
 
+    # `uv run` options a test run needs: none of them names another program to run (--with, --script and the rest are
+    # refused), so the runner after them is what runs.
+    UV_FLAGS = {"--no-project", "--frozen", "--locked", "--offline", "--isolated", "--no-sync", "-q", "--quiet"}
+    UV_VALUE_OPTIONS = ("--python", "-p")
+
+    def _uv_runner(self, rest: list[str]) -> list[str] | None:
+        """The command `uv run [options]` starts, or None when an option is not one a test run needs."""
+        index = 1
+        while index < len(rest) and rest[index].startswith("-"):
+            word = rest[index]
+            if word in self.UV_FLAGS or any(word.startswith(f"{option}=") for option in self.UV_VALUE_OPTIONS):
+                index += 1
+            elif word in self.UV_VALUE_OPTIONS and index + 1 < len(rest):
+                index += 2
+            else:
+                return None
+        return rest[index:]
+
     def refusal(self, argv: list[str]) -> str | None:
         if not argv:
             return "no test command given after --"
         tool = Path(argv[0]).name
         rest = argv[1:]
+        if tool == "uv" and rest[:1] == ["run"]:
+            runner = self._uv_runner(rest)
+            if runner and Path(runner[0]).name != "uv" and self.refusal(runner) is None:
+                return None
         if any(adapter.accepts_test_runner(argv) for adapter in VcsRegistry.adapters()):
             return None
         if tool == "go" and rest[:1] == ["test"]:
@@ -260,7 +282,7 @@ class RunnerPolicy:
         if tool.startswith("python") and rest[:2] in (["-m", "pytest"], ["-m", "unittest"]):
             return None
         return (f"'{' '.join(argv[:3])}' is not an accepted test runner; use go test, pytest, "
-                "python -m pytest|unittest, cargo test or npm test")
+                "python -m pytest|unittest (also after uv run --no-project --python X), cargo test or npm test")
 
 
 class ReceiptStore:
