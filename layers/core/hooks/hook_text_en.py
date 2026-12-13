@@ -23,6 +23,25 @@ ENGLISH = {
         'there is no active StateM run: statem start ~/.claude/statem/dev-task.yaml --run-id <task>',
     'записано: правки без ТЗ и плана, поведение не меняется ({reason}); довод проверит ревьюер':
         'recorded: edits without a spec and a plan, the behaviour stays ({reason}); the reviewer checks the reason',
+    # publish and merge (review_evidence), review_gate
+    "PR публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и создает готовый PR (открытый обновляет). Прямые gh pr create и gh pr ready не используются.":
+        "Only review_evidence.py publish --tests '<runner>' publishes a PR: it runs the tests, gets the review and creates a ready PR (or updates the open one). Direct gh pr create and gh pr ready are not used.",
+    'publish остановлен:':
+        'publish stopped:',
+    'publish остановлен: в ревью есть P0–P1 (список выше)':
+        'publish stopped: the review has P0–P1 (listed above)',
+    'publish остановлен: тесты не прошли':
+        'publish stopped: the tests failed',
+    'publish: тесты на HEAD и на базе → ревью диффа (требования — ТЗ запуска или --description) → при подтвержденных P0–P1 остановка со списком: исправь и запусти publish снова (второй круг смотрит только изменения) или, по решению человека, dispute N --reason → иначе push ветки и готовый PR (открытый PR обновляется). P2 и P3 уходят в доработки описания PR. Мерж — только по просьбе человека: review_evidence.py merge <номер>.':
+        "publish: tests on HEAD and on the base → a review of the diff (requirements: the run's spec or --description) → on confirmed P0–P1 it stops with the list: fix them and run publish again (the second round reads only the changes) or, on the person's decision, dispute N --reason → otherwise it pushes the branch and creates a ready PR (an open PR is updated). P2 and P3 go to the PR's follow-ups. Merge only at the person's request: review_evidence.py merge <number>.",
+    'Мерж PR — только по просьбе человека и только через review_evidence.py merge <номер>: он проверяет тесты и ревью head этого PR.':
+        "Merge a PR only at the person's request and only with review_evidence.py merge <number>: it checks the tests and the review of that PR's head.",
+    'мерж PR {number} остановлен, у его head {head} нет доказательств:':
+        'merging PR {number} stopped, its head {head} has no evidence:',
+    'нет ТЗ для ревьюера: ни spec.md активного запуска, ни --description FILE':
+        'no requirements for the reviewer: neither spec.md of the active run nor --description FILE',
+    'опубликовано: {url} (HEAD {head})':
+        'published: {url} (HEAD {head})',
     # phase_context
     "План утвержден. Если задача многошаговая, веди ее через StateM: `statem start ~/.claude/statem/dev-task.yaml "
     "--run-id <id> --json`, сохрани план в $STATEM_STATE_DIR/runs/<id>/plan.md (путь покажет `statem cur --json`), "
@@ -40,20 +59,8 @@ ENGLISH = {
         "skip nothing. Return JSON: for each command its index (the number in the list), exit_code and output: its "
         "stdout and stderr word for word: the whole output if it is shorter than 12000 characters, otherwise the "
         "first 4000 and the last 8000 characters.\n\n{commands}\n",
-    'Публикация PR остановлена: {why}. Сначала на ветке PR: review_evidence.py test -- <раннер> и review --requirements <описание PR>; находки P0–P1 исправь или оспорь (dispute).': "PR publication stopped: {why}. First, on the PR's branch: review_evidence.py test -- <runner> and review --requirements <PR description>; fix P0–P1 findings or dispute them (dispute).",
-    'Публикация PR остановлена: ревью не проверено ({kind}: {error})': 'PR publication stopped: the review was not checked ({kind}: {error})',
-    'в ревью есть неоспоренные P0–P1: {listed}': 'the review has undisputed P0–P1: {listed}',
-    'GitHub не ответил, какой код у PR: {error}': "GitHub did not say what code the PR has: {error}",
-    'git diff не выполнен: {error}': 'git diff failed: {error}',
-    'коммита {missing} нет в этом клоне: git fetch origin': 'commit {missing} is not in this clone: git fetch origin',
-    'у {head} и базы {base} нет общего коммита': '{head} and the base {base} share no commit',
-    'нет ревью этого диффа': 'no review of this diff',
-    'репозиторий задан в команде через GH_REPO или GH_HOST: назови его через -R': 'the command sets the repository with GH_REPO or GH_HOST: name it with -R',
-    'PR публикуется в два шага: gh pr create --draft, затем gh pr ready <номер>. Хук проверяет ревью диффа PR таким, каким его видит GitHub, а до создания PR этот дифф можно только угадать.': "A PR is published in two steps: gh pr create --draft, then gh pr ready <number>. The hook checks the review of the PR's diff as GitHub has it, and before the PR exists that diff can only be guessed.",
     'круги ревью исчерпаны: круг {round} (HEAD {head}) оставил P0–P1. Исправление проверит только еще один круг по решению пользователя: review --extra-round \'<решение пользователя>\':\n': "review rounds are used up: round {round} (HEAD {head}) left P0–P1. Only one more round, on the user's decision, checks a fix: review --extra-round '<the user\'s decision>':\n",
     'Круги ревью исчерпаны, а P0–P1 остались. Покажи их пользователю до новых коммитов: по его решению оспорь (dispute N --reason) или исправь и запусти review --extra-round \'<решение пользователя>\'.': "Review rounds are used up and P0–P1 remain. Show them to the user before any new commit: on their decision dispute them (dispute N --reason), or fix them and run review --extra-round '<the user\'s decision>'.",
-    'перепроверка доказательств ревью не прошла: запусти review еще раз': "the rerun of the review's proofs failed: run review again",
-    'ревью этого диффа есть ({reviewer}): {summary}': 'this diff is reviewed ({reviewer}): {summary}',
     "перепроверка не прошла": "the rerun failed",
     "Ты независимый ревьюер кода. Ниже дифф pull request перед публикацией ревьюерам и его описание — это источник "
     "требований. Найди реальные дефекты.\n\nНаходка — реальный дефект: дискретный и исправимый, внесенный этим "
@@ -219,7 +226,6 @@ ENGLISH = {
     "дифф больше {split_lines} строк кода не разделен: {reason}":
         "a diff over {split_lines} lines of code is not split: {reason}",
     # review_gate
-    "Мерж PR — только по просьбе человека.": "A PR is merged only at a person's request.",
     "Push заблокирован: не удалось заранее определить ветку (переменная, подстановка или неизвестная текущая ветка), а "
     "в основную ветку код попадает только через PR. Назови ветку явно: `git push -u origin <ветка>`.":
         "Push blocked: the branch could not be told in advance (a variable, a substitution or an unknown current "
@@ -241,13 +247,6 @@ ENGLISH = {
         "working branch and a PR.",
     "Команда остановлена: гейт публикации не проверил ее за {deadline} с. Повтори команду.":
         "Command stopped: the publication gate did not check it within {deadline} s. Repeat the command.",
-    "Публикация PR заблокирована: доказательства не проверены за {deadline} с. Повтори команду.":
-        "PR publication blocked: the evidence was not checked within {deadline} s. Repeat the command.",
-    "Публикация PR заблокирована, не хватает доказательств:\n- ": "PR publication blocked, evidence is missing:\n- ",
-    " Попроси его смержить PR самому.": " Ask them to merge the PR themselves.",
-    "Публикация PR заблокирована: доказательства не проверены ({name}: {error})":
-        "PR publication blocked: the evidence was not checked ({name}: {error})",
-    "\nПредупреждения:\n- ": "\nWarnings:\n- ",
     # shell_quoting
     "Обратная кавычка внутри \"...\" у {program}: shell выполнит `{body}` как команду раньше, чем скрипт запустится. "
     "Запиши скрипт в файл (Write) и запусти {program} -I ФАЙЛ, или возьми его в одинарные кавычки.":

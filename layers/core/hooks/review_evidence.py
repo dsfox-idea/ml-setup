@@ -26,7 +26,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -39,7 +38,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import shutil  # noqa: E402
 
 from review_common import (  # noqa: E402
-    BLOCKING, DESCRIPTION_CHARS, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, PatchSet, Publication, PullRequestSource,
+    BLOCKING, DESCRIPTION_CHARS, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, PatchSet, Publication, PullRequestSource, ShellCommand,
     ReviewPrompt, ReviewSandbox, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
 from hook_text import tr  # noqa: E402
@@ -866,7 +865,8 @@ def main(arguments: list[str]) -> int:
         if options.action == "dispute":
             return cli.dispute(options.number, options.reason)
         if options.action == "publish":
-            return cli.publish([shlex.split(runner) for runner in options.tests],
+            # A runner is one command: the shell reader splits it as the shell would (no shell runs it).
+            return cli.publish([ShellCommand(runner).commands()[0] for runner in options.tests if ShellCommand(runner).commands()],
                                options.description.expanduser().resolve() if options.description else None,
                                options.title, options.extra_round, options.large_diff, options.no_behavior_change)
         if options.action == "merge":
