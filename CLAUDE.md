@@ -21,6 +21,9 @@ stronger wording.
 | The task-pane list stays current: Claude is reminded after 15 tool calls without a change, after a commit, push, PR or StateM step, and once after an approved plan (BUILD-8) | `plugins/task-pane/hooks/logic.ts` (`Nudge`); `claude plugin test plugins/task-pane` |
 | No backtick inside a double-quoted interpreter script | `layers/core/hooks/shell_quoting.py` |
 | Every Russian text of the hooks has an English one with the same fields; marks the hooks search for are found in either language | `layers/core/hooks/test_hook_text.py` |
+| `docs/pipeline.html` shows every hook of the core layer, the flow's constants and the pre-push suites, in Russian and English | `tests/test_pipeline_page.py` |
+| A push does not run a suite again when a clean HEAD already has a passing receipt of the same command | `tests/test_publication_checks.py` |
 
 Verification runs locally: `.claude/skills/verify-ml-setup` (both suites, a dry run on macOS, a Linux VM, a Windows VM).
 There is no CI on GitHub: in a fresh clone run `git config core.hooksPath .githooks` first, so every push runs both suites (`.githooks/publication-checks`).
+Record the suites with `review_evidence.py test -- uv run --no-project --python 3.12 python -m unittest discover -s <suite>`: the push then reuses those runs instead of repeating them.

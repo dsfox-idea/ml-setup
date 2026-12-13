@@ -6,6 +6,7 @@
     "corporate_push_note": ""
   },
   "rules": {"claude": "rules/core.md", "codex": "rules/codex.md"},
+  "supersedes": ["codex_publish_gate.py"],
   "files": [
     {"from": "phases", "to": "claude:phases"},
     {"from": "hooks", "to": "claude:hooks"},

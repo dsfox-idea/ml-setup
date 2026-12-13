@@ -618,6 +618,19 @@ class CoreRunnerPolicyTest(HermeticTest):
             with self.subTest(argv=argv):
                 self.assertIsNotNone(policy.refusal(argv))
 
+    def test_uv_run_is_accepted_only_in_front_of_an_accepted_runner(self):
+        policy = review_evidence.RunnerPolicy()
+        for argv in (["uv", "run", "--no-project", "--python", "3.12", "python", "-m", "unittest", "discover", "-s", "tests"],
+                     ["uv", "run", "--no-project", "--python=3.12", "pytest", "-q"], ["uv", "run", "--no-project", "python3", "-m", "pytest"]):
+            with self.subTest(argv=argv):
+                self.assertIsNone(policy.refusal(argv))
+        for argv in (["uv", "run", "true"], ["uv", "run", "--no-project", "--with", "pytest", "true"], ["uv", "run", "--python", "3.12"],
+                     ["uv", "run", "python3", "-m", "pytest"],  # a project run would sync the .venv the base run shares
+                     ["uv", "run", "--script", "x.py", "pytest"], ["uv", "pip", "install", "pytest"],
+                     ["uv", "run", "uv", "run", "pytest"]):
+            with self.subTest(argv=argv):
+                self.assertIsNotNone(policy.refusal(argv))
+
     def test_checklist_prompt_reads_the_shipped_checklist(self):
         prompt = review_common.ReviewPrompt.from_checklist()
         self.assertIn("1.", prompt.checklist)

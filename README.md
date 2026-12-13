@@ -152,6 +152,8 @@ first time it sees them: that is Codex's own protection and is expected.
 
 ## Development
 
+The path of a change through the setup (hooks, gates, costs) is drawn in `docs/pipeline.html`: open it in a browser.
+
 ```sh
 uv run --no-project --python 3.12 python -m unittest discover -s tests
 uv run --no-project --python 3.12 python -m unittest discover -s layers/core/hooks
