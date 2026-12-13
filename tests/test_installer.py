@@ -239,6 +239,17 @@ class SupersededHookTest(InstallerBase):
         self.assertIn("their-stop-hook", self.hook_commands(self.settings()))
 
 
+    def test_the_core_takes_out_the_publication_hook_it_merged_into_review_gate(self):
+        # An older setup or a hand install registered codex_publish_gate.py; review_gate.py does its work now.
+        old = {"type": "command", "command": f"python3 -I -S {self.home}/.claude/hooks/codex_publish_gate.py", "timeout": 900}
+        settings = json.loads(self.read(".claude/settings.json"))
+        settings["hooks"]["PreToolUse"] = [{"matcher": "Bash", "hooks": [old]}]
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertNotIn(old["command"], self.hook_commands(self.settings()))
+        self.uninstall()
+        self.assertIn(old["command"], self.hook_commands(self.settings()))
+
 class ForeignBlockTest(InstallerBase):
     """Other tools keep their own blocks in CLAUDE.md between their markers (a desktop app: app-core). They
     stay in the file through install and uninstall; only the person's own text goes to .bak and back."""
