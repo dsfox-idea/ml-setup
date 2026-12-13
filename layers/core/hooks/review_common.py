@@ -1182,6 +1182,12 @@ class CodexReviewer:
             path.write_text(json.dumps(schema), encoding="utf-8")
             return self._exec(prompt, path, sandbox, cwd, timeout, effort, records_reads=False)
 
+    @staticmethod
+    def sandbox_options() -> list[str]:
+        """Codex's own Windows sandbox (a restricted token, no admin rights): without it workspace-write falls back to
+        read-only there, no reproduction runs, and no finding could ever block on Windows."""
+        return ["-c", 'windows.sandbox="unelevated"'] if os.name == "nt" else []
+
     def _exec(self, prompt: str, schema: Path, sandbox: str, cwd: Path, timeout: float | None = None,
               effort: str | None = None, records_reads: bool = True) -> dict:
         with tempfile.TemporaryDirectory() as temp:
@@ -1191,6 +1197,7 @@ class CodexReviewer:
                 shutil.which("codex") or "codex", "exec", *(["-m", self.model] if self.model else []),
                 "-c", f'model_reasoning_effort="{effort or self.EFFORT}"',
                 "-s", sandbox, "--skip-git-repo-check", "--ephemeral", "--color", "never",
+                *self.sandbox_options(),
                 "-C", str(cwd), *(["--add-dir", str(self.writable)] if getattr(self, "writable", None) else []),
                 "--output-schema", str(schema), "-o", str(answer), "--json", "-",
             ]
@@ -1410,9 +1417,7 @@ class SandboxSupport:
 
     @staticmethod
     def codex() -> str | None:
-        if os.name == "nt":
-            return tr("песочница Codex на Windows не проверена")
-        return None
+        return None  # Codex brings its own sandbox on every OS: on Windows the one CodexReviewer._exec turns on
 
 
 class ProofCheck:
