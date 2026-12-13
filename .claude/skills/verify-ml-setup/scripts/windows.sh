@@ -6,6 +6,8 @@
 # Scenarios: unit (both suites, as the pre-push hook runs them), hooks (a hook started the way the setup registers
 # it denies a push to main in Russian, without PYTHONUTF8), install (the end-to-end script: install without network,
 # install, rerun, status, uninstall), all. Answers default to tests/ci-answers-codex.json.
+# install runs the real wizard for the VM's user (CI=true lets ci_e2e change that home): keep the VM disposable and
+# take a UTM snapshot to roll back to.
 # The VM needs OpenSSH Server with this key, Git for Windows, Python 3.12 and uv (winget). The checkout is copied to
 # %USERPROFILE%\verify-<time> and removed afterwards. Evidence goes to /tmp/verify-ml-setup/<time>-windows/.
 set -u
@@ -62,8 +64,8 @@ if [[ "$SCENARIO" == hooks || "$SCENARIO" == all ]]; then
   fi
 fi
 if [[ "$SCENARIO" == install || "$SCENARIO" == all ]]; then
-  echo "install offline $(in_vm install-offline "set PYTHONUTF8=1&& uv run --no-project --python 3.12 python tests/ci_e2e.py offline $ANSWERS")" >> "$EVIDENCE/summary.txt"
-  echo "install $(in_vm install "set PYTHONUTF8=1&& uv run --no-project --python 3.12 python tests/ci_e2e.py $ANSWERS")" >> "$EVIDENCE/summary.txt"
+  echo "install offline $(in_vm install-offline "set PYTHONUTF8=1&& set CI=true&& uv run --no-project --python 3.12 python tests/ci_e2e.py offline $ANSWERS")" >> "$EVIDENCE/summary.txt"
+  echo "install $(in_vm install "set PYTHONUTF8=1&& set CI=true&& uv run --no-project --python 3.12 python tests/ci_e2e.py $ANSWERS")" >> "$EVIDENCE/summary.txt"
 fi
 cat "$EVIDENCE/summary.txt"
 ! grep -Eq ' [1-9][0-9]*$' "$EVIDENCE/summary.txt"

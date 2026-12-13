@@ -35,7 +35,7 @@ that step and the Codex path in full. Say which hosts were unreachable in the re
   (winget). Set `VERIFY_WINDOWS=<user>@<host>` and, when the key is not `~/.ssh/winvm`, `VERIFY_WINDOWS_KEY`. Each
   run copies this checkout to `%USERPROFILE%\verify-<time>` and removes it afterwards. `hooks` starts a hook the
   way the setup registers it, without PYTHONUTF8: that is how a hook once crashed on Windows and let every command
-  through.
+  through. `install` runs the real wizard for the VM's user: take a UTM snapshot before it and roll back after.
 
 ## Drive
 
