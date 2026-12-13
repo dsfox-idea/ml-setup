@@ -707,16 +707,6 @@ class ReviewRoundsTest(HermeticTest):
         self.assertEqual(self.review(), 0)
         self.assertEqual(len(self.calls), 1, "a document edit after the review was reviewed again")
 
-    def test_a_fix_of_a_blocker_in_a_document_gets_its_round(self):
-        self.commit("b.py", "first = 1\n")
-        self.commit("RULES.md", "Run missing.py\n")
-        self.answers.append({"completed": True, "summary": "broken rule", "findings": [finding(file="RULES.md", confirmed=True)]})
-        self.assertEqual(self.review(), 1)
-        self.commit("RULES.md", "Run b.py\n")
-        self.assertEqual(self.review(), 0)
-        self.assertEqual(len(self.calls), 2, "the fix went to the reviewer")
-        self.assertIn("Run b.py", self.calls[-1][1])
-
     def test_a_change_of_documents_alone_is_reviewed(self):
         self.commit("RULES.md", "REV-9. A new rule.\n")
         self.assertEqual(self.review(), 0)

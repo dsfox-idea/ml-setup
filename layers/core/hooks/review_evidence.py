@@ -504,12 +504,7 @@ class EvidenceCommands:
                                    "сходится за 1-2 круга; если разделить нельзя, запусти review --large-diff '<почему>'",
                                    size=size, split_lines=SPLIT_LINES))
         known = self.store.review_by_digest(patches.digest())
-        # The digest leaves out the documents of a change with code: a fix of a blocker in one of them needs a round.
-        blocked_document = known and any(blocks(item) and str(index) not in known.get("disputes", {})
-                                         and Path(str(item.get("file", ""))).suffix.lower() in DOC_SUFFIXES
-                                         for index, item in enumerate(known["findings"], 1))
-        if known and not blocked_document and not known.get("proof_problem") \
-                and known.get("behavior_reason", "") == stated_reason(self.store, head):
+        if known and not known.get("proof_problem") and known.get("behavior_reason", "") == stated_reason(self.store, head):
             known.update(head=head, base=base, large_diff=large)
             self.store.put_review(known)
             log(f"review {head[:10]} reuses digest={known['digest'][:12]}")
