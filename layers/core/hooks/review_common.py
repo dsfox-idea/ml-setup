@@ -648,7 +648,9 @@ class Publication:
 
     @classmethod
     def parse(cls, command: str, cwd: Path) -> "Publication | None":
-        for program, directory in ShellCommand(command).programs(cwd):
+        # The same reading as review_gate's: `url=$(gh pr create)` and wrappers publish too.
+        names = {name for adapter in VcsRegistry.adapters() for name in adapter.names}
+        for program, directory in ShellCommand(command).launched(cwd, names):
             found = cls._match(program, directory)
             if found:
                 # Quotes and escapes do not hide the name: `export GH_\REPO=x` exports GH_REPO.

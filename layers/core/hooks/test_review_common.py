@@ -46,6 +46,12 @@ class GitPublicationTest(HermeticTest):
     def parse(self, command):
         return Publication.parse(command, Path("/tmp/repo"))
 
+    def test_a_publication_inside_a_substitution_or_a_wrapper_is_seen(self):
+        for command in ("url=$(gh pr create --fill)", "echo `gh pr ready 5`", "env GH_PROMPT_DISABLED=1 gh pr ready 5",
+                        "git push && url=$(gh pr create --fill) && echo $url"):
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.parse(command))
+
     def test_gh_publishing_commands(self):
         created = self.parse("gh pr create --base main --body-file body.md")
         self.assertEqual((created.vcs, created.action, created.base), ("gh", "create", "main"))
