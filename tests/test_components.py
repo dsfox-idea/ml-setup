@@ -511,6 +511,22 @@ class FileWriterTest(TempDirTest):
         self.writer({}, ledger).remove_unowned(set())
         self.assertEqual(path.read_text(encoding="utf-8"), "mine")
 
+    def test_folders_a_removal_empties_go_but_not_near_home(self):
+        skills = self.root / ".codex" / "skills"
+        dropped, kept = skills / "dropped" / "references" / "a.md", skills / "kept" / "SKILL.md"
+        theirs = skills / "dropped-too" / "notes.md"
+        ledger = Ledger()
+        writer = self.writer({}, ledger)
+        for path in (dropped, kept, skills / "dropped" / "SKILL.md", skills / "dropped-too" / "SKILL.md"):
+            writer.write(path, b"skill")
+        theirs.write_text("the person's", encoding="utf-8")
+        self.writer({}, ledger).remove_unowned({kept})
+        self.assertFalse((skills / "dropped").exists(), "a folder the removal emptied goes, nested ones too")
+        self.assertTrue(theirs.is_file(), "a folder with the person's file stays")
+        self.assertTrue(kept.is_file())
+        self.writer({}, ledger).remove_unowned(set())
+        self.assertTrue(skills.is_dir(), "~/.codex/skills stays even when empty: the agent owns it")
+
     def test_an_update_cut_short_is_still_the_setups_file_on_uninstall(self):
         from ml_setup.ledger import digest
 
