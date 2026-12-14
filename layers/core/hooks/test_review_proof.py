@@ -1285,7 +1285,7 @@ class PublishTest(HermeticTest):
     def test_without_the_persons_approval_nothing_is_published(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         self.task.path("plan").write_text("another plan\n", encoding="utf-8")  # changed after the approval
-        with self.assertRaisesRegex(review_evidence.EvidenceError, "не утверждены"):
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "не утвержден план"):
             self.publish()
         self.assertEqual(self.published, [])
         self.task.declare_exception("rename only")
