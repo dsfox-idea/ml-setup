@@ -66,13 +66,34 @@ class PipelinePageTest(HermeticTest):
         shown = {name: value for node in self.model["nodes"] for name, value in node.get("consts", {}).items()}
         self.assertEqual(shown, expected)
 
-    def test_the_stages_cover_every_row_once_in_order(self):
-        stages = self.model["stages"]
-        self.assertEqual([stage["n"] for stage in stages], list(range(1, len(stages) + 1)))
-        self.assertEqual(stages[0]["from"], 0)
-        for earlier, later in zip(stages, stages[1:]):
-            self.assertEqual(later["from"], earlier["to"] + 1, f"a gap or an overlap after stage {earlier['n']}")
-        self.assertEqual(stages[-1]["to"], max(node["row"] for node in self.model["nodes"]))
+    def test_every_node_and_link_has_a_cell_of_its_own_in_one_stage(self):
+        """Each stage draws its own map: a node stands in one stage; an edge across stages names the cell of its link
+        in both maps. Two things in one cell would overlap, except links to the same stage, which share a box."""
+        stages = {stage["id"]: stage for stage in self.model["stages"]}
+        self.assertEqual([stage["n"] for stage in self.model["stages"]], list(range(1, len(stages) + 1)))
+        nodes = {node["id"]: node for node in self.model["nodes"]}
+        cells: dict[tuple, str] = {}
+        for node in nodes.values():
+            with self.subTest(node=node["id"]):
+                self.assertIn(node["stage"], stages)
+                self.assertIn(node["col"], range(5))
+                self.assertGreaterEqual(node["row"], 0)
+                key = (node["stage"], node["col"], node["row"])
+                self.assertNotIn(key, cells, f"{node['id']} stands on {cells.get(key)}")
+                cells[key] = node["id"]
+        for edge in self.model["edges"]:
+            source, target = nodes[edge[0]], nodes[edge[1]]
+            with self.subTest(edge=edge[:2]):
+                if source["stage"] == target["stage"]:
+                    self.assertLessEqual(len(edge), 4, "an edge inside a stage needs no link cells")
+                    continue
+                place = edge[4]
+                for side, stage, other in (("out", source["stage"], target["stage"]), ("in", target["stage"], source["stage"])):
+                    col, row = place[side]
+                    self.assertIn(col, range(5))
+                    key = (stage, col, row)
+                    self.assertIn(cells.setdefault(key, f"link to {other}"), (f"link to {other}",),
+                                  f"the {side} link of {edge[:2]} stands on {cells[key]}")
 
     def test_edges_join_existing_nodes(self):
         names = {node["id"] for node in self.model["nodes"]}
@@ -83,9 +104,9 @@ class PipelinePageTest(HermeticTest):
 
     def test_every_text_is_in_both_languages(self):
         texts = [*self.model["stages"], *self.model["issues"], *self.model["nodes"],
-                 *[stage[key] for stage in self.model["stages"] for key in ("entry", "exit", "who")],
+                 *[stage[key] for stage in self.model["stages"] for key in ("gist", "entry", "exit", "who")],
                  *[node["info"] for node in self.model["nodes"]],
-                 *[edge[2] for edge in self.model["edges"] if len(edge) > 2]]
+                 *[edge[2] for edge in self.model["edges"] if len(edge) > 2 and edge[2] is not None]]
         for text in texts:
             with self.subTest(text=text.get("ru", "")[:40]):
                 self.assertTrue(text.get("ru", "").strip() and text.get("en", "").strip())
@@ -99,12 +120,16 @@ class PipelinePageTest(HermeticTest):
         self.assertNotRegex(self.text, r"<script[^>]+src=|<link[^>]+stylesheet|(?:src|href)=\"https?:|url\(\s*['\"]?https?:")
 
     def test_the_model_keeps_one_entry_per_line(self):
-        """A json.dumps(indent=...) rewrite turns a small edit into a diff of the whole model."""
-        for kind in ("stages", "nodes"):
+        """A json.dumps(indent=...) rewrite turns a small edit into a diff of the whole model: a stage, an edge and an
+        issue stay on one line each, and a node starts its own line."""
+        lines = [line.strip().rstrip(",") for line in self.text.splitlines()]
+        for kind in ("stages", "edges", "issues"):
             for entry in self.model[kind]:
-                key = '"n": ' + str(entry["n"]) if kind == "stages" else '"id": ' + json.dumps(entry["id"])
-                with self.subTest(entry=key):
-                    self.assertRegex(self.text, r"\n    \{" + re.escape(key) + ",")
+                with self.subTest(kind=kind, entry=str(entry)[:40]):
+                    self.assertIn(json.dumps(entry, ensure_ascii=False), lines)
+        for node in self.model["nodes"]:
+            with self.subTest(node=node["id"]):
+                self.assertRegex(self.text, r"\n    \{" + re.escape('"id": ' + json.dumps(node["id"])) + ",")
 
 
 if __name__ == "__main__":

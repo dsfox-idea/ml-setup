@@ -5,172 +5,242 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ml-setup: the path of a task</title>
 <style>
-  :root { --bg:#f7f7f5; --card:#fff; --ink:#1d1d1f; --muted:#5f6368; --line:#c9c9c3; --band:#efefe9; --s1:#3d6fd1; --s2:#2f8a5f; --s3:#b7791f; --s4:#8a4fbf; --s5:#6b7280;
-          --human:#2f5fb3; --agent:#1d1d1f; --gate:#b3261e; --tool:#2f7d5b; --issue:#d93025; }
+  /* Tokens after Apple's HIG: system font, semantic colours for light and dark, 4/8 spacing, every text pair 4.5:1. */
+  :root { color-scheme:light dark;
+    --bg:#f2f2f7; --cell:#ffffff; --label:#1d1d1f; --label-2:#5b5b61; --separator:rgba(60,60,67,.22); --fill:rgba(120,120,128,.12);
+    --shadow:0 1px 2px rgba(0,0,0,.05), 0 6px 20px rgba(0,0,0,.06);
+    --person:#0062ce; --tool:#1b7a43; --gate:#c4001a; --agent:#48484a; --on-badge:#ffffff; --segment-selected:#ffffff;
+    --s1:#4f4bd0; --s2:#00737a; --s3:#a14f00; --s4:#8a3fae; --s5:#5b5b61;
+    --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+    --mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg:#161618; --card:#202023; --ink:#ececea; --muted:#a2a2a6; --line:#4a4a50; --band:#1c1c1f; --s1:#7fa6ee; --s2:#5fbf92; --s3:#e0a95a; --s4:#b98ce6; --s5:#a2a2a6;
-            --human:#7fa6ee; --agent:#ececea; --gate:#f07a72; --tool:#5fbf92; --issue:#ff6b5e; } }
+    :root { --bg:#000000; --cell:#1c1c1e; --label:#f5f5f7; --label-2:#aeaeb2; --separator:rgba(84,84,88,.65); --fill:rgba(120,120,128,.24);
+      --shadow:0 1px 2px rgba(0,0,0,.4);
+      --person:#64aaff; --tool:#4cd07d; --gate:#ff6961; --agent:#c7c7cc; --on-badge:#000000; --segment-selected:#636366;
+      --s1:#9d9bff; --s2:#40c8d0; --s3:#ffaa4d; --s4:#d59cf5; --s5:#aeaeb2; } }
   html[data-lang="ru"] [lang="en"], html[data-lang="en"] [lang="ru"] { display:none; }
-  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
-  header { display:flex; justify-content:space-between; gap:16px; padding:20px 24px 8px; }
-  h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:18px; margin:28px 0 10px; }
-  .lead { color:var(--muted); margin:0; max-width:900px; }
-  button.lang { border:1px solid var(--line); background:var(--card); color:var(--ink); border-radius:8px; padding:6px 12px; cursor:pointer; height:34px; }
-  .legend { display:flex; flex-wrap:wrap; gap:6px 18px; padding:0 24px 8px; color:var(--muted); font-size:13px; }
-  .legend i { display:inline-block; width:14px; height:10px; border:2px solid; border-radius:3px; margin-right:6px; vertical-align:-1px; }
-  .layout { padding:0 24px 24px; }
-  .canvas { overflow:auto; background:var(--card); border:1px solid var(--line); border-radius:12px; }
-  aside { position:fixed; right:20px; bottom:20px; width:340px; max-height:60vh; overflow:auto; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; box-shadow:0 6px 24px rgba(0,0,0,.15); z-index:2; }
-  aside h3 { margin:0 0 8px; font-size:15px; } aside p { margin:6px 0; } aside .hint { color:var(--muted); }
-  aside code, .issues code { font:12px ui-monospace,Menlo,monospace; background:var(--band); border-radius:4px; padding:0 4px; }
-  svg text { fill:var(--ink); font-size:12px; }
-  .node { cursor:pointer; } .node:hover rect, .node:hover polygon { stroke-width:3; }
-  .node.sel rect, .node.sel polygon { stroke-width:3.5; }
-  .edge path { fill:none; stroke:var(--muted); stroke-width:1.4; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--label); font:15px/1.45 var(--font); -webkit-font-smoothing:antialiased; }
+  main { max-width:1560px; margin:0 auto; padding:32px 32px 48px; }
+  header { display:flex; justify-content:space-between; align-items:flex-start; gap:24px; margin-bottom:24px; }
+  h1 { font-size:28px; line-height:34px; font-weight:700; margin:0 0 8px; letter-spacing:-.01em; }
+  h2 { font-size:22px; line-height:28px; font-weight:700; margin:0; }
+  .lead { color:var(--label-2); margin:0; max-width:820px; font-size:15px; }
+  .segmented { display:inline-flex; background:var(--fill); border-radius:9px; padding:2px; flex:none; }
+  .segmented button { font:600 13px var(--font); color:var(--label); background:none; border:0; border-radius:7px; padding:6px 14px; min-width:44px; min-height:32px; cursor:pointer; }
+  .segmented button[aria-pressed="true"] { background:var(--segment-selected); box-shadow:0 1px 3px rgba(0,0,0,.12); }
+  button:focus-visible, [tabindex]:focus-visible { outline:3px solid var(--person); outline-offset:2px; }
+  .node:focus { outline:none; } .node:focus-visible .shape { stroke-width:3.5; }
+
+  .tiles { display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); gap:16px; margin-bottom:24px; list-style:none; padding:0; }
+  .tile { position:relative; height:100%; width:100%; display:flex; flex-direction:column; align-items:flex-start; justify-content:flex-start; text-align:left; font:inherit; color:inherit; background:var(--cell); border:0; border-radius:14px;
+          padding:16px; box-shadow:var(--shadow); cursor:pointer; transition:transform .15s ease, box-shadow .15s ease; }
+  .tile:hover { transform:translateY(-1px); }
+  .tile[aria-current="true"] { box-shadow:0 0 0 2px var(--stage), var(--shadow); background:color-mix(in srgb, var(--stage) 7%, var(--cell)); }
+  .tiles li:not(:last-child)::after { content:"›"; position:absolute; right:-13px; top:50%; transform:translateY(-50%); color:var(--label-2); font-size:20px; }
+  .tiles li { position:relative; }
+  .badge { display:inline-grid; place-items:center; width:28px; height:28px; border-radius:50%; background:var(--stage); color:var(--on-badge); font-weight:700; font-size:15px; margin-bottom:8px; }
+  .tile h3 { font-size:17px; line-height:22px; font-weight:600; margin:0 0 4px; }
+  .tile .gist { color:var(--label-2); font-size:13px; line-height:18px; margin:0; }
+
+  .panel { background:var(--cell); border-radius:14px; box-shadow:var(--shadow); padding:24px; display:grid; grid-template-columns:minmax(0,1fr) 320px; gap:24px; align-items:start; }
+  .panel-head { grid-column:1 / -1; display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px 24px; align-items:baseline; }
+  .panel-head h2 { color:var(--stage); }
+  .facts { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 0; padding:0; list-style:none; grid-column:1 / -1; }
+  .facts li { background:var(--fill); border-radius:8px; padding:6px 12px; font-size:13px; line-height:18px; }
+  .facts b { font-weight:600; color:var(--label-2); margin-right:4px; } .facts b::after { content:":"; }
+  .legend { display:flex; flex-wrap:wrap; gap:4px 16px; color:var(--label-2); font-size:13px; }
+  .legend i { display:inline-block; width:16px; height:11px; border:2px solid; border-radius:3px; margin-right:6px; vertical-align:-1px; }
+  .canvas { overflow:auto; } .canvas svg { display:block; margin:0 auto; }
+  aside { position:sticky; top:16px; background:var(--bg); border-radius:12px; padding:16px; font-size:13px; line-height:18px; max-height:calc(100vh - 32px); overflow:auto; }
+  aside h3 { margin:0 0 8px; font-size:15px; line-height:20px; font-weight:600; }
+  aside p { margin:8px 0; } aside ul { margin:4px 0; padding-left:18px; } aside .hint { color:var(--label-2); }
+  code { font:12px var(--mono); background:var(--fill); border-radius:4px; padding:1px 4px; }
+
+  svg text { fill:var(--label); font:13px var(--font); }
+  .node { cursor:pointer; } .node:hover .shape { stroke-width:2.6; }
+  .node.sel .shape { stroke-width:3.2; }
+  .edge path { fill:none; stroke:var(--label-2); stroke-width:1.4; }
   .edge.back path { stroke-dasharray:5 4; }
-  .edge text { fill:var(--muted); font-size:11px; }
-  .stage-title { font-size:15px; font-weight:700; }
-  .stage-exit { font-size:11.5px; fill:var(--muted); }
-  .stages { display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); gap:10px; padding:4px 24px 14px; }
-  .stage { position:relative; background:var(--card); border:1px solid var(--line); border-top:5px solid; border-radius:10px; padding:10px 12px; font-size:12.5px; }
-  .stage h3 { margin:0 0 6px; font-size:15px; }
-  .stage p { margin:4px 0; } .stage .k { color:var(--muted); }
-  .stage:not(:last-child)::after { content:"→"; position:absolute; right:-10px; top:40%; color:var(--muted); font-size:16px; }
-  @media (max-width: 900px) { .stages { grid-template-columns:1fr; } .stage:not(:last-child)::after { content:""; } }
-  .issues { padding:0 24px 40px; max-width:1100px; }
-  .issues ol { padding-left:0; list-style:none; }
-  .issues li { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 14px 10px 46px; margin-bottom:8px; position:relative; }
-  .issues li b.n { position:absolute; left:12px; top:10px; width:22px; height:22px; border-radius:50%; background:var(--issue); color:#fff; display:grid; place-items:center; font-size:12px; }
+  .edge text { fill:var(--label-2); font-size:12px; }
+  .portal text { font-weight:600; }
+
+  .issues { margin-top:40px; max-width:980px; }
+  .issues ol { padding:0; list-style:none; margin:12px 0 0; }
+  .issues li { background:var(--cell); border-radius:14px; box-shadow:var(--shadow); padding:16px 16px 16px 52px; position:relative; }
+  .issues li b.n { position:absolute; left:16px; top:16px; width:24px; height:24px; border-radius:50%; background:var(--gate); color:var(--on-badge); display:grid; place-items:center; font-size:13px; }
+  @media (max-width: 1480px) {
+    .panel { grid-template-columns:minmax(0,1fr); }
+    aside { position:fixed; top:auto; right:16px; bottom:16px; width:340px; max-height:45vh; background:var(--cell); box-shadow:0 8px 28px rgba(0,0,0,.18); z-index:2; }
+  }
+  @media (max-width: 960px) {
+    main { padding:20px 16px 32px; }
+    .tiles { grid-template-columns:1fr; gap:8px; }
+    .tiles li:not(:last-child)::after { content:""; }
+    aside { left:16px; width:auto; }
+  }
+  @media (prefers-reduced-motion: reduce) { .tile { transition:none; } .tile:hover { transform:none; } }
 </style>
 </head>
 <body>
+<main>
 <header>
   <div>
-    <h1><span lang="ru">Путь задачи по правилам, которые ставит ml-setup</span><span lang="en">The path of a task under the rules ml-setup installs</span></h1>
-    <p class="lead"><span lang="ru">От сообщения человека до результата: действия агента, развилки с условиями, решения человека и хуки, которые разрешают или отклоняют шаг. Одинаково в Claude Code и Codex. Клик по кубику — какое правило, хук или команда за ним стоит.</span>
-    <span lang="en">From a person's message to the result: the agent's actions, forks with their conditions, the person's decisions and the hooks that allow or refuse a step. The same in Claude Code and Codex. Click a box to see the rule, hook or command behind it.</span></p>
+    <h1><span lang="ru">Путь задачи по правилам ml-setup</span><span lang="en">The path of a task under the ml-setup rules</span></h1>
+    <p class="lead"><span lang="ru">Пять этапов от сообщения человека до результата, одинаково в Claude Code и Codex. Выбери этап, чтобы увидеть его шаги, развилки и хуки; нажми на шаг, чтобы увидеть правило, хук или команду за ним.</span>
+    <span lang="en">Five stages from a person's message to the result, the same in Claude Code and Codex. Pick a stage to see its steps, forks and hooks; click a step to see the rule, hook or command behind it.</span></p>
   </div>
-  <button class="lang" id="lang" type="button" title="Русский / English"><span lang="ru">EN</span><span lang="en">RU</span></button>
+  <div class="segmented" role="group" aria-label="Language">
+    <button type="button" data-lang-choice="ru">RU</button><button type="button" data-lang-choice="en">EN</button>
+  </div>
 </header>
-<div class="legend">
-  <span><i style="border-color:var(--human)"></i><span lang="ru">человек</span><span lang="en">person</span></span>
-  <span><i style="border-color:var(--agent)"></i><span lang="ru">агент</span><span lang="en">agent</span></span>
-  <span><i style="border-color:var(--tool)"></i><span lang="ru">команда review_evidence.py</span><span lang="en">review_evidence.py command</span></span>
-  <span><i style="border-color:var(--gate)"></i><span lang="ru">хук: разрешает или отклоняет</span><span lang="en">hook: allows or refuses</span></span>
-  <span>◇ <span lang="ru">развилка</span><span lang="en">fork</span></span>
-  <span>- - → <span lang="ru">возврат назад</span><span lang="en">going back</span></span>
-  <span><b style="color:var(--gate)">H</b> <span lang="ru">на шаге стоит хук</span><span lang="en">a hook stands at this step</span></span>
-</div>
-<div class="stages" id="stages"></div>
-<div class="layout">
-  <div class="canvas"><svg id="map" xmlns="http://www.w3.org/2000/svg"></svg></div>
+<ol class="tiles" id="tiles" aria-label="Stages"></ol>
+<section class="panel" id="panel" aria-live="polite">
+  <div class="panel-head">
+    <h2 id="stage-title"></h2>
+    <div class="legend">
+      <span><i style="border-color:var(--person)"></i><span lang="ru">человек</span><span lang="en">person</span></span>
+      <span><i style="border-color:var(--agent)"></i><span lang="ru">агент</span><span lang="en">agent</span></span>
+      <span><i style="border-color:var(--tool)"></i><span lang="ru">команда review_evidence.py</span><span lang="en">review_evidence.py command</span></span>
+      <span><i style="border-color:var(--gate)"></i><span lang="ru">хук разрешает или отклоняет</span><span lang="en">a hook allows or refuses</span></span>
+      <span>◇ <span lang="ru">развилка</span><span lang="en">fork</span></span>
+      <span>- - › <span lang="ru">возврат</span><span lang="en">going back</span></span>
+      <span><b style="color:var(--gate)">H</b> <span lang="ru">хук на шаге</span><span lang="en">a hook at the step</span></span>
+    </div>
+  </div>
+  <ul class="facts" id="facts"></ul>
+  <div class="canvas"><svg id="map" xmlns="http://www.w3.org/2000/svg" role="img"></svg></div>
   <aside id="info">
     <h3><span lang="ru">Подробности</span><span lang="en">Details</span></h3>
-    <p class="hint"><span lang="ru">Нажми на кубик или ромб.</span><span lang="en">Click a box or a fork.</span></p>
+    <p class="hint"><span lang="ru">Нажми на шаг, развилку или переход в другой этап.</span><span lang="en">Click a step, a fork or a link to another stage.</span></p>
   </aside>
-</div>
+</section>
 <section class="issues">
   <h2><span lang="ru">Чего путь не проверяет</span><span lang="en">What the path does not check</span></h2>
   <ol id="issues"></ol>
 </section>
+</main>
 <!-- The model of the path. tests/test_pipeline_page.py keeps it equal to the code: every hook of
      layers/core/layer.json, every node of the dev-task runbook, every review_evidence.py command, the flow's
-     constants, both languages. Change it together with the rules and hooks. -->
+     constants, both languages. Change it together with the rules and hooks. Each node sits in one stage at a cell
+     (col, row) of that stage's map; an edge between stages names where its link stands in each map ("out" in the
+     source stage, "in" in the target stage). Keep one entry per line. -->
 <script type="application/json" id="model">
 {
   "stages": [
-    {"n": 1, "from": 0, "to": 9, "ru": "Брифинг", "en": "Briefing", "entry": {"ru": "поручение человека", "en": "the person's request"}, "exit": {"ru": "утверждены ТЗ и план (или записано «поведение не меняется»)", "en": "the spec and the plan approved (or \"behaviour stays\" recorded)"}, "who": {"ru": "решает человек: утверждение формой", "en": "the person decides: approval in a form"}},
-    {"n": 2, "from": 10, "to": 12, "ru": "Разработка", "en": "Development", "entry": {"ru": "утвержденный план", "en": "the approved plan"}, "exit": {"ru": "код закоммичен, тесты зеленые", "en": "the code committed, the tests green"}, "who": {"ru": "агент", "en": "the agent"}},
-    {"n": 3, "from": 13, "to": 18, "ru": "Проверка и оценка", "en": "Verification and assessment", "entry": {"ru": "publish: тесты на HEAD и на базе, затем независимое ревью по ТЗ", "en": "publish: tests on HEAD and the base, then an independent review against the spec"}, "exit": {"ru": "нет подтвержденных P0–P1 (или оспорено / третий круг по решению человека)", "en": "no confirmed P0–P1 (or disputed / a third round on the person's decision)"}, "who": {"ru": "ревьюер; спорное — человек", "en": "the reviewer; disputes — the person"}},
-    {"n": 4, "from": 19, "to": 20, "ru": "Публикация и мерж", "en": "Publication and merge", "entry": {"ru": "проверка пройдена", "en": "verification passed"}, "exit": {"ru": "PR открыт; по просьбе человека смержен", "en": "the PR is open; merged at the person's request"}, "who": {"ru": "человек: просьба о мерже", "en": "the person: asks to merge"}},
-    {"n": 5, "from": 21, "to": 21, "ru": "Завершение", "en": "Completion", "entry": {"ru": "PR опубликован или публиковать нечего", "en": "the PR is published or there is nothing to publish"}, "exit": {"ru": "отчет; запуск закрыт", "en": "the report; the run is closed"}, "who": {"ru": "агент", "en": "the agent"}}
+    {"n": 1, "id": "brief", "ru": "Брифинг", "en": "Briefing", "gist": {"ru": "Исследование, вопросы, ТЗ с путем пользователя и план. Одно утверждение.", "en": "Research, questions, a spec with the user's path and a plan. One approval."}, "entry": {"ru": "поручение человека", "en": "the person's request"}, "exit": {"ru": "план утвержден вместе с ТЗ или записан no-spec", "en": "the plan approved with the spec, or no-spec recorded"}, "who": {"ru": "человек: одна форма «План»", "en": "the person: one \"Plan\" form"}},
+    {"n": 2, "id": "build", "ru": "Разработка", "en": "Development", "gist": {"ru": "Правки под гейтом, тесты, коммит.", "en": "Edits behind the gate, tests, a commit."}, "entry": {"ru": "утвержден план или записан no-spec", "en": "the plan approved, or no-spec recorded"}, "exit": {"ru": "код закоммичен, тесты зеленые", "en": "the code committed, the tests green"}, "who": {"ru": "агент", "en": "the agent"}},
+    {"n": 3, "id": "check", "ru": "Проверка", "en": "Verification", "gist": {"ru": "publish: тесты на HEAD и базе, ревью Codex со штурмом тестировщика.", "en": "publish: tests on HEAD and the base, a Codex review with a tester's attack."}, "entry": {"ru": "запущен publish", "en": "publish started"}, "exit": {"ru": "нет подтвержденных P0–P1 или человек их оспорил", "en": "no confirmed P0–P1, or the person disputed them"}, "who": {"ru": "тесты и ревьюер; спорное — человек", "en": "the tests and the reviewer; disputes — the person"}},
+    {"n": 4, "id": "ship", "ru": "Публикация и мерж", "en": "Publication and merge", "gist": {"ru": "push, готовый PR, мерж по просьбе.", "en": "A push, a ready PR, a merge on request."}, "entry": {"ru": "проверка пройдена", "en": "verification passed"}, "exit": {"ru": "PR открыт; по просьбе человека смержен", "en": "the PR is open; merged at the person's request"}, "who": {"ru": "человек: просьба о мерже", "en": "the person: asks to merge"}},
+    {"n": 5, "id": "done", "ru": "Завершение", "en": "Completion", "gist": {"ru": "Отчет и закрытие запуска.", "en": "The report, the run closed."}, "entry": {"ru": "PR опубликован или публиковать нечего", "en": "the PR is published, or there is nothing to publish"}, "exit": {"ru": "отчет; запуск закрыт", "en": "the report; the run is closed"}, "who": {"ru": "агент", "en": "the agent"}}
   ],
   "nodes": [
-    {"id": "msg", "kind": "human", "col": 2, "row": 0, "ru": "Человек пишет сообщение", "en": "A person writes a message",
+    {"id": "msg", "stage": "brief", "kind": "human", "col": 2, "row": 0, "ru": "Человек пишет сообщение", "en": "A person writes a message",
      "info": {"ru": "Правила уже в контексте: CLAUDE.md (Claude) или AGENTS.md (Codex) с блоком ml-setup. В режиме плана Claude получает правила plan.md, после сжатия контекста фазы показываются заново.", "en": "The rules are already in context: CLAUDE.md (Claude) or AGENTS.md (Codex) with the ml-setup block. In plan mode Claude gets the plan.md rules; after compaction the phases are shown again."},
      "hooks": [{"script": "phase_context.py", "event": "UserPromptSubmit", "agents": ["claude"], "timeout": 10},
                {"script": "phase_context.py", "event": "SessionStart", "agents": ["claude"], "timeout": 10}]},
-    {"id": "kind", "shape": "fork", "col": 2, "row": 1, "ru": "Вопрос или поручение?", "en": "A question or a request?",
+    {"id": "kind", "stage": "brief", "shape": "fork", "col": 2, "row": 1, "ru": "Вопрос или поручение?", "en": "A question or a request?",
      "info": {"ru": "Правило 28: «сделай X» — делать; «почему X», «что думаешь», проблема без просьбы — оценить и остановиться; сомнение — один вопрос.", "en": "Rule 28: 'do X' — do it; 'why X', 'what do you think', a problem without a request — assess and stop; in doubt — one question."}},
-    {"id": "answer", "kind": "end", "col": 0, "row": 1, "ru": "Ответить или оценить и остановиться", "en": "Answer or assess, then stop",
+    {"id": "answer", "stage": "brief", "kind": "end", "col": 0, "row": 1, "ru": "Ответить или оценить и остановиться", "en": "Answer or assess, then stop",
      "info": {"ru": "Правило 28: правок без просьбы нет.", "en": "Rule 28: no edits without a request."}},
-    {"id": "clarify", "kind": "human", "col": 4, "row": 1, "ru": "Один уточняющий вопрос", "en": "One clarifying question",
+    {"id": "clarify", "stage": "brief", "kind": "human", "col": 4, "row": 1, "ru": "Один уточняющий вопрос", "en": "One clarifying question",
      "info": {"ru": "Ответ человека возвращает к разбору сообщения.", "en": "The answer goes back to reading the message."}},
-    {"id": "run", "kind": "agent", "col": 2, "row": 2, "ru": "Запуск StateM dev-task: узел spec", "en": "A StateM dev-task run: node spec", "statem": "spec",
-     "info": {"ru": "Каждое поручение, которое меняет файлы рабочей копии: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>. Пока запуск не в report или cancel, Stop-хук не дает Claude закончить работу. Переходы ранбука — учетные шаги без проверок командами: утверждения проверяют гейт правок и publish. Человек может остановить задачу из любого узла — узел cancel.", "en": "Every request that changes working-copy files: statem start ~/.claude/statem/dev-task.yaml --run-id <task>. Until the run reaches report or cancel, the Stop hook keeps Claude working. The runbook's transitions are bookkeeping without command checks: the edit gate and publish check the approvals. The person can stop the task from any node: the cancel node."},
+    {"id": "run", "stage": "brief", "kind": "agent", "col": 2, "row": 2, "ru": "Запуск StateM dev-task: узел spec", "en": "A StateM dev-task run: node spec", "statem": "spec",
+     "info": {"ru": "Каждое поручение, которое меняет файлы рабочей копии: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>. Пока запуск не в report или cancel, Stop-хук не дает Claude закончить работу. Переходы ранбука — учетные шаги без проверок командами: утверждение проверяют гейт правок и publish. Человек может остановить задачу из любого узла — узел cancel.", "en": "Every request that changes working-copy files: statem start ~/.claude/statem/dev-task.yaml --run-id <task>. Until the run reaches report or cancel, the Stop hook keeps Claude working. The runbook's transitions are bookkeeping without command checks: the edit gate and publish check the approval. The person can stop the task from any node: the cancel node."},
      "hooks": [{"script": "statem_stop.py", "event": "Stop", "agents": ["claude"], "timeout": 30}]},
-    {"id": "nochange", "shape": "fork", "col": 2, "row": 3, "ru": "Поведение не меняется?", "en": "Does behaviour stay the same?",
+    {"id": "nochange", "stage": "brief", "shape": "fork", "col": 2, "row": 3, "ru": "Поведение не меняется?", "en": "Does behaviour stay the same?",
      "info": {"ru": "Опечатка, переименование, рефакторинг без смены поведения: ТЗ и план не нужны, агент записывает довод, ревьюер его проверит.", "en": "A typo, a rename, a refactoring that keeps behaviour: no spec or plan; the agent records the reason and the reviewer checks it."}},
-    {"id": "nospec", "kind": "tool", "col": 4, "row": 3, "ru": "review_evidence.py no-spec «почему»", "en": "review_evidence.py no-spec \"why\"", "commands": ["no-spec"],
+    {"id": "nospec", "stage": "brief", "kind": "tool", "col": 4, "row": 3, "ru": "review_evidence.py no-spec «почему»", "en": "review_evidence.py no-spec \"why\"", "commands": ["no-spec"],
      "info": {"ru": "Записывает исключение в запуск. Гейт пропускает правки, ревьюер получает довод: изменение поведения без ТЗ — находка.", "en": "Records the exception in the run. The gate lets edits through; the reviewer gets the reason: a behaviour change without a spec is a finding."}},
-    {"id": "research", "kind": "agent", "col": 2, "row": 4, "ru": "Исследовать код, документацию, логи", "en": "Research the code, docs, logs",
+    {"id": "research", "stage": "brief", "kind": "agent", "col": 2, "row": 4, "ru": "Исследовать код, документацию, логи", "en": "Research the code, docs, logs",
      "info": {"ru": "Правило 41 и PLAN-3: факты выясняй сама, спрашивай предпочтения и выбор между кандидатами.", "en": "Rule 41 and PLAN-3: find facts yourself; ask preferences and choices between candidates."}},
-    {"id": "open", "shape": "fork", "col": 2, "row": 5, "ru": "Остались вопросы о результате?", "en": "Open questions about the result?",
+    {"id": "open", "stage": "brief", "shape": "fork", "col": 2, "row": 5, "ru": "Остались вопросы о результате?", "en": "Open questions about the result?",
      "info": {"ru": "Воронка: цель и границы → поведение и форма → детали. ТЗ готово, когда вопросов не осталось.", "en": "A funnel: goal and scope → behaviour and form → details. The spec is ready when no question is left."}},
-    {"id": "ask", "kind": "human", "col": 4, "row": 5, "ru": "Форма вопросов: независимые вместе, зависимые следующей", "en": "A question form: independent together, dependent next",
+    {"id": "ask", "stage": "brief", "kind": "human", "col": 4, "row": 5, "ru": "Форма вопросов: независимые вместе, зависимые следом", "en": "A question form: independent together, dependent next",
      "info": {"ru": "Правило 23: у каждого вопроса 2–4 варианта и рекомендация. Ответы — новые вводные: снова исследование.", "en": "Rule 23: each question has 2–4 options and a recommendation. The answers are new inputs: research again."}},
-    {"id": "spec", "kind": "agent", "col": 2, "row": 6, "ru": "spec.md: цель, границы, поведение, критерии приемки", "en": "spec.md: goal, scope, behaviour, acceptance criteria",
-     "info": {"ru": "Файл в каталоге запуска, вне репозитория. Потом он же — требования для ревьюера и основа описания PR.", "en": "A file in the run's folder, outside the repository. Later it is the reviewer's requirements and the base of the PR description."}},
-    {"id": "approvespec", "shape": "fork", "kind": "human", "col": 2, "row": 7, "ru": "Форма «ТЗ»: Утверждаю?", "en": "Form \"Spec\": Approve?", "commands": ["approved"],
-     "info": {"ru": "Вопрос называет путь runs/<id>/spec.md — так хук task_gate находит запуск задачи, даже если сессия открыта в другом каталоге, и записывает ответ человека с отпечатком spec.md (форма AskUserQuestion или request_user_input; запасной путь — сообщение «утверждаю ТЗ»). Правка файла после утверждения его снимает.", "en": "The question names the path runs/<id>/spec.md, so the task_gate hook finds the task's run even when the session sits in another folder, and records the person's answer with the sha256 of spec.md (AskUserQuestion or request_user_input; fallback — the message \"approve spec\"). Editing the file afterwards voids it."},
+    {"id": "spec", "stage": "brief", "kind": "agent", "col": 2, "row": 6, "ru": "spec.md: цель, путь пользователя, критерии", "en": "spec.md: goal, user path, criteria",
+     "info": {"ru": "Файл в каталоге запуска, вне репозитория. Путь пользователя — шаги человека от начала до результата со всеми развилками и ошибками; ревьюер потом пройдет его на готовом коде. ТЗ — требования для ревьюера и основа описания PR. Отдельно оно не утверждается.", "en": "A file in the run's folder, outside the repository. The user's path is the person's steps from the start to the result with every branch and error; the reviewer later walks it on the finished code. The spec is the reviewer's requirements and the base of the PR description. It is not approved on its own."}},
+    {"id": "plan", "stage": "brief", "kind": "agent", "col": 2, "row": 7, "ru": "plan.md: шаги без решений исполнителя", "en": "plan.md: steps that leave no decisions", "statem": "plan",
+     "info": {"ru": "PLAN-3: план опирается на ТЗ запуска и утверждается вместе с ним.", "en": "PLAN-3: the plan builds on the run's spec and is approved together with it."}},
+    {"id": "approveplan", "stage": "brief", "shape": "fork", "kind": "human", "col": 2, "row": 8, "ru": "Форма «План»: утверждаю?", "en": "Form \"Plan\": approve?", "commands": ["approved"],
+     "info": {"ru": "Одно утверждение на оба файла. Вопрос называет путь runs/<id>/plan.md — так хук task_gate находит запуск, даже если сессия открыта в другом каталоге, и записывает ответ человека с отпечатками spec.md и plan.md (форма AskUserQuestion или request_user_input; запасной путь — сообщение «утверждаю план»). Правка любого файла после утверждения его снимает. Замечания к плану — правка плана и тот же вопрос снова; замечания, которые меняют ТЗ, — обратно к исследованию. После утверждения в Claude приходят правила build.md.", "en": "One approval for both files. The question names the path runs/<id>/plan.md, so the task_gate hook finds the run even when the session sits in another folder, and records the person's answer with the sha256 of spec.md and plan.md (AskUserQuestion or request_user_input; fallback — the message \"approve plan\"). Editing either file afterwards voids it. Remarks on the plan: the plan is fixed and the same question asked again; remarks that change the spec: back to research. After the approval Claude gets the build.md rules."},
      "hooks": [{"script": "task_gate.py", "event": "PostToolUse", "agents": ["claude", "codex"], "timeout": 10},
-               {"script": "task_gate.py", "event": "UserPromptSubmit", "agents": ["claude", "codex"], "timeout": 10}]},
-    {"id": "plan", "kind": "agent", "col": 2, "row": 8, "ru": "plan.md: шаги без решений исполнителя", "en": "plan.md: steps that leave no decisions", "statem": "plan",
-     "info": {"ru": "PLAN-3: план опирается на утвержденное ТЗ. Если всплыл вопрос о результате — обратно в ТЗ.", "en": "PLAN-3: the plan builds on the approved spec. A question about the result goes back to the spec."}},
-    {"id": "approveplan", "shape": "fork", "kind": "human", "col": 2, "row": 9, "ru": "Форма «План»: Утверждаю?", "en": "Form \"Plan\": Approve?",
-     "info": {"ru": "Так же, как ТЗ. После утверждения в Claude приходят правила build.md (после ExitPlanMode — тоже).", "en": "Like the spec. After approval Claude gets the build.md rules (after ExitPlanMode too)."},
-     "hooks": [{"script": "phase_context.py", "event": "PostToolUse", "agents": ["claude"], "timeout": 10}]},
-    {"id": "edit", "kind": "gate", "col": 2, "row": 10, "ru": "Правки рабочей копии: гейт ждет утвержденных ТЗ и плана", "en": "Working-copy edits: the gate waits for an approved spec and plan", "statem": "build",
-     "info": {"ru": "task_gate отклоняет Edit/Write/NotebookEdit (Claude) и apply_patch (Codex) в рабочей копии без утвержденных ТЗ и плана активного запуска или no-spec. Первая правка приносит правила build.md. shell_quoting отклоняет обратную кавычку внутри python -c \"…\". Файлы квитанций и утверждений (review-gate/, approvals.json, no-spec.json) вручную не правятся.", "en": "task_gate refuses Edit/Write/NotebookEdit (Claude) and apply_patch (Codex) in a working copy without an approved spec and plan of the active run, or no-spec. The first edit brings the build.md rules. shell_quoting refuses a backtick inside python -c \"…\". Receipt and approval files (review-gate/, approvals.json, no-spec.json) are not edited by hand."},
+               {"script": "task_gate.py", "event": "UserPromptSubmit", "agents": ["claude", "codex"], "timeout": 10},
+               {"script": "phase_context.py", "event": "PostToolUse", "agents": ["claude"], "timeout": 10}]},
+    {"id": "edit", "stage": "build", "kind": "gate", "col": 2, "row": 1, "ru": "Правки рабочей копии: гейт ждет утвержденного плана", "en": "Working-copy edits: the gate waits for the approved plan", "statem": "build",
+     "info": {"ru": "task_gate отклоняет Edit/Write/NotebookEdit (Claude) и apply_patch (Codex) в рабочей копии без утвержденного плана активного запуска или no-spec. Первая правка приносит правила build.md. shell_quoting отклоняет обратную кавычку внутри python -c \"…\". Файлы квитанций и утверждений (review-gate/, approvals.json, no-spec.json) вручную не правятся.", "en": "task_gate refuses Edit/Write/NotebookEdit (Claude) and apply_patch (Codex) in a working copy without an approved plan of the active run, or no-spec. The first edit brings the build.md rules. shell_quoting refuses a backtick inside python -c \"…\". Receipt and approval files (review-gate/, approvals.json, no-spec.json) are not edited by hand."},
      "hooks": [{"script": "task_gate.py", "event": "PreToolUse", "agents": ["claude", "codex"], "timeout": 10},
                {"script": "phase_context.py", "event": "PreToolUse", "agents": ["claude"], "timeout": 10},
                {"script": "shell_quoting.py", "event": "PreToolUse", "agents": ["claude"], "timeout": 10}]},
-    {"id": "tests", "kind": "agent", "col": 2, "row": 11, "ru": "Тесты и граничные случаи, коммит", "en": "Tests and edge cases, commit",
+    {"id": "tests", "stage": "build", "kind": "agent", "col": 2, "row": 2, "ru": "Тесты и граничные случаи, коммит", "en": "Tests and edge cases, commit",
      "info": {"ru": "BUILD-3, BUILD-4. На основной ветке сначала рабочая ветка (PUB-3).", "en": "BUILD-3, BUILD-4. On the main branch, a working branch first (PUB-3)."}},
-    {"id": "green", "shape": "fork", "col": 2, "row": 12, "ru": "Тесты зеленые?", "en": "Tests pass?", "info": {"ru": "Нет — обратно к правкам.", "en": "No — back to edits."}},
-    {"id": "where", "shape": "fork", "col": 2, "row": 13, "ru": "Публиковать?", "en": "Publish?",
+    {"id": "green", "stage": "build", "shape": "fork", "col": 2, "row": 3, "ru": "Тесты зеленые?", "en": "Tests pass?", "info": {"ru": "Нет — обратно к правкам.", "en": "No — back to edits."}},
+    {"id": "where", "stage": "build", "shape": "fork", "col": 2, "row": 4, "ru": "Публиковать?", "en": "Publish?",
      "info": {"ru": "PUB-3: без remote — коммит в текущую ветку; рабочий проект — только по поручению; личный — сразу publish.", "en": "PUB-3: no remote — commit to the current branch; a work project — only on assignment; a personal one — publish right away."}},
-    {"id": "local", "kind": "end", "col": 0, "row": 13, "ru": "Коммит без публикации, отчет", "en": "Commit without publishing, report", "statem": "report",
-     "info": {"ru": "Переход build → report.", "en": "The build → report transition."}},
-    {"id": "publish", "kind": "tool", "col": 2, "row": 14, "ru": "publish, шаг 1: тесты на HEAD и на коде базы", "en": "publish, step 1: tests on HEAD and on the base code", "statem": "publish", "commands": ["publish", "test"],
-     "info": {"ru": "Одна команда review_evidence.py publish (REV-2). Сначала проверяет утвержденные ТЗ и план запуска (или no-spec): без них код не уходит в PR. Затем тесты пишутся квитанцией (агент не может сказать «прошли», не запустив их); на коде базы хотя бы один тест должен упасть — так видно, что тесты проверяют изменение. Если базу прогнать нельзя, это поручается проверить ревьюеру.", "en": "One command, review_evidence.py publish (REV-2). First it checks the run's approved spec and plan (or no-spec): without them no code reaches a PR. Then the tests are recorded as a receipt (the agent cannot say they pass without running them); on the base at least one test must fail, showing the tests check the change. When the base cannot run, the reviewer is asked to check it."}},
-    {"id": "testsok", "shape": "fork", "col": 2, "row": 15, "ru": "Тесты прошли и ловят изменение?", "en": "Tests pass and catch the change?", "info": {"ru": "Нет — исправить или добавить тест.", "en": "No — fix, or add a test."}},
-    {"id": "review", "kind": "tool", "col": 2, "row": 16, "ru": "publish, шаг 2: независимое ревью по ТЗ", "en": "publish, step 2: an independent review against the spec", "commands": ["review"], "consts": {"SPLIT_LINES": 800},
-     "info": {"ru": "Один Codex с чек-листом сетапа (без него — Claude), требования — ТЗ запуска. Ревьюер видит код и Markdown и доказывает запуском только P0–P1. Дифф больше 800 строк кода — разделить на PR или --large-diff. В самом ml-setup push изменений хуков, мастера и setup-скриптов гоняет еще и Windows-наборы в ВМ (без ВМ — предупреждение).", "en": "One Codex with the setup's checklist (without it, Claude), the run's spec as the requirements. The reviewer sees code and Markdown and proves only P0–P1 by a run. A diff over 800 lines of code: split it into PRs or --large-diff. In ml-setup itself a push that changes hooks, the wizard or the setup scripts also runs the suites in the Windows VM (without a VM, a warning)."}},
-    {"id": "p01", "shape": "fork", "col": 2, "row": 17, "ru": "Подтвержденные P0–P1?", "en": "Confirmed P0–P1?", "consts": {"BLOCKING": "P0, P1"},
+    {"id": "publish", "stage": "check", "kind": "tool", "col": 2, "row": 1, "ru": "publish, шаг 1: тесты на HEAD и на коде базы", "en": "publish, step 1: tests on HEAD and on the base code", "statem": "publish", "commands": ["publish", "test"],
+     "info": {"ru": "Одна команда review_evidence.py publish (REV-2). Сначала проверяет утвержденный план запуска (или no-spec): без него код не уходит в PR. Затем тесты пишутся квитанцией (агент не может сказать «прошли», не запустив их); на коде базы хотя бы один тест должен упасть — так видно, что тесты проверяют изменение. Если базу прогнать нельзя, это поручается проверить ревьюеру.", "en": "One command, review_evidence.py publish (REV-2). First it checks the run's approved plan (or no-spec): without it no code reaches a PR. Then the tests are recorded as a receipt (the agent cannot say they pass without running them); on the base at least one test must fail, showing the tests check the change. When the base cannot run, the reviewer is asked to check it."}},
+    {"id": "testsok", "stage": "check", "shape": "fork", "col": 2, "row": 2, "ru": "Тесты прошли и ловят изменение?", "en": "Tests pass and catch the change?", "info": {"ru": "Нет — исправить или добавить тест.", "en": "No — fix, or add a test."}},
+    {"id": "review", "stage": "check", "kind": "tool", "col": 2, "row": 3, "ru": "publish, шаг 2: ревью Codex и штурм тестировщика", "en": "publish, step 2: a Codex review and a tester's attack", "commands": ["review"], "consts": {"SPLIT_LINES": 800},
+     "info": {"ru": "Один Codex с чек-листом сетапа (без него — Claude), требования — ТЗ запуска. Сначала классы ошибок из чек-листа, затем штурм глазами тестировщика: пройти путь пользователя из ТЗ по каждой развилке на готовом коде, перебрать граничные входы (пусто, очень много, повтор, отмена посередине, сбой внешнего вызова, второй запуск), найти слабые места. Незакрытый случай обычной работы — P1. Ревьюер видит код и Markdown и доказывает запуском только P0–P1. Дифф больше 800 строк кода — разделить на PR или --large-diff. В самом ml-setup push изменений хуков, мастера и setup-скриптов гоняет еще и Windows-наборы в ВМ (без ВМ — предупреждение).", "en": "One Codex with the setup's checklist (without it, Claude), the run's spec as the requirements. First the checklist's failure classes, then a tester's attack: walk the user's path from the spec through every branch on the finished code, try the edge inputs (empty, very many, a repeat, a cancel halfway, a failing external call, a second run), find weak spots. An uncovered case of ordinary use is P1. The reviewer sees code and Markdown and proves only P0–P1 by a run. A diff over 800 lines of code: split it into PRs or --large-diff. In ml-setup itself a push that changes hooks, the wizard or the setup scripts also runs the suites in the Windows VM (without a VM, a warning)."}},
+    {"id": "p01", "stage": "check", "shape": "fork", "col": 2, "row": 4, "ru": "Подтвержденные P0–P1?", "en": "Confirmed P0–P1?", "consts": {"BLOCKING": "P0, P1"},
      "info": {"ru": "Блокируют только P0, P1 из обычной работы, подтвержденные запуском. P2 и P3 — в доработки описания PR.", "en": "Only P0, P1 of ordinary use confirmed by a run block. P2 and P3 go to the PR's follow-ups."}},
-    {"id": "round", "shape": "fork", "col": 4, "row": 17, "ru": "Кругов уже 2?", "en": "Two rounds already?", "consts": {"MAX_ROUNDS": 2},
+    {"id": "round", "stage": "check", "shape": "fork", "col": 4, "row": 4, "ru": "Кругов уже 2?", "en": "Two rounds already?", "consts": {"MAX_ROUNDS": 2},
      "info": {"ru": "Кругов не больше 2: второй смотрит только изменения после первого.", "en": "At most 2 rounds: the second reads only the changes since the first."}},
-    {"id": "decide", "kind": "human", "col": 4, "row": 18, "ru": "Человек решает: оспорить или третий круг", "en": "The person decides: dispute or a third round", "commands": ["dispute"],
-     "info": {"ru": "dispute N --reason или publish --extra-round. Без решения человека агент P1 не оспаривает.", "en": "dispute N --reason or publish --extra-round. The agent does not dispute a P1 without the person."}},
-    {"id": "pr", "kind": "gate", "col": 2, "row": 19, "ru": "push ветки и готовый PR (открытый — обновляется)", "en": "Push of the branch and a ready PR (an open one is updated)",
+    {"id": "decide", "stage": "check", "kind": "human", "col": 4, "row": 5, "ru": "Человек решает: оспорить или третий круг", "en": "The person decides: dispute or a third round", "commands": ["dispute"],
+     "info": {"ru": "dispute N --reason — находка снята, публикация идет дальше. publish --extra-round — третий круг: исправить в разработке и проверить снова. Без решения человека агент P1 не оспаривает.", "en": "dispute N --reason — the finding is set aside and publication goes on. publish --extra-round — a third round: fix it in development and check again. The agent does not dispute a P1 without the person."}},
+    {"id": "pr", "stage": "ship", "kind": "gate", "col": 2, "row": 1, "ru": "push ветки и готовый PR (открытый — обновляется)", "en": "Push of the branch and a ready PR (an open one is updated)",
      "info": {"ru": "Это делает publish и помечает ветку: дальше обычный git push этой ветки review_gate отклоняет, ее коммиты идут только через publish. review_gate также отклоняет push в main и ветку по умолчанию, прямые gh pr create / ready / merge, команды PUB-2 и команды, которые трогают квитанции и утверждения, — одинаково в Claude и Codex, без сети и таймеров.", "en": "publish does it and marks the branch: from then on review_gate refuses a plain git push of that branch, its commits go only through publish. review_gate also refuses a push to main and the default branch, direct gh pr create / ready / merge, PUB-2 commands and commands that touch receipts and approvals — the same in Claude and Codex, without network or timers."},
      "hooks": [{"script": "review_gate.py", "event": "PreToolUse", "agents": ["claude", "codex"], "timeout": 60}]},
-    {"id": "mergeask", "shape": "fork", "kind": "human", "col": 2, "row": 20, "ru": "Человек просит смержить?", "en": "Does the person ask to merge?",
+    {"id": "mergeask", "stage": "ship", "shape": "fork", "kind": "human", "col": 2, "row": 2, "ru": "Человек просит смержить?", "en": "Does the person ask to merge?",
      "info": {"ru": "PUB-3: мерж только по просьбе.", "en": "PUB-3: merge only on request."}},
-    {"id": "merge", "kind": "tool", "col": 4, "row": 20, "ru": "review_evidence.py merge N", "en": "review_evidence.py merge N", "commands": ["merge"],
+    {"id": "merge", "stage": "ship", "kind": "tool", "col": 4, "row": 2, "ru": "review_evidence.py merge N", "en": "review_evidence.py merge N", "commands": ["merge"],
      "info": {"ru": "Берет head PR с GitHub, проверяет его квитанции тестов и ревью и мержит ровно этот head.", "en": "Takes the PR's head from GitHub, checks its test and review receipts and merges exactly that head."}},
-    {"id": "report", "kind": "end", "col": 2, "row": 21, "ru": "Отчет; запуск закрыт", "en": "Report; the run is closed", "statem": "report", "commands": ["check", "status"],
-     "info": {"ru": "Правило 39. Переход publish → report — учетный шаг без проверки командой: качество держат publish (тесты и ревью до PR) и merge (квитанции head PR). Закрытый запуск ничего не разрешает. Остановка человеком из любого узла — узел cancel.", "en": "Rule 39. The publish → report transition is a bookkeeping step with no command check: publish (tests and review before the PR) and merge (the receipts of the PR's head) hold the quality. A closed run allows nothing. A stop by the person from any node is the cancel node."}},
-    {"id": "cancel", "kind": "end", "col": 0, "row": 21, "ru": "Отмена: человек остановил задачу", "en": "Cancel: the person stopped the task", "statem": "cancel",
+    {"id": "local", "stage": "done", "kind": "end", "col": 0, "row": 1, "ru": "Коммит без публикации, отчет", "en": "Commit without publishing, report", "statem": "report",
+     "info": {"ru": "Переход build → report: репозиторий без remote или рабочий проект без поручения на push.", "en": "The build → report transition: a repository without a remote, or a work project without an assignment to push."}},
+    {"id": "report", "stage": "done", "kind": "end", "col": 2, "row": 1, "ru": "Отчет; запуск закрыт", "en": "Report; the run is closed", "statem": "report", "commands": ["check", "status"],
+     "info": {"ru": "Правило 39. Переход publish → report — учетный шаг без проверки командой: качество держат publish (тесты и ревью до PR) и merge (квитанции head PR). Закрытый запуск ничего не разрешает.", "en": "Rule 39. The publish → report transition is a bookkeeping step with no command check: publish (tests and review before the PR) and merge (the receipts of the PR's head) hold the quality. A closed run allows nothing."}},
+    {"id": "cancel", "stage": "done", "kind": "end", "col": 4, "row": 1, "ru": "Отмена: человек остановил задачу", "en": "Cancel: the person stopped the task", "statem": "cancel",
      "info": {"ru": "Из любого узла запуска. Закрытый запуск ничего не разрешает.", "en": "From any node of the run. A closed run allows nothing."}}
   ],
   "edges": [
-    ["msg", "kind"], ["kind", "answer", {"ru": "вопрос, мнение", "en": "question, opinion"}], ["kind", "clarify", {"ru": "неясно", "en": "unclear"}],
-    ["clarify", "msg", {"ru": "ответ", "en": "answer"}, true], ["kind", "run", {"ru": "поручение", "en": "request"}],
-    ["run", "nochange"], ["nochange", "nospec", {"ru": "да", "en": "yes"}], ["nochange", "research", {"ru": "нет", "en": "no"}],
-    ["research", "open"], ["open", "ask", {"ru": "да", "en": "yes"}], ["ask", "research", {"ru": "ответы", "en": "answers"}, true],
-    ["open", "spec", {"ru": "нет", "en": "no"}], ["spec", "approvespec"], ["approvespec", "research", {"ru": "правки", "en": "changes"}, true],
-    ["approvespec", "plan", {"ru": "утверждаю", "en": "approve"}], ["plan", "approveplan"],
-    ["approveplan", "research", {"ru": "вопрос о результате", "en": "a question about the result"}, true],
-    ["approveplan", "edit", {"ru": "утверждаю", "en": "approve"}], ["nospec", "edit"],
-    ["edit", "tests"], ["tests", "green"], ["green", "edit", {"ru": "нет", "en": "no"}, true], ["green", "where", {"ru": "да", "en": "yes"}],
-    ["where", "local", {"ru": "нет remote / нет поручения", "en": "no remote / no assignment"}], ["where", "publish", {"ru": "да", "en": "yes"}],
-    ["publish", "testsok"], ["testsok", "edit", {"ru": "нет", "en": "no"}, true], ["testsok", "review", {"ru": "да", "en": "yes"}], ["review", "p01"],
-    ["p01", "round", {"ru": "да", "en": "yes"}], ["p01", "pr", {"ru": "нет", "en": "no"}],
-    ["round", "edit", {"ru": "нет: исправить, publish снова", "en": "no: fix, publish again"}, true], ["round", "decide", {"ru": "да", "en": "yes"}],
-    ["decide", "pr", {"ru": "оспорено", "en": "disputed"}], ["decide", "edit", {"ru": "третий круг", "en": "third round"}, true],
-    ["pr", "mergeask"], ["mergeask", "merge", {"ru": "да", "en": "yes"}], ["mergeask", "report", {"ru": "нет", "en": "no"}], ["merge", "report"]
+    ["msg", "kind"],
+    ["kind", "answer", {"ru": "вопрос, мнение", "en": "question, opinion"}],
+    ["kind", "clarify", {"ru": "неясно", "en": "unclear"}],
+    ["clarify", "msg", {"ru": "ответ", "en": "answer"}, true],
+    ["kind", "run", {"ru": "поручение", "en": "request"}],
+    ["run", "nochange"],
+    ["nochange", "nospec", {"ru": "да", "en": "yes"}],
+    ["nochange", "research", {"ru": "нет", "en": "no"}],
+    ["research", "open"],
+    ["open", "ask", {"ru": "да", "en": "yes"}],
+    ["ask", "research", {"ru": "ответы", "en": "answers"}, true],
+    ["open", "spec", {"ru": "нет", "en": "no"}],
+    ["spec", "plan"],
+    ["plan", "approveplan"],
+    ["approveplan", "plan", {"ru": "правки плана", "en": "plan remarks"}, true],
+    ["approveplan", "research", {"ru": "замечания к ТЗ", "en": "spec remarks"}, true],
+    ["approveplan", "edit", {"ru": "утверждаю", "en": "approve"}, false, {"out": [2, 9], "in": [2, 0]}],
+    ["nospec", "edit", null, false, {"out": [4, 4], "in": [2, 0]}],
+    ["edit", "tests"],
+    ["tests", "green"],
+    ["green", "edit", {"ru": "нет", "en": "no"}, true],
+    ["green", "where", {"ru": "да", "en": "yes"}],
+    ["where", "local", {"ru": "нет remote или поручения", "en": "no remote or assignment"}, false, {"out": [0, 4], "in": [0, 0]}],
+    ["where", "publish", {"ru": "да", "en": "yes"}, false, {"out": [2, 5], "in": [2, 0]}],
+    ["publish", "testsok"],
+    ["testsok", "edit", {"ru": "нет", "en": "no"}, true, {"out": [0, 2], "in": [4, 1]}],
+    ["testsok", "review", {"ru": "да", "en": "yes"}],
+    ["review", "p01"],
+    ["p01", "round", {"ru": "да", "en": "yes"}],
+    ["p01", "pr", {"ru": "нет", "en": "no"}, false, {"out": [2, 5], "in": [2, 0]}],
+    ["round", "edit", {"ru": "нет: исправить", "en": "no: fix it"}, true, {"out": [4, 3], "in": [4, 1]}],
+    ["round", "decide", {"ru": "да", "en": "yes"}],
+    ["decide", "pr", {"ru": "оспорено", "en": "disputed"}, false, {"out": [2, 5], "in": [2, 0]}],
+    ["decide", "edit", {"ru": "третий круг", "en": "third round"}, true, {"out": [4, 6], "in": [4, 1]}],
+    ["pr", "mergeask"],
+    ["mergeask", "merge", {"ru": "да", "en": "yes"}],
+    ["mergeask", "report", {"ru": "нет", "en": "no"}, false, {"out": [2, 3], "in": [2, 0]}],
+    ["merge", "report", null, false, {"out": [4, 3], "in": [2, 0]}]
   ],
   "issues": [
     {"ru": "Квитанции и утверждения — локальные файлы пользователя, под которым работает и агент. Хуки не дают править их инструментами и командами, но от агента с теми же правами, который нарочно прячет запись, на той же машине защиты нет: это защита от промаха, не от злого умысла.", "en": "Receipts and approvals are local files of the same user the agent runs as. The hooks keep tools and commands from editing them, but an agent with the same rights that hides a write on purpose cannot be stopped on the same machine: a guard against a slip, not against intent."}
@@ -179,167 +249,225 @@
 </script>
 <script>
 const MODEL = JSON.parse(document.getElementById("model").textContent);
-const NODES = MODEL.nodes, EDGES = MODEL.edges, STAGES = MODEL.stages, ISSUES = MODEL.issues;
-const W = 220, H = 92, X0 = 160, Y0 = 18, BW = 184, BH = 58;
-
+const {nodes: NODES, edges: EDGES, stages: STAGES, issues: ISSUES} = MODEL;
+const W = 212, H = 96, X0 = 16, Y0 = 16, BW = 180, BH = 60, PW = 184, PH = 36;
 const NS = "http://www.w3.org/2000/svg";
 const byId = Object.fromEntries(NODES.map(node => [node.id, node]));
+const stageById = Object.fromEntries(STAGES.map(stage => [stage.id, stage]));
 const lang = () => document.documentElement.getAttribute("data-lang");
+const text = value => value[lang()];
+let current = STAGES[0].id;
+
 function el(name, attributes, parent) {
   const element = document.createElementNS(NS, name);
   for (const [key, value] of Object.entries(attributes || {})) element.setAttribute(key, value);
   if (parent) parent.appendChild(element);
   return element;
 }
-function center(node) { return {x: X0 + node.col * W + W / 2, y: Y0 + node.row * H + H / 2}; }
-function wrap(text, width) {
-  const words = text.split(" "), lines = [];
+function center(item) { return {x: X0 + item.col * W + W / 2, y: Y0 + item.row * H + H / 2}; }
+function half(item) {
+  if (item.shape === "fork") return {x: BW / 2 + 4, y: 34};
+  if (item.shape === "portal") return {x: PW / 2, y: PH / 2};
+  return {x: BW / 2, y: BH / 2};
+}
+function anchor(item, side) {
+  const c = center(item), h = half(item);
+  return {top:{x:c.x, y:c.y - h.y}, bottom:{x:c.x, y:c.y + h.y}, left:{x:c.x - h.x, y:c.y}, right:{x:c.x + h.x, y:c.y}}[side];
+}
+function wrap(value, width) {
+  const lines = [];
   let line = "";
-  for (const word of words) {
+  for (const word of value.split(" ")) {
     if ((line + " " + word).trim().length > width) { lines.push(line.trim()); line = word; } else { line += " " + word; }
   }
   lines.push(line.trim());
   return lines;
 }
-function color(node) {
-  return node.shape === "fork" ? "var(--muted)" : {human:"var(--human)", tool:"var(--tool)", gate:"var(--gate)"}[node.kind] || "var(--agent)";
+function colour(node) {
+  if (node.shape === "fork") return node.kind === "human" ? "var(--person)" : "var(--label-2)";
+  return {human:"var(--person)", tool:"var(--tool)", gate:"var(--gate)"}[node.kind] || "var(--agent)";
 }
-function anchor(node, side) {
-  const c = center(node), dx = node.shape === "fork" ? BW / 2 + 4 : BW / 2, dy = node.shape === "fork" ? 36 : BH / 2;
-  return {top:{x:c.x, y:c.y - dy}, bottom:{x:c.x, y:c.y + dy}, left:{x:c.x - dx, y:c.y}, right:{x:c.x + dx, y:c.y}}[side];
+
+// The nodes of a stage and its links to other stages: an edge across stages becomes a link box in each of its two
+// maps, at the cell the model names; edges that share a cell share the box.
+function layout(stageId) {
+  const items = NODES.filter(node => node.stage === stageId), links = [], portals = new Map();
+  for (const [from, to, label, back, place] of EDGES) {
+    const a = byId[from], b = byId[to];
+    if (a.stage === stageId && b.stage === stageId) { links.push({a, b, label, back}); continue; }
+    if (a.stage !== stageId && b.stage !== stageId) continue;
+    const outgoing = a.stage === stageId, [col, row] = outgoing ? place.out : place.in;
+    const key = `${col},${row}`;
+    if (!portals.has(key)) {
+      portals.set(key, {id:`link-${key}`, shape:"portal", col, row, to:stageById[outgoing ? b.stage : a.stage], outgoing, back});
+    }
+    const portal = portals.get(key);
+    links.push(outgoing ? {a, b:portal, label, back} : {a:portal, b, label:null, back});
+  }
+  return {items, portals:[...portals.values()], links};
 }
+
+function route(a, b, back, lanes) {
+  if (back && a.shape !== "portal" && b.shape !== "portal") {  // back up inside a stage, along an empty column
+    const right = a.col > b.col, lane = lanes[right ? "right" : "left"]++;
+    const gx = X0 + (right ? 3 : 1) * W + W / 2 + (right ? 1 : -1) * (lane * 14 - 28);
+    const start = anchor(a, right ? "top" : "left"), end = anchor(b, right ? "right" : "left");
+    const d = right ? `M${start.x},${start.y} L${start.x},${start.y - 10} L${gx},${start.y - 10} L${gx},${end.y} L${end.x},${end.y}`
+                    : `M${start.x},${start.y} L${gx},${start.y} L${gx},${end.y} L${end.x},${end.y}`;
+    return {d, label:{x:gx, y:(start.y + end.y) / 2}};
+  }
+  if (a.col === b.col) {
+    const down = b.row > a.row, start = anchor(a, down ? "bottom" : "top"), end = anchor(b, down ? "top" : "bottom");
+    return {d:`M${start.x},${start.y} L${end.x},${end.y}`, label:{x:start.x + 8, y:(start.y + end.y) / 2 + 4, side:"start"}};
+  }
+  if (a.row === b.row) {
+    const toRight = a.col < b.col, start = anchor(a, toRight ? "right" : "left"), end = anchor(b, toRight ? "left" : "right");
+    return {d:`M${start.x},${start.y} L${end.x},${end.y}`, label:{x:(start.x + end.x) / 2, y:start.y - 8}};
+  }
+  const start = anchor(a, a.col < b.col ? "right" : "left"), end = anchor(b, "top");
+  return {d:`M${start.x},${start.y} L${end.x},${start.y} L${end.x},${end.y}`, label:{x:(start.x + end.x) / 2, y:start.y - 8}};
+}
+
+function drawNode(layer, item) {
+  const c = center(item), h = half(item);
+  const group = el("g", {class:"node" + (item.shape === "portal" ? " portal" : ""), "data-id":item.id, tabindex:0, role:"button"}, layer);
+  let label;
+  if (item.shape === "portal") {
+    const tint = `var(--s${item.to.n})`, name = `${item.to.n}. ${text(item.to)}`;
+    label = item.outgoing ? (item.back ? `‹ ${name}` : `${name} ›`) : (lang() === "ru" ? `из ${name}` : `from ${name}`);
+    el("rect", {class:"shape", x:c.x - h.x, y:c.y - h.y, width:PW, height:PH, rx:PH / 2, fill:`color-mix(in srgb, ${tint} 12%, var(--cell))`, stroke:tint, "stroke-width":1.4, "stroke-dasharray":item.back ? "5 4" : "none"}, group);
+    const t = el("text", {x:c.x, y:c.y + 4, "text-anchor":"middle", style:`fill:${tint}`}, group);
+    t.textContent = label;
+    group.setAttribute("aria-label", label);
+    const go = () => select(item.to.id, true);
+    group.addEventListener("click", go);
+    group.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); go(); } });
+    return;
+  }
+  const stroke = colour(item);
+  const fill = {human:"var(--person)", gate:"var(--gate)", tool:"var(--tool)"}[item.kind];
+  const background = fill ? `color-mix(in srgb, ${fill} 8%, var(--cell))` : item.kind === "end" ? "var(--fill)" : "var(--cell)";
+  if (item.shape === "fork") {
+    el("polygon", {class:"shape", points:`${c.x},${c.y - h.y} ${c.x + h.x},${c.y} ${c.x},${c.y + h.y} ${c.x - h.x},${c.y}`, fill:background, stroke, "stroke-width":1.6}, group);
+  } else {
+    el("rect", {class:"shape", x:c.x - h.x, y:c.y - h.y, width:BW, height:BH, rx:item.kind === "end" ? BH / 2 : 10, fill:background, stroke, "stroke-width":item.kind === "gate" ? 2.2 : 1.4}, group);
+  }
+  const lines = wrap(item[lang()], item.shape === "fork" ? 17 : 22);
+  const t = el("text", {x:c.x, y:c.y - (lines.length - 1) * 8 + 4.5, "text-anchor":"middle"}, group);
+  lines.forEach((line, index) => { el("tspan", {x:c.x, dy:index ? 16 : 0}, t).textContent = line; });
+  if (item.hooks) {  // a hook stands at this step
+    const bx = c.x + h.x - 8, by = c.y - (item.shape === "fork" ? h.y - 6 : h.y);
+    el("circle", {cx:bx, cy:by, r:9, fill:"var(--gate)"}, group);
+    el("text", {x:bx, y:by + 4, "text-anchor":"middle", style:"fill:var(--on-badge);font-weight:700;font-size:11px"}, group).textContent = "H";
+  }
+  group.setAttribute("aria-label", item[lang()]);
+  group.addEventListener("click", () => show(item));
+  group.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); show(item); } });
+}
+
 function draw() {
+  const {items, portals, links} = layout(current), all = [...items, ...portals];
   const svg = document.getElementById("map");
   svg.innerHTML = "";
-  const rows = Math.max(...NODES.map(node => node.row)) + 1;
-  const width = X0 + 5 * W + 20, height = Y0 + rows * H + 20;
+  const rows = Math.max(...all.map(item => item.row)) + 1, width = X0 * 2 + 5 * W, height = Y0 * 2 + rows * H;
   svg.setAttribute("width", width); svg.setAttribute("height", height); svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  const defs = el("defs", {}, svg);
-  const marker = el("marker", {id:"arrow", viewBox:"0 0 10 10", refX:"9", refY:"5", markerWidth:"7", markerHeight:"7", orient:"auto-start-reverse"}, defs);
-  el("path", {d:"M0,0 L10,5 L0,10 z", fill:"var(--muted)"}, marker);
-  STAGES.forEach(stage => {  // each stage a block of its own colour, number and title; its exit on the lower edge
-    const group = el("g", {}, svg), colour = `var(--s${stage.n})`;
-    const y = Y0 + stage.from * H, h = (stage.to - stage.from + 1) * H;
-    el("rect", {x:8, y:y + 3, width:width - 16, height:h - 6, rx:12, fill:"var(--band)", stroke:colour, "stroke-width":1.5}, group);
-    el("rect", {x:8, y:y + 3, width:8, height:h - 6, rx:4, fill:colour}, group);
-    // The left margin holds the stage's name and its exit: no node stands there.
-    const title = el("text", {x:24, y:y + 26, class:"stage-title", style:`fill:${colour}`}, group);
-    wrap(`${stage.n}. ${stage[lang()]}`, 13).forEach((line, index) => {
-      el("tspan", {x:24, dy:index ? 18 : 0}, title).textContent = line;
-    });
-    const exitLines = wrap((lang() === "ru" ? "выход: " : "exit: ") + stage.exit[lang()], 20);
-    const exit = el("text", {x:24, y:y + h - 14 - (exitLines.length - 1) * 14, class:"stage-exit"}, group);
-    exitLines.forEach((line, index) => { el("tspan", {x:24, dy:index ? 14 : 0}, exit).textContent = line; });
-  });
-  const edgeLayer = el("g", {}, svg), nodeLayer = el("g", {}, svg);
-  const backLanes = {left:0, right:0};
-  for (const [from, to, label, back] of EDGES) {
-    const a = byId[from], b = byId[to];
-    let start, end, d;
-    if (back) {  // going back up, along an empty column: col 1 on the left, col 3 on the right
-      const right = a.col > b.col;
-      const lane = backLanes[right ? "right" : "left"]++;
-      const gx = X0 + (right ? 3 : 1) * W + W / 2 + (right ? 1 : -1) * (lane * 12 - 24);
-      start = anchor(a, right ? "top" : "left"); end = anchor(b, right ? "right" : "left");
-      d = right ? `M${start.x},${start.y} L${start.x},${start.y - 10} L${gx},${start.y - 10} L${gx},${end.y} L${end.x},${end.y}`
-                : `M${start.x},${start.y} L${gx},${start.y} L${gx},${end.y} L${end.x},${end.y}`;
-      start = {x:gx, y:start.y}; end = {x:gx, y:end.y};
-    } else if (a.col > b.col && b.row - a.row > 1) {  // a long way left and down: along the right corridor
-      start = anchor(a, "bottom"); end = anchor(b, "right");
-      const gx = X0 + 3 * W + W * 0.85;
-      d = `M${start.x},${start.y} L${start.x},${start.y + 14} L${gx},${start.y + 14} L${gx},${end.y - 10} L${end.x + 18},${end.y - 10} L${end.x},${end.y}`;
-    } else if (a.col === b.col) {
-      start = anchor(a, "bottom"); end = anchor(b, "top");
-      d = `M${start.x},${start.y} L${end.x},${end.y}`;
-    } else if (a.row === b.row) {
-      start = anchor(a, a.col < b.col ? "right" : "left"); end = anchor(b, a.col < b.col ? "left" : "right");
-      d = `M${start.x},${start.y} L${end.x},${end.y}`;
-    } else {
-      start = anchor(a, a.shape === "fork" ? (a.col < b.col ? "right" : "left") : "bottom"); end = anchor(b, "top");
-      d = a.shape === "fork" ? `M${start.x},${start.y} L${end.x},${start.y} L${end.x},${end.y}`
-                             : `M${start.x},${start.y} C${start.x},${start.y + 40} ${end.x},${end.y - 40} ${end.x},${end.y}`;
-    }
-    const group = el("g", {class:"edge" + (back ? " back" : "")}, edgeLayer);
-    el("path", {d, "marker-end":"url(#arrow)"}, group);
+  svg.setAttribute("aria-label", `${stageById[current].n}. ${text(stageById[current])}`);
+  const marker = el("marker", {id:"arrow", viewBox:"0 0 10 10", refX:"9", refY:"5", markerWidth:"7", markerHeight:"7", orient:"auto-start-reverse"}, el("defs", {}, svg));
+  el("path", {d:"M0,0 L10,5 L0,10 z", fill:"var(--label-2)"}, marker);
+  const edgeLayer = el("g", {}, svg), nodeLayer = el("g", {}, svg), lanes = {left:0, right:0};
+  for (const {a, b, label, back} of links) {
+    const path = route(a, b, back, lanes), group = el("g", {class:"edge" + (back ? " back" : "")}, edgeLayer);
+    el("path", {d:path.d, "marker-end":"url(#arrow)"}, group);
     if (label) {
-      const text = label[lang()];
-      const lx = back ? start.x : (a.shape === "fork" && a.col !== b.col ? (start.x + (end.x - start.x) * 0.5) : (start.x + end.x) / 2 + 6);
-      const ly = back ? (start.y + end.y) / 2 : (a.shape === "fork" && a.col !== b.col ? start.y - 6 : (start.y + end.y) / 2 + 4);
-      const backing = el("rect", {rx:3, fill:"var(--card)"}, group);
-      const t = el("text", {x:lx, y:ly, "text-anchor":"middle"}, group);
-      t.textContent = text;
+      const backing = el("rect", {rx:4, fill:"var(--cell)"}, group);
+      const t = el("text", {x:path.label.x, y:path.label.y, "text-anchor":path.label.side || "middle"}, group);
+      t.textContent = text(label);
       const box = t.getBBox();
-      for (const [key, value] of Object.entries({x:box.x - 3, y:box.y - 1, width:box.width + 6, height:box.height + 2})) backing.setAttribute(key, value);
+      for (const [key, value] of Object.entries({x:box.x - 4, y:box.y - 1, width:box.width + 8, height:box.height + 2})) backing.setAttribute(key, value);
     }
   }
-  for (const node of NODES) {
-    const c = center(node), group = el("g", {class:"node", "data-id":node.id}, nodeLayer), stroke = color(node);
-    if (node.shape === "fork") {
-      el("polygon", {points:`${c.x},${c.y - 36} ${c.x + BW / 2 + 4},${c.y} ${c.x},${c.y + 36} ${c.x - BW / 2 - 4},${c.y}`, fill:"var(--card)", stroke, "stroke-width":1.6}, group);
-    } else {
-      el("rect", {x:c.x - BW / 2, y:c.y - BH / 2, width:BW, height:BH, rx:node.kind === "end" ? 26 : 8, fill:"var(--card)", stroke, "stroke-width":node.kind === "gate" ? 2.4 : 1.6}, group);
-    }
-    const lines = wrap(node[lang()], node.shape === "fork" ? 20 : 26);
-    const text = el("text", {x:c.x, y:c.y - (lines.length - 1) * 7.5 + 4, "text-anchor":"middle"}, group);
-    lines.forEach((line, index) => { const span = el("tspan", {x:c.x, dy:index ? 15 : 0}, text); span.textContent = line; });
-    if (node.hooks) {  // a hook stands at this step
-      const bx = c.x + BW / 2 - 6, by = c.y - (node.shape === "fork" ? 30 : BH / 2);
-      el("circle", {cx:bx, cy:by, r:9, fill:"var(--gate)"}, group);
-      const mark = el("text", {x:bx, y:by + 4, "text-anchor":"middle", style:"fill:#fff;font-weight:700;font-size:11px"}, group);
-      mark.textContent = "H";
-    }
-    group.addEventListener("click", () => show(node));
-  }
+  all.forEach(item => drawNode(nodeLayer, item));
 }
+
 function show(node) {
   document.querySelectorAll(".node.sel").forEach(item => item.classList.remove("sel"));
   document.querySelector(`.node[data-id="${node.id}"]`)?.classList.add("sel");
   const info = document.getElementById("info");
   const hooks = (node.hooks || []).map(hook => `<li><code>${hook.script}</code> · ${hook.event} · ${hook.agents.join(", ")} · ${hook.timeout} s</li>`).join("");
   const commands = (node.commands || []).map(name => `<code>${name}</code>`).join(" ");
-  info.innerHTML = `<h3>${node[lang()]}</h3><p>${node.info[lang()]}</p>`
+  info.innerHTML = `<h3>${node[lang()]}</h3><p>${text(node.info)}</p>`
     + (hooks ? `<p><b>${lang() === "ru" ? "Хуки" : "Hooks"}</b></p><ul>${hooks}</ul>` : "")
     + (commands ? `<p><b>review_evidence.py:</b> ${commands}</p>` : "")
     + (node.statem ? `<p><b>StateM:</b> <code>${node.statem}</code></p>` : "");
   info.dataset.node = node.id;
 }
-function listStages() {
-  const label = lang() === "ru" ? {entry:"Вход", exit:"Выход", who:"Кто решает"} : {entry:"Entry", exit:"Exit", who:"Who decides"};
-  document.getElementById("stages").innerHTML = "";
+
+function listTiles() {
+  const list = document.getElementById("tiles");
+  list.innerHTML = "";
   for (const stage of STAGES) {
-    const card = document.createElement("div");
-    card.className = "stage";
-    card.style.borderTopColor = `var(--s${stage.n})`;
-    const heading = document.createElement("h3");
-    heading.textContent = `${stage.n}. ${stage[lang()]}`;
-    card.appendChild(heading);
-    for (const key of ["entry", "exit", "who"]) {
-      const line = document.createElement("p");
-      const name = document.createElement("span");
-      name.className = "k";
-      name.textContent = label[key] + ": ";
-      line.appendChild(name);
-      line.appendChild(document.createTextNode(stage[key][lang()]));
-      card.appendChild(line);
-    }
-    document.getElementById("stages").appendChild(card);
+    const item = document.createElement("li"), tile = document.createElement("button");
+    tile.type = "button"; tile.className = "tile"; tile.dataset.stage = stage.id;
+    tile.style.setProperty("--stage", `var(--s${stage.n})`);
+    tile.setAttribute("aria-current", String(stage.id === current));
+    const badge = document.createElement("span"), title = document.createElement("h3"), gist = document.createElement("p");
+    badge.className = "badge"; badge.textContent = stage.n;
+    title.textContent = text(stage);
+    gist.className = "gist"; gist.textContent = text(stage.gist);
+    tile.append(badge, title, gist);
+    tile.addEventListener("click", () => select(stage.id, true));
+    item.appendChild(tile);
+    list.appendChild(item);
   }
 }
-function listIssues() {
-  document.getElementById("issues").innerHTML = ISSUES.map((issue, index) => `<li><b class="n">${index + 1}</b>${issue[lang()]}</li>`).join("");
+
+function describe() {
+  const stage = stageById[current], panel = document.getElementById("panel");
+  panel.style.setProperty("--stage", `var(--s${stage.n})`);
+  document.getElementById("stage-title").textContent = `${stage.n}. ${text(stage)}`;
+  const names = lang() === "ru" ? {entry:"Вход", exit:"Выход", who:"Кто решает"} : {entry:"Entry", exit:"Exit", who:"Who decides"};
+  const facts = document.getElementById("facts");
+  facts.innerHTML = "";
+  for (const key of ["entry", "exit", "who"]) {
+    const fact = document.createElement("li"), name = document.createElement("b");
+    name.textContent = names[key];
+    fact.append(name, document.createTextNode(text(stage[key])));
+    facts.appendChild(fact);
+  }
 }
+
+function listIssues() {
+  document.getElementById("issues").innerHTML = ISSUES.map((issue, index) => `<li><b class="n">${index + 1}</b>${text(issue)}</li>`).join("");
+}
+
+function select(stageId, remember) {
+  current = stageById[stageId] ? stageId : STAGES[0].id;
+  if (remember) history.replaceState(null, "", `#stage-${stageById[current].n}`);
+  listTiles(); describe(); draw();
+  const selected = document.getElementById("info").dataset.node;
+  if (selected && byId[selected].stage === current) show(byId[selected]);
+}
+
+function fromHash() {
+  const found = /^#stage-(\d+)$/.exec(location.hash);
+  return (found && STAGES.find(stage => stage.n === Number(found[1]))?.id) || STAGES[0].id;
+}
+
 function apply(value) {
   document.documentElement.setAttribute("data-lang", value);
   document.documentElement.setAttribute("lang", value);
   try { localStorage.setItem("pipeline-lang", value); } catch (error) { /* file:// may have no storage */ }
-  draw(); listStages(); listIssues();
-  const selected = document.getElementById("info").dataset.node;
-  if (selected) show(byId[selected]);
+  document.querySelectorAll("[data-lang-choice]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.langChoice === value)));
+  listIssues();
+  select(current, false);
 }
+
 let saved = null;
 try { saved = localStorage.getItem("pipeline-lang"); } catch (error) { saved = null; }
+current = fromHash();
 apply(saved || ((navigator.language || "en").toLowerCase().startsWith("ru") ? "ru" : "en"));
-document.getElementById("lang").addEventListener("click", () => apply(lang() === "ru" ? "en" : "ru"));
+document.querySelectorAll("[data-lang-choice]").forEach(button => button.addEventListener("click", () => apply(button.dataset.langChoice)));
+window.addEventListener("hashchange", () => select(fromHash(), false));
 </script>
 </body>
 </html>
