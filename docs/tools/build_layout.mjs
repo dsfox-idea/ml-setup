@@ -1,0 +1,362 @@
+// Lays out docs/pipeline.html with ELK Layered and writes the result into the page's "layout" block.
+//
+//   cd docs/tools && npm ci && node build_layout.mjs
+//
+// Every view (each stage, the whole path) is laid out as it is and with the hook checks of each of its steps open.
+// Lanes are the actors (person, agent, hooks and commands); a node keeps to its lane. The build fails, naming each
+// violation, when an arrow crosses a node, a node leaves its lane, a label covers a node or another label, an arrow
+// bends more than four times or the main path goes up. tests/test_pipeline_page.py checks that the layout belongs
+// to the page's current model (its sha256). A loop back may bend six times.
+import ELK from "elkjs/lib/elk.bundled.js";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const PAGE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "pipeline.html");
+const MODEL_BLOCK = /(<script type="application\/json" id="model">)([\s\S]*?)(<\/script>)/;
+const LAYOUT_BLOCK = /(<script type="application\/json" id="layout">)([\s\S]*?)(<\/script>)/;
+
+const LANES = ["human", "agent", "tools", "checks"];  // checks: an open step's hook checks, right of the commands
+const LANE_WIDTH = 520;  // room for ELK to route; compact() narrows what stays empty
+const SIZE = {
+  box: [180, 60], fork: [200, 76], portal: [184, 36], pill: [184, 36], check: [212, 84], outcome: [196, 64],
+};
+// Interactive placement keeps each node at its lane's preset position as far as the layout allows.
+const PLACEMENT = {"elk.layered.crossingMinimization.semiInteractive": "true", "elk.layered.nodePlacement.strategy": "INTERACTIVE"};
+const MAIN_LABELS = new Set(["да", "yes", "утверждаю", "approve"]);
+
+const page = fs.readFileSync(PAGE, "utf8");
+const modelText = page.match(MODEL_BLOCK)[2];
+const model = JSON.parse(modelText);
+const nodeById = Object.fromEntries(model.nodes.map(node => [node.id, node]));
+const stageIndex = Object.fromEntries(model.stages.map((stage, index) => [stage.id, index]));
+
+const byIdIn = id => Boolean(nodeById[id]);
+const overlaps = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+const labelWidth = text => Math.round(text.length * 6.4 + 12);
+
+// The nodes and edges of one view: a stage (with links to the stages around it) or the whole path; and, when a step
+// is open, the checks of its hooks.
+function viewGraph(view, open) {
+  const inside = node => view === "all" || node.stage === view;
+  const nodes = model.nodes.filter(inside).map(node => ({id: node.id, lane: node.lane, shape: node.shape === "fork" ? "fork" : "box",
+                                                        stage: node.stage, order: model.nodes.indexOf(node)}));
+  const edges = [];
+  const extra = [];
+  model.edges.forEach(([from, to, label, back, hint], index) => {
+    const a = nodeById[from], b = nodeById[to];
+    // On the whole path a way back to another stage, or a jump over a stage, is a connector at its source (ISO 5807).
+    const far = view === "all" && a.stage !== b.stage
+      && (back || Math.abs(stageIndex[b.stage] - stageIndex[a.stage]) > 1 || hint?.whole === "connector");
+    if (inside(a) && inside(b) && !far) {
+      edges.push({from, to, label: label || null, back: Boolean(back), index, side: hint?.exit});
+      return;
+    }
+    if (inside(a) && inside(b)) {
+      const id = `jump:${from}:${to}`;
+      extra.push({id, shape: "portal", lane: a.lane, stage: b.stage, home: a.stage, target: to, outgoing: true, back: Boolean(back),
+                  order: model.nodes.indexOf(a) + 0.5});
+      edges.push({from, to: id, label: label || null, back: false, dashed: Boolean(back), index, side: back ? "W" : undefined});
+      return;
+    }
+    if (!inside(a) && !inside(b)) return;
+    // A link to another stage stands in the lane of the step inside, one per step and stage.
+    const outgoing = inside(a), step = outgoing ? a : b, other = outgoing ? b.stage : a.stage;
+    const id = `link:${outgoing ? "out" : "in"}:${step.id}:${other}`;
+    if (!extra.some(item => item.id === id)) {
+      extra.push({id, shape: "portal", lane: step.lane, stage: other, outgoing, back: Boolean(back),
+                  order: model.nodes.indexOf(step) + (outgoing ? 0.5 : -0.5)});
+    }
+    // Inside this map the link is a step aside, not a loop: dashed when it leads back, laid out as a plain exit.
+    edges.push(outgoing ? {from, to: id, label: label || null, back: false, dashed: Boolean(back), index, side: back ? "W" : undefined}
+                        : {from: id, to, label: null, back: false, dashed: Boolean(back), index});
+  });
+  if (open) {
+    let previous = open, count = 0;
+    const order = model.nodes.indexOf(nodeById[open]);
+    for (const flow of model.hookflows.filter(flow => flow.node === open)) {
+      const name = `chk:${open}:${count++}`;
+      extra.push({id: name, shape: "pill", lane: "checks", stage: nodeById[open].stage, order: order + count / 100, ru: flow.hook, en: flow.hook,
+                  info: {ru: flow.hook, en: flow.hook}});
+      edges.push({from: previous, to: name, label: null, back: false, hook: true, side: previous === open ? "H" : undefined});
+      let above = name;
+      flow.checks.forEach(check => {
+        const fork = `chk:${open}:${count++}`, outcome = `chk:${open}:${count++}`;
+        extra.push({id: fork, shape: "check", lane: "checks", stage: nodeById[open].stage, order: order + count / 100, ru: check.ru, en: check.en,
+                    info: {ru: `${flow.hook}: ${(check.more || check).ru}`, en: `${flow.hook}: ${(check.more || check).en}`}});
+        extra.push({id: outcome, shape: "outcome", lane: "checks", stage: nodeById[open].stage, order: order + count / 100, kind: check.yes.kind,
+                    ru: check.yes.ru, en: check.yes.en, info: check.yes.more || {ru: check.yes.ru, en: check.yes.en},
+                    to: check.yes.to || null, again: Boolean(check.yes.again), step: open});
+        edges.push({from: above, to: fork, label: above === name ? null : {ru: "нет", en: "no"}, back: false},
+                   {from: fork, to: outcome, label: {ru: "да", en: "yes"}, back: false, side: "E"});
+        above = fork;
+      });
+      const pass = `chk:${open}:${count++}`;
+      extra.push({id: pass, shape: "outcome", lane: "checks", stage: nodeById[open].stage, order: order + count / 100, kind: "pass",
+                  ru: flow.pass.ru, en: flow.pass.en, info: flow.pass.more || {ru: flow.pass.ru, en: flow.pass.en},
+                  to: flow.pass.to || null, again: false, step: open});
+      edges.push({from: above, to: pass, label: {ru: "нет", en: "no"}, back: false});
+      previous = pass;
+    }
+  }
+  const all = [...nodes, ...extra], linked = new Set(edges.flatMap(edge => [edge.from, edge.to]));
+  for (const node of all.filter(node => !linked.has(node.id))) {
+    const above = [...all].filter(other => other.order < node.order && linked.has(other.id)).sort((x, y) => y.order - x.order)[0];
+    if (above) edges.push({from: above.id, to: node.id, label: null, back: false, hidden: true});
+  }
+  return {nodes: all, edges, extra};
+}
+
+// Which side of a node an edge leaves or enters. A fork leaves by the side facing its target (down in its own lane),
+// once per side, unless the model names the exit; a box leaves downwards. An edge from another lane enters by the
+// side facing it, one in the same lane from above. A way back loops on the left, or the right when it comes from a
+// lane to the right.
+function ports(graph) {
+  const nodeOf = id => graph.nodes.find(node => node.id === id);
+  const lane = id => LANES.indexOf(nodeOf(id).lane);
+  const forky = id => ["fork", "check"].includes(nodeOf(id).shape);
+  const used = {};
+  const take = (id, wanted) => {
+    const sides = used[id] ||= new Set();
+    const order = {S: ["S", "E", "W"], E: ["E", "S", "W"], W: ["W", "S", "E"], H: ["H"]}[wanted];
+    const side = forky(id) ? (order.find(s => !sides.has(s)) || wanted) : wanted;
+    sides.add(side);
+    return side;
+  };
+  // named exits first, then the main path (no label, or "yes"/"approve"), so it gets the way down
+  const rank = edge => edge.side ? 0 : !edge.label || MAIN_LABELS.has(edge.label.ru) ? 1 : 2;
+  for (const edge of [...graph.edges].sort((x, y) => rank(x) - rank(y))) {
+    const from = lane(edge.from), to = lane(edge.to);
+    if (edge.back) {  // a loop back runs on the side of the lane it returns to; within a lane, on the left
+      const side = to > from ? "E" : "W";
+      edge.out = take(edge.from, side); edge.into = to === from ? "W" : side === "E" ? "W" : "E";
+      continue;
+    }
+    const facing = to < from ? "W" : to > from ? "E" : "S";
+    edge.out = take(edge.from, edge.side || (forky(edge.from) ? facing : "S"));
+    edge.into = "N";  // a flowchart enters a step from above
+  }
+}
+
+// A label sits beside the first segment of its edge, close to where the edge leaves. The places are tried in order
+// (right of a segment going down, then left; above one going sideways, then below) and the first one that covers no
+// node and no label placed before wins (placeLabels, after the layout).
+function labelPlaces(points, width) {
+  const [[x1, y1], [x2, y2]] = points;
+  if (x1 === x2) {
+    const top = Math.min(y1, y2) + 4;
+    return [[x1 + 6, top, width, 16], [x1 - 6 - width, top, width, 16], [x1 + 6, top + 18, width, 16], [x1 - 6 - width, top + 18, width, 16]];
+  }
+  const x = x2 > x1 ? x1 + 8 : x1 - 8 - width;
+  return [[x, y1 - 19, width, 16], [x, y1 + 3, width, 16]];
+}
+
+function size(node) {
+  return SIZE[node.shape] || SIZE.box;
+}
+
+async function layOut(view, open) {
+  const graph = viewGraph(view, open);
+  ports(graph);
+  const ordered = [...graph.nodes].sort((a, b) => a.order - b.order);
+  // Where a node should stand across its lane: the lane's middle; right of the fork when a side exit in the same lane
+  // leads to it; a connector to another stage under the step it hangs on.
+  const presetCentre = {};
+  const presetX = node => {
+    if (presetCentre[node.id] !== undefined) return presetCentre[node.id] - size(node)[0] / 2;
+    const into = graph.edges.find(edge => edge.to === node.id && !edge.back);
+    const source = into && graph.nodes.find(other => other.id === into.from);
+    let centre = LANES.indexOf(node.lane) * LANE_WIDTH + LANE_WIDTH / 2 + (node.lane === "checks" ? 160 : 0);
+    if (source && source.lane === node.lane && /^(jump|link):/.test(node.id)) {
+      centre = presetX(source) + size(source)[0] / 2 + ({W: -190, E: 190}[into.out] || 0);  // under its step, or beside it
+    } else if (source && source.lane === node.lane && into.out === "E") centre += 150;
+    // within its own lane, clear of the next one: ELK may still move a node a little
+    const left = LANES.indexOf(node.lane) * LANE_WIDTH + size(node)[0] / 2 + 80, right = left + LANE_WIDTH - size(node)[0] - 160;
+    centre = Math.min(Math.max(centre, left), right);
+    presetCentre[node.id] = centre;
+    return centre - size(node)[0] / 2;
+  };
+  const elkGraph = {
+    id: "root",
+    layoutOptions: {
+      "elk.algorithm": "layered", "elk.direction": "DOWN", "elk.edgeRouting": "ORTHOGONAL",
+      "elk.spacing.nodeNode": "36", "elk.layered.spacing.nodeNodeBetweenLayers": "40",
+      "elk.spacing.edgeNode": "18", "elk.spacing.edgeEdge": "10", "elk.layered.spacing.edgeNodeBetweenLayers": "16",
+      "elk.spacing.edgeLabel": "4", "elk.edgeLabels.placement": "TAIL",
+      "elk.layered.cycleBreaking.strategy": "MODEL_ORDER", "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
+      ...PLACEMENT,
+      "elk.layered.thoroughness": "20",
+      "elk.separateConnectedComponents": "false",  // a step without edges (cancel) keeps to its lane, not packed aside
+    },
+    children: ordered.map((node, index) => {
+      const [width, height] = size(node);
+      const x = presetX(node), y = index * 110;
+      return {
+        id: node.id, width, height, x, y,
+        layoutOptions: {
+          "elk.portConstraints": ["fork", "check"].includes(node.shape) ? "FIXED_POS" : "FIXED_SIDE", "elk.position": `(${x}, ${y})`,
+        },
+        // H: the hook badge's corner, where the link to the step's hook checks leaves
+        ports: [["N", 0.5, 0, "NORTH"], ["S", 0.5, 1, "SOUTH"], ["W", 0, 0.5, "WEST"], ["E", 1, 0.5, "EAST"], ["H", 0.92, 0, "NORTH"]].map(([key, fx, fy, side]) =>
+          ({id: `${node.id}#${key}`, width: 1, height: 1, x: fx * width, y: fy * height, layoutOptions: {"elk.port.side": side}})),
+      };
+    }),
+    // A way back goes to ELK reversed: it lays the path out downwards and draws the loop beside it.
+    edges: graph.edges.map((edge, index) => ({
+      id: `e${index}`,
+      sources: [edge.back ? `${edge.to}#${edge.into}` : `${edge.from}#${edge.out}`],
+      targets: [edge.back ? `${edge.from}#${edge.out}` : `${edge.to}#${edge.into}`],
+
+    })),
+  };
+  let result;
+  try {
+    result = await new ELK().layout(elkGraph);
+  } catch (error) {
+    throw new Error(`ELK failed on ${view}${open ? ` (open ${open})` : ""}: ${String(error?.message || error).slice(0, 300)}`);
+  }
+  const placed = Object.fromEntries(result.children.map(child => [child.id, [child.x, child.y, child.width, child.height]]));
+  const edges = graph.edges.map((edge, index) => {
+    const laid = result.edges.find(item => item.id === `e${index}`);
+    const section = laid.sections[0];
+    let points = [section.startPoint, ...(section.bendPoints || []), section.endPoint].map(point => [point.x, point.y]);
+    if (edge.back) points = points.reverse();
+    points = points.map(([x, y]) => [Math.round(x), Math.round(y)]);
+    return {from: edge.from, to: edge.to, label: edge.label, back: edge.back, dashed: Boolean(edge.dashed), hook: Boolean(edge.hook),
+            hidden: Boolean(edge.hidden), points,
+            places: edge.label ? labelPlaces(points, Math.max(labelWidth(edge.label.ru), labelWidth(edge.label.en))) : null, box: null};
+  });
+  // A check's "yes" goes straight to the right, its consequence on the check's own row (a layered layout would put
+  // it a layer lower): the space right of a check is the chain's own.
+  for (const edge of edges.filter(edge => edge.from.startsWith("chk:") && graph.edges.find(e => e.from === edge.from && e.to === edge.to).side === "E")) {
+    const [fx, fy, fw, fh] = placed[edge.from], outcome = placed[edge.to];
+    const box = [Math.max(outcome[0], fx + fw + 40), Math.round(fy + fh / 2 - outcome[3] / 2), outcome[2], outcome[3]];
+    const line = [fx + fw, Math.round(fy + fh / 2) - 1, box[0] - fx - fw, 2];
+    const clash = Object.entries(placed).some(([id, other]) => id !== edge.from && id !== edge.to
+      && (overlaps(box, other) || overlaps(line, other)));
+    if (clash) continue;  // the space is taken: ELK's own place stays
+    Object.assign(outcome, box);
+    edge.points = [[fx + fw, line[1] + 1], [box[0], line[1] + 1]];
+    if (edge.label) edge.places = labelPlaces(edge.points, Math.max(labelWidth(edge.label.ru), labelWidth(edge.label.en)));
+  }
+  const meets = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+  const taken = Object.values(placed);
+  for (const edge of edges.filter(edge => edge.places)) {
+    edge.box = edge.places.find(box => !taken.some(other => meets(box, other))) || edge.places[0];
+    taken.push(edge.box);
+    delete edge.places;
+  }
+  return {graph, placed, edges, width: Math.ceil(result.width), height: Math.ceil(result.height)};
+}
+
+// Wide lanes give ELK room to route; the free columns left between the nodes are then narrowed to GAP. The map is
+// monotone in x, so right angles, the order of things and the absence of crossings stay as ELK made them.
+const GAP = 48;
+function compact(laid) {
+  const busy = [...Object.values(laid.placed), ...laid.edges.filter(edge => edge.box).map(edge => edge.box)]
+    .map(([x, , w]) => [x - 24, x + w + 24]).sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const [a, b] of busy) {
+    if (merged.length && a <= merged.at(-1)[1]) merged.at(-1)[1] = Math.max(merged.at(-1)[1], b); else merged.push([a, b]);
+  }
+  const free = [];  // [from, to] in the old x, each shrunk to GAP
+  for (let i = 1; i < merged.length; i++) if (merged[i][0] - merged[i - 1][1] > GAP) free.push([merged[i - 1][1], merged[i][0]]);
+  const map = x => {
+    let shift = 0;
+    for (const [a, b] of free) {
+      if (x >= b) shift += (b - a) - GAP;
+      else if (x > a) return Math.round(x - shift - (x - a) + (x - a) * GAP / (b - a));
+    }
+    return Math.round(x - shift);
+  };
+  for (const box of Object.values(laid.placed)) { const right = map(box[0] + box[2]); box[0] = map(box[0]); box[2] = right - box[0]; }
+  for (const edge of laid.edges) {
+    edge.points = edge.points.map(([x, y]) => [map(x), y]);
+    if (edge.box) edge.box = [map(edge.box[0]), edge.box[1], edge.box[2], edge.box[3]];
+  }
+  laid.width = map(laid.width);
+}
+
+// Lanes and stage bands from where the nodes landed; the checks of the rules the page promises.
+function finish(view, open, laid) {
+  compact(laid);
+  const {graph, placed, edges} = laid;
+  const problems = [];
+  const where = id => placed[id];
+  // the lanes with steps in this view, each from its leftmost to its rightmost step
+  const lanes = LANES.map(name => {
+    const boxes = graph.nodes.filter(node => node.lane === name).map(node => where(node.id));
+    if (!boxes.length) return null;
+    return [name, Math.min(...boxes.map(b => b[0])) - 12, Math.max(...boxes.map(b => b[0] + b[2])) + 12];
+  }).filter(Boolean);
+  for (let index = 1; index < lanes.length; index++) {
+    if (lanes[index][1] < lanes[index - 1][2]) problems.push(`lanes ${lanes[index - 1][0]} and ${lanes[index][0]} overlap`);
+  }
+  for (const node of graph.nodes) {
+    const [x, , w] = where(node.id), band = lanes.find(lane => lane[0] === node.lane);
+    if (x < band[1] || x + w > band[2]) problems.push(`${node.id} leaves its lane ${node.lane}`);
+  }
+  const inset = (box, by) => [box[0] + by, box[1] + by, box[2] - 2 * by, box[3] - 2 * by];
+  const meets = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+  for (const edge of edges.filter(edge => !edge.hidden)) {
+    // a loop back may need to go round what lies between: six bends; any other arrow four
+    if (edge.points.length - 2 > (edge.back ? 6 : 4)) problems.push(`${edge.from}->${edge.to} bends ${edge.points.length - 2} times`);
+    for (let i = 1; i < edge.points.length; i++) {
+      const [x1, y1] = edge.points[i - 1], [x2, y2] = edge.points[i];
+      const segment = [Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1) || 1, Math.abs(y2 - y1) || 1];
+      for (const node of graph.nodes) {
+        if (node.id === edge.from || node.id === edge.to) continue;
+        if (meets(segment, inset(where(node.id), 3))) problems.push(`${edge.from}->${edge.to} crosses ${node.id}`);
+      }
+    }
+    if (edge.box) {
+      for (const node of graph.nodes) if (meets(edge.box, inset(where(node.id), 1))) problems.push(`label of ${edge.from}->${edge.to} covers ${node.id}`);
+    }
+    const main = !edge.back && (!edge.label || MAIN_LABELS.has(edge.label.ru)) && !edge.hook && !/^(link|jump):/.test(edge.to);
+    if (main && edge.points.at(-1)[1] < edge.points[0][1]) problems.push(`${edge.from}->${edge.to} goes up on the main path`);
+  }
+  const boxes = edges.filter(edge => edge.box);
+  for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+    if (meets(boxes[i].box, boxes[j].box)) problems.push(`labels of ${boxes[i].from}->${boxes[i].to} and ${boxes[j].from}->${boxes[j].to} overlap`);
+  }
+  const bands = view === "all" ? model.stages.map(stage => {
+    // The stage's own steps: a connector or a hook's checks hang on a step and may reach into the next band.
+    const ys = graph.nodes.filter(node => node.stage === stage.id && byIdIn(node.id)).map(node => where(node.id));
+    return [stage.id, Math.min(...ys.map(b => b[1])) - 20, Math.max(...ys.map(b => b[1] + b[3])) + 20];
+  }) : [];
+  for (let index = 1; index < bands.length; index++) {
+    if (bands[index][1] < bands[index - 1][2]) problems.push(`stages ${bands[index - 1][0]} and ${bands[index][0]} overlap`);
+  }
+  return {
+    entry: {
+      view, open: open || "", width: Math.max(laid.width, lanes.at(-1)[2] + 16), height: laid.height,
+      lanes: lanes.map(([name, x1, x2]) => [name, Math.round(x1), Math.round(x2 - x1)]),
+      bands: bands.map(([id, y1, y2]) => [id, Math.round(y1), Math.round(y2 - y1)]),
+      nodes: Object.fromEntries(graph.nodes.map(node => [node.id, where(node.id).map(Math.round)])),
+      extra: graph.extra, edges,
+    },
+    problems: problems.map(problem => `${view}${open ? ` (open ${open})` : ""}: ${problem}`),
+  };
+}
+
+const views = [...model.stages.map(stage => stage.id), "all"];
+const entries = [], problems = [];
+for (const view of views) {
+  const steps = model.nodes.filter(node => (view === "all" || node.stage === view) && model.hookflows.some(flow => flow.node === node.id));
+  for (const open of ["", ...steps.map(node => node.id)]) {
+    const {entry, problems: found} = finish(view, open, await layOut(view, open));
+    entries.push(entry);
+    problems.push(...found);
+  }
+}
+if (problems.length) {
+  console.error(`layout rules broken (${problems.length}):\n- ` + problems.join("\n- "));
+  process.exitCode = 1;
+}
+const sha = crypto.createHash("sha256").update(modelText).digest("hex");
+const block = `\n{"model_sha256": "${sha}", "views": [\n${entries.map(entry => JSON.stringify(entry)).join(",\n")}\n]}\n`;
+const updated = LAYOUT_BLOCK.test(page) ? page.replace(LAYOUT_BLOCK, (_, open, __, close) => open + block + close)
+  : page.replace(/(<script type="application\/json" id="model">[\s\S]*?<\/script>)/, `$1\n<script type="application/json" id="layout">${block}</script>`);
+if (process.argv.includes("--write-anyway") || !problems.length) fs.writeFileSync(PAGE, updated);
+console.log(`${entries.length} layouts, ${problems.length} problems${problems.length && !process.argv.includes("--write-anyway") ? ", page not written" : ""}`);

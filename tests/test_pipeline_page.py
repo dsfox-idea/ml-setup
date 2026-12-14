@@ -5,6 +5,7 @@ path that leaves the page behind fails here."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import re
@@ -37,6 +38,7 @@ class PipelinePageTest(HermeticTest):
     def setUpClass(cls):
         cls.text = PAGE.read_text(encoding="utf-8")
         cls.model = page_model(cls.text)
+        cls.layout = json.loads(re.search(r'<script type="application/json" id="layout">(.*?)</script>', cls.text, re.DOTALL).group(1))
 
     def test_every_hook_of_the_core_layer_is_on_the_page(self):
         layer = json.loads((REPOSITORY / "layers" / "core" / "layer.json").read_text(encoding="utf-8"))
@@ -67,34 +69,35 @@ class PipelinePageTest(HermeticTest):
         shown = {name: value for node in self.model["nodes"] for name, value in node.get("consts", {}).items()}
         self.assertEqual(shown, expected)
 
-    def test_every_node_and_link_has_a_cell_of_its_own_in_one_stage(self):
-        """Each stage draws its own map: a node stands in one stage; an edge across stages names the cell of its link
-        in both maps. Two things in one cell would overlap, except links to the same stage, which share a box."""
-        stages = {stage["id"]: stage for stage in self.model["stages"]}
+    def test_every_node_stands_in_one_stage_and_one_lane(self):
+        stages = {stage["id"] for stage in self.model["stages"]}
         self.assertEqual([stage["n"] for stage in self.model["stages"]], list(range(1, len(stages) + 1)))
-        nodes = {node["id"]: node for node in self.model["nodes"]}
-        cells: dict[tuple, str] = {}
-        for node in nodes.values():
+        for node in self.model["nodes"]:
             with self.subTest(node=node["id"]):
                 self.assertIn(node["stage"], stages)
-                self.assertIn(node["col"], range(5))
-                self.assertGreaterEqual(node["row"], 0)
-                key = (node["stage"], node["col"], node["row"])
-                self.assertNotIn(key, cells, f"{node['id']} stands on {cells.get(key)}")
-                cells[key] = node["id"]
-        for edge in self.model["edges"]:
-            source, target = nodes[edge[0]], nodes[edge[1]]
-            with self.subTest(edge=edge[:2]):
-                if source["stage"] == target["stage"]:
-                    self.assertLessEqual(len(edge), 4, "an edge inside a stage needs no link cells")
-                    continue
-                place = edge[4]
-                for side, stage, other in (("out", source["stage"], target["stage"]), ("in", target["stage"], source["stage"])):
-                    col, row = place[side]
-                    self.assertIn(col, range(5))
-                    key = (stage, col, row)
-                    self.assertIn(cells.setdefault(key, f"link to {other}"), (f"link to {other}",),
-                                  f"the {side} link of {edge[:2]} stands on {cells[key]}")
+                self.assertIn(node["lane"], ("human", "agent", "tools"))
+
+    def test_the_layout_belongs_to_the_current_model(self):
+        """docs/tools/build_layout.mjs lays the page out with ELK; a change of the model needs a new layout."""
+        model_text = re.search(r'<script type="application/json" id="model">(.*?)</script>', self.text, re.DOTALL).group(1)
+        self.assertEqual(self.layout["model_sha256"], hashlib.sha256(model_text.encode()).hexdigest(),
+                         "the layout is stale: cd docs/tools && npm ci && node build_layout.mjs")
+
+    def test_each_view_lays_out_exactly_its_steps_in_lanes_left_to_right(self):
+        views = {(entry["view"], entry["open"]): entry for entry in self.layout["views"]}
+        stages = [stage["id"] for stage in self.model["stages"]]
+        with_hooks = {flow["node"] for flow in self.model["hookflows"]}
+        for view in [*stages, "all"]:
+            steps = {node["id"] for node in self.model["nodes"] if view == "all" or node["stage"] == view}
+            for open_step in ["", *sorted(steps & with_hooks)]:
+                with self.subTest(view=view, open=open_step):
+                    entry = views[(view, open_step)]
+                    self.assertTrue(steps <= set(entry["nodes"]), steps - set(entry["nodes"]))
+                    order = ["human", "agent", "tools", "checks"]
+                    names = [lane[0] for lane in entry["lanes"]]
+                    self.assertEqual(names, sorted(names, key=order.index))
+                    for left, right in zip(entry["lanes"], entry["lanes"][1:]):
+                        self.assertLessEqual(left[1] + left[2], right[1], f"lanes {left[0]} and {right[0]} overlap")
 
     def test_edges_join_existing_nodes(self):
         names = {node["id"] for node in self.model["nodes"]}
@@ -139,6 +142,22 @@ class PipelinePageTest(HermeticTest):
                     self.assertFalse(CYRILLIC.search(text["en"]), text["en"])
         registered = {node_id: {hook["script"] for hook in node.get("hooks", [])} for node_id, node in nodes.items()}
         self.assertEqual(dict(shown), {node_id: scripts for node_id, scripts in registered.items() if scripts})
+
+    def test_the_words_of_a_hook_chain_fit_its_shapes(self):
+        """Two lines of 12 px text fit a check's fork and its boxes; the long words go to "more" for the details."""
+        for flow in self.model["hookflows"]:
+            for item in [*flow["checks"], *[check["yes"] for check in flow["checks"]], flow["pass"]]:
+                for language in ("ru", "en"):
+                    with self.subTest(hook=flow["hook"], text=item[language]):
+                        self.assertLessEqual(len(item[language]), 40)
+
+    def test_every_refusal_and_stop_says_where_the_agent_goes(self):
+        for flow in self.model["hookflows"]:
+            for check in flow["checks"]:
+                if check["yes"]["kind"] in ("deny", "stop"):
+                    with self.subTest(hook=flow["hook"], check=check["en"]):
+                        self.assertTrue(bool(check["yes"].get("to")) != bool(check["yes"].get("again")),
+                                        "a refusal leads to a step (to) or back to the same one (again), one of the two")
 
     def test_the_gate_time_limit_on_the_page_is_the_codes(self):
         gate = next(flow for flow in self.model["hookflows"] if flow["hook"] == "review_gate.py")
