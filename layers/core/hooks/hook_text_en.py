@@ -24,6 +24,10 @@ ENGLISH = {
     'записано: правки без ТЗ и плана, поведение не меняется ({reason}); довод проверит ревьюер':
         'recorded: edits without a spec and a plan, the behaviour stays ({reason}); the reviewer checks the reason',
     # publish and merge (review_evidence), review_gate
+    'ревью этого HEAD по этим требованиям уже есть: публикую без нового круга':
+        'this HEAD already has a review for these requirements: publishing without a new round',
+    '\n\nТесты на старом коде не прогонялись ({why}). Проверь сама, что новые или измененные тесты падают без этого изменения: изменение поведения без такого теста — находка.':
+        '\n\nThe tests did not run on the old code ({why}). Check yourself that the new or changed tests fail without this change: a behaviour change without such a test is a finding.',
     'PUB-2: git {operation} переписывает историю или выбрасывает правки — только по явной просьбе человека, и выполняет ее он сам. Откатывай через git revert.':
         'PUB-2: git {operation} rewrites history or drops work: only at the person\'s explicit request, and the person runs it. Undo with git revert.',
     'утверждение не записано: незавершенный запуск {run} не найден или их несколько':

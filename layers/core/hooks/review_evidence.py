@@ -689,6 +689,10 @@ class EvidenceCommands:
         reason = stated_reason(self.store, head)
         if reason:
             text += (tr("\n\nАвтор заявил, что изменение не меняет поведение, поэтому ни один тест не падает на старом коде: {reason}. Проверь это утверждение: изменение поведения без теста — находка.", reason=reason))
+        unchecked = [receipt["base_run"]["unsupported"] for receipt in self.store.tests(head)
+                     if receipt.get("exit_code") == 0 and (receipt.get("base_run") or {}).get("unsupported")]
+        if unchecked and not reason:
+            text += tr("\n\nТесты на старом коде не прогонялись ({why}). Проверь сама, что новые или измененные тесты падают без этого изменения: изменение поведения без такого теста — находка.", why=unchecked[-1])
         run = TaskRun.active(self.repository.root)
         exception = run.exception() if run else None
         if exception:
@@ -744,7 +748,14 @@ class EvidenceCommands:
         if not tests.passed:
             print(tr("publish остановлен:") + "\n- " + "\n- ".join(tests.problems))
             return 1
-        if self.review(requirements, None, extra_round, large_diff) != 0:
+        # A HEAD already reviewed for these requirements (a publish that pushed and then failed, a retry) is not
+        # reviewed again: its diff from the pushed head may be empty by now.
+        earlier = Evidence(self.repository, self.store).verdict(("test", "review"))
+        pointer = self.store.review_pointer(self.repository.head())
+        reviewed = self.store.review_by_digest(pointer["digest"]) if pointer else None
+        if earlier.passed and reviewed and reviewed.get("requirements_sha") == hashlib.sha256(requirements.read_bytes()).hexdigest():
+            print(tr("ревью этого HEAD по этим требованиям уже есть: публикую без нового круга"))
+        elif self.review(requirements, None, extra_round, large_diff) != 0:
             print(tr("publish остановлен: в ревью есть P0–P1 (список выше)"))
             return 1
         verdict = Evidence(self.repository, self.store).verdict(("test", "review"))

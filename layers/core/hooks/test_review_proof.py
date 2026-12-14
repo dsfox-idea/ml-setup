@@ -1256,6 +1256,22 @@ class PublishTest(HermeticTest):
         self.assertIn(["gh", "pr", "ready"], calls)
         self.assertNotIn(["gh", "pr", "create"], calls)
 
+    def test_a_retry_of_a_reviewed_head_publishes_without_a_new_round(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        with mock.patch.object(review_common.GitAdapter, "publish", side_effect=RuntimeError("gh pr create: timeout")):
+            with self.assertRaises(review_evidence.EvidenceError):
+                self.publish()
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.reviewer.review_and_prove.call_count, 1, "the reviewed HEAD was reviewed again")
+        self.assertEqual(len(self.published), 1)
+
+    def test_a_base_run_that_could_not_run_goes_to_the_reviewer(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        with mock.patch.object(review_evidence.BaseRun, "run", return_value={"unsupported": "arc: no copy of the base"}):
+            self.publish()
+        description = self.reviewer.review_and_prove.call_args.args[0]
+        self.assertIn("arc: no copy of the base", description)
+
     def test_failing_tests_stop_it_before_the_review(self):
         self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(2)})
         self.assertEqual(self.publish(), 1)
