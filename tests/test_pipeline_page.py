@@ -84,21 +84,33 @@ class PipelinePageTest(HermeticTest):
                          "the layout is stale: cd docs/tools && npm ci && node build_layout.mjs")
 
     def test_each_view_lays_out_exactly_its_steps_in_lanes_left_to_right(self):
-        views = {(entry["view"], entry["open"]): entry for entry in self.layout["views"]}
         stages = [stage["id"] for stage in self.model["stages"]]
-        with_hooks = {flow["node"] for flow in self.model["hookflows"]}
-        for view in [*stages, "all"]:
+        self.assertEqual([entry["view"] for entry in self.layout["views"]], [*stages, "all"], "one layout per view")
+        for entry in self.layout["views"]:
+            view = entry["view"]
             steps = {node["id"] for node in self.model["nodes"] if view == "all" or node["stage"] == view}
-            for open_step in ["", *sorted(steps & with_hooks)]:
-                with self.subTest(view=view, open=open_step):
-                    entry = views[(view, open_step)]
-                    self.assertTrue(steps <= set(entry["nodes"]), steps - set(entry["nodes"]))
-                    order = ["human", "agent", "tools", "checks"]
-                    names = [lane[0] for lane in entry["lanes"]]
-                    self.assertEqual(names, sorted(names, key=order.index))
-                    self.assertEqual(names[:3], ["human", "agent", "tools"], "the three lanes of the path in every view")
-                    for left, right in zip(entry["lanes"], entry["lanes"][1:]):
-                        self.assertLessEqual(left[1] + left[2], right[1], f"lanes {left[0]} and {right[0]} overlap")
+            with self.subTest(view=view):
+                self.assertTrue(steps <= set(entry["nodes"]), steps - set(entry["nodes"]))
+                self.assertEqual([lane[0] for lane in entry["lanes"]], ["human", "agent", "tools"], "the three lanes of the path in every view")
+                for left, right in zip(entry["lanes"], entry["lanes"][1:]):
+                    self.assertLessEqual(left[1] + left[2], right[1], f"lanes {left[0]} and {right[0]} overlap")
+
+    def test_each_hook_card_lays_out_the_checks_of_its_step(self):
+        """H opens a card with the step's hook chains, laid out apart from the map so the map never moves."""
+        flows = defaultdict(list)
+        for flow in self.model["hookflows"]:
+            flows[flow["node"]].append(flow)
+        self.assertEqual(set(self.layout["chains"]), set(flows))
+        for step, chain in self.layout["chains"].items():
+            with self.subTest(step=step):
+                shapes = defaultdict(list)
+                for item in chain["extra"]:
+                    shapes[item["shape"]].append(item)
+                self.assertEqual([item["ru"] for item in shapes["pill"]], [flow["hook"] for flow in flows[step]])
+                self.assertEqual([item["ru"] for item in shapes["check"]], [check["ru"] for flow in flows[step] for check in flow["checks"]])
+                self.assertEqual([item["ru"] for item in shapes["outcome"]],
+                                 [text["ru"] for flow in flows[step] for text in [*(check["yes"] for check in flow["checks"]), flow["pass"]]])
+                self.assertEqual(set(chain["nodes"]), {item["id"] for item in chain["extra"]})
 
     def test_edges_join_existing_nodes(self):
         names = {node["id"] for node in self.model["nodes"]}
