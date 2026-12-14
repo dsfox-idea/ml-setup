@@ -12,13 +12,13 @@ nodes:
       Phase rules: ~/.claude/phases/plan.md (read it unless it is already in context).
       Research the task and ask the person until no question about the result is left (rules 23, 41).
       Write $STATEM_STATE_DIR/runs/$STATEM_RUN_ID/spec.md: goal, scope, behaviour, acceptance criteria, settled
-      questions. Ask for approval with a question form headed "ТЗ" with the option "Утверждаю".
+      questions. Ask for approval with a question form headed "ТЗ" whose text names runs/<id>/spec.md, with the option "Утверждаю".
       A change that keeps behaviour needs no spec: review_evidence.py no-spec "<why>", then go to build.
 
   plan:
     prompt: |
       Write $STATEM_STATE_DIR/runs/$STATEM_RUN_ID/plan.md from the approved spec: every step decided (PLAN-3).
-      Ask for approval with a question form headed "План" with the option "Утверждаю".
+      Ask for approval with a question form headed "План" whose text names runs/<id>/plan.md, with the option "Утверждаю".
 
   build:
     prompt: |

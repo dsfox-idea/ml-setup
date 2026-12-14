@@ -94,6 +94,18 @@ class ReviewGateTest(HermeticTest):
                     self.assertIn("review_evidence.py", reason)
         self.assertIn("merge", self.decide("gh pr merge 5")["hookSpecificOutput"]["permissionDecisionReason"])
 
+    def test_history_rewrites_are_left_to_the_person(self):
+        for command in ("git commit --amend --no-edit", "git -C sub reset --hard HEAD~1", "git checkout -- a.py",
+                        "git push --force origin feature", "git push -f", "git push origin +feature",
+                        "git push --force-with-lease", "cd x && git checkout -- ."):
+            with self.subTest(command=command):
+                self.assertIn("PUB-2", self.decide(command)["hookSpecificOutput"]["permissionDecisionReason"])
+        for command in ("git commit -m 'amend the docs'", "git reset HEAD a.py", "git checkout main", "git checkout -b x",
+                        "git checkout main -- a.txt",
+                        "git push origin feature", "git revert HEAD"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))
+
     def test_pushes_of_working_branches_views_and_mentions_pass_without_asking_anyone(self):
         with mock.patch.object(review_gate, "run", side_effect=AssertionError("the gate asked a program")):
             for command in ("git push", "git push -u origin feature", "git push --dry-run", "gh pr view", "gh pr list",

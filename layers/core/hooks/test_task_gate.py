@@ -92,6 +92,21 @@ class TaskGateTest(HermeticTest):
         self.assertTrue(run.approved("plan"))
         self.assertIsNone(self.patch())
 
+    def test_a_question_that_names_the_run_approves_that_run(self):
+        self.start_run()  # the session's project has a run of its own
+        other_state = self.state.parent / "other-project"
+        other = other_state / "runs" / "elsewhere"
+        other.mkdir(parents=True)
+        (other_state / "active_run").write_text("elsewhere", encoding="utf-8")
+        (other / "spec.md").write_text("goal\n", encoding="utf-8")
+        question = "ТЗ (runs/elsewhere/spec.md): утверждаешь?"
+        with mock.patch.object(task_gate.TaskRun, "named", side_effect=lambda run_id: TaskRun(other) if run_id == "elsewhere" else None):
+            self.decide({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion",
+                         "tool_input": {"questions": [{"question": question, "header": "ТЗ", "options": []}]},
+                         "tool_response": {"answers": {question: "Утверждаю"}}})
+        self.assertTrue(TaskRun(other).approved("spec"))
+        self.assertFalse(TaskRun(self.state / "runs" / "task").approved("spec"))
+
     def test_other_answers_and_other_tools_approve_nothing(self):
         run = self.start_run()
         self.claude_answer("ТЗ", "Нужны правки")
