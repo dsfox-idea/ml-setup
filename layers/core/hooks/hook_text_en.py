@@ -2,19 +2,18 @@
 
 ENGLISH = {
     # task_gate, task_run and the task commands of review_evidence
-    'Правка {path} остановлена: в запуске {run} не утверждены {missing} (или файл изменен после утверждения). Покажи их человеку и спроси формой: заголовок «ТЗ» или «План», путь runs/<id>/spec.md (plan.md) в тексте вопроса, вариант «Утверждаю». Правка без смены поведения: review_evidence.py no-spec "<почему>".':
-        'Editing {path} stopped: in the run {run}, {missing} are not approved (or the file changed after the approval). Show them to the person and ask with a form: header «Spec» or «Plan», the path runs/<id>/spec.md (plan.md) in the question, option «Approve». A change that keeps behaviour: review_evidence.py no-spec "<why>".',
-    'Правка {path} остановлена: у задачи нет запуска StateM с утвержденными ТЗ и планом (правило 41). Начни запуск: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог spec.md и plan.md и получи утверждение: вопрос формой с заголовком «ТЗ» или «План», путем runs/<id>/spec.md (plan.md) в тексте и вариантом «Утверждаю», либо сообщение человека «утверждаю ТЗ». Правка без смены поведения: review_evidence.py no-spec "<почему>" (после statem start).':
-        'Editing {path} stopped: the task has no StateM run with an approved spec and plan (rule 41). Start a run: statem start ~/.claude/statem/dev-task.yaml --run-id <task>, write spec.md and plan.md in its folder and get them approved: a question form headed «Spec» or «Plan», with the path runs/<id>/spec.md (plan.md) in it and the option «Approve», or the person\'s message «approve spec». A change that keeps behaviour: review_evidence.py no-spec "<why>" (after statem start).',
-    "ТЗ": "Spec",
+    'Правка {path} остановлена: в запуске {run} не утвержден план (или spec.md или plan.md изменен после утверждения). Покажи оба файла человеку и спроси одной формой: заголовок «План», путь runs/<id>/plan.md в тексте вопроса, вариант «Утверждаю». Правка без смены поведения: review_evidence.py no-spec "<почему>".':
+        'Editing {path} stopped: in the run {run} the plan is not approved (or spec.md or plan.md changed after the approval). Show both files to the person and ask with one form: header «Plan», the path runs/<id>/plan.md in the question, option «Approve». A change that keeps behaviour: review_evidence.py no-spec "<why>".',
+    'Правка {path} остановлена: у задачи нет запуска StateM с утвержденным планом (правило 41). Начни запуск: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог spec.md и plan.md и получи одно утверждение обоих: вопрос формой с заголовком «План», путем runs/<id>/plan.md в тексте и вариантом «Утверждаю», либо сообщение человека «утверждаю план». Правка без смены поведения: review_evidence.py no-spec "<почему>" (после statem start).':
+        'Editing {path} stopped: the task has no StateM run with an approved plan (rule 41). Start a run: statem start ~/.claude/statem/dev-task.yaml --run-id <task>, write spec.md and plan.md in its folder and get one approval of both: a question form headed «Plan», with the path runs/<id>/plan.md in it and the option «Approve», or the person\'s message «approve plan». A change that keeps behaviour: review_evidence.py no-spec "<why>" (after statem start).',
     "План": "Plan",
     "Утверждаю": "Approve",
-    '{name} утвержден человеком ({digest})':
-        '{name} approved by the person ({digest})',
-    'утверждение {name} не записано: нет активного запуска StateM (statem start ~/.claude/statem/dev-task.yaml --run-id <задача>)':
-        'the approval of {name} was not recorded: there is no active StateM run (statem start ~/.claude/statem/dev-task.yaml --run-id <task>)',
-    'утверждение не записано: в запуске нет {path}':
-        'the approval was not recorded: the run has no {path}',
+    'план и ТЗ утверждены человеком':
+        'the plan and the spec approved by the person',
+    'утверждение плана не записано: нет активного запуска StateM (statem start ~/.claude/statem/dev-task.yaml --run-id <задача>)':
+        'the approval of the plan was not recorded: there is no active StateM run (statem start ~/.claude/statem/dev-task.yaml --run-id <task>)',
+    'утверждение не записано: в запуске {run} нет {missing} или файл пуст':
+        'the approval was not recorded: the run {run} has no {missing} or the file is empty',
     '{name} не утвержден человеком или изменен после утверждения: {path}':
         '{name} is not approved by the person or changed after the approval: {path}',
     '\n\nАгент начал правки без утвержденных ТЗ и плана, заявив, что изменение не меняет поведение: {reason}. Проверь это утверждение: изменение поведения без ТЗ — находка.':
@@ -24,8 +23,8 @@ ENGLISH = {
     'записано: правки без ТЗ и плана, поведение не меняется ({reason}); довод проверит ревьюер':
         'recorded: edits without a spec and a plan, the behaviour stays ({reason}); the reviewer checks the reason',
     # publish and merge (review_evidence), review_gate
-    'publish остановлен: в запуске {run} не утверждены ТЗ и план (и нет no-spec)':
-        'publish stopped: in the run {run} the spec and the plan are not approved (and there is no no-spec)',
+    'publish остановлен: в запуске {run} не утвержден план вместе с ТЗ (и нет no-spec)':
+        'publish stopped: in the run {run} the plan with its spec is not approved (and there is no no-spec)',
     '{path} пишут только review_evidence.py и хуки: квитанции и утверждения человека не правятся вручную.':
         "Only review_evidence.py and the hooks write {path}: receipts and the person's approvals are not edited by hand.",
     'Квитанции тестов и ревью и утверждения человека пишут только review_evidence.py и хуки: команда их не трогает. Читать можно cat, jq, ls; состояние — review_evidence.py status.':
@@ -102,6 +101,8 @@ ENGLISH = {
         "file, line, title, body in English; body is one paragraph with the condition under which the defect shows; "
         "proof) and fixed (the numbers of the previous round's findings whose fix you checked in the diff; an empty "
         "list in the first round).\n\nPR description:\n{description}\n\nDiff (without documentation):\n{patch}\n",
+    "Затем посмотри на готовый результат глазами тестировщика. Пройди путь пользователя из требований (раздел «Путь пользователя» ТЗ, если он есть) по каждой развилке и ошибке на коде после изменения. Перебери граничные входы: пусто, очень много, повтор, отмена посередине, сбой внешнего вызова, второй запуск. Ищи слабые места: что сломается первым при обычной работе. Незакрытый случай обычной работы — P1, надуманный — не выше P2.":
+        "Then look at the finished result as a tester. Walk the user's path from the requirements (the spec's \"User path\" section, when there is one) through every branch and error on the code after the change. Try the edge inputs: empty, very many, a repeat, a cancel halfway, a failing external call, a second run. Look for weak spots: what breaks first in ordinary use. An uncovered case of ordinary use is P1, a contrived one P2 at most.",
     "Проверь классы ошибок: полный внешний контракт; что на самом деле принимает библиотека; равные значения времени; "
     "повторная доставка; постоянные и временные сбои; параллельность; все пути записи; NULL с двумя смыслами; порядок "
     "выкладки; утверждения в описании и комментариях без тестов; соответствие описанию PR; тесты, которые проверяют "

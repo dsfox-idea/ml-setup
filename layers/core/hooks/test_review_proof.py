@@ -1185,8 +1185,7 @@ class PublishTest(HermeticTest):
         for name in ("spec.md", "plan.md"):
             (run_dir / name).write_text(f"{name}\n", encoding="utf-8")
         self.task = review_evidence.TaskRun(run_dir)
-        self.task.approve("spec", "test")
-        self.task.approve("plan", "test")
+        self.task.approve("test")
         self.enterContext(mock.patch.dict(os.environ, {"STATEM_STATE_DIR": str(self.state)}))
 
         def review_and_prove(description, patch, cwd, scratch=None, carried=(), deadline=None):
@@ -1239,11 +1238,23 @@ class PublishTest(HermeticTest):
     def test_new_requirements_get_a_new_review(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         self.assertEqual(self.publish(), 0, self.output)
+        self.description.write_text("# Return two\n\nf returns 2, said better.\n")
         self.assertEqual(self.publish(), 0)
-        self.assertEqual(self.reviewer.review_and_prove.call_count, 1, "the same requirements reuse the review")
-        self.description.write_text("# Return two\n\nf returns 2, and now also 7.\n")
+        self.assertEqual(self.reviewer.review_and_prove.call_count, 1, "the PR text is not the requirements")
+        self.task.path("spec").write_text("f returns 2, and now also 7.\n", encoding="utf-8")
+        self.task.approve("test")
         self.publish()
-        self.assertEqual(self.reviewer.review_and_prove.call_count, 2, "other requirements were not reviewed")
+        self.assertEqual(self.reviewer.review_and_prove.call_count, 2, "a new approved spec was not reviewed")
+
+    def test_the_reviewer_gets_the_approved_spec_and_the_pr_gets_the_description(self):
+        self.task.path("spec").write_text("## User path\n\nCancel the checkout and return to the cart.\n", encoding="utf-8")
+        self.task.approve("test")
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertIn("return to the cart", self.reviewer.review_and_prove.call_args.args[0])
+        title, body = self.published[-1]
+        self.assertEqual(title, "Return two")
+        self.assertNotIn("return to the cart", body)
 
     def test_tests_take_one_command_each(self):
         with contextlib.redirect_stderr(io.StringIO()) as err:
@@ -1286,7 +1297,7 @@ class PublishTest(HermeticTest):
     def test_without_the_persons_approval_nothing_is_published(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         self.task.path("plan").write_text("another plan\n", encoding="utf-8")  # changed after the approval
-        with self.assertRaisesRegex(review_evidence.EvidenceError, "не утверждены"):
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "не утвержден план"):
             self.publish()
         self.assertEqual(self.published, [])
         self.task.declare_exception("rename only")

@@ -1,12 +1,13 @@
-"""Hook for Claude Code and Codex: a task's spec and plan, approved by the person, before the first edit of a working copy.
+"""Hook for Claude Code and Codex: a task's plan, approved by the person together with its spec, before the first edit
+of a working copy.
 
 Events:
 - PostToolUse AskUserQuestion (Claude) / request_user_input (Codex): the answer "Утверждаю" / "Approve" to a question
-  headed "ТЗ" / "Spec" or "План" / "Plan" records the approval of spec.md or plan.md of the project's active StateM run.
-- UserPromptSubmit: the person's own message that starts with "утверждаю ТЗ" / "approve spec" (or the plan) does the
-  same; a question form is not offered in every Codex mode.
+  headed "План" / "Plan" records one approval of plan.md and spec.md of the StateM run: the person approves once.
+- UserPromptSubmit: the person's own message that starts with "утверждаю план" / "approve plan" does the same; a
+  question form is not offered in every Codex mode.
 - PreToolUse Edit/Write/NotebookEdit (Claude) / apply_patch (Codex): editing a file inside a git or workplace working
-  copy needs both approvals of the active run with the files unchanged since, or the agent's recorded statement that
+  copy needs the approval of the active run with both files unchanged since, or the agent's recorded statement that
   the change keeps behaviour (`review_evidence.py no-spec "<why>"`). The agent's home folders are not gated.
 
 An approval comes only from what the person answered or wrote: the agent cannot record one. Writes through the shell
@@ -26,10 +27,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hook_text import both, tr  # noqa: E402
 from task_run import ProjectState, TaskRun  # noqa: E402
 
-# Question headers and the answer that approves, in either language (a form may be asked in either).
-KINDS = {**{word.casefold(): "spec" for word in both("ТЗ")}, **{word.casefold(): "plan" for word in both("План")}}
+# The question header and the answer that approve, in either language (a form may be asked in either).
+HEADERS = tuple(word.casefold() for word in both("План"))
 APPROVE_WORDS = tuple(word.casefold() for word in both("Утверждаю"))
-PROMPT = re.compile(r"^\s*(?:" + "|".join(map(re.escape, APPROVE_WORDS)) + r")d?\s+(" + "|".join(map(re.escape, KINDS)) + r")(?!\w)",
+PROMPT = re.compile(r"^\s*(?:" + "|".join(map(re.escape, APPROVE_WORDS)) + r")d?\s+(?:" + "|".join(map(re.escape, HEADERS)) + r")(?!\w)",
                     re.IGNORECASE)
 PATCH_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$", re.MULTILINE)
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"}
@@ -37,8 +38,8 @@ QUESTION_TOOLS = {"AskUserQuestion", "request_user_input"}
 AGENT_HOMES = (".claude", ".codex")  # under the home folder, read at each check
 
 
-def kind_of(header: str) -> str | None:
-    return KINDS.get(header.strip().casefold())
+def approval_header(header: str) -> bool:
+    return header.strip().casefold() in HEADERS
 
 
 def approves(answer: str) -> bool:
@@ -86,7 +87,7 @@ RUN_PATH = re.compile(r"runs/([A-Za-z0-9_.-]+)/(?:spec|plan)\.md")
 
 
 def run_for(question: str, cwd: Path) -> tuple[TaskRun | None, str]:
-    """(the run an answer approves, why none). A question that names runs/<id>/spec.md approves that run only (the
+    """(the run an answer approves, why none). A question that names runs/<id>/plan.md approves that run only (the
     session may sit in another project); without a path, the session folder's active run."""
     match = RUN_PATH.search(question)
     if not match:
@@ -95,14 +96,13 @@ def run_for(question: str, cwd: Path) -> tuple[TaskRun | None, str]:
     return run, "" if run else tr("утверждение не записано: незавершенный запуск {run} не найден или их несколько", run=match.group(1))
 
 
-def record(run: TaskRun | None, kind: str, source: str) -> str:
-    name = TaskRun.FILES[kind]
+def record(run: TaskRun | None, source: str) -> str:
     if run is None:
-        return tr("утверждение {name} не записано: нет активного запуска StateM (statem start ~/.claude/statem/dev-task.yaml --run-id <задача>)", name=name)
-    digest = run.approve(kind, source)
-    if digest is None:
-        return tr("утверждение не записано: в запуске нет {path}", path=str(run.path(kind)))
-    return tr("{name} утвержден человеком ({digest})", name=name, digest=digest[:12]) + f" [{run.directory}]"
+        return tr("утверждение плана не записано: нет активного запуска StateM (statem start ~/.claude/statem/dev-task.yaml --run-id <задача>)")
+    missing = run.approve(source)
+    if missing:
+        return tr("утверждение не записано: в запуске {run} нет {missing} или файл пуст", run=str(run.directory), missing=missing)
+    return tr("план и ТЗ утверждены человеком") + f" [{run.directory}]"
 
 
 def edited_files(payload: dict) -> list[str]:
@@ -142,18 +142,17 @@ def gated_folder(path: Path) -> Path | None:
 
 def refusal(path: Path, run: TaskRun | None) -> str:
     if run is None:
-        return tr("Правка {path} остановлена: у задачи нет запуска StateM с утвержденными ТЗ и планом (правило 41). "
+        return tr("Правка {path} остановлена: у задачи нет запуска StateM с утвержденным планом (правило 41). "
                   "Начни запуск: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог "
-                  "spec.md и plan.md и получи утверждение: вопрос формой с заголовком «ТЗ» или «План», путем "
-                  "runs/<id>/spec.md (plan.md) в тексте и вариантом «Утверждаю», либо сообщение человека «утверждаю ТЗ». "
+                  "spec.md и plan.md и получи одно утверждение обоих: вопрос формой с заголовком «План», путем "
+                  "runs/<id>/plan.md в тексте и вариантом «Утверждаю», либо сообщение человека «утверждаю план». "
                   "Правка без смены поведения: "
                   "review_evidence.py no-spec \"<почему>\" (после statem start).", path=str(path))
-    missing = [TaskRun.FILES[kind] for kind in ("spec", "plan") if not run.approved(kind)]
-    return tr("Правка {path} остановлена: в запуске {run} не утверждены {missing} (или файл изменен после "
-              "утверждения). Покажи их человеку и спроси формой: заголовок «ТЗ» или «План», путь runs/<id>/spec.md "
-              "(plan.md) в тексте вопроса, вариант «Утверждаю». "
+    return tr("Правка {path} остановлена: в запуске {run} не утвержден план (или spec.md или plan.md изменен после "
+              "утверждения). Покажи оба файла человеку и спроси одной формой: заголовок «План», путь runs/<id>/plan.md "
+              "в тексте вопроса, вариант «Утверждаю». "
               "Правка без смены поведения: review_evidence.py no-spec \"<почему>\".",
-              path=str(path), run=str(run.directory), missing=", ".join(missing))
+              path=str(path), run=str(run.directory))
 
 
 def decide(payload: dict) -> dict | None:
@@ -164,13 +163,13 @@ def decide(payload: dict) -> dict | None:
         match = PROMPT.match(str(payload.get("prompt") or ""))
         if not match:
             return None
-        return {"systemMessage": record(TaskRun.active(cwd), KINDS[match.group(1).casefold()], "message")}
+        return {"systemMessage": record(TaskRun.active(cwd), "message")}
     if event == "PostToolUse" and tool in QUESTION_TOOLS:
         notes = []
         for header, question, answers in answers_of(payload):
-            if kind_of(header) and any(approves(answer) for answer in answers):
+            if approval_header(header) and any(approves(answer) for answer in answers):
                 run, why = run_for(question, cwd)
-                notes.append(why or record(run, kind_of(header), tool))
+                notes.append(why or record(run, tool))
         return {"systemMessage": "; ".join(notes)} if notes else None
     if event == "PreToolUse" and tool in EDIT_TOOLS:
         for name in edited_files(payload):
