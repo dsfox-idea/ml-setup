@@ -164,7 +164,8 @@ class WindowsStepTest(PrePushFixture):
         refs = f"refs/heads/feature {self.head} refs/heads/feature {self.base}\n"
         return subprocess.run(["bash", str(self.repo / ".githooks" / "publication-checks"), "origin",
                                "https://github.com/dsfox-idea/ml-setup.git"], cwd=self.repo, input=refs,
-                              env={**os.environ, "PATH": self.path, **environment}, capture_output=True, text=True, timeout=120)
+                              env={**{key: value for key, value in os.environ.items() if key != "VERIFY_WINDOWS"},
+                                   "PATH": self.path, **environment}, capture_output=True, text=True, timeout=120)
 
     def vm_runs(self) -> list[str]:
         return self.vm_log.read_text().splitlines() if self.vm_log.exists() else []

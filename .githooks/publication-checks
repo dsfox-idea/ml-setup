@@ -31,7 +31,12 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   else
     base=$remote_sha
   fi
-  [[ -n "$base" ]] && changed+=$(git diff --name-only "$base" "$local_sha" 2>/dev/null || true)$'\n'
+  if [[ -n "$base" ]]; then
+    changed+=$(git diff --name-only "$base" "$local_sha" 2>/dev/null || true)$'\n'
+  else
+    changed+=$(git ls-tree -r --name-only "$local_sha" 2>/dev/null || true)$'\n'  # no base known: all of it
+  fi
+  pushed=$local_sha
 done
 [[ -z "$(git status --porcelain)" ]] || reuse=false
 
@@ -54,7 +59,7 @@ if grep -Eq '^(layers/core/hooks/|ml_setup/|setup\.sh$|setup\.ps1$|\.githooks/)'
   export VERIFY_WINDOWS
   if [[ -n "${VERIFY_WINDOWS:-}" ]] && ssh -i "${VERIFY_WINDOWS_KEY:-$HOME/.ssh/winvm}" -o BatchMode=yes -o ConnectTimeout=5 \
       "$VERIFY_WINDOWS" ver >/dev/null 2>&1; then
-    "$windows" unit >&2 || { printf '%s\n' 'Refusing push: the suites fail in the Windows VM.' >&2; exit 1; }
+    VERIFY_COMMIT=$pushed "$windows" unit >&2 || { printf '%s\n' 'Refusing push: the suites fail in the Windows VM.' >&2; exit 1; }
   else
     printf '%s\n' 'Warning: this push changes hooks, the wizard or the setup scripts, and no Windows VM answers (VERIFY_WINDOWS): not checked on Windows.' >&2
   fi

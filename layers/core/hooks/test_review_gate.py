@@ -102,7 +102,7 @@ class ReviewGateTest(HermeticTest):
             return subprocess.CompletedProcess(args, 0 if marked else 1, "true\n" if marked else "", "")
 
         with mock.patch.object(review_gate, "run", side_effect=config):
-            for command in ("git push", "git push origin feature", "git push -u origin HEAD", "git push origin feature:feature"):
+            for command in ("git push", "git push origin feature", "git push -u origin HEAD", "git push origin fix:feature"):
                 with self.subTest(command=command):
                     self.assertIn("publish", self.decide(command)["hookSpecificOutput"]["permissionDecisionReason"])
             self.assertIsNone(self.decide("git push origin other"))

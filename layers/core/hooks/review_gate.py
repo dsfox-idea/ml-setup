@@ -77,7 +77,9 @@ def published_branch_push(command: str, cwd: Path) -> str | None:
         if any(word in ("--dry-run", "-n", "--delete", "-d") for word in arguments):
             continue
         refspecs = [word for word in arguments if not word.startswith("-")][1:]
-        for source in [spec.lstrip("+").split(":", 1)[0] for spec in refspecs] or ["HEAD"]:
+        # Both sides of src:dst: a fix prepared on another local branch still lands on the PR's branch.
+        sides = [side for spec in refspecs for side in spec.lstrip("+").split(":", 1)] or ["HEAD"]
+        for source in sides:
             try:
                 if source in ("HEAD", "@", ""):
                     answer = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], push_directory, 10)

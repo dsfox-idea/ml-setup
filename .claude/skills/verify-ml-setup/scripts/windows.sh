@@ -30,9 +30,15 @@ cleanup() {
 }
 
 win "ver" >/dev/null 2>&1 || { echo "no SSH to $HOST with $KEY" | tee "$EVIDENCE/summary.txt"; exit 1; }
-# The repository with its .git (the launcher tests clone it); COPYFILE_DISABLE keeps macOS ._* files out.
-COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$REPO" --exclude __pycache__ -cf - . |
-  win "mkdir %USERPROFILE%\\$COPY && tar -x -f - -C %USERPROFILE%\\$COPY" || exit 1
+# A clean clone of the commit (VERIFY_COMMIT, default HEAD) with a .git of its own: the launcher tests clone it, and
+# nothing uncommitted, ignored or private leaves the machine; a worktree's .git is only a pointer. COPYFILE_DISABLE
+# keeps macOS ._* files out.
+SNAPSHOT=$(mktemp -d)
+git clone -q --no-local "$REPO" "$SNAPSHOT/copy" && git -C "$SNAPSHOT/copy" checkout -q "${VERIFY_COMMIT:-$(git -C "$REPO" rev-parse HEAD)}" \
+  || { echo "cannot make a clean copy of ${VERIFY_COMMIT:-HEAD}" | tee "$EVIDENCE/summary.txt"; rm -rf "$SNAPSHOT"; exit 1; }
+COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$SNAPSHOT/copy" -cf - . |
+  win "mkdir %USERPROFILE%\\$COPY && tar -x -f - -C %USERPROFILE%\\$COPY" || { rm -rf "$SNAPSHOT"; exit 1; }
+rm -rf "$SNAPSHOT"
 trap cleanup EXIT
 
 in_vm() {  # runs a cmd.exe command in the copy, logs to the evidence folder, echoes the exit code
@@ -42,7 +48,7 @@ in_vm() {  # runs a cmd.exe command in the copy, logs to the evidence folder, ec
 }
 
 {
-  echo "commit $(git -C "$REPO" rev-parse --short HEAD)$(git -C "$REPO" diff --quiet || echo ' + uncommitted changes')"
+  echo "commit $(git -C "$REPO" rev-parse --short "${VERIFY_COMMIT:-HEAD}")"
   echo "windows $(win ver 2>/dev/null | tr -d '\r' | grep -v '^$')"
   echo "answers $ANSWERS"
 } > "$EVIDENCE/summary.txt"
