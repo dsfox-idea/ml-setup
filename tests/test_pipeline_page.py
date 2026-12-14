@@ -66,6 +66,14 @@ class PipelinePageTest(HermeticTest):
         shown = {name: value for node in self.model["nodes"] for name, value in node.get("consts", {}).items()}
         self.assertEqual(shown, expected)
 
+    def test_the_stages_cover_every_row_once_in_order(self):
+        stages = self.model["stages"]
+        self.assertEqual([stage["n"] for stage in stages], list(range(1, len(stages) + 1)))
+        self.assertEqual(stages[0]["from"], 0)
+        for earlier, later in zip(stages, stages[1:]):
+            self.assertEqual(later["from"], earlier["to"] + 1, f"a gap or an overlap after stage {earlier['n']}")
+        self.assertEqual(stages[-1]["to"], max(node["row"] for node in self.model["nodes"]))
+
     def test_edges_join_existing_nodes(self):
         names = {node["id"] for node in self.model["nodes"]}
         for edge in self.model["edges"]:
@@ -74,7 +82,8 @@ class PipelinePageTest(HermeticTest):
                 self.assertIn(edge[1], names)
 
     def test_every_text_is_in_both_languages(self):
-        texts = [*self.model["bands"], *self.model["issues"], *self.model["nodes"],
+        texts = [*self.model["stages"], *self.model["issues"], *self.model["nodes"],
+                 *[stage[key] for stage in self.model["stages"] for key in ("entry", "exit", "who")],
                  *[node["info"] for node in self.model["nodes"]],
                  *[edge[2] for edge in self.model["edges"] if len(edge) > 2]]
         for text in texts:
@@ -88,6 +97,14 @@ class PipelinePageTest(HermeticTest):
 
     def test_the_page_needs_no_network(self):
         self.assertNotRegex(self.text, r"<script[^>]+src=|<link[^>]+stylesheet|(?:src|href)=\"https?:|url\(\s*['\"]?https?:")
+
+    def test_the_model_keeps_one_entry_per_line(self):
+        """A json.dumps(indent=...) rewrite turns a small edit into a diff of the whole model."""
+        for kind in ("stages", "nodes"):
+            for entry in self.model[kind]:
+                key = '"n": ' + str(entry["n"]) if kind == "stages" else '"id": ' + json.dumps(entry["id"])
+                with self.subTest(entry=key):
+                    self.assertRegex(self.text, r"\n    \{" + re.escape(key) + ",")
 
 
 if __name__ == "__main__":
