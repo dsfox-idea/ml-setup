@@ -46,9 +46,9 @@
   .panel { background:var(--cell); border-radius:14px; box-shadow:var(--shadow); padding:24px; display:grid; grid-template-columns:minmax(0,1fr) 320px; gap:24px; align-items:start; }
   .panel-head { grid-column:1 / -1; display:flex; flex-wrap:wrap; justify-content:space-between; gap:12px 24px; align-items:baseline; }
   .panel-head h2 { color:var(--stage); }
-  .facts { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0 0; padding:0; list-style:none; grid-column:1 / -1; }
-  .facts li { background:var(--fill); border-radius:8px; padding:6px 12px; font-size:13px; line-height:18px; }
-  .facts b { font-weight:600; color:var(--label-2); margin-right:4px; } .facts b::after { content:":"; }
+  .tile dl { margin:12px 0 0; font-size:13px; line-height:18px; }
+  .tile dt { color:var(--label-2); font-weight:600; margin-top:6px; }
+  .tile dd { margin:0; }
   .legend { display:flex; flex-wrap:wrap; gap:4px 16px; color:var(--label-2); font-size:13px; }
   .legend i { display:inline-block; width:16px; height:11px; border:2px solid; border-radius:3px; margin-right:6px; vertical-align:-1px; }
   .canvas { overflow:auto; } .canvas svg { display:block; margin:0 auto; }
@@ -72,6 +72,7 @@
   @media (max-width: 1480px) {
     .panel { grid-template-columns:minmax(0,1fr); }
     aside { position:fixed; top:auto; right:16px; bottom:16px; width:340px; max-height:45vh; background:var(--cell); box-shadow:0 8px 28px rgba(0,0,0,.18); z-index:2; }
+    aside:not([data-node]) { display:none; }  /* over the page, it shows only a chosen step */
   }
   @media (max-width: 960px) {
     main { padding:20px 16px 32px; }
@@ -97,7 +98,7 @@
 <ol class="tiles" id="tiles" aria-label="Stages"></ol>
 <section class="panel" id="panel" aria-live="polite">
   <div class="panel-head">
-    <h2 id="stage-title"></h2>
+    <h2 id="stage-title" tabindex="-1"></h2>
     <div class="legend">
       <span><i style="border-color:var(--person)"></i><span lang="ru">человек</span><span lang="en">person</span></span>
       <span><i style="border-color:var(--agent)"></i><span lang="ru">агент</span><span lang="en">agent</span></span>
@@ -108,7 +109,6 @@
       <span><b style="color:var(--gate)">H</b> <span lang="ru">хук на шаге</span><span lang="en">a hook at the step</span></span>
     </div>
   </div>
-  <ul class="facts" id="facts"></ul>
   <div class="canvas"><svg id="map" xmlns="http://www.w3.org/2000/svg" role="img"></svg></div>
   <aside id="info">
     <h3><span lang="ru">Подробности</span><span lang="en">Details</span></h3>
@@ -257,6 +257,7 @@ const stageById = Object.fromEntries(STAGES.map(stage => [stage.id, stage]));
 const lang = () => document.documentElement.getAttribute("data-lang");
 const text = value => value[lang()];
 let current = STAGES[0].id;
+const HINT = document.getElementById("info").innerHTML;  // both languages: CSS shows one
 
 function el(name, attributes, parent) {
   const element = document.createElementNS(NS, name);
@@ -339,7 +340,7 @@ function drawNode(layer, item) {
     const t = el("text", {x:c.x, y:c.y + 4, "text-anchor":"middle", style:`fill:${tint}`}, group);
     t.textContent = label;
     group.setAttribute("aria-label", label);
-    const go = () => select(item.to.id, true);
+    const go = () => select(item.to.id, true, "#stage-title");
     group.addEventListener("click", go);
     group.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); go(); } });
     return;
@@ -369,8 +370,13 @@ function draw() {
   const {items, portals, links} = layout(current), all = [...items, ...portals];
   const svg = document.getElementById("map");
   svg.innerHTML = "";
-  const rows = Math.max(...all.map(item => item.row)) + 1, width = X0 * 2 + 5 * W, height = Y0 * 2 + rows * H;
-  svg.setAttribute("width", width); svg.setAttribute("height", height); svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  const cols = all.map(item => item.col);
+  for (const {a, b, back} of links) {  // a loop back inside the stage runs along column 1 or 3
+    if (back && a.shape !== "portal" && b.shape !== "portal") cols.push(a.col > b.col ? 3 : 1);
+  }
+  const first = Math.min(...cols), last = Math.max(...cols);
+  const rows = Math.max(...all.map(item => item.row)) + 1, width = X0 * 2 + (last - first + 1) * W, height = Y0 * 2 + rows * H;
+  svg.setAttribute("width", width); svg.setAttribute("height", height); svg.setAttribute("viewBox", `${first * W} 0 ${width} ${height}`);
   svg.setAttribute("aria-label", `${stageById[current].n}. ${text(stageById[current])}`);
   const marker = el("marker", {id:"arrow", viewBox:"0 0 10 10", refX:"9", refY:"5", markerWidth:"7", markerHeight:"7", orient:"auto-start-reverse"}, el("defs", {}, svg));
   el("path", {d:"M0,0 L10,5 L0,10 z", fill:"var(--label-2)"}, marker);
@@ -403,6 +409,7 @@ function show(node) {
 }
 
 function listTiles() {
+  const names = lang() === "ru" ? {entry:"Вход", exit:"Выход", who:"Кто решает"} : {entry:"Entry", exit:"Exit", who:"Who decides"};
   const list = document.getElementById("tiles");
   list.innerHTML = "";
   for (const stage of STAGES) {
@@ -414,8 +421,14 @@ function listTiles() {
     badge.className = "badge"; badge.textContent = stage.n;
     title.textContent = text(stage);
     gist.className = "gist"; gist.textContent = text(stage.gist);
-    tile.append(badge, title, gist);
-    tile.addEventListener("click", () => select(stage.id, true));
+    const facts = document.createElement("dl");
+    for (const key of ["entry", "exit", "who"]) {
+      const name = document.createElement("dt"), value = document.createElement("dd");
+      name.textContent = names[key]; value.textContent = text(stage[key]);
+      facts.append(name, value);
+    }
+    tile.append(badge, title, gist, facts);
+    tile.addEventListener("click", () => select(stage.id, true, `.tile[data-stage="${stage.id}"]`));
     item.appendChild(tile);
     list.appendChild(item);
   }
@@ -425,27 +438,24 @@ function describe() {
   const stage = stageById[current], panel = document.getElementById("panel");
   panel.style.setProperty("--stage", `var(--s${stage.n})`);
   document.getElementById("stage-title").textContent = `${stage.n}. ${text(stage)}`;
-  const names = lang() === "ru" ? {entry:"Вход", exit:"Выход", who:"Кто решает"} : {entry:"Entry", exit:"Exit", who:"Who decides"};
-  const facts = document.getElementById("facts");
-  facts.innerHTML = "";
-  for (const key of ["entry", "exit", "who"]) {
-    const fact = document.createElement("li"), name = document.createElement("b");
-    name.textContent = names[key];
-    fact.append(name, document.createTextNode(text(stage[key])));
-    facts.appendChild(fact);
-  }
 }
 
 function listIssues() {
   document.getElementById("issues").innerHTML = ISSUES.map((issue, index) => `<li><b class="n">${index + 1}</b>${text(issue)}</li>`).join("");
 }
 
-function select(stageId, remember) {
+function select(stageId, remember, focus) {
   current = stageById[stageId] ? stageId : STAGES[0].id;
   if (remember) history.replaceState(null, "", `#stage-${stageById[current].n}`);
   listTiles(); describe(); draw();
-  const selected = document.getElementById("info").dataset.node;
-  if (selected && byId[selected].stage === current) show(byId[selected]);
+  const info = document.getElementById("info"), selected = info.dataset.node;
+  if (selected && byId[selected].stage === current) {
+    show(byId[selected]);
+  } else {
+    info.innerHTML = HINT;
+    delete info.dataset.node;
+  }
+  if (focus) document.querySelector(focus)?.focus();
 }
 
 function fromHash() {
