@@ -30,12 +30,17 @@ cleanup() {
 }
 
 win "ver" >/dev/null 2>&1 || { echo "no SSH to $HOST with $KEY" | tee "$EVIDENCE/summary.txt"; exit 1; }
-# A clean clone of the commit (VERIFY_COMMIT, default HEAD) with a .git of its own: the launcher tests clone it, and
-# nothing uncommitted, ignored or private leaves the machine; a worktree's .git is only a pointer. COPYFILE_DISABLE
-# keeps macOS ._* files out.
+# The commit alone (VERIFY_COMMIT, default HEAD) as a repository of its own: `git archive` of that revision, then a
+# fresh one-commit repository, so the launcher tests can clone it and nothing else (other branches, uncommitted or
+# ignored files) leaves the machine. GIT_DIR and the like of a push from a worktree must not reach these commands.
+# COPYFILE_DISABLE keeps macOS ._* files out.
+REVISION=$(git -C "$REPO" rev-parse "${VERIFY_COMMIT:-HEAD}") || exit 1
 SNAPSHOT=$(mktemp -d)
-git clone -q --no-local "$REPO" "$SNAPSHOT/copy" && git -C "$SNAPSHOT/copy" checkout -q "${VERIFY_COMMIT:-$(git -C "$REPO" rev-parse HEAD)}" \
-  || { echo "cannot make a clean copy of ${VERIFY_COMMIT:-HEAD}" | tee "$EVIDENCE/summary.txt"; rm -rf "$SNAPSHOT"; exit 1; }
+mkdir "$SNAPSHOT/copy"
+git -C "$REPO" archive "$REVISION" | tar -x -C "$SNAPSHOT/copy" \
+  && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR sh -c '
+       cd "$1" && git init -q && git add -A && git -c user.name=verify -c user.email=verify@localhost commit -qm "$2"' _ "$SNAPSHOT/copy" "$REVISION" \
+  || { echo "cannot make a copy of $REVISION" | tee "$EVIDENCE/summary.txt"; rm -rf "$SNAPSHOT"; exit 1; }
 COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$SNAPSHOT/copy" -cf - . |
   win "mkdir %USERPROFILE%\\$COPY && tar -x -f - -C %USERPROFILE%\\$COPY" || { rm -rf "$SNAPSHOT"; exit 1; }
 rm -rf "$SNAPSHOT"
@@ -48,7 +53,7 @@ in_vm() {  # runs a cmd.exe command in the copy, logs to the evidence folder, ec
 }
 
 {
-  echo "commit $(git -C "$REPO" rev-parse --short "${VERIFY_COMMIT:-HEAD}")"
+  echo "commit ${REVISION:0:7}"
   echo "windows $(win ver 2>/dev/null | tr -d '\r' | grep -v '^$')"
   echo "answers $ANSWERS"
 } > "$EVIDENCE/summary.txt"

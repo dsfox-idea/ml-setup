@@ -69,7 +69,8 @@ class PrePushFixture(HermeticTest):
 
     def push(self, pushed: str | None = None, fail: bool = False) -> subprocess.CompletedProcess:
         refs = f"refs/heads/feature {pushed or self.head} refs/heads/feature {'0' * 40}\n"
-        environment = {**os.environ, "PATH": self.path, **({"FAKE_EXIT": "1"} if fail else {})}
+        environment = {**{key: value for key, value in os.environ.items() if key != "VERIFY_WINDOWS"}, "PATH": self.path,
+                       **({"FAKE_EXIT": "1"} if fail else {})}
         return subprocess.run(["bash", str(self.repo / ".githooks" / "publication-checks"), "origin",
                                "https://github.com/dsfox-idea/ml-setup.git"], cwd=self.repo, input=refs, env=environment,
                               capture_output=True, text=True, timeout=120)
@@ -190,6 +191,20 @@ class WindowsStepTest(PrePushFixture):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("Warning", result.stderr)
         self.assertEqual(self.vm_runs(), [])
+
+    def test_every_pushed_revision_that_touches_windows_is_checked(self):
+        self.change("setup.ps1")
+        windows_change = self.head
+        self.git("checkout", "-q", "-b", "docs", self.base)
+        self.change("docs/notes.md")
+        refs = (f"refs/heads/feature {windows_change} refs/heads/feature {self.base}\n"
+                f"refs/heads/docs {self.head} refs/heads/docs {self.base}\n")
+        result = subprocess.run(["bash", str(self.repo / ".githooks" / "publication-checks"), "origin",
+                                 "https://github.com/dsfox-idea/ml-setup.git"], cwd=self.repo, input=refs,
+                                env={**os.environ, "PATH": self.path, "VERIFY_WINDOWS": "fox@vm", "FAKE_VM_EXIT": "1"},
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 1, "the setup.ps1 branch was not checked")
+        self.assertIn(windows_change[:10], result.stderr)
 
     def test_other_changes_need_no_vm(self):
         self.change("docs/notes.md")
