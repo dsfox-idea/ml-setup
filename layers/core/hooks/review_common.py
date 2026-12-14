@@ -857,10 +857,18 @@ class GitAdapter(VcsAdapter):
             self._checked(run(["gh", "pr", "edit", branch, "--title", title, "--body-file", str(body)], root, 60), "gh pr edit")
             if draft == "true":  # a draft from the old two-step publication
                 self._checked(run(["gh", "pr", "ready", branch], root, 60), "gh pr ready")
+            self.mark_published(root, branch)
             return url
         created = self._checked(run(["gh", "pr", "create", "--head", branch, "--base", default, "--title", title,
                                      "--body-file", str(body)], root, 120), "gh pr create")
+        self.mark_published(root, branch)
         return created.splitlines()[-1] if created else ""
+
+    PUBLISHED_MARK = "ml-setup-published"
+
+    def mark_published(self, root: Path, branch: str) -> None:
+        """The branch has a PR now: review_gate sends its later pushes through publish (read locally, no network)."""
+        run(["git", "config", f"branch.{branch}.{self.PUBLISHED_MARK}", "true"], root, 30)
 
     def merge(self, root: Path, number: str) -> tuple[str, list[str]]:
         head = self._checked(run(["gh", "pr", "view", number, "--json", "headRefOid,state", "-q",

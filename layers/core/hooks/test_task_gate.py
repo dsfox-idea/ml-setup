@@ -182,6 +182,14 @@ class TaskGateTest(HermeticTest):
         subprocess.run(["git", "init", "-q"], cwd=home_repo, check=True, timeout=30)
         self.assertIsNone(self.edit(home_repo / "CLAUDE.md"))
 
+    def test_receipts_and_run_records_are_not_edited_by_hand(self):
+        run = self.start_run()
+        for path in (Path.home() / ".claude" / "review-gate" / "receipts" / "review" / "x.json", run.directory / "approvals.json",
+                     run.directory / "no-spec.json"):
+            with self.subTest(path=path.name):
+                self.assertTrue(self.denied(self.edit(path)))
+        self.assertIsNone(self.edit(run.directory / "spec.md"), "the spec is the agent's to write")
+
     def test_the_hook_fails_open(self):
         stdout, stderr = io.StringIO(), io.StringIO()
         with mock.patch.object(task_gate, "decide", side_effect=RuntimeError("bug")), \

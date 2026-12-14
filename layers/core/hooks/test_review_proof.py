@@ -1177,6 +1177,17 @@ class PublishTest(HermeticTest):
         self.description = top / "pr.md"
         self.description.write_text("# Return two\n\nf returns 2.\n")
         self.answers = []
+        # The task's run with the person's approvals: publish refuses without them.
+        self.state = top / "state"
+        run_dir = self.state / "runs" / "task"
+        run_dir.mkdir(parents=True)
+        (self.state / "active_run").write_text("task", encoding="utf-8")
+        for name in ("spec.md", "plan.md"):
+            (run_dir / name).write_text(f"{name}\n", encoding="utf-8")
+        self.task = review_evidence.TaskRun(run_dir)
+        self.task.approve("spec", "test")
+        self.task.approve("plan", "test")
+        self.enterContext(mock.patch.dict(os.environ, {"STATEM_STATE_DIR": str(self.state)}))
 
         def review_and_prove(description, patch, cwd, scratch=None, carried=(), deadline=None):
             return self.answers.pop(0) if self.answers else {"completed": True, "summary": "ok", "findings": []}
@@ -1272,6 +1283,15 @@ class PublishTest(HermeticTest):
         description = self.reviewer.review_and_prove.call_args.args[0]
         self.assertIn("arc: no copy of the base", description)
 
+    def test_without_the_persons_approval_nothing_is_published(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.task.path("plan").write_text("another plan\n", encoding="utf-8")  # changed after the approval
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "не утверждены"):
+            self.publish()
+        self.assertEqual(self.published, [])
+        self.task.declare_exception("rename only")
+        self.assertEqual(self.publish(), 0, self.output)
+
     def test_failing_tests_stop_it_before_the_review(self):
         self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(2)})
         self.assertEqual(self.publish(), 1)
@@ -1292,6 +1312,8 @@ class PublishTest(HermeticTest):
 
     def test_without_a_spec_or_a_description_it_is_refused(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.task.path("spec").unlink()  # a no-spec change: nothing for the reviewer unless --description
+        self.task.declare_exception("rename only")
         cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
         with self.assertRaises(review_evidence.EvidenceError), contextlib.redirect_stdout(io.StringIO()):
             cli.publish([[sys.executable, "-m", "unittest"]], None, None, None, None, None)

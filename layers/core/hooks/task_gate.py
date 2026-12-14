@@ -115,6 +115,16 @@ def edited_files(payload: dict) -> list[str]:
     return [path] if isinstance(path, str) and path else []
 
 
+RUN_RECORDS = ("approvals.json", "no-spec.json")
+
+
+def evidence_file(path: Path) -> bool:
+    """A receipt of the tests or the review, or a run's record of the person's approval: only the tools write them."""
+    resolved = path.resolve()
+    receipts = (Path.home() / ".claude" / "review-gate").resolve()
+    return receipts == resolved or receipts in resolved.parents or (resolved.name in RUN_RECORDS and "runs" in resolved.parts)
+
+
 def gated_folder(path: Path) -> Path | None:
     """The existing folder of a file inside a working copy that is not an agent home; None when it is not gated."""
     folder = path.parent
@@ -166,6 +176,9 @@ def decide(payload: dict) -> dict | None:
         for name in edited_files(payload):
             path = Path(name).expanduser()
             path = path if path.is_absolute() else cwd / path
+            if evidence_file(path):
+                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                               "permissionDecisionReason": tr("{path} пишут только review_evidence.py и хуки: квитанции и утверждения человека не правятся вручную.", path=str(path))}}
             folder = gated_folder(path)
             if folder is None:
                 continue

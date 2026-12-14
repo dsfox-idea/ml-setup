@@ -71,104 +71,804 @@
 <script type="application/json" id="model">
 {
   "bands": [
-    {"from": 0, "to": 2, "ru": "Запрос", "en": "Request"},
-    {"from": 3, "to": 7, "ru": "ТЗ", "en": "Spec"},
-    {"from": 8, "to": 9, "ru": "План", "en": "Plan"},
-    {"from": 10, "to": 12, "ru": "Реализация", "en": "Build"},
-    {"from": 13, "to": 17, "ru": "Публикация", "en": "Publish"},
-    {"from": 18, "to": 19, "ru": "Мерж и отчет", "en": "Merge and report"}
+    {
+      "from": 0,
+      "to": 2,
+      "ru": "Запрос",
+      "en": "Request"
+    },
+    {
+      "from": 3,
+      "to": 7,
+      "ru": "ТЗ",
+      "en": "Spec"
+    },
+    {
+      "from": 8,
+      "to": 9,
+      "ru": "План",
+      "en": "Plan"
+    },
+    {
+      "from": 10,
+      "to": 12,
+      "ru": "Реализация",
+      "en": "Build"
+    },
+    {
+      "from": 13,
+      "to": 17,
+      "ru": "Публикация",
+      "en": "Publish"
+    },
+    {
+      "from": 18,
+      "to": 19,
+      "ru": "Мерж и отчет",
+      "en": "Merge and report"
+    }
   ],
   "nodes": [
-    {"id": "msg", "kind": "human", "col": 2, "row": 0, "ru": "Человек пишет сообщение", "en": "A person writes a message",
-     "info": {"ru": "Правила уже в контексте: CLAUDE.md (Claude) или AGENTS.md (Codex) с блоком ml-setup. В режиме плана Claude получает правила plan.md, после сжатия контекста фазы показываются заново.", "en": "The rules are already in context: CLAUDE.md (Claude) or AGENTS.md (Codex) with the ml-setup block. In plan mode Claude gets the plan.md rules; after compaction the phases are shown again."},
-     "hooks": [{"script": "phase_context.py", "event": "UserPromptSubmit", "agents": ["claude"], "timeout": 10},
-               {"script": "phase_context.py", "event": "SessionStart", "agents": ["claude"], "timeout": 10}]},
-    {"id": "kind", "shape": "fork", "col": 2, "row": 1, "ru": "Вопрос или поручение?", "en": "A question or a request?",
-     "info": {"ru": "Правило 28: «сделай X» — делать; «почему X», «что думаешь», проблема без просьбы — оценить и остановиться; сомнение — один вопрос.", "en": "Rule 28: 'do X' — do it; 'why X', 'what do you think', a problem without a request — assess and stop; in doubt — one question."}},
-    {"id": "answer", "kind": "end", "col": 0, "row": 1, "ru": "Ответить или оценить и остановиться", "en": "Answer or assess, then stop",
-     "info": {"ru": "Правило 28: правок без просьбы нет.", "en": "Rule 28: no edits without a request."}},
-    {"id": "clarify", "kind": "human", "col": 4, "row": 1, "ru": "Один уточняющий вопрос", "en": "One clarifying question",
-     "info": {"ru": "Ответ человека возвращает к разбору сообщения.", "en": "The answer goes back to reading the message."}},
-    {"id": "run", "kind": "agent", "col": 2, "row": 2, "ru": "Запуск StateM dev-task: узел spec", "en": "A StateM dev-task run: node spec", "statem": "spec",
-     "info": {"ru": "Каждое поручение, которое меняет файлы рабочей копии: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>. Пока запуск не в report или cancel, Stop-хук не дает Claude закончить работу. Человек может остановить задачу из любого узла — узел cancel.", "en": "Every request that changes working-copy files: statem start ~/.claude/statem/dev-task.yaml --run-id <task>. Until the run reaches report or cancel, the Stop hook keeps Claude working. The person can stop the task from any node: the cancel node."},
-     "hooks": [{"script": "statem_stop.py", "event": "Stop", "agents": ["claude"], "timeout": 30}]},
-    {"id": "nochange", "shape": "fork", "col": 2, "row": 3, "ru": "Поведение не меняется?", "en": "Does behaviour stay the same?",
-     "info": {"ru": "Опечатка, переименование, рефакторинг без смены поведения: ТЗ и план не нужны, агент записывает довод, ревьюер его проверит.", "en": "A typo, a rename, a refactoring that keeps behaviour: no spec or plan; the agent records the reason and the reviewer checks it."}},
-    {"id": "nospec", "kind": "tool", "col": 4, "row": 3, "ru": "review_evidence.py no-spec «почему»", "en": "review_evidence.py no-spec \"why\"", "commands": ["no-spec"],
-     "info": {"ru": "Записывает исключение в запуск. Гейт пропускает правки, ревьюер получает довод: изменение поведения без ТЗ — находка.", "en": "Records the exception in the run. The gate lets edits through; the reviewer gets the reason: a behaviour change without a spec is a finding."}},
-    {"id": "research", "kind": "agent", "col": 2, "row": 4, "ru": "Исследовать код, документацию, логи", "en": "Research the code, docs, logs",
-     "info": {"ru": "Правило 41 и PLAN-3: факты выясняй сама, спрашивай предпочтения и выбор между кандидатами.", "en": "Rule 41 and PLAN-3: find facts yourself; ask preferences and choices between candidates."}},
-    {"id": "open", "shape": "fork", "col": 2, "row": 5, "ru": "Остались вопросы о результате?", "en": "Open questions about the result?",
-     "info": {"ru": "Воронка: цель и границы → поведение и форма → детали. ТЗ готово, когда вопросов не осталось.", "en": "A funnel: goal and scope → behaviour and form → details. The spec is ready when no question is left."}},
-    {"id": "ask", "kind": "human", "col": 4, "row": 5, "ru": "Форма вопросов: независимые вместе, зависимые следующей", "en": "A question form: independent together, dependent next",
-     "info": {"ru": "Правило 23: у каждого вопроса 2–4 варианта и рекомендация. Ответы — новые вводные: снова исследование.", "en": "Rule 23: each question has 2–4 options and a recommendation. The answers are new inputs: research again."}},
-    {"id": "spec", "kind": "agent", "col": 2, "row": 6, "ru": "spec.md: цель, границы, поведение, критерии приемки", "en": "spec.md: goal, scope, behaviour, acceptance criteria",
-     "info": {"ru": "Файл в каталоге запуска, вне репозитория. Потом он же — требования для ревьюера и основа описания PR.", "en": "A file in the run's folder, outside the repository. Later it is the reviewer's requirements and the base of the PR description."}},
-    {"id": "approvespec", "shape": "fork", "kind": "human", "col": 2, "row": 7, "ru": "Форма «ТЗ»: Утверждаю?", "en": "Form \"Spec\": Approve?", "commands": ["approved"],
-     "info": {"ru": "Вопрос называет путь runs/<id>/spec.md — так хук task_gate находит запуск задачи, даже если сессия открыта в другом каталоге, и записывает ответ человека с отпечатком spec.md (форма AskUserQuestion или request_user_input; запасной путь — сообщение «утверждаю ТЗ»). Правка файла после утверждения его снимает. Переход spec → plan проверяет review_evidence.py approved spec.", "en": "The question names the path runs/<id>/spec.md, so the task_gate hook finds the task's run even when the session sits in another folder, and records the person's answer with the sha256 of spec.md (AskUserQuestion or request_user_input; fallback — the message \"approve spec\"). Editing the file afterwards voids it. The spec → plan transition checks review_evidence.py approved spec."},
-     "hooks": [{"script": "task_gate.py", "event": "PostToolUse", "agents": ["claude", "codex"], "timeout": 10},
-               {"script": "task_gate.py", "event": "UserPromptSubmit", "agents": ["claude", "codex"], "timeout": 10}]},
-    {"id": "plan", "kind": "agent", "col": 2, "row": 8, "ru": "plan.md: шаги без решений исполнителя", "en": "plan.md: steps that leave no decisions", "statem": "plan",
-     "info": {"ru": "PLAN-3: план опирается на утвержденное ТЗ. Если всплыл вопрос о результате — обратно в ТЗ.", "en": "PLAN-3: the plan builds on the approved spec. A question about the result goes back to the spec."}},
-    {"id": "approveplan", "shape": "fork", "kind": "human", "col": 2, "row": 9, "ru": "Форма «План»: Утверждаю?", "en": "Form \"Plan\": Approve?",
-     "info": {"ru": "Так же, как ТЗ. После утверждения в Claude приходят правила build.md (после ExitPlanMode — тоже).", "en": "Like the spec. After approval Claude gets the build.md rules (after ExitPlanMode too)."},
-     "hooks": [{"script": "phase_context.py", "event": "PostToolUse", "agents": ["claude"], "timeout": 10}]},
-    {"id": "edit", "kind": "gate", "col": 2, "row": 10, "ru": "Правки рабочей копии: гейт ждет утвержденных ТЗ и плана", "en": "Working-copy edits: the gate waits for an approved spec and plan", "statem": "build",
-     "info": {"ru": "task_gate отклоняет Edit/Write/NotebookEdit (Claude) и apply_patch (Codex) в рабочей копии без утвержденных ТЗ и плана активного запуска или no-spec. Первая правка приносит правила build.md. shell_quoting отклоняет обратную кавычку внутри python -c \"…\".", "en": "task_gate refuses Edit/Write/NotebookEdit (Claude) and apply_patch (Codex) in a working copy without an approved spec and plan of the active run, or no-spec. The first edit brings the build.md rules. shell_quoting refuses a backtick inside python -c \"…\"."},
-     "hooks": [{"script": "task_gate.py", "event": "PreToolUse", "agents": ["claude", "codex"], "timeout": 10},
-               {"script": "phase_context.py", "event": "PreToolUse", "agents": ["claude"], "timeout": 10},
-               {"script": "shell_quoting.py", "event": "PreToolUse", "agents": ["claude"], "timeout": 10}]},
-    {"id": "tests", "kind": "agent", "col": 2, "row": 11, "ru": "Тесты и граничные случаи, коммит", "en": "Tests and edge cases, commit",
-     "info": {"ru": "BUILD-3, BUILD-4. На основной ветке сначала рабочая ветка (PUB-3).", "en": "BUILD-3, BUILD-4. On the main branch, a working branch first (PUB-3)."}},
-    {"id": "green", "shape": "fork", "col": 2, "row": 12, "ru": "Тесты зеленые?", "en": "Tests pass?", "info": {"ru": "Нет — обратно к правкам.", "en": "No — back to edits."}},
-    {"id": "where", "shape": "fork", "col": 2, "row": 13, "ru": "Публиковать?", "en": "Publish?",
-     "info": {"ru": "PUB-3: без remote — коммит в текущую ветку; рабочий проект — только по поручению; личный — сразу publish.", "en": "PUB-3: no remote — commit to the current branch; a work project — only on assignment; a personal one — publish right away."}},
-    {"id": "local", "kind": "end", "col": 0, "row": 13, "ru": "Коммит без публикации, отчет", "en": "Commit without publishing, report", "statem": "report",
-     "info": {"ru": "Переход build → report.", "en": "The build → report transition."}},
-    {"id": "publish", "kind": "tool", "col": 2, "row": 14, "ru": "review_evidence.py publish: тесты на HEAD и на базе, ревью по ТЗ", "en": "review_evidence.py publish: tests on HEAD and the base, review against the spec", "statem": "publish", "commands": ["publish", "test", "review"], "consts": {"SPLIT_LINES": 800},
-     "info": {"ru": "Одна команда (REV-2). Тесты пишутся квитанцией: агент не может сказать «прошли», не запустив их. На коде базы хотя бы один тест должен упасть — так видно, что тесты проверяют изменение. Ревью — один Codex с чек-листом, требования — ТЗ. Дифф больше 800 строк кода — разделить или --large-diff.", "en": "One command (REV-2). Tests are recorded as a receipt: the agent cannot say 'they pass' without running them. On the base at least one test must fail, showing the tests check the change. The review is one Codex with the checklist, the spec is the requirements. A diff over 800 lines of code: split it or --large-diff."}},
-    {"id": "testsok", "shape": "fork", "col": 2, "row": 15, "ru": "Тесты прошли и ловят изменение?", "en": "Tests pass and catch the change?", "info": {"ru": "Нет — исправить или добавить тест.", "en": "No — fix, or add a test."}},
-    {"id": "p01", "shape": "fork", "col": 2, "row": 16, "ru": "Подтвержденные P0–P1?", "en": "Confirmed P0–P1?", "consts": {"BLOCKING": "P0, P1"},
-     "info": {"ru": "Блокируют только P0, P1 из обычной работы, подтвержденные запуском. P2 и P3 — в доработки описания PR.", "en": "Only P0, P1 of ordinary use confirmed by a run block. P2 and P3 go to the PR's follow-ups."}},
-    {"id": "round", "shape": "fork", "col": 4, "row": 16, "ru": "Кругов уже 2?", "en": "Two rounds already?", "consts": {"MAX_ROUNDS": 2},
-     "info": {"ru": "Кругов не больше 2: второй смотрит только изменения после первого.", "en": "At most 2 rounds: the second reads only the changes since the first."}},
-    {"id": "decide", "kind": "human", "col": 4, "row": 17, "ru": "Человек решает: оспорить или третий круг", "en": "The person decides: dispute or a third round", "commands": ["dispute"],
-     "info": {"ru": "dispute N --reason или publish --extra-round. Без решения человека агент P1 не оспаривает.", "en": "dispute N --reason or publish --extra-round. The agent does not dispute a P1 without the person."}},
-    {"id": "pr", "kind": "gate", "col": 2, "row": 17, "ru": "push ветки и готовый PR (открытый — обновляется)", "en": "Push of the branch and a ready PR (an open one is updated)",
-     "info": {"ru": "Это делает publish. review_gate отклоняет push в main и ветку по умолчанию, прямые gh pr create / ready / merge и команды PUB-2 (commit --amend, reset --hard, checkout --, push --force) — одинаково в Claude и Codex, без сети и таймеров.", "en": "publish does it. review_gate refuses a push to main and the default branch, direct gh pr create / ready / merge and the PUB-2 commands (commit --amend, reset --hard, checkout --, push --force) — the same in Claude and Codex, without network or timers."},
-     "hooks": [{"script": "review_gate.py", "event": "PreToolUse", "agents": ["claude", "codex"], "timeout": 60}]},
-    {"id": "mergeask", "shape": "fork", "kind": "human", "col": 2, "row": 18, "ru": "Человек просит смержить?", "en": "Does the person ask to merge?",
-     "info": {"ru": "PUB-3: мерж только по просьбе.", "en": "PUB-3: merge only on request."}},
-    {"id": "merge", "kind": "tool", "col": 4, "row": 18, "ru": "review_evidence.py merge N", "en": "review_evidence.py merge N", "commands": ["merge"],
-     "info": {"ru": "Берет head PR с GitHub, проверяет его квитанции тестов и ревью и мержит ровно этот head.", "en": "Takes the PR's head from GitHub, checks its test and review receipts and merges exactly that head."}},
-    {"id": "report", "kind": "end", "col": 2, "row": 19, "ru": "Отчет; запуск закрыт", "en": "Report; the run is closed", "statem": "report", "commands": ["check", "status"],
-     "info": {"ru": "Правило 39. Переход publish → report — учетный шаг без проверки командой: качество держат publish (тесты и ревью до PR) и merge (квитанции head PR). Закрытый запуск ничего не разрешает. Остановка человеком из любого узла — узел cancel.", "en": "Rule 39. The publish → report transition is a bookkeeping step with no command check: publish (tests and review before the PR) and merge (the receipts of the PR's head) hold the quality. A closed run allows nothing. A stop by the person from any node is the cancel node."}},
-    {"id": "cancel", "kind": "end", "col": 0, "row": 19, "ru": "Отмена: человек остановил задачу", "en": "Cancel: the person stopped the task", "statem": "cancel",
-     "info": {"ru": "Из любого узла запуска. Закрытый запуск ничего не разрешает.", "en": "From any node of the run. A closed run allows nothing."}}
+    {
+      "id": "msg",
+      "kind": "human",
+      "col": 2,
+      "row": 0,
+      "ru": "Человек пишет сообщение",
+      "en": "A person writes a message",
+      "info": {
+        "ru": "Правила уже в контексте: CLAUDE.md (Claude) или AGENTS.md (Codex) с блоком ml-setup. В режиме плана Claude получает правила plan.md, после сжатия контекста фазы показываются заново.",
+        "en": "The rules are already in context: CLAUDE.md (Claude) or AGENTS.md (Codex) with the ml-setup block. In plan mode Claude gets the plan.md rules; after compaction the phases are shown again."
+      },
+      "hooks": [
+        {
+          "script": "phase_context.py",
+          "event": "UserPromptSubmit",
+          "agents": [
+            "claude"
+          ],
+          "timeout": 10
+        },
+        {
+          "script": "phase_context.py",
+          "event": "SessionStart",
+          "agents": [
+            "claude"
+          ],
+          "timeout": 10
+        }
+      ]
+    },
+    {
+      "id": "kind",
+      "shape": "fork",
+      "col": 2,
+      "row": 1,
+      "ru": "Вопрос или поручение?",
+      "en": "A question or a request?",
+      "info": {
+        "ru": "Правило 28: «сделай X» — делать; «почему X», «что думаешь», проблема без просьбы — оценить и остановиться; сомнение — один вопрос.",
+        "en": "Rule 28: 'do X' — do it; 'why X', 'what do you think', a problem without a request — assess and stop; in doubt — one question."
+      }
+    },
+    {
+      "id": "answer",
+      "kind": "end",
+      "col": 0,
+      "row": 1,
+      "ru": "Ответить или оценить и остановиться",
+      "en": "Answer or assess, then stop",
+      "info": {
+        "ru": "Правило 28: правок без просьбы нет.",
+        "en": "Rule 28: no edits without a request."
+      }
+    },
+    {
+      "id": "clarify",
+      "kind": "human",
+      "col": 4,
+      "row": 1,
+      "ru": "Один уточняющий вопрос",
+      "en": "One clarifying question",
+      "info": {
+        "ru": "Ответ человека возвращает к разбору сообщения.",
+        "en": "The answer goes back to reading the message."
+      }
+    },
+    {
+      "id": "run",
+      "kind": "agent",
+      "col": 2,
+      "row": 2,
+      "ru": "Запуск StateM dev-task: узел spec",
+      "en": "A StateM dev-task run: node spec",
+      "statem": "spec",
+      "info": {
+        "ru": "Каждое поручение, которое меняет файлы рабочей копии: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>. Пока запуск не в report или cancel, Stop-хук не дает Claude закончить работу. Переходы ранбука — учетные шаги без проверок командами: утверждения проверяют гейт правок и publish. Человек может остановить задачу из любого узла — узел cancel.",
+        "en": "Every request that changes working-copy files: statem start ~/.claude/statem/dev-task.yaml --run-id <task>. Until the run reaches report or cancel, the Stop hook keeps Claude working. The runbook's transitions are bookkeeping without command checks: the edit gate and publish check the approvals. The person can stop the task from any node: the cancel node."
+      },
+      "hooks": [
+        {
+          "script": "statem_stop.py",
+          "event": "Stop",
+          "agents": [
+            "claude"
+          ],
+          "timeout": 30
+        }
+      ]
+    },
+    {
+      "id": "nochange",
+      "shape": "fork",
+      "col": 2,
+      "row": 3,
+      "ru": "Поведение не меняется?",
+      "en": "Does behaviour stay the same?",
+      "info": {
+        "ru": "Опечатка, переименование, рефакторинг без смены поведения: ТЗ и план не нужны, агент записывает довод, ревьюер его проверит.",
+        "en": "A typo, a rename, a refactoring that keeps behaviour: no spec or plan; the agent records the reason and the reviewer checks it."
+      }
+    },
+    {
+      "id": "nospec",
+      "kind": "tool",
+      "col": 4,
+      "row": 3,
+      "ru": "review_evidence.py no-spec «почему»",
+      "en": "review_evidence.py no-spec \"why\"",
+      "commands": [
+        "no-spec"
+      ],
+      "info": {
+        "ru": "Записывает исключение в запуск. Гейт пропускает правки, ревьюер получает довод: изменение поведения без ТЗ — находка.",
+        "en": "Records the exception in the run. The gate lets edits through; the reviewer gets the reason: a behaviour change without a spec is a finding."
+      }
+    },
+    {
+      "id": "research",
+      "kind": "agent",
+      "col": 2,
+      "row": 4,
+      "ru": "Исследовать код, документацию, логи",
+      "en": "Research the code, docs, logs",
+      "info": {
+        "ru": "Правило 41 и PLAN-3: факты выясняй сама, спрашивай предпочтения и выбор между кандидатами.",
+        "en": "Rule 41 and PLAN-3: find facts yourself; ask preferences and choices between candidates."
+      }
+    },
+    {
+      "id": "open",
+      "shape": "fork",
+      "col": 2,
+      "row": 5,
+      "ru": "Остались вопросы о результате?",
+      "en": "Open questions about the result?",
+      "info": {
+        "ru": "Воронка: цель и границы → поведение и форма → детали. ТЗ готово, когда вопросов не осталось.",
+        "en": "A funnel: goal and scope → behaviour and form → details. The spec is ready when no question is left."
+      }
+    },
+    {
+      "id": "ask",
+      "kind": "human",
+      "col": 4,
+      "row": 5,
+      "ru": "Форма вопросов: независимые вместе, зависимые следующей",
+      "en": "A question form: independent together, dependent next",
+      "info": {
+        "ru": "Правило 23: у каждого вопроса 2–4 варианта и рекомендация. Ответы — новые вводные: снова исследование.",
+        "en": "Rule 23: each question has 2–4 options and a recommendation. The answers are new inputs: research again."
+      }
+    },
+    {
+      "id": "spec",
+      "kind": "agent",
+      "col": 2,
+      "row": 6,
+      "ru": "spec.md: цель, границы, поведение, критерии приемки",
+      "en": "spec.md: goal, scope, behaviour, acceptance criteria",
+      "info": {
+        "ru": "Файл в каталоге запуска, вне репозитория. Потом он же — требования для ревьюера и основа описания PR.",
+        "en": "A file in the run's folder, outside the repository. Later it is the reviewer's requirements and the base of the PR description."
+      }
+    },
+    {
+      "id": "approvespec",
+      "shape": "fork",
+      "kind": "human",
+      "col": 2,
+      "row": 7,
+      "ru": "Форма «ТЗ»: Утверждаю?",
+      "en": "Form \"Spec\": Approve?",
+      "commands": [
+        "approved"
+      ],
+      "info": {
+        "ru": "Вопрос называет путь runs/<id>/spec.md — так хук task_gate находит запуск задачи, даже если сессия открыта в другом каталоге, и записывает ответ человека с отпечатком spec.md (форма AskUserQuestion или request_user_input; запасной путь — сообщение «утверждаю ТЗ»). Правка файла после утверждения его снимает.",
+        "en": "The question names the path runs/<id>/spec.md, so the task_gate hook finds the task's run even when the session sits in another folder, and records the person's answer with the sha256 of spec.md (AskUserQuestion or request_user_input; fallback — the message \"approve spec\"). Editing the file afterwards voids it."
+      },
+      "hooks": [
+        {
+          "script": "task_gate.py",
+          "event": "PostToolUse",
+          "agents": [
+            "claude",
+            "codex"
+          ],
+          "timeout": 10
+        },
+        {
+          "script": "task_gate.py",
+          "event": "UserPromptSubmit",
+          "agents": [
+            "claude",
+            "codex"
+          ],
+          "timeout": 10
+        }
+      ]
+    },
+    {
+      "id": "plan",
+      "kind": "agent",
+      "col": 2,
+      "row": 8,
+      "ru": "plan.md: шаги без решений исполнителя",
+      "en": "plan.md: steps that leave no decisions",
+      "statem": "plan",
+      "info": {
+        "ru": "PLAN-3: план опирается на утвержденное ТЗ. Если всплыл вопрос о результате — обратно в ТЗ.",
+        "en": "PLAN-3: the plan builds on the approved spec. A question about the result goes back to the spec."
+      }
+    },
+    {
+      "id": "approveplan",
+      "shape": "fork",
+      "kind": "human",
+      "col": 2,
+      "row": 9,
+      "ru": "Форма «План»: Утверждаю?",
+      "en": "Form \"Plan\": Approve?",
+      "info": {
+        "ru": "Так же, как ТЗ. После утверждения в Claude приходят правила build.md (после ExitPlanMode — тоже).",
+        "en": "Like the spec. After approval Claude gets the build.md rules (after ExitPlanMode too)."
+      },
+      "hooks": [
+        {
+          "script": "phase_context.py",
+          "event": "PostToolUse",
+          "agents": [
+            "claude"
+          ],
+          "timeout": 10
+        }
+      ]
+    },
+    {
+      "id": "edit",
+      "kind": "gate",
+      "col": 2,
+      "row": 10,
+      "ru": "Правки рабочей копии: гейт ждет утвержденных ТЗ и плана",
+      "en": "Working-copy edits: the gate waits for an approved spec and plan",
+      "statem": "build",
+      "info": {
+        "ru": "task_gate отклоняет Edit/Write/NotebookEdit (Claude) и apply_patch (Codex) в рабочей копии без утвержденных ТЗ и плана активного запуска или no-spec. Первая правка приносит правила build.md. shell_quoting отклоняет обратную кавычку внутри python -c \"…\". Файлы квитанций и утверждений (review-gate/, approvals.json, no-spec.json) вручную не правятся.",
+        "en": "task_gate refuses Edit/Write/NotebookEdit (Claude) and apply_patch (Codex) in a working copy without an approved spec and plan of the active run, or no-spec. The first edit brings the build.md rules. shell_quoting refuses a backtick inside python -c \"…\". Receipt and approval files (review-gate/, approvals.json, no-spec.json) are not edited by hand."
+      },
+      "hooks": [
+        {
+          "script": "task_gate.py",
+          "event": "PreToolUse",
+          "agents": [
+            "claude",
+            "codex"
+          ],
+          "timeout": 10
+        },
+        {
+          "script": "phase_context.py",
+          "event": "PreToolUse",
+          "agents": [
+            "claude"
+          ],
+          "timeout": 10
+        },
+        {
+          "script": "shell_quoting.py",
+          "event": "PreToolUse",
+          "agents": [
+            "claude"
+          ],
+          "timeout": 10
+        }
+      ]
+    },
+    {
+      "id": "tests",
+      "kind": "agent",
+      "col": 2,
+      "row": 11,
+      "ru": "Тесты и граничные случаи, коммит",
+      "en": "Tests and edge cases, commit",
+      "info": {
+        "ru": "BUILD-3, BUILD-4. На основной ветке сначала рабочая ветка (PUB-3).",
+        "en": "BUILD-3, BUILD-4. On the main branch, a working branch first (PUB-3)."
+      }
+    },
+    {
+      "id": "green",
+      "shape": "fork",
+      "col": 2,
+      "row": 12,
+      "ru": "Тесты зеленые?",
+      "en": "Tests pass?",
+      "info": {
+        "ru": "Нет — обратно к правкам.",
+        "en": "No — back to edits."
+      }
+    },
+    {
+      "id": "where",
+      "shape": "fork",
+      "col": 2,
+      "row": 13,
+      "ru": "Публиковать?",
+      "en": "Publish?",
+      "info": {
+        "ru": "PUB-3: без remote — коммит в текущую ветку; рабочий проект — только по поручению; личный — сразу publish.",
+        "en": "PUB-3: no remote — commit to the current branch; a work project — only on assignment; a personal one — publish right away."
+      }
+    },
+    {
+      "id": "local",
+      "kind": "end",
+      "col": 0,
+      "row": 13,
+      "ru": "Коммит без публикации, отчет",
+      "en": "Commit without publishing, report",
+      "statem": "report",
+      "info": {
+        "ru": "Переход build → report.",
+        "en": "The build → report transition."
+      }
+    },
+    {
+      "id": "publish",
+      "kind": "tool",
+      "col": 2,
+      "row": 14,
+      "ru": "review_evidence.py publish: тесты на HEAD и на базе, ревью по ТЗ",
+      "en": "review_evidence.py publish: tests on HEAD and the base, review against the spec",
+      "statem": "publish",
+      "commands": [
+        "publish",
+        "test",
+        "review"
+      ],
+      "consts": {
+        "SPLIT_LINES": 800
+      },
+      "info": {
+        "ru": "Одна команда (REV-2). Сначала проверяет утвержденные ТЗ и план запуска (или no-spec): без них код не уходит в PR, даже если написан мимо гейта правок. Тесты пишутся квитанцией; на коде базы хотя бы один тест должен упасть, а если базу прогнать нельзя, проверить это поручается ревьюеру. Ревью — один Codex с чек-листом, требования — ТЗ. В самом ml-setup push изменений хуков, мастера и setup-скриптов гоняет еще и Windows-наборы в ВМ (без ВМ — предупреждение).",
+        "en": "One command (REV-2). First it checks the run's approved spec and plan (or no-spec): without them no code reaches a PR, even code written past the edit gate. Tests are recorded as a receipt; on the base at least one test must fail, and when the base cannot run, the reviewer is asked to check it. The review is one Codex with the checklist, the spec is the requirements. In ml-setup itself a push that changes hooks, the wizard or the setup scripts also runs the suites in the Windows VM (without a VM, a warning)."
+      }
+    },
+    {
+      "id": "testsok",
+      "shape": "fork",
+      "col": 2,
+      "row": 15,
+      "ru": "Тесты прошли и ловят изменение?",
+      "en": "Tests pass and catch the change?",
+      "info": {
+        "ru": "Нет — исправить или добавить тест.",
+        "en": "No — fix, or add a test."
+      }
+    },
+    {
+      "id": "p01",
+      "shape": "fork",
+      "col": 2,
+      "row": 16,
+      "ru": "Подтвержденные P0–P1?",
+      "en": "Confirmed P0–P1?",
+      "consts": {
+        "BLOCKING": "P0, P1"
+      },
+      "info": {
+        "ru": "Блокируют только P0, P1 из обычной работы, подтвержденные запуском. P2 и P3 — в доработки описания PR.",
+        "en": "Only P0, P1 of ordinary use confirmed by a run block. P2 and P3 go to the PR's follow-ups."
+      }
+    },
+    {
+      "id": "round",
+      "shape": "fork",
+      "col": 4,
+      "row": 16,
+      "ru": "Кругов уже 2?",
+      "en": "Two rounds already?",
+      "consts": {
+        "MAX_ROUNDS": 2
+      },
+      "info": {
+        "ru": "Кругов не больше 2: второй смотрит только изменения после первого.",
+        "en": "At most 2 rounds: the second reads only the changes since the first."
+      }
+    },
+    {
+      "id": "decide",
+      "kind": "human",
+      "col": 4,
+      "row": 17,
+      "ru": "Человек решает: оспорить или третий круг",
+      "en": "The person decides: dispute or a third round",
+      "commands": [
+        "dispute"
+      ],
+      "info": {
+        "ru": "dispute N --reason или publish --extra-round. Без решения человека агент P1 не оспаривает.",
+        "en": "dispute N --reason or publish --extra-round. The agent does not dispute a P1 without the person."
+      }
+    },
+    {
+      "id": "pr",
+      "kind": "gate",
+      "col": 2,
+      "row": 17,
+      "ru": "push ветки и готовый PR (открытый — обновляется)",
+      "en": "Push of the branch and a ready PR (an open one is updated)",
+      "info": {
+        "ru": "Это делает publish и помечает ветку: дальше обычный git push этой ветки review_gate отклоняет, ее коммиты идут только через publish. review_gate также отклоняет push в main и ветку по умолчанию, прямые gh pr create / ready / merge, команды PUB-2 и команды, которые трогают квитанции и утверждения, — одинаково в Claude и Codex, без сети и таймеров.",
+        "en": "publish does it and marks the branch: from then on review_gate refuses a plain git push of that branch, its commits go only through publish. review_gate also refuses a push to main and the default branch, direct gh pr create / ready / merge, PUB-2 commands and commands that touch receipts and approvals — the same in Claude and Codex, without network or timers."
+      },
+      "hooks": [
+        {
+          "script": "review_gate.py",
+          "event": "PreToolUse",
+          "agents": [
+            "claude",
+            "codex"
+          ],
+          "timeout": 60
+        }
+      ]
+    },
+    {
+      "id": "mergeask",
+      "shape": "fork",
+      "kind": "human",
+      "col": 2,
+      "row": 18,
+      "ru": "Человек просит смержить?",
+      "en": "Does the person ask to merge?",
+      "info": {
+        "ru": "PUB-3: мерж только по просьбе.",
+        "en": "PUB-3: merge only on request."
+      }
+    },
+    {
+      "id": "merge",
+      "kind": "tool",
+      "col": 4,
+      "row": 18,
+      "ru": "review_evidence.py merge N",
+      "en": "review_evidence.py merge N",
+      "commands": [
+        "merge"
+      ],
+      "info": {
+        "ru": "Берет head PR с GitHub, проверяет его квитанции тестов и ревью и мержит ровно этот head.",
+        "en": "Takes the PR's head from GitHub, checks its test and review receipts and merges exactly that head."
+      }
+    },
+    {
+      "id": "report",
+      "kind": "end",
+      "col": 2,
+      "row": 19,
+      "ru": "Отчет; запуск закрыт",
+      "en": "Report; the run is closed",
+      "statem": "report",
+      "commands": [
+        "check",
+        "status"
+      ],
+      "info": {
+        "ru": "Правило 39. Переход publish → report — учетный шаг без проверки командой: качество держат publish (тесты и ревью до PR) и merge (квитанции head PR). Закрытый запуск ничего не разрешает. Остановка человеком из любого узла — узел cancel.",
+        "en": "Rule 39. The publish → report transition is a bookkeeping step with no command check: publish (tests and review before the PR) and merge (the receipts of the PR's head) hold the quality. A closed run allows nothing. A stop by the person from any node is the cancel node."
+      }
+    },
+    {
+      "id": "cancel",
+      "kind": "end",
+      "col": 0,
+      "row": 19,
+      "ru": "Отмена: человек остановил задачу",
+      "en": "Cancel: the person stopped the task",
+      "statem": "cancel",
+      "info": {
+        "ru": "Из любого узла запуска. Закрытый запуск ничего не разрешает.",
+        "en": "From any node of the run. A closed run allows nothing."
+      }
+    }
   ],
   "edges": [
-    ["msg", "kind"], ["kind", "answer", {"ru": "вопрос, мнение", "en": "question, opinion"}], ["kind", "clarify", {"ru": "неясно", "en": "unclear"}],
-    ["clarify", "msg", {"ru": "ответ", "en": "answer"}, true], ["kind", "run", {"ru": "поручение", "en": "request"}],
-    ["run", "nochange"], ["nochange", "nospec", {"ru": "да", "en": "yes"}], ["nochange", "research", {"ru": "нет", "en": "no"}],
-    ["research", "open"], ["open", "ask", {"ru": "да", "en": "yes"}], ["ask", "research", {"ru": "ответы", "en": "answers"}, true],
-    ["open", "spec", {"ru": "нет", "en": "no"}], ["spec", "approvespec"], ["approvespec", "research", {"ru": "правки", "en": "changes"}, true],
-    ["approvespec", "plan", {"ru": "утверждаю", "en": "approve"}], ["plan", "approveplan"],
-    ["approveplan", "research", {"ru": "вопрос о результате", "en": "a question about the result"}, true],
-    ["approveplan", "edit", {"ru": "утверждаю", "en": "approve"}], ["nospec", "edit"],
-    ["edit", "tests"], ["tests", "green"], ["green", "edit", {"ru": "нет", "en": "no"}, true], ["green", "where", {"ru": "да", "en": "yes"}],
-    ["where", "local", {"ru": "нет remote / нет поручения", "en": "no remote / no assignment"}], ["where", "publish", {"ru": "да", "en": "yes"}],
-    ["publish", "testsok"], ["testsok", "edit", {"ru": "нет", "en": "no"}, true], ["testsok", "p01", {"ru": "да", "en": "yes"}],
-    ["p01", "round", {"ru": "да", "en": "yes"}], ["p01", "pr", {"ru": "нет", "en": "no"}],
-    ["round", "edit", {"ru": "нет: исправить, publish снова", "en": "no: fix, publish again"}, true], ["round", "decide", {"ru": "да", "en": "yes"}],
-    ["decide", "pr", {"ru": "оспорено", "en": "disputed"}], ["decide", "edit", {"ru": "третий круг", "en": "third round"}, true],
-    ["pr", "mergeask"], ["mergeask", "merge", {"ru": "да", "en": "yes"}], ["mergeask", "report", {"ru": "нет", "en": "no"}], ["merge", "report"]
+    [
+      "msg",
+      "kind"
+    ],
+    [
+      "kind",
+      "answer",
+      {
+        "ru": "вопрос, мнение",
+        "en": "question, opinion"
+      }
+    ],
+    [
+      "kind",
+      "clarify",
+      {
+        "ru": "неясно",
+        "en": "unclear"
+      }
+    ],
+    [
+      "clarify",
+      "msg",
+      {
+        "ru": "ответ",
+        "en": "answer"
+      },
+      true
+    ],
+    [
+      "kind",
+      "run",
+      {
+        "ru": "поручение",
+        "en": "request"
+      }
+    ],
+    [
+      "run",
+      "nochange"
+    ],
+    [
+      "nochange",
+      "nospec",
+      {
+        "ru": "да",
+        "en": "yes"
+      }
+    ],
+    [
+      "nochange",
+      "research",
+      {
+        "ru": "нет",
+        "en": "no"
+      }
+    ],
+    [
+      "research",
+      "open"
+    ],
+    [
+      "open",
+      "ask",
+      {
+        "ru": "да",
+        "en": "yes"
+      }
+    ],
+    [
+      "ask",
+      "research",
+      {
+        "ru": "ответы",
+        "en": "answers"
+      },
+      true
+    ],
+    [
+      "open",
+      "spec",
+      {
+        "ru": "нет",
+        "en": "no"
+      }
+    ],
+    [
+      "spec",
+      "approvespec"
+    ],
+    [
+      "approvespec",
+      "research",
+      {
+        "ru": "правки",
+        "en": "changes"
+      },
+      true
+    ],
+    [
+      "approvespec",
+      "plan",
+      {
+        "ru": "утверждаю",
+        "en": "approve"
+      }
+    ],
+    [
+      "plan",
+      "approveplan"
+    ],
+    [
+      "approveplan",
+      "research",
+      {
+        "ru": "вопрос о результате",
+        "en": "a question about the result"
+      },
+      true
+    ],
+    [
+      "approveplan",
+      "edit",
+      {
+        "ru": "утверждаю",
+        "en": "approve"
+      }
+    ],
+    [
+      "nospec",
+      "edit"
+    ],
+    [
+      "edit",
+      "tests"
+    ],
+    [
+      "tests",
+      "green"
+    ],
+    [
+      "green",
+      "edit",
+      {
+        "ru": "нет",
+        "en": "no"
+      },
+      true
+    ],
+    [
+      "green",
+      "where",
+      {
+        "ru": "да",
+        "en": "yes"
+      }
+    ],
+    [
+      "where",
+      "local",
+      {
+        "ru": "нет remote / нет поручения",
+        "en": "no remote / no assignment"
+      }
+    ],
+    [
+      "where",
+      "publish",
+      {
+        "ru": "да",
+        "en": "yes"
+      }
+    ],
+    [
+      "publish",
+      "testsok"
+    ],
+    [
+      "testsok",
+      "edit",
+      {
+        "ru": "нет",
+        "en": "no"
+      },
+      true
+    ],
+    [
+      "testsok",
+      "p01",
+      {
+        "ru": "да",
+        "en": "yes"
+      }
+    ],
+    [
+      "p01",
+      "round",
+      {
+        "ru": "да",
+        "en": "yes"
+      }
+    ],
+    [
+      "p01",
+      "pr",
+      {
+        "ru": "нет",
+        "en": "no"
+      }
+    ],
+    [
+      "round",
+      "edit",
+      {
+        "ru": "нет: исправить, publish снова",
+        "en": "no: fix, publish again"
+      },
+      true
+    ],
+    [
+      "round",
+      "decide",
+      {
+        "ru": "да",
+        "en": "yes"
+      }
+    ],
+    [
+      "decide",
+      "pr",
+      {
+        "ru": "оспорено",
+        "en": "disputed"
+      }
+    ],
+    [
+      "decide",
+      "edit",
+      {
+        "ru": "третий круг",
+        "en": "third round"
+      },
+      true
+    ],
+    [
+      "pr",
+      "mergeask"
+    ],
+    [
+      "mergeask",
+      "merge",
+      {
+        "ru": "да",
+        "en": "yes"
+      }
+    ],
+    [
+      "mergeask",
+      "report",
+      {
+        "ru": "нет",
+        "en": "no"
+      }
+    ],
+    [
+      "merge",
+      "report"
+    ]
   ],
   "issues": [
-    {"ru": "Запись файлов через shell (sed -i, cat >) гейт не видит: это направляющий гейт, не песочница.", "en": "Writes through the shell (sed -i, cat >) are not seen by the gate: it guides the agent, it is no sandbox."},
-    {"ru": "Push в ветку открытого PR мимо publish возможен, но такой коммит агент не смержит: merge проверяет квитанции head PR.", "en": "A push to an open PR's branch outside publish is possible, but the agent cannot merge such a commit: merge checks the receipts of the PR's head."},
-    {"ru": "Квитанции и утверждения — локальные файлы без подписи: защита от ошибки агента, а не от подлога.", "en": "Receipts and approvals are local unsigned files: a guard against an agent's slip, not against forgery."},
-    {"ru": "Проверки переходов ранбука запускают python3 через shell: на Windows без системного Python и POSIX-оболочки они не пройдут (доработка).", "en": "The runbook's transition checks run python3 through the shell: on Windows without a system Python and a POSIX shell they fail (a follow-up)."},
-    {"ru": "Linux и Windows проверяются в ВМ по запросу, а не на каждом push.", "en": "Linux and Windows are checked in VMs on request, not on every push."}
+    {
+      "ru": "Квитанции и утверждения — локальные файлы пользователя, под которым работает и агент. Хуки не дают править их инструментами и командами, но от агента с теми же правами, который нарочно прячет запись, на той же машине защиты нет: это защита от промаха, не от злого умысла.",
+      "en": "Receipts and approvals are local files of the same user the agent runs as. The hooks keep tools and commands from editing them, but an agent with the same rights that hides a write on purpose cannot be stopped on the same machine: a guard against a slip, not against intent."
+    }
   ]
 }
 </script>

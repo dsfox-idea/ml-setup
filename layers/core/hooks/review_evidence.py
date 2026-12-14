@@ -727,10 +727,15 @@ class EvidenceCommands:
         print(tr(self.PUBLISH_RULES) + "\n")
         if not runners:
             raise EvidenceError("publish needs --tests '<runner>' (repeat it for every suite)")
+        # Code written past the edit gate (through the shell) reaches no PR without the person's approval either.
+        task_run = TaskRun.active(self.repository.root)
+        if task_run is None:
+            raise EvidenceError(tr("нет активного запуска StateM: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>"))
+        if not task_run.ready_to_edit():
+            raise EvidenceError(tr("publish остановлен: в запуске {run} не утверждены ТЗ и план (и нет no-spec)", run=str(task_run.directory)))
         requirements = description
         if requirements is None:
-            run = TaskRun.active(self.repository.root)
-            requirements = run.path("spec") if run and run.digest("spec") else None
+            requirements = task_run.path("spec") if task_run.digest("spec") else None
         if requirements is None:
             raise EvidenceError(tr("нет ТЗ для ревьюера: ни spec.md активного запуска, ни --description FILE"))
         head = self.repository.head()
