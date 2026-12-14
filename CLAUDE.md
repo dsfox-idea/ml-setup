@@ -21,7 +21,7 @@ stronger wording.
 | The task-pane list stays current: Claude is reminded after 15 tool calls without a change, after a commit, push, PR or StateM step, and once after an approved plan (BUILD-8) | `plugins/task-pane/hooks/logic.ts` (`Nudge`); `claude plugin test plugins/task-pane` |
 | No backtick inside a double-quoted interpreter script | `layers/core/hooks/shell_quoting.py` |
 | Every Russian text of the hooks has an English one with the same fields; marks the hooks search for are found in either language | `layers/core/hooks/test_hook_text.py` |
-| `docs/pipeline.html` shows every hook of the core layer, the flow's constants and the pre-push suites, in Russian and English | `tests/test_pipeline_page.py` |
+| `docs/pipeline.html` draws the path of a task: every hook of the core layer, every node of the dev-task runbook, every `review_evidence.py` command and the flow's constants, in Russian and English | `tests/test_pipeline_page.py` |
 | A push does not run a suite again when a clean HEAD already has a passing receipt of the same command | `tests/test_publication_checks.py` |
 
 Verification runs locally: `.claude/skills/verify-ml-setup` (both suites, a dry run on macOS, a Linux VM, a Windows VM).

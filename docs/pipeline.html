@@ -3,307 +3,308 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ml-setup: the path of a change</title>
-<!-- Kept current by tests/test_pipeline_page.py: every hook of layers/core/layer.json, the flow's constants and the
-     pre-push suites must be on this page, in both languages. Edit the page together with the code. -->
+<title>ml-setup: the path of a task</title>
 <style>
-  :root {
-    --bg: #f7f7f5; --card: #ffffff; --ink: #1d1d1f; --muted: #5f6368; --line: #d9d9d4;
-    --claude: #c15f3c; --codex: #2f7d5b; --human: #2f5fb3; --block: #b3261e; --pass: #3d7a33; --chip: #efefeb;
-  }
+  :root { --bg:#f7f7f5; --card:#fff; --ink:#1d1d1f; --muted:#5f6368; --line:#c9c9c3; --band:#efefe9;
+          --human:#2f5fb3; --agent:#1d1d1f; --gate:#b3261e; --tool:#2f7d5b; --issue:#d93025; }
   @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #161618; --card: #202023; --ink: #ececea; --muted: #a2a2a6; --line: #36363a;
-      --claude: #e08a66; --codex: #5fbf92; --human: #7fa6ee; --block: #f07a72; --pass: #8cc97f; --chip: #2c2c30;
-    }
-  }
-  html[data-lang="ru"] [lang="en"], html[data-lang="en"] [lang="ru"] { display: none; }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink);
-         font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-  main { max-width: 980px; margin: 0 auto; padding: 32px 20px 64px; }
-  header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-  h1 { font-size: 26px; margin: 0 0 4px; }
-  h2 { font-size: 19px; margin: 40px 0 12px; }
-  .lead { color: var(--muted); margin: 0; }
-  button.lang { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 8px;
-                padding: 6px 12px; font: inherit; cursor: pointer; white-space: nowrap; }
-  .legend { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 20px 0 8px; color: var(--muted); font-size: 13px; }
-  .legend span { display: inline-flex; align-items: center; gap: 6px; }
-  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
-  ol.flow { list-style: none; margin: 0; padding: 0; position: relative; }
-  ol.flow::before { content: ""; position: absolute; left: 17px; top: 8px; bottom: 8px; width: 2px; background: var(--line); }
-  ol.flow > li { position: relative; padding-left: 52px; margin: 0 0 14px; }
-  .num { position: absolute; left: 0; top: 10px; width: 36px; height: 36px; border-radius: 50%; background: var(--card);
-         border: 2px solid var(--line); display: grid; place-items: center; font-weight: 600; font-size: 14px; }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
-  .card h3 { margin: 0 0 6px; font-size: 16px; }
-  .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
-  .chip { font-size: 12px; border-radius: 999px; padding: 2px 9px; background: var(--chip); color: var(--muted); }
-  .who-human { color: var(--human); } .who-claude { color: var(--claude); } .who-codex { color: var(--codex); }
-  .hook { font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; border-radius: 6px; padding: 1px 7px;
-          border: 1px solid var(--line); background: var(--chip); }
-  .hook .agent-claude { color: var(--claude); } .hook .agent-codex { color: var(--codex); }
-  .blocks { color: var(--block); font-weight: 600; } .passes { color: var(--pass); }
-  .time { font-variant-numeric: tabular-nums; }
-  details { margin-top: 8px; color: var(--muted); }
-  details summary { cursor: pointer; }
-  details p, details ul { margin: 6px 0 0; }
-  code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--chip); border-radius: 4px; padding: 0 4px; }
-  table { border-collapse: collapse; width: 100%; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { font-weight: 600; color: var(--muted); font-size: 13px; }
-  td.n { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .statem { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
-  .node { border: 1px solid var(--line); background: var(--chip); border-radius: 8px; padding: 2px 10px; font-size: 13px; }
-  .arrow { color: var(--muted); }
-  ul.gaps li { margin-bottom: 6px; }
-  footer { margin-top: 40px; color: var(--muted); font-size: 13px; }
+    :root { --bg:#161618; --card:#202023; --ink:#ececea; --muted:#a2a2a6; --line:#4a4a50; --band:#1c1c1f;
+            --human:#7fa6ee; --agent:#ececea; --gate:#f07a72; --tool:#5fbf92; --issue:#ff6b5e; } }
+  html[data-lang="ru"] [lang="en"], html[data-lang="en"] [lang="ru"] { display:none; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  header { display:flex; justify-content:space-between; gap:16px; padding:20px 24px 8px; }
+  h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:18px; margin:28px 0 10px; }
+  .lead { color:var(--muted); margin:0; max-width:900px; }
+  button.lang { border:1px solid var(--line); background:var(--card); color:var(--ink); border-radius:8px; padding:6px 12px; cursor:pointer; height:34px; }
+  .legend { display:flex; flex-wrap:wrap; gap:6px 18px; padding:0 24px 8px; color:var(--muted); font-size:13px; }
+  .legend i { display:inline-block; width:14px; height:10px; border:2px solid; border-radius:3px; margin-right:6px; vertical-align:-1px; }
+  .layout { padding:0 24px 24px; }
+  .canvas { overflow:auto; background:var(--card); border:1px solid var(--line); border-radius:12px; }
+  aside { position:fixed; right:20px; bottom:20px; width:340px; max-height:60vh; overflow:auto; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; box-shadow:0 6px 24px rgba(0,0,0,.15); z-index:2; }
+  aside h3 { margin:0 0 8px; font-size:15px; } aside p { margin:6px 0; } aside .hint { color:var(--muted); }
+  aside code, .issues code { font:12px ui-monospace,Menlo,monospace; background:var(--band); border-radius:4px; padding:0 4px; }
+  svg text { fill:var(--ink); font-size:12px; }
+  .node { cursor:pointer; } .node:hover rect, .node:hover polygon { stroke-width:3; }
+  .node.sel rect, .node.sel polygon { stroke-width:3.5; }
+  .edge path { fill:none; stroke:var(--muted); stroke-width:1.4; }
+  .edge.back path { stroke-dasharray:5 4; }
+  .edge text { fill:var(--muted); font-size:11px; }
+  .band text { fill:var(--muted); font-size:12px; font-weight:600; }
+  .issues { padding:0 24px 40px; max-width:1100px; }
+  .issues ol { padding-left:0; list-style:none; }
+  .issues li { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 14px 10px 46px; margin-bottom:8px; position:relative; }
+  .issues li b.n { position:absolute; left:12px; top:10px; width:22px; height:22px; border-radius:50%; background:var(--issue); color:#fff; display:grid; place-items:center; font-size:12px; }
 </style>
 </head>
 <body>
-<main>
-  <header>
-    <div>
-      <h1><span lang="ru">ml-setup: путь изменения</span><span lang="en">ml-setup: the path of a change</span></h1>
-      <p class="lead">
-        <span lang="ru">От задачи до кода в <code>~/.claude</code> и <code>~/.codex</code>: кто действует, какой хук срабатывает, что блокирует и сколько это стоит.</span>
-        <span lang="en">From a task to code in <code>~/.claude</code> and <code>~/.codex</code>: who acts, which hook fires, what blocks and what it costs.</span>
-      </p>
-    </div>
-    <button class="lang" id="lang" type="button" title="Русский / English"><span lang="ru">EN</span><span lang="en">RU</span></button>
-  </header>
-
-  <div class="legend">
-    <span><i class="dot" style="background: var(--human)"></i><span lang="ru">человек</span><span lang="en">person</span></span>
-    <span><i class="dot" style="background: var(--claude)"></i>Claude Code</span>
-    <span><i class="dot" style="background: var(--codex)"></i>Codex</span>
-    <span><span class="blocks">■</span> <span lang="ru">блокирует</span><span lang="en">blocks</span></span>
-    <span><code>hook.py</code> <span lang="ru">хук: событие, агенты, тайм-аут</span><span lang="en">hook: event, agents, timeout</span></span>
+<header>
+  <div>
+    <h1><span lang="ru">Путь задачи по правилам, которые ставит ml-setup</span><span lang="en">The path of a task under the rules ml-setup installs</span></h1>
+    <p class="lead"><span lang="ru">От сообщения человека до результата: действия агента, развилки с условиями, решения человека и хуки, которые разрешают или отклоняют шаг. Одинаково в Claude Code и Codex. Клик по кубику — какое правило, хук или команда за ним стоит.</span>
+    <span lang="en">From a person's message to the result: the agent's actions, forks with their conditions, the person's decisions and the hooks that allow or refuse a step. The same in Claude Code and Codex. Click a box to see the rule, hook or command behind it.</span></p>
   </div>
-
-  <ol class="flow">
-    <li data-step="task">
-      <div class="num">1</div>
-      <div class="card">
-        <h3><span lang="ru">Задача и план</span><span lang="en">Task and plan</span></h3>
-        <div>
-          <span lang="ru"><b class="who-human">Человек</b> ставит задачу. В режиме плана агент получает правила планирования, после утверждения плана — правила реализации и подсказку про StateM.</span>
-          <span lang="en"><b class="who-human">A person</b> sets the task. In plan mode the agent gets the planning rules; after the plan is approved, the build rules and a StateM hint.</span>
-        </div>
-        <div class="row">
-          <span class="hook" data-hook="phase_context.py" data-event="UserPromptSubmit" data-agents="claude" data-timeout="10">phase_context.py · UserPromptSubmit · <span class="agent-claude">claude</span> · 10 s</span>
-          <span class="hook" data-hook="phase_context.py" data-event="PostToolUse" data-agents="claude" data-timeout="10">phase_context.py · PostToolUse ExitPlanMode · <span class="agent-claude">claude</span> · 10 s</span>
-          <span class="hook" data-hook="phase_context.py" data-event="SessionStart" data-agents="claude" data-timeout="10">phase_context.py · SessionStart · <span class="agent-claude">claude</span> · 10 s</span>
-        </div>
-        <details>
-          <summary><span lang="ru">Подробнее</span><span lang="en">More</span></summary>
-          <p><span lang="ru">Каждая фаза показывается один раз за сессию; после сжатия контекста — снова. У Codex хуков фаз нет: правила фаз записаны прямо в <code>AGENTS.md</code>.</span>
-             <span lang="en">Each phase is shown once per session, and again after the context is compacted. Codex has no phase hooks: its phase rules are inline in <code>AGENTS.md</code>.</span></p>
-        </details>
-      </div>
-    </li>
-
-    <li data-step="code">
-      <div class="num">2</div>
-      <div class="card">
-        <h3><span lang="ru">Код</span><span lang="en">Code</span></h3>
-        <div>
-          <span lang="ru"><b class="who-claude">Агент</b> пишет код в рабочей ветке. Первая правка файла приносит правила реализации; обратная кавычка внутри <code>python -c "…"</code> <span class="blocks">отклоняется</span>, потому что shell выполнил бы ее как команду.</span>
-          <span lang="en"><b class="who-claude">The agent</b> writes code on a working branch. The first file edit brings the build rules; a backtick inside <code>python -c "…"</code> is <span class="blocks">refused</span>, since the shell would run it as a command.</span>
-        </div>
-        <div class="row">
-          <span class="hook" data-hook="phase_context.py" data-event="PreToolUse" data-agents="claude" data-timeout="10">phase_context.py · PreToolUse Edit|Write|Bash|… · <span class="agent-claude">claude</span> · 10 s</span>
-          <span class="hook" data-hook="shell_quoting.py" data-event="PreToolUse" data-agents="claude" data-timeout="10">shell_quoting.py · PreToolUse Bash · <span class="agent-claude">claude</span> · 10 s</span>
-        </div>
-      </div>
-    </li>
-
-    <li data-step="test">
-      <div class="num">3</div>
-      <div class="card">
-        <h3><span lang="ru">Запись прогона тестов</span><span lang="en">Recorded test run</span></h3>
-        <div>
-          <span lang="ru"><code>review_evidence.py test -- &lt;раннер&gt;</code> сам прогоняет тесты на HEAD и пишет квитанцию. Затем прогоняет их на коде базы: хотя бы один тест должен там упасть, иначе тесты не проверяют изменение (для рефакторинга — <code>--no-behavior-change "&lt;почему&gt;"</code>).</span>
-          <span lang="en"><code>review_evidence.py test -- &lt;runner&gt;</code> runs the tests on HEAD itself and writes a receipt. Then it runs them on the base code: at least one test must fail there, or the tests do not check the change (a refactoring: <code>--no-behavior-change "&lt;why&gt;"</code>).</span>
-        </div>
-        <div class="row"><span class="chip time"><span lang="ru">≈ 4 мин на оба набора ml-setup с базой</span><span lang="en">≈ 4 min for both ml-setup suites with the base</span></span></div>
-      </div>
-    </li>
-
-    <li data-step="review">
-      <div class="num">4</div>
-      <div class="card">
-        <h3><span lang="ru">Независимое ревью</span><span lang="en">Independent review</span></h3>
-        <div>
-          <span lang="ru"><code>review_evidence.py review --requirements &lt;описание PR&gt;</code>: один Codex с высоким усилием и чек-листом сетапа (без Codex — Claude). Ревьюер видит код и Markdown. <span class="blocks">Блокируют</span> только <span data-const="BLOCKING">P0, P1</span>, подтвержденные запуском; P2 и P3 уходят в доработки описания PR и в нем не исправляются.</span>
-          <span lang="en"><code>review_evidence.py review --requirements &lt;PR description&gt;</code>: one Codex at high effort with the setup's checklist (without Codex, Claude). The reviewer sees code and Markdown. Only <span data-const="BLOCKING">P0, P1</span> confirmed by a run <span class="blocks">block</span>; P2 and P3 go to the PR's follow-ups and are not fixed in it.</span>
-        </div>
-        <div class="row">
-          <span class="chip"><span lang="ru">кругов не больше</span><span lang="en">rounds at most</span> <b data-const="MAX_ROUNDS">2</b></span>
-          <span class="chip"><span lang="ru">дифф до</span><span lang="en">diff up to</span> <b data-const="SPLIT_LINES">800</b> <span lang="ru">строк кода</span><span lang="en">lines of code</span></span>
-          <span class="chip time"><span lang="ru">≈ 2–3 мин на круг</span><span lang="en">≈ 2–3 min a round</span></span>
-        </div>
-        <details>
-          <summary><span lang="ru">Подробнее</span><span lang="en">More</span></summary>
-          <ul>
-            <li><span lang="ru">Второй круг смотрит только изменения после первого и проверяет исправления P0–P1. P0–P1 после второго круга решает человек: <code>dispute N --reason</code> или <code>--extra-round</code>.</span><span lang="en">The second round reads only the changes since the first and checks the P0–P1 fixes. P0–P1 left after it are the person's call: <code>dispute N --reason</code> or <code>--extra-round</code>.</span></li>
-            <li><span lang="ru">Квитанция привязана к дайджесту кода: правка только документов или тестов после ревью ее сохраняет.</span><span lang="en">The receipt is bound to the code's digest: an edit of documents or tests alone after the review keeps it.</span></li>
-            <li><span lang="ru">Дифф больше лимита — раздели на PR или <code>--large-diff "&lt;почему&gt;"</code>.</span><span lang="en">A diff over the limit: split it into PRs, or <code>--large-diff "&lt;why&gt;"</code>.</span></li>
-          </ul>
-        </details>
-      </div>
-    </li>
-
-    <li data-step="commit">
-      <div class="num">5</div>
-      <div class="card">
-        <h3><span lang="ru">Коммит</span><span lang="en">Commit</span></h3>
-        <div>
-          <span lang="ru">Первая публикующая команда в сессии (commit, push, PR) <span class="blocks">отклоняется один раз</span> с правилами публикации и ревью; агент читает их и повторяет команду.</span>
-          <span lang="en">The first publishing command of a session (commit, push, PR) is <span class="blocks">refused once</span> with the publishing and review rules; the agent reads them and repeats the command.</span>
-        </div>
-      </div>
-    </li>
-
-    <li data-step="push">
-      <div class="num">6</div>
-      <div class="card">
-        <h3>Push</h3>
-        <div>
-          <span lang="ru">Push в main, master или ветку remote по умолчанию <span class="blocks">отклоняется</span>: код попадает туда только через PR. Push в ветку открытого PR требует квитанции тестов на HEAD. В самом ml-setup pre-push гоняет оба набора тестов (набор с готовой квитанцией этого коммита не гоняется повторно) и gitleaks.</span>
-          <span lang="en">A push to main, master or the remote's default branch is <span class="blocks">refused</span>: code reaches it only through a PR. A push to an open PR's branch needs a test receipt for HEAD. In ml-setup itself, pre-push runs both test suites (a suite with a receipt of this commit is not run again) and gitleaks.</span>
-        </div>
-        <div class="row">
-          <span class="hook" data-hook="review_gate.py" data-event="PreToolUse" data-agents="claude codex" data-timeout="60">review_gate.py · PreToolUse Bash · <span class="agent-claude">claude</span> <span class="agent-codex">codex</span> · 60 s</span>
-          <span class="chip">pre-push: <code data-suite="tests">tests</code> <code data-suite="layers/core/hooks">layers/core/hooks</code></span>
-        </div>
-        <details>
-          <summary><span lang="ru">Подробнее</span><span lang="en">More</span></summary>
-          <p><span lang="ru">Исключения: первый push в пустой remote и репозитории из <code>direct_push_repos</code> или с темой <code>agent-direct-push</code> (ее добавляет только человек). Запись кода через <code>gh api</code> отклоняется.</span>
-             <span lang="en">Exceptions: the first push to an empty remote, and repositories in <code>direct_push_repos</code> or with the <code>agent-direct-push</code> topic (only a person adds it). Writing code through <code>gh api</code> is refused.</span></p>
-        </details>
-      </div>
-    </li>
-
-    <li data-step="draft">
-      <div class="num">7</div>
-      <div class="card">
-        <h3><span lang="ru">Черновик PR</span><span lang="en">Draft PR</span></h3>
-        <div>
-          <span lang="ru"><code>gh pr create --draft</code> проходит свободно. Прямой <code>gh pr create</code> <span class="blocks">отклоняется</span>: до создания PR его дифф можно только угадать.</span>
-          <span lang="en"><code>gh pr create --draft</code> goes through. A direct <code>gh pr create</code> is <span class="blocks">refused</span>: before the PR exists its diff can only be guessed.</span>
-        </div>
-      </div>
-    </li>
-
-    <li data-step="ready">
-      <div class="num">8</div>
-      <div class="card">
-        <h3><span lang="ru">Публикация: gh pr ready</span><span lang="en">Publication: gh pr ready</span></h3>
-        <div>
-          <span lang="ru"><code>gh pr ready N</code> проходит, только если есть ревью ровно того диффа, который PR имеет на GitHub (или всего стека), без неоспоренных P0–P1, и квитанция тестов на HEAD. Хук сам ревьюера не запускает и укладывается в <b data-const="DEADLINE">50</b> с, иначе <span class="blocks">отклоняет</span>.</span>
-          <span lang="en"><code>gh pr ready N</code> goes through only with a review of exactly the diff the PR has on GitHub (or of its whole stack), without undisputed P0–P1, and a test receipt for HEAD. The hook runs no reviewer and decides within <b data-const="DEADLINE">50</b> s, or <span class="blocks">refuses</span>.</span>
-        </div>
-      </div>
-    </li>
-
-    <li data-step="merge">
-      <div class="num">9</div>
-      <div class="card">
-        <h3><span lang="ru">Мерж</span><span lang="en">Merge</span></h3>
-        <div>
-          <span lang="ru">Только по просьбе <b class="who-human">человека</b>: в Claude Code хук спрашивает подтверждение, в Codex <span class="blocks">отклоняет</span>, и мержит человек. CI на GitHub нет: проверки идут локально.</span>
-          <span lang="en">Only at <b class="who-human">a person's</b> request: in Claude Code the hook asks for confirmation, in Codex it <span class="blocks">refuses</span> and a person merges. There is no CI on GitHub: checks run locally.</span>
-        </div>
-      </div>
-    </li>
-
-    <li data-step="install">
-      <div class="num">10</div>
-      <div class="card">
-        <h3><span lang="ru">Установка мастером</span><span lang="en">Install with the wizard</span></h3>
-        <div>
-          <span lang="ru"><code>./setup.sh install</code> (Windows: <code>setup.ps1</code>) копирует правила, фазы, хуки и StateM в <code>~/.claude</code> и <code>~/.codex</code> и регистрирует хуки. Повторный запуск ничего не меняет, если ничего не изменилось; удаленные из сетапа файлы и хуки уходят.</span>
-          <span lang="en"><code>./setup.sh install</code> (Windows: <code>setup.ps1</code>) copies the rules, phases, hooks and StateM to <code>~/.claude</code> and <code>~/.codex</code> and registers the hooks. A rerun changes nothing when nothing changed; files and hooks dropped from the setup go away.</span>
-        </div>
-      </div>
-    </li>
-
-    <li data-step="verify">
-      <div class="num">11</div>
-      <div class="card">
-        <h3><span lang="ru">Проверка на других ОС</span><span lang="en">Check on other systems</span></h3>
-        <div>
-          <span lang="ru">Скилл <code>verify-ml-setup</code>: оба набора и пробный запуск на macOS, установка в Linux-ВМ, наборы, живой хук и установка в Windows-ВМ (<code>windows.sh</code>). Запускается по запросу перед мержем изменений хуков, кодировок, путей и мастера.</span>
-          <span lang="en">The <code>verify-ml-setup</code> skill: both suites and a dry run on macOS, an install in a Linux VM, the suites, a live hook and an install in a Windows VM (<code>windows.sh</code>). Run on request before merging changes to hooks, encodings, paths and the wizard.</span>
-        </div>
-      </div>
-    </li>
-  </ol>
-
-  <h2><span lang="ru">StateM: многошаговая задача</span><span lang="en">StateM: a multi-step task</span></h2>
-  <div class="card" data-step="statem">
-    <div class="statem">
-      <span class="node">spec</span><span class="arrow">→</span><span class="node">plan</span><span class="arrow">→</span>
-      <span class="node">build</span><span class="arrow">→</span><span class="node">publish</span><span class="arrow">→</span><span class="node">report</span>
-    </div>
-    <div>
-      <span lang="ru">Ранбук <code>dev-task</code>: переход из plan требует сохраненного плана, из verify — квитанции тестов (<code>check test</code>), из review — тестов и ревью (<code>check all</code>). Пока запуск этой сессии не в конечном узле, Claude не может остановиться.</span>
-      <span lang="en">The <code>dev-task</code> runbook: leaving plan needs a saved plan, verify a test receipt (<code>check test</code>), review tests and a review (<code>check all</code>). While this session's run is not in a final state, Claude cannot stop.</span>
-    </div>
-    <div class="row">
-      <span class="hook" data-hook="statem_stop.py" data-event="Stop" data-agents="claude" data-timeout="30">statem_stop.py · Stop · <span class="agent-claude">claude</span> · 30 s</span>
-      <span class="hook" data-hook="task_gate.py" data-event="UserPromptSubmit" data-agents="claude codex" data-timeout="10">task_gate.py · UserPromptSubmit · <span class="agent-claude">claude</span> <span class="agent-codex">codex</span> · 10 s</span>
-      <span class="hook" data-hook="task_gate.py" data-event="PostToolUse" data-agents="claude codex" data-timeout="10">task_gate.py · PostToolUse AskUserQuestion / request_user_input · <span class="agent-claude">claude</span> <span class="agent-codex">codex</span> · 10 s</span>
-      <span class="hook" data-hook="task_gate.py" data-event="PreToolUse" data-agents="claude codex" data-timeout="10">task_gate.py · PreToolUse Edit|Write / apply_patch · <span class="agent-claude">claude</span> <span class="agent-codex">codex</span> · 10 s</span>
-    </div>
-  </div>
-
-  <h2><span lang="ru">Сколько это стоит</span><span lang="en">What it costs</span></h2>
-  <table data-step="costs">
-    <tr>
-      <th></th>
-      <th><span lang="ru">раньше</span><span lang="en">before</span></th>
-      <th><span lang="ru">сейчас</span><span lang="en">now</span></th>
-    </tr>
-    <tr><td><span lang="ru">минут ревью на PR (панель из трех → один Codex, 12.12)</span><span lang="en">review minutes per PR (a panel of three → one Codex, 12 Dec)</span></td><td class="n">17–111</td><td class="n">2–8</td></tr>
-    <tr><td><span lang="ru">кругов на PR</span><span lang="en">rounds per PR</span></td><td class="n"><span lang="ru">до 5–6</span><span lang="en">up to 5–6</span></td><td class="n">1–2</td></tr>
-    <tr><td><span lang="ru">находок P1 / P2 на PR</span><span lang="en">P1 / P2 findings per PR</span></td><td class="n">2–27 / 4–52</td><td class="n">0–1 / 0–11</td></tr>
-    <tr><td><span lang="ru">тесты на коммит в ml-setup (pre-push берет готовую квитанцию, 13.12)</span><span lang="en">tests per commit in ml-setup (pre-push reuses the receipt, 13 Dec)</span></td><td class="n"><span lang="ru">≈ 8 мин: три прогона</span><span lang="en">≈ 8 min: three runs</span></td><td class="n"><span lang="ru">≈ 4 мин: один прогон с базой</span><span lang="en">≈ 4 min: one run with the base</span></td></tr>
-  </table>
-  <p class="lead"><span lang="ru">Замеры по квитанциям ревью и тестов на 2026-12-13.</span><span lang="en">Measured from the review and test receipts as of 2026-12-13.</span></p>
-
-  <h2><span lang="ru">Что флоу не проверяет</span><span lang="en">What the flow does not check</span></h2>
-  <ul class="gaps" data-step="gaps">
-    <li><span lang="ru">Push в ветку уже открытого PR требует только тестов, а при мерже ревью последнего коммита не проверяется — сознательный выбор ради скорости.</span><span lang="en">A push to an open PR's branch needs tests only, and the merge does not check the review of the last commit: a deliberate trade for speed.</span></li>
-    <li><span lang="ru">Находка P0–P1 в документе PR с кодом: исправление документа не меняет дайджест, поэтому ее закрывают <code>dispute N --reason "исправлено в &lt;коммит&gt;"</code>.</span><span lang="en">A P0–P1 in a document of a PR with code: fixing the document keeps the digest, so it is closed with <code>dispute N --reason "fixed in &lt;commit&gt;"</code>.</span></li>
-    <li><span lang="ru">Квитанции — локальные файлы в <code>~/.claude/review-gate</code>, не подписанные: защита от ошибки агента, а не от подлога.</span><span lang="en">Receipts are local, unsigned files in <code>~/.claude/review-gate</code>: a guard against an agent's slip, not against forgery.</span></li>
-    <li><span lang="ru">Прогон на базе, который нельзя выполнить (нет копии базы, нет общей базы), принимается.</span><span lang="en">A base run that cannot be done (no copy of the base, no common base) is accepted.</span></li>
-    <li><span lang="ru">Linux и Windows проверяются в ВМ по запросу, а не на каждом push.</span><span lang="en">Linux and Windows are checked in VMs on request, not on every push.</span></li>
-  </ul>
-
-  <footer>
-    <span lang="ru">Источник правды — код: <code>layers/core/layer.json</code>, <code>layers/core/hooks</code>, <code>.githooks</code>. Тест <code>tests/test_pipeline_page.py</code> сверяет с ним эту страницу.</span>
-    <span lang="en">The code is the source of truth: <code>layers/core/layer.json</code>, <code>layers/core/hooks</code>, <code>.githooks</code>. <code>tests/test_pipeline_page.py</code> checks this page against it.</span>
-  </footer>
-</main>
+  <button class="lang" id="lang" type="button" title="Русский / English"><span lang="ru">EN</span><span lang="en">RU</span></button>
+</header>
+<div class="legend">
+  <span><i style="border-color:var(--human)"></i><span lang="ru">человек</span><span lang="en">person</span></span>
+  <span><i style="border-color:var(--agent)"></i><span lang="ru">агент</span><span lang="en">agent</span></span>
+  <span><i style="border-color:var(--tool)"></i><span lang="ru">команда review_evidence.py</span><span lang="en">review_evidence.py command</span></span>
+  <span><i style="border-color:var(--gate)"></i><span lang="ru">хук: разрешает или отклоняет</span><span lang="en">hook: allows or refuses</span></span>
+  <span>◇ <span lang="ru">развилка</span><span lang="en">fork</span></span>
+  <span>- - → <span lang="ru">возврат назад</span><span lang="en">going back</span></span>
+  <span><b style="color:var(--gate)">H</b> <span lang="ru">на шаге стоит хук</span><span lang="en">a hook stands at this step</span></span>
+</div>
+<div class="layout">
+  <div class="canvas"><svg id="map" xmlns="http://www.w3.org/2000/svg"></svg></div>
+  <aside id="info">
+    <h3><span lang="ru">Подробности</span><span lang="en">Details</span></h3>
+    <p class="hint"><span lang="ru">Нажми на кубик или ромб.</span><span lang="en">Click a box or a fork.</span></p>
+  </aside>
+</div>
+<section class="issues">
+  <h2><span lang="ru">Чего путь не проверяет</span><span lang="en">What the path does not check</span></h2>
+  <ol id="issues"></ol>
+</section>
+<!-- The model of the path. tests/test_pipeline_page.py keeps it equal to the code: every hook of
+     layers/core/layer.json, every node of the dev-task runbook, every review_evidence.py command, the flow's
+     constants, both languages. Change it together with the rules and hooks. -->
+<script type="application/json" id="model">
+{
+  "bands": [
+    {"from": 0, "to": 2, "ru": "Запрос", "en": "Request"},
+    {"from": 3, "to": 7, "ru": "ТЗ", "en": "Spec"},
+    {"from": 8, "to": 9, "ru": "План", "en": "Plan"},
+    {"from": 10, "to": 12, "ru": "Реализация", "en": "Build"},
+    {"from": 13, "to": 17, "ru": "Публикация", "en": "Publish"},
+    {"from": 18, "to": 19, "ru": "Мерж и отчет", "en": "Merge and report"}
+  ],
+  "nodes": [
+    {"id": "msg", "kind": "human", "col": 2, "row": 0, "ru": "Человек пишет сообщение", "en": "A person writes a message",
+     "info": {"ru": "Правила уже в контексте: CLAUDE.md (Claude) или AGENTS.md (Codex) с блоком ml-setup. В режиме плана Claude получает правила plan.md, после сжатия контекста фазы показываются заново.", "en": "The rules are already in context: CLAUDE.md (Claude) or AGENTS.md (Codex) with the ml-setup block. In plan mode Claude gets the plan.md rules; after compaction the phases are shown again."},
+     "hooks": [{"script": "phase_context.py", "event": "UserPromptSubmit", "agents": ["claude"], "timeout": 10},
+               {"script": "phase_context.py", "event": "SessionStart", "agents": ["claude"], "timeout": 10}]},
+    {"id": "kind", "shape": "fork", "col": 2, "row": 1, "ru": "Вопрос или поручение?", "en": "A question or a request?",
+     "info": {"ru": "Правило 28: «сделай X» — делать; «почему X», «что думаешь», проблема без просьбы — оценить и остановиться; сомнение — один вопрос.", "en": "Rule 28: 'do X' — do it; 'why X', 'what do you think', a problem without a request — assess and stop; in doubt — one question."}},
+    {"id": "answer", "kind": "end", "col": 0, "row": 1, "ru": "Ответить или оценить и остановиться", "en": "Answer or assess, then stop",
+     "info": {"ru": "Правило 28: правок без просьбы нет.", "en": "Rule 28: no edits without a request."}},
+    {"id": "clarify", "kind": "human", "col": 4, "row": 1, "ru": "Один уточняющий вопрос", "en": "One clarifying question",
+     "info": {"ru": "Ответ человека возвращает к разбору сообщения.", "en": "The answer goes back to reading the message."}},
+    {"id": "run", "kind": "agent", "col": 2, "row": 2, "ru": "Запуск StateM dev-task: узел spec", "en": "A StateM dev-task run: node spec", "statem": "spec",
+     "info": {"ru": "Каждое поручение, которое меняет файлы рабочей копии: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>. Пока запуск не в report или cancel, Stop-хук не дает Claude закончить работу. Человек может остановить задачу из любого узла — узел cancel.", "en": "Every request that changes working-copy files: statem start ~/.claude/statem/dev-task.yaml --run-id <task>. Until the run reaches report or cancel, the Stop hook keeps Claude working. The person can stop the task from any node: the cancel node."},
+     "hooks": [{"script": "statem_stop.py", "event": "Stop", "agents": ["claude"], "timeout": 30}]},
+    {"id": "nochange", "shape": "fork", "col": 2, "row": 3, "ru": "Поведение не меняется?", "en": "Does behaviour stay the same?",
+     "info": {"ru": "Опечатка, переименование, рефакторинг без смены поведения: ТЗ и план не нужны, агент записывает довод, ревьюер его проверит.", "en": "A typo, a rename, a refactoring that keeps behaviour: no spec or plan; the agent records the reason and the reviewer checks it."}},
+    {"id": "nospec", "kind": "tool", "col": 4, "row": 3, "ru": "review_evidence.py no-spec «почему»", "en": "review_evidence.py no-spec \"why\"", "commands": ["no-spec"],
+     "info": {"ru": "Записывает исключение в запуск. Гейт пропускает правки, ревьюер получает довод: изменение поведения без ТЗ — находка.", "en": "Records the exception in the run. The gate lets edits through; the reviewer gets the reason: a behaviour change without a spec is a finding."}},
+    {"id": "research", "kind": "agent", "col": 2, "row": 4, "ru": "Исследовать код, документацию, логи", "en": "Research the code, docs, logs",
+     "info": {"ru": "Правило 41 и PLAN-3: факты выясняй сама, спрашивай предпочтения и выбор между кандидатами.", "en": "Rule 41 and PLAN-3: find facts yourself; ask preferences and choices between candidates."}},
+    {"id": "open", "shape": "fork", "col": 2, "row": 5, "ru": "Остались вопросы о результате?", "en": "Open questions about the result?",
+     "info": {"ru": "Воронка: цель и границы → поведение и форма → детали. ТЗ готово, когда вопросов не осталось.", "en": "A funnel: goal and scope → behaviour and form → details. The spec is ready when no question is left."}},
+    {"id": "ask", "kind": "human", "col": 4, "row": 5, "ru": "Форма вопросов: независимые вместе, зависимые следующей", "en": "A question form: independent together, dependent next",
+     "info": {"ru": "Правило 23: у каждого вопроса 2–4 варианта и рекомендация. Ответы — новые вводные: снова исследование.", "en": "Rule 23: each question has 2–4 options and a recommendation. The answers are new inputs: research again."}},
+    {"id": "spec", "kind": "agent", "col": 2, "row": 6, "ru": "spec.md: цель, границы, поведение, критерии приемки", "en": "spec.md: goal, scope, behaviour, acceptance criteria",
+     "info": {"ru": "Файл в каталоге запуска, вне репозитория. Потом он же — требования для ревьюера и основа описания PR.", "en": "A file in the run's folder, outside the repository. Later it is the reviewer's requirements and the base of the PR description."}},
+    {"id": "approvespec", "shape": "fork", "kind": "human", "col": 2, "row": 7, "ru": "Форма «ТЗ»: Утверждаю?", "en": "Form \"Spec\": Approve?", "commands": ["approved"],
+     "info": {"ru": "Вопрос называет путь runs/<id>/spec.md — так хук task_gate находит запуск задачи, даже если сессия открыта в другом каталоге, и записывает ответ человека с отпечатком spec.md (форма AskUserQuestion или request_user_input; запасной путь — сообщение «утверждаю ТЗ»). Правка файла после утверждения его снимает. Переход spec → plan проверяет review_evidence.py approved spec.", "en": "The question names the path runs/<id>/spec.md, so the task_gate hook finds the task's run even when the session sits in another folder, and records the person's answer with the sha256 of spec.md (AskUserQuestion or request_user_input; fallback — the message \"approve spec\"). Editing the file afterwards voids it. The spec → plan transition checks review_evidence.py approved spec."},
+     "hooks": [{"script": "task_gate.py", "event": "PostToolUse", "agents": ["claude", "codex"], "timeout": 10},
+               {"script": "task_gate.py", "event": "UserPromptSubmit", "agents": ["claude", "codex"], "timeout": 10}]},
+    {"id": "plan", "kind": "agent", "col": 2, "row": 8, "ru": "plan.md: шаги без решений исполнителя", "en": "plan.md: steps that leave no decisions", "statem": "plan",
+     "info": {"ru": "PLAN-3: план опирается на утвержденное ТЗ. Если всплыл вопрос о результате — обратно в ТЗ.", "en": "PLAN-3: the plan builds on the approved spec. A question about the result goes back to the spec."}},
+    {"id": "approveplan", "shape": "fork", "kind": "human", "col": 2, "row": 9, "ru": "Форма «План»: Утверждаю?", "en": "Form \"Plan\": Approve?",
+     "info": {"ru": "Так же, как ТЗ. После утверждения в Claude приходят правила build.md (после ExitPlanMode — тоже).", "en": "Like the spec. After approval Claude gets the build.md rules (after ExitPlanMode too)."},
+     "hooks": [{"script": "phase_context.py", "event": "PostToolUse", "agents": ["claude"], "timeout": 10}]},
+    {"id": "edit", "kind": "gate", "col": 2, "row": 10, "ru": "Правки рабочей копии: гейт ждет утвержденных ТЗ и плана", "en": "Working-copy edits: the gate waits for an approved spec and plan", "statem": "build",
+     "info": {"ru": "task_gate отклоняет Edit/Write/NotebookEdit (Claude) и apply_patch (Codex) в рабочей копии без утвержденных ТЗ и плана активного запуска или no-spec. Первая правка приносит правила build.md. shell_quoting отклоняет обратную кавычку внутри python -c \"…\".", "en": "task_gate refuses Edit/Write/NotebookEdit (Claude) and apply_patch (Codex) in a working copy without an approved spec and plan of the active run, or no-spec. The first edit brings the build.md rules. shell_quoting refuses a backtick inside python -c \"…\"."},
+     "hooks": [{"script": "task_gate.py", "event": "PreToolUse", "agents": ["claude", "codex"], "timeout": 10},
+               {"script": "phase_context.py", "event": "PreToolUse", "agents": ["claude"], "timeout": 10},
+               {"script": "shell_quoting.py", "event": "PreToolUse", "agents": ["claude"], "timeout": 10}]},
+    {"id": "tests", "kind": "agent", "col": 2, "row": 11, "ru": "Тесты и граничные случаи, коммит", "en": "Tests and edge cases, commit",
+     "info": {"ru": "BUILD-3, BUILD-4. На основной ветке сначала рабочая ветка (PUB-3).", "en": "BUILD-3, BUILD-4. On the main branch, a working branch first (PUB-3)."}},
+    {"id": "green", "shape": "fork", "col": 2, "row": 12, "ru": "Тесты зеленые?", "en": "Tests pass?", "info": {"ru": "Нет — обратно к правкам.", "en": "No — back to edits."}},
+    {"id": "where", "shape": "fork", "col": 2, "row": 13, "ru": "Публиковать?", "en": "Publish?",
+     "info": {"ru": "PUB-3: без remote — коммит в текущую ветку; рабочий проект — только по поручению; личный — сразу publish.", "en": "PUB-3: no remote — commit to the current branch; a work project — only on assignment; a personal one — publish right away."}},
+    {"id": "local", "kind": "end", "col": 0, "row": 13, "ru": "Коммит без публикации, отчет", "en": "Commit without publishing, report", "statem": "report",
+     "info": {"ru": "Переход build → report.", "en": "The build → report transition."}},
+    {"id": "publish", "kind": "tool", "col": 2, "row": 14, "ru": "review_evidence.py publish: тесты на HEAD и на базе, ревью по ТЗ", "en": "review_evidence.py publish: tests on HEAD and the base, review against the spec", "statem": "publish", "commands": ["publish", "test", "review"], "consts": {"SPLIT_LINES": 800},
+     "info": {"ru": "Одна команда (REV-2). Тесты пишутся квитанцией: агент не может сказать «прошли», не запустив их. На коде базы хотя бы один тест должен упасть — так видно, что тесты проверяют изменение. Ревью — один Codex с чек-листом, требования — ТЗ. Дифф больше 800 строк кода — разделить или --large-diff.", "en": "One command (REV-2). Tests are recorded as a receipt: the agent cannot say 'they pass' without running them. On the base at least one test must fail, showing the tests check the change. The review is one Codex with the checklist, the spec is the requirements. A diff over 800 lines of code: split it or --large-diff."}},
+    {"id": "testsok", "shape": "fork", "col": 2, "row": 15, "ru": "Тесты прошли и ловят изменение?", "en": "Tests pass and catch the change?", "info": {"ru": "Нет — исправить или добавить тест.", "en": "No — fix, or add a test."}},
+    {"id": "p01", "shape": "fork", "col": 2, "row": 16, "ru": "Подтвержденные P0–P1?", "en": "Confirmed P0–P1?", "consts": {"BLOCKING": "P0, P1"},
+     "info": {"ru": "Блокируют только P0, P1 из обычной работы, подтвержденные запуском. P2 и P3 — в доработки описания PR.", "en": "Only P0, P1 of ordinary use confirmed by a run block. P2 and P3 go to the PR's follow-ups."}},
+    {"id": "round", "shape": "fork", "col": 4, "row": 16, "ru": "Кругов уже 2?", "en": "Two rounds already?", "consts": {"MAX_ROUNDS": 2},
+     "info": {"ru": "Кругов не больше 2: второй смотрит только изменения после первого.", "en": "At most 2 rounds: the second reads only the changes since the first."}},
+    {"id": "decide", "kind": "human", "col": 4, "row": 17, "ru": "Человек решает: оспорить или третий круг", "en": "The person decides: dispute or a third round", "commands": ["dispute"],
+     "info": {"ru": "dispute N --reason или publish --extra-round. Без решения человека агент P1 не оспаривает.", "en": "dispute N --reason or publish --extra-round. The agent does not dispute a P1 without the person."}},
+    {"id": "pr", "kind": "gate", "col": 2, "row": 17, "ru": "push ветки и готовый PR (открытый — обновляется)", "en": "Push of the branch and a ready PR (an open one is updated)",
+     "info": {"ru": "Это делает publish. review_gate отклоняет push в main и ветку по умолчанию, прямые gh pr create / ready / merge и команды PUB-2 (commit --amend, reset --hard, checkout --, push --force) — одинаково в Claude и Codex, без сети и таймеров.", "en": "publish does it. review_gate refuses a push to main and the default branch, direct gh pr create / ready / merge and the PUB-2 commands (commit --amend, reset --hard, checkout --, push --force) — the same in Claude and Codex, without network or timers."},
+     "hooks": [{"script": "review_gate.py", "event": "PreToolUse", "agents": ["claude", "codex"], "timeout": 60}]},
+    {"id": "mergeask", "shape": "fork", "kind": "human", "col": 2, "row": 18, "ru": "Человек просит смержить?", "en": "Does the person ask to merge?",
+     "info": {"ru": "PUB-3: мерж только по просьбе.", "en": "PUB-3: merge only on request."}},
+    {"id": "merge", "kind": "tool", "col": 4, "row": 18, "ru": "review_evidence.py merge N", "en": "review_evidence.py merge N", "commands": ["merge"],
+     "info": {"ru": "Берет head PR с GitHub, проверяет его квитанции тестов и ревью и мержит ровно этот head.", "en": "Takes the PR's head from GitHub, checks its test and review receipts and merges exactly that head."}},
+    {"id": "report", "kind": "end", "col": 2, "row": 19, "ru": "Отчет; запуск закрыт", "en": "Report; the run is closed", "statem": "report", "commands": ["check", "status"],
+     "info": {"ru": "Правило 39. Переход publish → report проверяет квитанции (review_evidence.py check all). Закрытый запуск ничего не разрешает. Остановка человеком из любого узла — узел cancel.", "en": "Rule 39. The publish → report transition checks the receipts (review_evidence.py check all). A closed run allows nothing. A stop by the person from any node is the cancel node."}},
+    {"id": "cancel", "kind": "end", "col": 0, "row": 19, "ru": "Отмена: человек остановил задачу", "en": "Cancel: the person stopped the task", "statem": "cancel",
+     "info": {"ru": "Из любого узла запуска. Закрытый запуск ничего не разрешает.", "en": "From any node of the run. A closed run allows nothing."}}
+  ],
+  "edges": [
+    ["msg", "kind"], ["kind", "answer", {"ru": "вопрос, мнение", "en": "question, opinion"}], ["kind", "clarify", {"ru": "неясно", "en": "unclear"}],
+    ["clarify", "msg", {"ru": "ответ", "en": "answer"}, true], ["kind", "run", {"ru": "поручение", "en": "request"}],
+    ["run", "nochange"], ["nochange", "nospec", {"ru": "да", "en": "yes"}], ["nochange", "research", {"ru": "нет", "en": "no"}],
+    ["research", "open"], ["open", "ask", {"ru": "да", "en": "yes"}], ["ask", "research", {"ru": "ответы", "en": "answers"}, true],
+    ["open", "spec", {"ru": "нет", "en": "no"}], ["spec", "approvespec"], ["approvespec", "research", {"ru": "правки", "en": "changes"}, true],
+    ["approvespec", "plan", {"ru": "утверждаю", "en": "approve"}], ["plan", "approveplan"],
+    ["approveplan", "research", {"ru": "вопрос о результате", "en": "a question about the result"}, true],
+    ["approveplan", "edit", {"ru": "утверждаю", "en": "approve"}], ["nospec", "edit"],
+    ["edit", "tests"], ["tests", "green"], ["green", "edit", {"ru": "нет", "en": "no"}, true], ["green", "where", {"ru": "да", "en": "yes"}],
+    ["where", "local", {"ru": "нет remote / нет поручения", "en": "no remote / no assignment"}], ["where", "publish", {"ru": "да", "en": "yes"}],
+    ["publish", "testsok"], ["testsok", "edit", {"ru": "нет", "en": "no"}, true], ["testsok", "p01", {"ru": "да", "en": "yes"}],
+    ["p01", "round", {"ru": "да", "en": "yes"}], ["p01", "pr", {"ru": "нет", "en": "no"}],
+    ["round", "edit", {"ru": "нет: исправить, publish снова", "en": "no: fix, publish again"}, true], ["round", "decide", {"ru": "да", "en": "yes"}],
+    ["decide", "pr", {"ru": "оспорено", "en": "disputed"}], ["decide", "edit", {"ru": "третий круг", "en": "third round"}, true],
+    ["pr", "mergeask"], ["mergeask", "merge", {"ru": "да", "en": "yes"}], ["mergeask", "report", {"ru": "нет", "en": "no"}], ["merge", "report"]
+  ],
+  "issues": [
+    {"ru": "Запись файлов через shell (sed -i, cat >) гейт не видит: это направляющий гейт, не песочница.", "en": "Writes through the shell (sed -i, cat >) are not seen by the gate: it guides the agent, it is no sandbox."},
+    {"ru": "Push в ветку открытого PR мимо publish возможен, но такой коммит агент не смержит: merge проверяет квитанции head PR.", "en": "A push to an open PR's branch outside publish is possible, but the agent cannot merge such a commit: merge checks the receipts of the PR's head."},
+    {"ru": "Квитанции и утверждения — локальные файлы без подписи: защита от ошибки агента, а не от подлога.", "en": "Receipts and approvals are local unsigned files: a guard against an agent's slip, not against forgery."},
+    {"ru": "Проверки переходов ранбука запускают python3 через shell: на Windows без системного Python и POSIX-оболочки они не пройдут (доработка).", "en": "The runbook's transition checks run python3 through the shell: on Windows without a system Python and a POSIX shell they fail (a follow-up)."},
+    {"ru": "Linux и Windows проверяются в ВМ по запросу, а не на каждом push.", "en": "Linux and Windows are checked in VMs on request, not on every push."}
+  ]
+}
+</script>
 <script>
-  (function () {
-    var root = document.documentElement;
-    var saved = null;
-    try { saved = localStorage.getItem("pipeline-lang"); } catch (error) { saved = null; }
-    var language = saved || ((navigator.language || "en").toLowerCase().indexOf("ru") === 0 ? "ru" : "en");
-    function apply(value) {
-      root.setAttribute("data-lang", value);
-      root.setAttribute("lang", value);
-      try { localStorage.setItem("pipeline-lang", value); } catch (error) { /* a file:// page may have no storage */ }
+const MODEL = JSON.parse(document.getElementById("model").textContent);
+const NODES = MODEL.nodes, EDGES = MODEL.edges, BANDS = MODEL.bands, ISSUES = MODEL.issues;
+const W = 220, H = 92, X0 = 130, Y0 = 18, BW = 184, BH = 58;
+
+const NS = "http://www.w3.org/2000/svg";
+const byId = Object.fromEntries(NODES.map(node => [node.id, node]));
+const lang = () => document.documentElement.getAttribute("data-lang");
+function el(name, attributes, parent) {
+  const element = document.createElementNS(NS, name);
+  for (const [key, value] of Object.entries(attributes || {})) element.setAttribute(key, value);
+  if (parent) parent.appendChild(element);
+  return element;
+}
+function center(node) { return {x: X0 + node.col * W + W / 2, y: Y0 + node.row * H + H / 2}; }
+function wrap(text, width) {
+  const words = text.split(" "), lines = [];
+  let line = "";
+  for (const word of words) {
+    if ((line + " " + word).trim().length > width) { lines.push(line.trim()); line = word; } else { line += " " + word; }
+  }
+  lines.push(line.trim());
+  return lines;
+}
+function color(node) {
+  return node.shape === "fork" ? "var(--muted)" : {human:"var(--human)", tool:"var(--tool)", gate:"var(--gate)"}[node.kind] || "var(--agent)";
+}
+function anchor(node, side) {
+  const c = center(node), dx = node.shape === "fork" ? BW / 2 + 4 : BW / 2, dy = node.shape === "fork" ? 36 : BH / 2;
+  return {top:{x:c.x, y:c.y - dy}, bottom:{x:c.x, y:c.y + dy}, left:{x:c.x - dx, y:c.y}, right:{x:c.x + dx, y:c.y}}[side];
+}
+function draw() {
+  const svg = document.getElementById("map");
+  svg.innerHTML = "";
+  const rows = Math.max(...NODES.map(node => node.row)) + 1;
+  const width = X0 + 5 * W + 20, height = Y0 + rows * H + 20;
+  svg.setAttribute("width", width); svg.setAttribute("height", height); svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  const defs = el("defs", {}, svg);
+  const marker = el("marker", {id:"arrow", viewBox:"0 0 10 10", refX:"9", refY:"5", markerWidth:"7", markerHeight:"7", orient:"auto-start-reverse"}, defs);
+  el("path", {d:"M0,0 L10,5 L0,10 z", fill:"var(--muted)"}, marker);
+  BANDS.forEach((band, index) => {
+    const group = el("g", {class:"band"}, svg);
+    const y = Y0 + band.from * H, h = (band.to - band.from + 1) * H;
+    el("rect", {x:8, y:y + 2, width:width - 16, height:h - 4, rx:10, fill:index % 2 ? "transparent" : "var(--band)"}, group);
+    el("text", {x:18, y:y + 22}, group).textContent = band[lang()];
+  });
+  const edgeLayer = el("g", {}, svg), nodeLayer = el("g", {}, svg);
+  const backLanes = {left:0, right:0};
+  for (const [from, to, label, back] of EDGES) {
+    const a = byId[from], b = byId[to];
+    let start, end, d;
+    if (back) {  // going back up, along an empty column: col 1 on the left, col 3 on the right
+      const right = a.col > b.col;
+      const lane = backLanes[right ? "right" : "left"]++;
+      const gx = X0 + (right ? 3 : 1) * W + W / 2 + (right ? 1 : -1) * (lane * 12 - 24);
+      start = anchor(a, right ? "top" : "left"); end = anchor(b, right ? "right" : "left");
+      d = right ? `M${start.x},${start.y} L${start.x},${start.y - 10} L${gx},${start.y - 10} L${gx},${end.y} L${end.x},${end.y}`
+                : `M${start.x},${start.y} L${gx},${start.y} L${gx},${end.y} L${end.x},${end.y}`;
+      start = {x:gx, y:start.y}; end = {x:gx, y:end.y};
+    } else if (a.col > b.col && b.row - a.row > 1) {  // a long way left and down: along the right corridor
+      start = anchor(a, "bottom"); end = anchor(b, "right");
+      const gx = X0 + 3 * W + W * 0.85;
+      d = `M${start.x},${start.y} L${start.x},${start.y + 14} L${gx},${start.y + 14} L${gx},${end.y - 10} L${end.x + 18},${end.y - 10} L${end.x},${end.y}`;
+    } else if (a.col === b.col) {
+      start = anchor(a, "bottom"); end = anchor(b, "top");
+      d = `M${start.x},${start.y} L${end.x},${end.y}`;
+    } else if (a.row === b.row) {
+      start = anchor(a, a.col < b.col ? "right" : "left"); end = anchor(b, a.col < b.col ? "left" : "right");
+      d = `M${start.x},${start.y} L${end.x},${end.y}`;
+    } else {
+      start = anchor(a, a.shape === "fork" ? (a.col < b.col ? "right" : "left") : "bottom"); end = anchor(b, "top");
+      d = a.shape === "fork" ? `M${start.x},${start.y} L${end.x},${start.y} L${end.x},${end.y}`
+                             : `M${start.x},${start.y} C${start.x},${start.y + 40} ${end.x},${end.y - 40} ${end.x},${end.y}`;
     }
-    apply(language);
-    document.getElementById("lang").addEventListener("click", function () {
-      apply(root.getAttribute("data-lang") === "ru" ? "en" : "ru");
-    });
-  })();
+    const group = el("g", {class:"edge" + (back ? " back" : "")}, edgeLayer);
+    el("path", {d, "marker-end":"url(#arrow)"}, group);
+    if (label) {
+      const text = label[lang()];
+      const lx = back ? start.x : (a.shape === "fork" && a.col !== b.col ? (start.x + (end.x - start.x) * 0.5) : (start.x + end.x) / 2 + 6);
+      const ly = back ? (start.y + end.y) / 2 : (a.shape === "fork" && a.col !== b.col ? start.y - 6 : (start.y + end.y) / 2 + 4);
+      const backing = el("rect", {rx:3, fill:"var(--card)"}, group);
+      const t = el("text", {x:lx, y:ly, "text-anchor":"middle"}, group);
+      t.textContent = text;
+      const box = t.getBBox();
+      for (const [key, value] of Object.entries({x:box.x - 3, y:box.y - 1, width:box.width + 6, height:box.height + 2})) backing.setAttribute(key, value);
+    }
+  }
+  for (const node of NODES) {
+    const c = center(node), group = el("g", {class:"node", "data-id":node.id}, nodeLayer), stroke = color(node);
+    if (node.shape === "fork") {
+      el("polygon", {points:`${c.x},${c.y - 36} ${c.x + BW / 2 + 4},${c.y} ${c.x},${c.y + 36} ${c.x - BW / 2 - 4},${c.y}`, fill:"var(--card)", stroke, "stroke-width":1.6}, group);
+    } else {
+      el("rect", {x:c.x - BW / 2, y:c.y - BH / 2, width:BW, height:BH, rx:node.kind === "end" ? 26 : 8, fill:"var(--card)", stroke, "stroke-width":node.kind === "gate" ? 2.4 : 1.6}, group);
+    }
+    const lines = wrap(node[lang()], node.shape === "fork" ? 24 : 30);
+    const text = el("text", {x:c.x, y:c.y - (lines.length - 1) * 7.5 + 4, "text-anchor":"middle"}, group);
+    lines.forEach((line, index) => { const span = el("tspan", {x:c.x, dy:index ? 15 : 0}, text); span.textContent = line; });
+    if (node.hooks) {  // a hook stands at this step
+      const bx = c.x + BW / 2 - 6, by = c.y - (node.shape === "fork" ? 30 : BH / 2);
+      el("circle", {cx:bx, cy:by, r:9, fill:"var(--gate)"}, group);
+      const mark = el("text", {x:bx, y:by + 4, "text-anchor":"middle", style:"fill:#fff;font-weight:700;font-size:11px"}, group);
+      mark.textContent = "H";
+    }
+    group.addEventListener("click", () => show(node));
+  }
+}
+function show(node) {
+  document.querySelectorAll(".node.sel").forEach(item => item.classList.remove("sel"));
+  document.querySelector(`.node[data-id="${node.id}"]`)?.classList.add("sel");
+  const info = document.getElementById("info");
+  const hooks = (node.hooks || []).map(hook => `<li><code>${hook.script}</code> · ${hook.event} · ${hook.agents.join(", ")} · ${hook.timeout} s</li>`).join("");
+  const commands = (node.commands || []).map(name => `<code>${name}</code>`).join(" ");
+  info.innerHTML = `<h3>${node[lang()]}</h3><p>${node.info[lang()]}</p>`
+    + (hooks ? `<p><b>${lang() === "ru" ? "Хуки" : "Hooks"}</b></p><ul>${hooks}</ul>` : "")
+    + (commands ? `<p><b>review_evidence.py:</b> ${commands}</p>` : "")
+    + (node.statem ? `<p><b>StateM:</b> <code>${node.statem}</code></p>` : "");
+  info.dataset.node = node.id;
+}
+function listIssues() {
+  document.getElementById("issues").innerHTML = ISSUES.map((issue, index) => `<li><b class="n">${index + 1}</b>${issue[lang()]}</li>`).join("");
+}
+function apply(value) {
+  document.documentElement.setAttribute("data-lang", value);
+  document.documentElement.setAttribute("lang", value);
+  try { localStorage.setItem("pipeline-lang", value); } catch (error) { /* file:// may have no storage */ }
+  draw(); listIssues();
+  const selected = document.getElementById("info").dataset.node;
+  if (selected) show(byId[selected]);
+}
+let saved = null;
+try { saved = localStorage.getItem("pipeline-lang"); } catch (error) { saved = null; }
+apply(saved || ((navigator.language || "en").toLowerCase().startsWith("ru") ? "ru" : "en"));
+document.getElementById("lang").addEventListener("click", () => apply(lang() === "ru" ? "en" : "ru"));
 </script>
 </body>
 </html>

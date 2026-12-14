@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from project_state import ProjectState  # noqa: E402
+from project_state import STATE_ROOT, ProjectState  # noqa: E402
 
 
 class TaskRun:
@@ -43,6 +43,35 @@ class TaskRun:
                 run_id = (state / "active_run").read_text(encoding="utf-8").strip()
             except OSError:
                 return None
+        directory = state / "runs" / run_id
+        if not run_id or not directory.is_dir():
+            return None
+        try:
+            current = json.loads((directory / "state.json").read_text(encoding="utf-8")).get("current")
+        except (OSError, ValueError, AttributeError):
+            current = None
+        return None if current in cls.FINAL else cls(directory)
+
+    @classmethod
+    def named(cls, run_id: str) -> "TaskRun | None":
+        """The unfinished run with this id in any project, when exactly one has it: the run a question names by its path
+        runs/<id>/spec.md. Not only the active one: a second task of a project moves the marker, the first stays open."""
+        found = []
+        for directory in STATE_ROOT.glob(f"*/runs/{run_id}"):
+            try:
+                current = json.loads((directory / "state.json").read_text(encoding="utf-8")).get("current")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if current and current not in cls.FINAL:
+                found.append(cls(directory))
+        return found[0] if len(found) == 1 else None
+
+    @classmethod
+    def active_in(cls, state: Path) -> "TaskRun | None":
+        try:
+            run_id = (state / "active_run").read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
         directory = state / "runs" / run_id
         if not run_id or not directory.is_dir():
             return None

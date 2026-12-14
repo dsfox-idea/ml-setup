@@ -2,19 +2,19 @@
 
 ENGLISH = {
     # task_gate, task_run and the task commands of review_evidence
+    'Правка {path} остановлена: в запуске {run} не утверждены {missing} (или файл изменен после утверждения). Покажи их человеку и спроси формой: заголовок «ТЗ» или «План», путь runs/<id>/spec.md (plan.md) в тексте вопроса, вариант «Утверждаю». Правка без смены поведения: review_evidence.py no-spec "<почему>".':
+        'Editing {path} stopped: in the run {run}, {missing} are not approved (or the file changed after the approval). Show them to the person and ask with a form: header «Spec» or «Plan», the path runs/<id>/spec.md (plan.md) in the question, option «Approve». A change that keeps behaviour: review_evidence.py no-spec "<why>".',
+    'Правка {path} остановлена: у задачи нет запуска StateM с утвержденными ТЗ и планом (правило 41). Начни запуск: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог spec.md и plan.md и получи утверждение: вопрос формой с заголовком «ТЗ» или «План», путем runs/<id>/spec.md (plan.md) в тексте и вариантом «Утверждаю», либо сообщение человека «утверждаю ТЗ». Правка без смены поведения: review_evidence.py no-spec "<почему>" (после statem start).':
+        'Editing {path} stopped: the task has no StateM run with an approved spec and plan (rule 41). Start a run: statem start ~/.claude/statem/dev-task.yaml --run-id <task>, write spec.md and plan.md in its folder and get them approved: a question form headed «Spec» or «Plan», with the path runs/<id>/spec.md (plan.md) in it and the option «Approve», or the person\'s message «approve spec». A change that keeps behaviour: review_evidence.py no-spec "<why>" (after statem start).',
     "ТЗ": "Spec",
     "План": "Plan",
     "Утверждаю": "Approve",
     '{name} утвержден человеком ({digest})':
         '{name} approved by the person ({digest})',
-    'Правка {path} остановлена: в запуске {run} не утверждены {missing} (или файл изменен после утверждения). Покажи их человеку и спроси формой: заголовок «ТЗ» или «План», вариант «Утверждаю». Правка без смены поведения: review_evidence.py no-spec "<почему>".':
-        'Editing {path} stopped: in the run {run}, {missing} are not approved (or the file changed after the approval). Show them to the person and ask with a form: header «Spec» or «Plan», option «Approve». A change that keeps behaviour: review_evidence.py no-spec "<why>".',
     'утверждение {name} не записано: нет активного запуска StateM (statem start ~/.claude/statem/dev-task.yaml --run-id <задача>)':
         'the approval of {name} was not recorded: there is no active StateM run (statem start ~/.claude/statem/dev-task.yaml --run-id <task>)',
     'утверждение не записано: в запуске нет {path}':
         'the approval was not recorded: the run has no {path}',
-    'Правка {path} остановлена: у задачи нет запуска StateM с утвержденными ТЗ и планом (правило 41). Начни запуск: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог spec.md и plan.md и получи утверждение: вопрос формой с заголовком «ТЗ» или «План» и вариантом «Утверждаю», либо сообщение человека «утверждаю ТЗ». Правка без смены поведения: review_evidence.py no-spec "<почему>" (после statem start).':
-        'Editing {path} stopped: the task has no StateM run with an approved spec and plan (rule 41). Start a run: statem start ~/.claude/statem/dev-task.yaml --run-id <task>, write spec.md and plan.md in its folder and get them approved: a question form headed «ТЗ» or «План» with the option «Утверждаю», or the person\'s message «утверждаю ТЗ». A change that keeps behaviour: review_evidence.py no-spec "<why>" (after statem start).',
     '{name} не утвержден человеком или изменен после утверждения: {path}':
         '{name} is not approved by the person or changed after the approval: {path}',
     '\n\nАгент начал правки без утвержденных ТЗ и плана, заявив, что изменение не меняет поведение: {reason}. Проверь это утверждение: изменение поведения без ТЗ — находка.':
@@ -24,6 +24,10 @@ ENGLISH = {
     'записано: правки без ТЗ и плана, поведение не меняется ({reason}); довод проверит ревьюер':
         'recorded: edits without a spec and a plan, the behaviour stays ({reason}); the reviewer checks the reason',
     # publish and merge (review_evidence), review_gate
+    'PUB-2: git {operation} переписывает историю или выбрасывает правки — только по явной просьбе человека, и выполняет ее он сам. Откатывай через git revert.':
+        'PUB-2: git {operation} rewrites history or drops work: only at the person\'s explicit request, and the person runs it. Undo with git revert.',
+    'утверждение не записано: незавершенный запуск {run} не найден или их несколько':
+        'the approval was not recorded: no single unfinished run {run} was found',
     'тесты `{command}` уже прошли на этом HEAD: квитанция переиспользована':
         'the tests `{command}` already passed on this HEAD: the receipt is reused',
     "PR публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и создает готовый PR (открытый обновляет). Прямые gh pr create и gh pr ready не используются.":

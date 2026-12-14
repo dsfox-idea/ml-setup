@@ -37,6 +37,22 @@ GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
 PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--signed"}
 
 
+def history_rewrite(command: str, cwd: Path) -> str | None:
+    """The PUB-2 command a line runs (rewriting history or dropping work): git commit --amend, reset --hard,
+    checkout -- <paths>, push --force. Only the person runs them, after asking for them."""
+    for words, directory in ShellCommand(command).launched(cwd, {"git"}):
+        subcommand, _directory = git_subcommand(words, directory)
+        if subcommand is None:
+            continue
+        rest = words[words.index(subcommand) + 1:]
+        if (subcommand == "commit" and "--amend" in rest) or (subcommand == "reset" and "--hard" in rest) \
+                or (subcommand == "checkout" and rest[:1] == ["--"]) \
+                or (subcommand == "push" and any(word in ("-f", "--force") or word.startswith("--force-with-lease")
+                                                 or word.startswith("+") for word in rest)):
+            return {"commit": "commit --amend", "reset": "reset --hard", "checkout": "checkout --"}.get(subcommand, "push --force")
+    return None
+
+
 def git_subcommand(words: list[str], directory: Path) -> tuple[str | None, Path]:
     """`git -C dir -c k=v push ...` -> ("push", dir)."""
     index = 1
@@ -737,6 +753,9 @@ def decide(payload: dict, protected=None) -> dict | None:
         return deny(tr("Push заблокирован: не удалось заранее определить ветку (переменная, подстановка или неизвестная текущая ветка), а в основную ветку код попадает только через PR. Назови ветку явно: `git push -u origin <ветка>`."))
     if branch:
         return deny(tr("Push в {branch} заблокирован: код попадает в основную ветку только через PR. Закоммить в рабочую ветку, запушь ее и открой PR (`gh pr create`).", branch=branch))
+    rewrite = history_rewrite(command, cwd)
+    if rewrite:
+        return deny(tr("PUB-2: git {operation} переписывает историю или выбрасывает правки — только по явной просьбе человека, и выполняет ее он сам. Откатывай через git revert.", operation=rewrite))
     actions = gh_actions(command, cwd)
     if any(action == "topic" for action, _slug, _host, _directory in actions):
         return deny(tr("Темы репозитория добавляет только человек: тема {direct_push_topic} разрешает агентам пушить прямо в main, и ее нельзя отличить по тексту команды. Попроси человека добавить тему самому.", direct_push_topic=DIRECT_PUSH_TOPIC))

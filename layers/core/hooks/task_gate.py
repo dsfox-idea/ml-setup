@@ -78,8 +78,21 @@ def answers_of(payload: dict) -> list[tuple[str, list[str]]]:
         if answer is None and isinstance(response, str):  # Claude's text form: "question"="answer"
             match = re.search(re.escape(f'"{question.get("question", "")}"') + r'="([^"]*)"', response)
             answer = [match.group(1)] if match else None
-        found.append((str(question.get("header") or ""), [str(item) for item in answer or []]))
+        found.append((str(question.get("header") or ""), str(question.get("question") or ""), [str(item) for item in answer or []]))
     return found
+
+
+RUN_PATH = re.compile(r"runs/([A-Za-z0-9_.-]+)/(?:spec|plan)\.md")
+
+
+def run_for(question: str, cwd: Path) -> tuple[TaskRun | None, str]:
+    """(the run an answer approves, why none). A question that names runs/<id>/spec.md approves that run only (the
+    session may sit in another project); without a path, the session folder's active run."""
+    match = RUN_PATH.search(question)
+    if not match:
+        return TaskRun.active(cwd), ""
+    run = TaskRun.named(match.group(1))
+    return run, "" if run else tr("утверждение не записано: незавершенный запуск {run} не найден или их несколько", run=match.group(1))
 
 
 def record(run: TaskRun | None, kind: str, source: str) -> str:
@@ -89,7 +102,7 @@ def record(run: TaskRun | None, kind: str, source: str) -> str:
     digest = run.approve(kind, source)
     if digest is None:
         return tr("утверждение не записано: в запуске нет {path}", path=str(run.path(kind)))
-    return tr("{name} утвержден человеком ({digest})", name=name, digest=digest[:12])
+    return tr("{name} утвержден человеком ({digest})", name=name, digest=digest[:12]) + f" [{run.directory}]"
 
 
 def edited_files(payload: dict) -> list[str]:
@@ -121,12 +134,14 @@ def refusal(path: Path, run: TaskRun | None) -> str:
     if run is None:
         return tr("Правка {path} остановлена: у задачи нет запуска StateM с утвержденными ТЗ и планом (правило 41). "
                   "Начни запуск: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог "
-                  "spec.md и plan.md и получи утверждение: вопрос формой с заголовком «ТЗ» или «План» и вариантом "
-                  "«Утверждаю», либо сообщение человека «утверждаю ТЗ». Правка без смены поведения: "
+                  "spec.md и plan.md и получи утверждение: вопрос формой с заголовком «ТЗ» или «План», путем "
+                  "runs/<id>/spec.md (plan.md) в тексте и вариантом «Утверждаю», либо сообщение человека «утверждаю ТЗ». "
+                  "Правка без смены поведения: "
                   "review_evidence.py no-spec \"<почему>\" (после statem start).", path=str(path))
     missing = [TaskRun.FILES[kind] for kind in ("spec", "plan") if not run.approved(kind)]
     return tr("Правка {path} остановлена: в запуске {run} не утверждены {missing} (или файл изменен после "
-              "утверждения). Покажи их человеку и спроси формой: заголовок «ТЗ» или «План», вариант «Утверждаю». "
+              "утверждения). Покажи их человеку и спроси формой: заголовок «ТЗ» или «План», путь runs/<id>/spec.md "
+              "(plan.md) в тексте вопроса, вариант «Утверждаю». "
               "Правка без смены поведения: review_evidence.py no-spec \"<почему>\".",
               path=str(path), run=str(run.directory), missing=", ".join(missing))
 
@@ -141,8 +156,11 @@ def decide(payload: dict) -> dict | None:
             return None
         return {"systemMessage": record(TaskRun.active(cwd), KINDS[match.group(1).casefold()], "message")}
     if event == "PostToolUse" and tool in QUESTION_TOOLS:
-        notes = [record(TaskRun.active(cwd), kind_of(header), tool) for header, answers in answers_of(payload)
-                 if kind_of(header) and any(approves(answer) for answer in answers)]
+        notes = []
+        for header, question, answers in answers_of(payload):
+            if kind_of(header) and any(approves(answer) for answer in answers):
+                run, why = run_for(question, cwd)
+                notes.append(why or record(run, kind_of(header), tool))
         return {"systemMessage": "; ".join(notes)} if notes else None
     if event == "PreToolUse" and tool in EDIT_TOOLS:
         for name in edited_files(payload):
