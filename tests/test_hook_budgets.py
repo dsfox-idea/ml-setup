@@ -37,10 +37,6 @@ class HookBudgetTest(HermeticTest):
                                             f"{script}: hook timeout {timeout} s leaves no room for its {budget} s budget")
 
 
-    def test_the_gate_denies_a_publication_by_itself_before_its_hook_is_dropped(self):
-        # Its slowest path: the PR's commit (gh, 60 s) and whether this clone has it (git, 30 s), then the PR's diff.
-        self.assertGreaterEqual(review_gate.DEADLINE, 60 + 30 + 60)
-
 
 if __name__ == "__main__":
     unittest.main()

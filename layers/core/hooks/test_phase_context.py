@@ -256,7 +256,7 @@ class CoreOnlyTest(PhaseContextTestCase):
 
 
 class PublishTest(PhaseContextTestCase):
-    def test_first_publishing_command_is_denied_once_with_rules(self):
+    def test_first_publishing_command_brings_the_rules_without_a_refusal(self):
         commands = [
             "git commit -m 'Fix'",
             "git push origin main",
@@ -269,14 +269,14 @@ class PublishTest(PhaseContextTestCase):
         for index, command in enumerate(commands):
             with self.subTest(command=command):
                 session = HookSession(session_id=f"publish-{index}")
-                self.assertPhases(session.bash(command), ["publish", "review"], denied=True)
+                self.assertPhases(session.bash(command), ["publish", "review"])
                 self.assertTrue(Answer(session.bash(command)).silent)
 
-    def test_workplace_publishing_is_denied_once_with_corporate_rules(self):
+    def test_workplace_publishing_brings_the_corporate_rules(self):
         for index, command in enumerate(("vcsx commit -m x", "vcsx push", "vcsx pr create")):
             with self.subTest(command=command):
                 answer = HookSession(session_id=f"vcsx-{index}").bash(command)
-                self.assertPhases(answer, ["corporate", "publish", "review"], denied=True)
+                self.assertPhases(answer, ["corporate", "publish", "review"])
 
     def test_publishing_after_publish_rules_were_shown_is_not_denied(self):
         session = HookSession()
@@ -299,7 +299,7 @@ class PublishTest(PhaseContextTestCase):
 
     def test_commit_message_mentioning_push_is_a_commit_only(self):
         answer = HookSession().bash("git commit -m \"$(cat <<'EOF'\nPrepare vcsx push\nEOF\n)\"")
-        self.assertPhases(answer, ["publish", "review"], denied=True)
+        self.assertPhases(answer, ["publish", "review"])
 
 
 class EntryPointTest(PhaseContextTestCase):

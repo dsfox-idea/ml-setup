@@ -175,7 +175,7 @@
           <span lang="en">A push to main, master or the remote's default branch is <span class="blocks">refused</span>: code reaches it only through a PR. A push to an open PR's branch needs a test receipt for HEAD. In ml-setup itself, pre-push runs both test suites (a suite with a receipt of this commit is not run again) and gitleaks.</span>
         </div>
         <div class="row">
-          <span class="hook" data-hook="review_gate.py" data-event="PreToolUse" data-agents="claude codex" data-timeout="180">review_gate.py · PreToolUse Bash · <span class="agent-claude">claude</span> <span class="agent-codex">codex</span> · 180 s</span>
+          <span class="hook" data-hook="review_gate.py" data-event="PreToolUse" data-agents="claude codex" data-timeout="60">review_gate.py · PreToolUse Bash · <span class="agent-claude">claude</span> <span class="agent-codex">codex</span> · 60 s</span>
           <span class="chip">pre-push: <code data-suite="tests">tests</code> <code data-suite="layers/core/hooks">layers/core/hooks</code></span>
         </div>
         <details>
@@ -202,8 +202,8 @@
       <div class="card">
         <h3><span lang="ru">Публикация: gh pr ready</span><span lang="en">Publication: gh pr ready</span></h3>
         <div>
-          <span lang="ru"><code>gh pr ready N</code> проходит, только если есть ревью ровно того диффа, который PR имеет на GitHub (или всего стека), без неоспоренных P0–P1, и квитанция тестов на HEAD. Хук сам ревьюера не запускает и укладывается в <b data-const="DEADLINE">170</b> с, иначе <span class="blocks">отклоняет</span>.</span>
-          <span lang="en"><code>gh pr ready N</code> goes through only with a review of exactly the diff the PR has on GitHub (or of its whole stack), without undisputed P0–P1, and a test receipt for HEAD. The hook runs no reviewer and decides within <b data-const="DEADLINE">170</b> s, or <span class="blocks">refuses</span>.</span>
+          <span lang="ru"><code>gh pr ready N</code> проходит, только если есть ревью ровно того диффа, который PR имеет на GitHub (или всего стека), без неоспоренных P0–P1, и квитанция тестов на HEAD. Хук сам ревьюера не запускает и укладывается в <b data-const="DEADLINE">50</b> с, иначе <span class="blocks">отклоняет</span>.</span>
+          <span lang="en"><code>gh pr ready N</code> goes through only with a review of exactly the diff the PR has on GitHub (or of its whole stack), without undisputed P0–P1, and a test receipt for HEAD. The hook runs no reviewer and decides within <b data-const="DEADLINE">50</b> s, or <span class="blocks">refuses</span>.</span>
         </div>
       </div>
     </li>

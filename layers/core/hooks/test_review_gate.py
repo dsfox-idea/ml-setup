@@ -23,24 +23,6 @@ import review_gate  # noqa: E402
 from review_evidence import EvidenceError  # noqa: E402
 
 
-class PullRequests:
-    """Open PRs by directory (the checked-out branch) or by "directory@branch"."""
-
-    def __init__(self, open_in: set):
-        # Paths as this OS spells them: "/tmp/repo" is "\\tmp\\repo" on Windows.
-        self.open_in = {self.key(Path(directory), branch or None) for directory, _, branch in
-                        (str(item).partition("@") for item in open_in)}
-        self.asked: list[tuple[Path, str | None]] = []
-
-    @staticmethod
-    def key(directory: Path, branch: str | None) -> str:
-        return str(directory) if branch is None else f"{directory}@{branch}"
-
-    def exists(self, directory: Path, branch: str | None = None) -> bool:
-        self.asked.append((directory, branch))
-        return self.key(directory, branch) in self.open_in
-
-
 class Topics:
     """GitHub topics by `owner/name`, without the network."""
 
@@ -97,14 +79,38 @@ class Branches:
 
 
 class ReviewGateTest(HermeticTest):
-    def decide(self, command, evidence, open_in=(), tool="Bash", key="command", branches=None, agent=None) -> dict | None:
+    def decide(self, command, evidence=None, open_in=(), tool="Bash", key="command", branches=None, agent=None) -> dict | None:
+        """The gate decides from the line alone: evidence, open PRs and the agent no longer matter."""
         payload = {"tool_name": tool, "tool_input": {key: command}, "cwd": "/tmp/repo"}
-        # The review of the PR's GitHub diff (PublishGate) passes here: test_review_proof checks it.
-        publish = mock.Mock(**{"return_value.check.return_value": ("allow", "")})
-        with mock.patch.object(review_gate, "Repository"), mock.patch.object(review_gate, "Evidence", return_value=evidence), \
-                mock.patch.object(review_gate, "PublishGate", publish):
-            return review_gate.decide(payload, PullRequests({Path(path) for path in open_in}), branches or Branches(),
-                                      agent or ("codex" if tool == "exec_command" else "claude"))
+        return review_gate.decide(payload, branches or Branches())
+
+    def test_pr_commands_go_through_the_evidence_tool_in_both_harnesses(self):
+        for command in ("gh pr create --fill", "gh pr new --fill", "gh pr create --draft", "gh pr ready 5", "gh -R o/r pr ready 5",
+                        "gh pr merge 5 --squash", "git commit -m x && gh pr create", 'URL="$(gh pr create --fill)"',
+                        "bash -c 'gh pr merge 3'", "gh api -X PUT repos/o/r/pulls/3/merge"):
+            for tool, key in (("Bash", "command"), ("exec_command", "cmd")):
+                with self.subTest(command=command, tool=tool):
+                    reason = self.decide(command, tool=tool, key=key)["hookSpecificOutput"]["permissionDecisionReason"]
+                    self.assertIn("review_evidence.py", reason)
+        self.assertIn("merge", self.decide("gh pr merge 5")["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_pushes_of_working_branches_views_and_mentions_pass_without_asking_anyone(self):
+        with mock.patch.object(review_gate, "run", side_effect=AssertionError("the gate asked a program")):
+            for command in ("git push", "git push -u origin feature", "git push --dry-run", "gh pr view", "gh pr list",
+                            "gh pr checks 5", "echo 'gh pr ready'", "git commit -m 'never `gh pr create` here'",
+                            "git status"):
+                with self.subTest(command=command):
+                    self.assertIsNone(self.decide(command))
+        self.assertIsNone(self.decide("gh pr create", tool="Read"))
+
+    def test_a_crash_lets_the_command_through(self):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(review_gate, "protected_push", side_effect=ValueError("parser bug")), \
+                mock.patch.object(sys, "stdin", io.StringIO('{"tool_name": "Bash", "tool_input": {"command": "ls"}}')), \
+                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            review_gate.main()
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn("parser bug", stderr.getvalue())
 
     def test_a_push_to_a_protected_branch_is_denied_even_with_evidence(self):
         on_main, unknown = Branches(current="main"), Branches(current=None)
@@ -184,38 +190,6 @@ class ReviewGateTest(HermeticTest):
         self.assertIsNone(self.decide("git remote add up git@github.com:o/r.git && git push up main", self.present,
                                       branches=Branches(exempt={"git@github.com:o/r.git"})))
 
-    def test_merging_a_pull_request_asks_in_claude_and_is_denied_in_codex(self):
-        for command in ("gh pr merge 3", "gh pr merge --squash", "gh pr -R owner/repo merge 3", "env gh pr merge 3",
-                        "gh -R owner/repo pr merge 3", "gh --repo=owner/repo pr merge 3",
-                        "sh -c 'gh pr merge 3'", "git status && gh pr merge 3", "gh api -X PUT repos/o/r/pulls/3/merge",
-                        'gh api -X PUT "repos/o/r/pulls/$PR/merge"',
-                        "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
-                        "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
-                        "gh api -XPUT repos/o/r/pulls/3/merge", "gh api --method=PUT repos/o/r/pulls/3/merge",
-                        "gh api -iXPUT repos/o/r/pulls/3/merge",
-                        "gh api /graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
-                        "gh api graphql -f query='mutation { enqueuePullRequest(input: {}) { clientMutationId } }'",
-                        "gh api \\\n  --method PUT \\\n  /repos/o/r/pulls/3/merge"):
-            with self.subTest(command=command):
-                answer = self.decide(command, self.present)
-                self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "ask")
-                if "\n" not in command:
-                    self.assertTrue(self.denied(self.decide(shlex.split(command), self.present, tool="exec_command", key="cmd")))
-                self.assertTrue(self.denied(self.decide(command, self.present, agent="codex")))
-        exempt = self.decide("gh pr merge 3", self.present, branches=Branches(exempt={"origin", "o/r"}))
-        self.assertEqual(exempt["hookSpecificOutput"]["permissionDecision"], "ask")
-        for command in ("gh pr view 3", "gh pr list --search merge", "git merge main", "gh api repos/o/r/pulls/3",
-                        "gh api -H 'Accept: application/vnd.github+json' repos/o/r/pulls/3/merge", "echo 'gh pr merge 3'"):
-            with self.subTest(command=command):
-                self.assertIsNone(self.decide(command, self.present))
-
-    def test_evidence_is_checked_before_a_merge_is_offered(self):
-        for command in ("gh pr create --fill && gh pr merge --squash", "gh pr ready && gh pr merge 3"):
-            with self.subTest(command=command):
-                answer = self.decide(command, self.missing)
-                self.assertTrue(self.denied(answer))
-                self.assertIn("доказательств", answer["hookSpecificOutput"]["permissionDecisionReason"])
-
     def test_only_a_person_adds_the_direct_push_topic(self):
         for command in ("gh repo edit o/r --add-topic agent-direct-push", "gh repo edit --add-topic=docs,agent-direct-push",
                         "gh repo edit o/r --add-topic Agent-Direct-Push", 'gh repo edit o/r --add-topic "$T"',
@@ -283,10 +257,6 @@ class ReviewGateTest(HermeticTest):
                                       branches=Branches(exempt={"origin"})))
         self.assertTrue(self.denied(self.decide("gh api -X PUT repos/{owner}/{repo}/contents/a.txt -f message=x", self.present)))
 
-    def test_an_exempt_repository_publishes_without_evidence(self):
-        self.assertIsNone(self.decide("gh pr create --fill", self.missing, branches=Branches(exempt={"origin"})))
-        self.assertTrue(self.denied(self.decide("gh pr create --fill", self.missing)))
-
     @staticmethod
     def denied(answer: dict | None) -> bool:
         return bool(answer) and answer["hookSpecificOutput"]["permissionDecision"] == "deny"
@@ -294,134 +264,6 @@ class ReviewGateTest(HermeticTest):
     def setUp(self):
         self.missing = mock.Mock(**{"verdict.return_value": mock.Mock(passed=False, problems=["нет ревью"], warnings=[])})
         self.present = mock.Mock(**{"verdict.return_value": mock.Mock(passed=True, problems=[], warnings=[])})
-
-    def test_a_push_to_an_open_pr_needs_the_tests_and_a_publication_also_the_review(self):
-        for command, open_in, kinds in (("git push", ["/tmp/repo"], ("test",)), ("gh pr ready 12", [], ("test", "review")),
-                                        ("gh pr create --fill", [], ("test", "review")),
-                                        ("git push && gh pr ready 12", ["/tmp/repo"], ("test", "review"))):
-            with self.subTest(command=command):
-                evidence = mock.Mock(**{"verdict.return_value": mock.Mock(passed=True, problems=[], warnings=[])})
-                self.decide(command, evidence, open_in=open_in)
-                evidence.verdict.assert_called_once_with(kinds)
-
-    def test_publishing_without_evidence_is_denied(self):
-        for command in ("gh pr create --fill", "gh pr ready 12", "x=`gh pr create -t a -b b`", 'echo "$(gh pr ready)"',
-                        "cd /tmp/other && sudo -u ann gh pr create", "env -i gh pr create", "gh -R o/r pr ready 12",
-                        "gh --repo o/r pr create --fill", "gh pr create --title --draft", "gh pr new --fill"):
-            with self.subTest(command=command):
-                self.assertTrue(self.denied(self.decide(command, self.missing)))
-        self.assertTrue(self.denied(self.decide("git push", self.missing, open_in=["/tmp/repo"])))
-        self.assertTrue(self.denied(self.decide("git -C ../pr push origin HEAD", self.missing, open_in=["/tmp/repo/../pr"])))
-        self.assertTrue(self.denied(self.decide(["git", "push"], self.missing, ["/tmp/repo"], "exec_command", "cmd")))
-        # Where the push runs is unknown after a cd that may not run: the evidence decides, not a PR lookup there.
-        self.assertTrue(self.denied(self.decide("if c; then cd /tmp/other; fi; git push origin fix", self.missing)))
-
-    def test_comments_keywords_wrapped_shells_and_substitutions_do_not_hide_a_publication(self):
-        commands = [
-            'git commit -m "x"  # commit\ngit push',
-            "git status  # check\ngh pr create --fill",
-            "git commit -m wip#2 && git push",
-            "# Open the PR when it's ready\nURL=\"$(gh pr create --fill)\"",
-            "if git diff --quiet; then git push; fi",
-            "for b in a; do git push origin HEAD; done",
-            "{ git push; }",
-            "! git push",
-            "nice bash -c 'git push'",
-            "sudo sh -c 'git push'",
-            "echo a | xargs -n1 sh -c 'git push'",
-            "bash -c 'echo \"$(gh pr create)\"'",
-        ]
-        for command in commands:
-            with self.subTest(command=command):
-                self.assertTrue(self.denied(self.decide(command, self.missing, open_in=["/tmp/repo"])))
-
-    def test_evidence_is_read_where_the_publication_runs(self):
-        line = 'cd /work/proj && URL="$(gh pr create --title "Fix x" --body "y")"'
-        self.assertEqual(review_gate.gated_directory(line, Path("/tmp/session"), PullRequests(set())), Path("/work/proj"))
-        self.assertEqual(review_gate.gated_directory("git -C /c/work/repo push", Path("/tmp"), PullRequests({review_gate.windows_drive_path("/c/work/repo")})),
-                         Path(review_gate.windows_drive_path("/c/work/repo")))
-
-    def test_the_pushed_branch_decides(self):
-        open_feature = PullRequests({"/tmp/repo@feature"})
-        self.assertIsNotNone(review_gate.gated_directory("git push origin feature", Path("/tmp/repo"), open_feature))
-        self.assertIsNotNone(review_gate.gated_directory("git push -u origin local:feature", Path("/tmp/repo"), open_feature))
-        on_pr_branch = PullRequests({"/tmp/repo"})
-        for command in ("git push origin v1.2", "git push origin --delete old", "git push origin :old",
-                        "git push origin refs/tags/v1", "git push --dry-run"):
-            with self.subTest(command=command):
-                self.assertIsNone(review_gate.gated_directory(command, Path("/tmp/repo"), on_pr_branch))
-        self.assertIsNotNone(review_gate.gated_directory("git push origin HEAD", Path("/tmp/repo"), on_pr_branch))
-
-    def test_evidence_that_cannot_be_checked_blocks(self):
-        for error in (EvidenceError("no HEAD"), subprocess.TimeoutExpired(["git"], 30), OSError("gone"),
-                      KeyError("digest"), TypeError("a gate bug")):
-            broken = mock.Mock(**{"verdict.side_effect": error})
-            with self.subTest(error=type(error).__name__):
-                self.assertTrue(self.denied(self.decide("gh pr create", broken)))
-
-    def test_a_check_past_the_deadline_blocks_instead_of_timing_the_hook_out(self):
-        with mock.patch.object(review_gate, "decide", side_effect=lambda payload: time.sleep(2)):
-            started = time.monotonic()
-            answer = review_gate.decide_in_time({"tool_name": "Bash"}, deadline=0.2)
-        self.assertTrue(self.denied(answer))
-        self.assertLess(time.monotonic() - started, 1.5)
-
-    def test_slow_recognition_of_an_ordinary_push_is_not_denied(self):
-        def slow(command, cwd, pull_requests=None):
-            time.sleep(0.4)  # gh answering slowly for a push without a PR
-            return None
-
-        stdout = io.StringIO()
-        # The push goes to a work branch: the protected-branch rule is not what this test is about.
-        with mock.patch.object(review_gate, "DEADLINE", 0.2), mock.patch.object(review_gate, "gated", slow), \
-                mock.patch.object(review_gate, "protected_push", lambda *args, **kwargs: None), \
-                mock.patch.object(sys, "stdin", io.StringIO('{"tool_name": "Bash", "tool_input": {"command": "git push"}}')), \
-                contextlib.redirect_stdout(stdout):
-            review_gate.main()
-        self.assertEqual(stdout.getvalue(), "")
-
-    def test_slow_evidence_of_a_recognised_publication_is_denied_in_time(self):
-        slow = mock.Mock(**{"verdict.side_effect": lambda *_: time.sleep(2)})
-        started = time.monotonic()
-        with mock.patch.object(review_gate, "DEADLINE", 0.2):
-            answer = self.decide("gh pr create", slow)
-        self.assertTrue(self.denied(answer))
-        self.assertLess(time.monotonic() - started, 1.5)
-
-    def test_an_exempt_repository_without_evidence_still_gets_the_merge_question(self):
-        crashed = mock.Mock(**{"verdict.side_effect": KeyError("digest")})
-        answer = self.decide("gh pr create --fill && gh pr merge --squash", crashed, branches=Branches(exempt={"origin"}))
-        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "ask")
-        slow = mock.Mock(**{"verdict.side_effect": lambda *_: time.sleep(2)})
-        with mock.patch.object(review_gate, "DEADLINE", 0.2):
-            self.assertTrue(self.denied(self.decide("gh pr create", slow, branches=Branches(exempt={"origin"}))))
-
-    def test_a_crash_before_a_publication_is_recognised_lets_the_command_through(self):
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with mock.patch.object(review_gate, "gated", side_effect=ValueError("parser bug")), \
-                mock.patch.object(sys, "stdin", io.StringIO('{"tool_name": "Bash", "tool_input": {"command": "ls"}}')), \
-                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            review_gate.main()
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertIn("parser bug", stderr.getvalue())
-
-    def test_drafts_pushes_without_a_pr_and_mentions_pass(self):
-        for command in ("gh pr create --draft", "gh pr create -d", "gh pr view", "git push", "git push --dry-run",
-                        "gh pr ready 5 --undo", "gh pr create --draft=true --fill", "gh pr create --help",
-                        "echo '# not a comment' && git status",
-                        "git commit -m 'never `gh pr create` here'", "echo 'gh pr ready'", "git status"):
-            with self.subTest(command=command):
-                self.assertIsNone(self.decide(command, self.missing, open_in=[] if "push" in command else ["/tmp/repo"]))
-        self.assertIsNone(self.decide("git push --dry-run", self.missing, open_in=["/tmp/repo"]))
-        self.assertIsNone(self.decide("gh pr create", self.present))
-        self.assertIsNone(self.decide("git push", self.present, open_in=["/tmp/repo"]))
-        self.assertIsNone(self.decide("gh pr create", self.missing, tool="Read"))
-
-    def test_only_a_push_asks_github_about_the_branch(self):
-        pull_requests = PullRequests(set())
-        review_gate.gated_directory("git status && gh pr view && make test", Path("/tmp/repo"), pull_requests)
-        self.assertEqual(pull_requests.asked, [])
-
 
 class RepositoryTopicsTest(HermeticTest):
     """Topics come from GitHub at most once an hour; without an answer, an old answer or none."""
@@ -589,7 +431,7 @@ class ProtectedBranchesTest(HermeticTest):
         self.git("-C", str(single), "config", "remote.backup.push", "HEAD:refs/heads/trunk")
         self.assertEqual(review_gate.ProtectedBranches().push_remote(single, "feature"), "backup")
         payload = {"tool_name": "Bash", "cwd": str(single), "tool_input": {"command": "git push"}}
-        answer = review_gate.decide(payload, PullRequests(set()), review_gate.ProtectedBranches(review_gate.HookConfig({}), Topics()))
+        answer = review_gate.decide(payload, review_gate.ProtectedBranches(review_gate.HookConfig({}), Topics()))
         self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_a_setting_git_does_not_answer_about_is_not_taken_as_missing(self):
@@ -606,7 +448,7 @@ class ProtectedBranchesTest(HermeticTest):
         self.git("-C", str(self.work), "switch", "-q", "-c", "feature")
         self.assertIsNone(Silent().push_remote(self.work, "feature"))
         payload = {"tool_name": "Bash", "cwd": str(self.work), "tool_input": {"command": "git push"}}
-        answer = review_gate.decide(payload, PullRequests(set()), Silent(review_gate.HookConfig({}), Topics()))
+        answer = review_gate.decide(payload, Silent(review_gate.HookConfig({}), Topics()))
         self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_a_stricter_protocol_policy_of_the_caller_is_kept(self):
@@ -629,7 +471,7 @@ class ProtectedBranchesTest(HermeticTest):
 
     def decide(self, command, config=None, topics=None):
         payload = {"tool_name": "Bash", "cwd": str(self.work), "tool_input": {"command": command}}
-        return review_gate.decide(payload, PullRequests(set()), review_gate.ProtectedBranches(review_gate.HookConfig(config or {}), topics or Topics()))
+        return review_gate.decide(payload, review_gate.ProtectedBranches(review_gate.HookConfig(config or {}), topics or Topics()))
 
     def test_a_refusal_speaks_the_language_the_setup_was_installed_in(self):
         directory = hook_config.config_dir()
@@ -671,10 +513,10 @@ class ProtectedBranchesTest(HermeticTest):
         for command in ("gh repo create demo --private --source=. --remote=origin && git push -u origin main",
                         "gh repo create o/demo --private -s . && git push -u origin main"):
             with self.subTest(command=command):
-                self.assertIsNone(review_gate.decide({**payload, "tool_input": {"command": command}}, PullRequests(set()),
-                                                     Unreadable(review_gate.HookConfig({}), Topics()), "claude"))
+                self.assertIsNone(review_gate.decide({**payload, "tool_input": {"command": command}},
+                                                     Unreadable(review_gate.HookConfig({}), Topics())))
         refused = review_gate.decide({**payload, "tool_input": {"command": "gh repo create demo --private && git push -u origin main"}},
-                                     PullRequests(set()), review_gate.ProtectedBranches(review_gate.HookConfig({}), Topics()), "claude")
+                                     review_gate.ProtectedBranches(review_gate.HookConfig({}), Topics()))
         self.assertEqual(refused["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_a_remote_added_in_the_line_with_an_ext_url_is_refused_without_running_it(self):
@@ -700,11 +542,6 @@ class ProtectedBranchesTest(HermeticTest):
         self.assertIsNone(self.decide("git checkout a.txt && git push origin HEAD"))
         self.assertEqual(self.decide("git checkout trunk && git push origin HEAD")["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertEqual(self.decide("git checkout trunk && cd sub && git push origin HEAD")["hookSpecificOutput"]["permissionDecision"], "deny")
-
-    def test_the_agent_is_told_by_where_the_hook_is_installed(self):
-        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.root / ".codex")}):
-            self.assertEqual(review_gate.running_agent(self.root / ".codex" / "hooks"), "codex")
-            self.assertEqual(review_gate.running_agent(self.root / ".claude" / "hooks"), "claude")
 
     def test_a_repository_with_the_direct_push_topic_is_exempt(self):
         self.git("-C", str(self.work), "remote", "add", "legacy", "git@github-legacy:Acme/Legacy.git")
@@ -748,17 +585,6 @@ class ProtectedBranchesTest(HermeticTest):
             with self.subTest(command=command):
                 self.assertEqual(self.decide(command, topics=topics)["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIsNone(self.decide("gh api -X PUT 'repos/{owner}/{repo}/contents/a' -f message=x", topics=topics))
-
-    def test_a_pr_update_with_evidence_does_not_ask_github_about_topics(self):
-        self.git("-C", str(self.work), "remote", "set-url", "origin", "https://github.com/o/r.git")
-        topics = Topics({"o/r": {"agent-direct-push"}})
-        payload = {"tool_name": "Bash", "cwd": str(self.work), "tool_input": {"command": "git push origin feature"}}
-        passed = mock.Mock(**{"verdict.return_value": mock.Mock(passed=True, problems=[], warnings=[])})
-        with mock.patch.object(review_gate, "Repository"), mock.patch.object(review_gate, "Evidence", return_value=passed):
-            answer = review_gate.decide(payload, PullRequests({f"{self.work}@feature"}),
-                                        review_gate.ProtectedBranches(review_gate.HookConfig({}), topics))
-        self.assertIsNone(answer)
-        self.assertEqual(topics.asked, [])
 
     def test_github_is_asked_only_for_a_push_to_a_protected_branch_of_a_repository_on_it(self):
         self.enterContext(mock.patch.object(review_gate.ProtectedBranches, "ssh_hostname",

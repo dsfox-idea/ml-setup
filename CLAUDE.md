@@ -15,8 +15,8 @@ stronger wording.
 | Rule references resolve; rules that once drifted say the same to Claude and Codex | `tests/test_rule_references.py` |
 | The English rules carry the same rules and references as the Russian ones | `tests/test_rule_references.py` |
 | Every Russian text of the wizard has an English one with the same fields; an English run shows no Russian | `tests/test_i18n.py` |
-| After a publishing command is recognised, any failure of a gate denies it | `layers/core/hooks/test_review_gate.py`, `test_review_proof.py::CodexHookFailureTest` |
-| Before a PR is published: tests on HEAD, a test that fails on the base, an independent review | `layers/core/hooks/review_gate.py` with the receipts of `review_evidence.py` |
+| A PR is opened, made ready and merged only through `review_evidence.py publish` / `merge`; the gate refuses the direct commands in both harnesses and asks no network for them | `layers/core/hooks/test_review_gate.py` |
+| Before a PR is published: tests on HEAD, a test that fails on the base, an independent review | `review_evidence.py publish`; `test_review_proof.py::PublishTest` |
 | Shell commands are read with `review_common.ShellCommand` only | `layers/core/hooks/test_one_shell_parser.py` |
 | The task-pane list stays current: Claude is reminded after 15 tool calls without a change, after a commit, push, PR or StateM step, and once after an approved plan (BUILD-8) | `plugins/task-pane/hooks/logic.ts` (`Nudge`); `claude plugin test plugins/task-pane` |
 | No backtick inside a double-quoted interpreter script | `layers/core/hooks/shell_quoting.py` |

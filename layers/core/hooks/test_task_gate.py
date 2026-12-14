@@ -103,8 +103,9 @@ class TaskGateTest(HermeticTest):
 
     def test_only_the_approving_option_approves(self):
         run = self.start_run()
-        self.claude_answer("ТЗ", "Утверждаю, но поменяй пункт 3")
-        self.assertFalse(run.approved("spec"))
+        for partial in ("Утверждаю, но поменяй пункт 3", "Утверждаю (кроме пункта 3)"):
+            self.claude_answer("ТЗ", partial)
+            self.assertFalse(run.approved("spec"), partial)
         self.claude_answer("ТЗ", "Утверждаю (Recommended)")
         self.assertTrue(run.approved("spec"))
 

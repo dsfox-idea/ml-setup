@@ -1071,55 +1071,6 @@ class CodexHookFailureTest(HermeticTest):
     after that it denies."""
 
     real_programs = ("git",)
-    PAYLOAD = {"tool_name": "Bash", "tool_input": {"command": "gh pr ready 5"}, "cwd": "/tmp"}
-
-    def decide(self, check, log=None) -> dict:
-        import review_gate
-
-        with mock.patch.object(review_gate.Publication, "parse", return_value=mock.Mock()), \
-                mock.patch.object(review_gate, "PublishGate", **check), \
-                mock.patch.object(review_gate, "evidence_log", **(log or {"return_value": None})):
-            return review_gate.decide(dict(self.PAYLOAD)) or {}
-
-    def test_a_crash_while_recognising_the_command_lets_it_through(self):
-        import review_gate
-
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with mock.patch.object(review_gate.Publication, "parse", side_effect=ValueError("parser bug")), \
-                mock.patch.object(sys, "stdin", io.StringIO(json.dumps(self.PAYLOAD))), \
-                contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            review_gate.main()
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertIn("parser bug", stderr.getvalue())
-
-    def test_a_failing_log_does_not_turn_a_denial_into_a_pass(self):
-        failing = mock.Mock(**{"return_value.check.side_effect": OSError("disk full")})
-        answer = self.decide({"new": failing}, log={"side_effect": OSError("no room for the log")})
-        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
-
-    def test_a_check_past_the_deadline_denies(self):
-        import review_gate
-
-        slow = mock.Mock(**{"return_value.check.side_effect": lambda: time.sleep(2) or ("allow", "")})
-        with mock.patch.object(review_gate, "DEADLINE", 0.2):
-            answer = self.decide({"new": slow})
-        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
-
-    def test_a_crash_of_the_review_denies_the_publication(self):
-        failing = mock.Mock(**{"return_value.check.side_effect": RuntimeError("codex: not logged in")})
-        answer = self.decide({"new": failing})
-        self.assertEqual(answer["hookSpecificOutput"]["permissionDecision"], "deny")
-        self.assertIn("not logged in", answer["hookSpecificOutput"]["permissionDecisionReason"])
-
-    def test_codex_gets_the_same_check(self):
-        import review_gate
-
-        gate = mock.Mock(**{"return_value.check.return_value": ("deny", "no review of this diff")})
-        with mock.patch.object(review_gate.Publication, "parse", return_value=mock.Mock()) as parse, \
-                mock.patch.object(review_gate, "PublishGate", gate):
-            answer = review_gate.decide({"tool_name": "exec_command", "tool_input": {"cmd": "gh pr ready 5", "workdir": "/tmp"}})
-        self.assertEqual(answer["hookSpecificOutput"]["permissionDecisionReason"], "no review of this diff")
-        self.assertEqual(parse.call_args.args, ("gh pr ready 5", Path("/tmp")))
 
     @unittest.skipIf(os.name == "nt", "process groups and a sleeping child are POSIX here")
     def test_a_copy_locked_by_a_killed_add_goes_with_the_watchdog_and_with_the_next_review(self):
@@ -1201,191 +1152,147 @@ class CarryTest(HermeticTest):
         self.assertEqual(sorted(item["line"] for item in findings if item.get("proof_unchecked")), [1, 80])
 
 
-class GateOfProofTest(HermeticTest):
-    """The publish gate reads the review on record for the diff the command publishes; it runs no reviewer."""
+REAL_PUBLISH = review_common.GitAdapter.publish  # PublishTest replaces it for the publish runs
 
-    PUBLISHED = "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +1 @@\n-a\n+b\n"
 
-    def gate(self, receipt=None, published=None, why="", store=None):
-        import review_gate
-        from review_common import PatchSet, Publication
+class PublishTest(HermeticTest):
+    """publish runs the tests and the review and publishes only when both are through; merge checks the PR's head."""
 
-        patches = PatchSet(self.PUBLISHED if published is None else published)
-        reviewed = PatchSet(self.PUBLISHED).digest()
-        store = store or mock.Mock(**{"review_by_digest.side_effect": lambda digest: receipt if digest == reviewed else None})
-        with tempfile.TemporaryDirectory() as directory, \
-                mock.patch.object(review_gate, "ReceiptStore", return_value=store), \
-                mock.patch.object(review_gate.PublishGate, "published", return_value=(None if why else patches, why)):
-            return review_gate.PublishGate(Publication("gh", "publish", Path(directory), "5", None, None)).check()
+    real_programs = ("git",)
 
-    def test_a_review_of_exactly_this_diff_lets_the_publication_through(self):
-        for receipt in ({"reviewer": "Codex: current, infra, security (gpt, high)", "summary": "clean", "findings": [finding(priority="P3")]},
-                        {"reviewer": "Claude (claude-opus-5-5, high)", "summary": "clean", "findings": []},
-                        {"reviewer": "Codex (gpt, high)", "summary": "clean", "findings": [finding(priority="P1", confirmed=True)],
-                         "disputes": {"1": "not a defect"}}):
-            with self.subTest(receipt=receipt):
-                decision, message = self.gate(receipt)
-                self.assertEqual(decision, "allow")
-                self.assertIn("clean", message)
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        top = Path(directory.name).resolve()
+        git("init", "--bare", "-q", "-b", "main", str(top / "origin.git"), cwd=top)
+        git("clone", "-q", str(top / "origin.git"), "work", cwd=top)
+        self.work = top / "work"
+        git("config", "user.email", "t@example.com", cwd=self.work)
+        git("config", "user.name", "T", cwd=self.work)
+        self.commit({"m.py": "def f():\n    return 1\n", "test_m.py": self.unit_test(1)})
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("remote", "set-head", "origin", "main", cwd=self.work)
+        git("checkout", "-q", "-b", "feature", cwd=self.work)
+        self.store = review_evidence.ReceiptStore(top / "receipts")
+        self.description = top / "pr.md"
+        self.description.write_text("# Return two\n\nf returns 2.\n")
+        self.answers = []
 
-    def test_without_a_clean_review_of_exactly_this_diff_the_publication_waits(self):
-        blocker = finding(priority="P1", confirmed=True)
-        for receipt, why in ((None, "нет ревью этого диффа"),
-                             ({"reviewer": "R", "findings": [], "proof_problem": True}, "перепроверка"),
-                             ({"reviewer": "R", "findings": [blocker]}, "неоспоренные P0–P1")):
-            with self.subTest(receipt=receipt):
-                decision, message = self.gate(receipt)
-                self.assertEqual(decision, "deny")
-                self.assertIn(why, message)
-                self.assertIn("review_evidence.py", message)
-        clean = {"reviewer": "R", "summary": "clean", "findings": []}
-        self.assertEqual(self.gate(clean, published=self.PUBLISHED.replace("+b", "+c"))[0], "deny", "another diff")
-        decision, message = self.gate(clean, why="коммита abc нет в этом клоне: git fetch origin")
-        self.assertEqual(decision, "deny")
-        self.assertIn("git fetch origin", message)
-        self.assertEqual(self.gate(None, published="")[0], "allow", "an empty diff publishes nothing")
-        documents = "diff --git a/RULES.md b/RULES.md\n--- a/RULES.md\n+++ b/RULES.md\n@@ -1 +1 @@\n-a\n+b\n"
-        self.assertEqual(self.gate(None, published=documents)[0], "deny", "a PR of documents alone needs its review")
+        def review_and_prove(description, patch, cwd, scratch=None, carried=(), deadline=None):
+            return self.answers.pop(0) if self.answers else {"completed": True, "summary": "ok", "findings": []}
+        reviewer = mock.Mock(label="R", cost_usd=0, warnings=[])
+        reviewer.review_and_prove.side_effect = review_and_prove
+        self.reviewer = reviewer
+        self.enterContext(mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=reviewer))
+        self.published = []
+        self.enterContext(mock.patch.object(review_common.GitAdapter, "publish",
+                                            lambda adapter, root, title, body: self.published.append((title, body.read_text())) or "https://x/pull/1"))
 
-    def repository(self, directory: str) -> Path:
-        """main: a, b; feature (checked out): c, d."""
-        repo = Path(directory)
-        git("init", "-q", "-b", "main", cwd=repo)
-        for name in ("a", "b", "c", "d"):
-            if name == "c":
-                git("checkout", "-q", "-b", "feature", cwd=repo)
-            (repo / f"{name}.py").write_text(f"{name} = 1\n")
-            git("add", ".", cwd=repo)
-            git("commit", "-q", "-m", name, cwd=repo)
-        return repo
+    @staticmethod
+    def unit_test(value: int) -> str:
+        return f"import unittest\nfrom m import f\n\n\nclass T(unittest.TestCase):\n    def test_f(self):\n        self.assertEqual(f(), {value})\n"
 
-    def test_a_direct_gh_pr_create_is_refused_for_a_draft_and_gh_pr_ready(self):
-        import review_gate
-        from review_common import Publication
+    def commit(self, files: dict[str, str]) -> None:
+        for name, content in files.items():
+            (self.work / name).write_text(content)
+        git("add", "-A", cwd=self.work)
+        git("commit", "-qm", "change", cwd=self.work)
 
-        with tempfile.TemporaryDirectory() as directory, mock.patch.object(review_gate, "run") as run:
-            for command in ("gh pr create --fill", "gh pr create -B main --head feature", "gh -R o/r pr create"):
-                with self.subTest(command=command):
-                    decision, message = review_gate.PublishGate(Publication.parse(command, Path(directory))).check()
-                    self.assertEqual(decision, "deny")
-                    self.assertIn("gh pr create --draft", message)
-                    self.assertIn("gh pr ready", message)
-            run.assert_not_called()  # nothing is guessed about a PR that does not exist yet
+    def publish(self, description=None, **options) -> int:
+        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = cli.publish([[sys.executable, "-m", "unittest"]], description or self.description,
+                               options.get("title"), None, None, None)
+        self.output = out.getvalue()
+        return code
 
-    def ready(self, repo: Path, command: str, head: str = "feature", base: str = "main", repos: list | None = None,
-              answer: str | None = None, failing: str = "", cwd: Path | None = None):
-        """The hook's diff for `command`, with GitHub's PR at `head` against `base` (`answer` overrides gh's reply);
-        `repos` collects GH_REPO of each gh call."""
-        import review_gate
-        from review_common import Publication
+    def test_a_change_with_its_test_and_a_clean_review_is_published(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "ok", "findings": [finding("P2", title="a nicety")]})
+        self.assertEqual(self.publish(), 0, self.output)
+        title, body = self.published[-1]
+        self.assertEqual(title, "Return two")
+        self.assertIn("f returns 2.", body)
+        self.assertIn("## Follow-ups", body)
+        self.assertIn("P2 a.py:1 a nicety", body)
 
-        real = review_gate.run
-        reply = answer if answer is not None else f"{git('rev-parse', head, cwd=repo).strip()} {git('rev-parse', base, cwd=repo).strip()}\n"
+    def test_a_second_publish_reuses_the_passing_test_run(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="x", confirmed=True)]})
+        self.assertEqual(self.publish(), 1)
+        head = git("rev-parse", "HEAD", cwd=self.work).strip()
+        runs = len(self.store.tests(head))
+        self.publish()
+        self.assertEqual(len(self.store.tests(head)), runs, "the tests ran again on the same HEAD")
 
-        def run(args, cwd, timeout=300, env=None):
-            if args[0] == "gh":
-                if repos is not None:
-                    repos.append((env or {}).get("GH_REPO"))
-                asked = args[:3] == ["gh", "pr", "view"] and "headRefOid,baseRefOid,url" in args
-                return subprocess.CompletedProcess(args, 0 if reply and asked else 1, reply if asked else "", "")
-            if failing and args[:2] == failing.split():
-                return subprocess.CompletedProcess(args, 128, "", "fatal: bad object")
-            return real(args, cwd, timeout, env)
+    def test_new_requirements_get_a_new_review(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.publish(), 0)
+        self.assertEqual(self.reviewer.review_and_prove.call_count, 1, "the same requirements reuse the review")
+        self.description.write_text("# Return two\n\nf returns 2, and now also 7.\n")
+        self.publish()
+        self.assertEqual(self.reviewer.review_and_prove.call_count, 2, "other requirements were not reviewed")
 
-        with mock.patch.object(review_gate, "run", run):
-            return review_gate.PublishGate(Publication.parse(command, cwd or repo)).published()
+    def test_tests_take_one_command_each(self):
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            code = review_evidence.main(["publish", "--repo", str(self.work), "--description", str(self.description),
+                                         "--tests", "python -m unittest a && python -m unittest b"])
+        self.assertEqual(code, 2)
+        self.assertIn("one command", err.getvalue())
 
-    def test_the_published_diff_is_the_one_review_evidence_reviews(self):
-        with tempfile.TemporaryDirectory() as directory:
-            repo = self.repository(directory)
-            reviewed = review_evidence.Repository(repo).patch("main")
-            patches, why = self.ready(repo, "gh pr ready 5")
-            self.assertEqual((patches.digest(), why), (reviewed.digest(), ""))
-            self.assertEqual(patches.files, ["c.py", "d.py"])
-            # From a subdirectory, with diffs relative to it by configuration: still the whole diff.
-            (repo / "sub").mkdir()
-            git("config", "diff.relative", "true", cwd=repo)
-            self.assertEqual(self.ready(repo, "gh pr ready 5", base="feature~1", cwd=repo / "sub")[0].files, ["d.py"])
-
-    def test_without_an_answer_from_github_or_git_the_publication_waits(self):
-        with tempfile.TemporaryDirectory() as directory:
-            repo = self.repository(directory)
-            patches, why = self.ready(repo, "gh pr ready 5", answer="")
-            self.assertIsNone(patches)
-            self.assertIn("GitHub", why)
-            patches, why = self.ready(repo, "gh pr ready 5", failing="git diff")
-            self.assertIsNone(patches, "a failed git diff is not an empty diff")
-            self.assertIn("bad object", why)
-
-    def test_the_repository_the_command_names_is_the_one_asked(self):
-        with tempfile.TemporaryDirectory() as directory:
-            repo = self.repository(directory)
-            for command, slug in (("gh pr ready 5 --repo o/r", "o/r"), ("gh -R ghe.example.org/o/r pr ready 5", "ghe.example.org/o/r"),
-                                  ("gh pr ready 5", None)):
-                with self.subTest(command=command):
-                    repos = []
-                    self.assertIsNotNone(self.ready(repo, command, repos=repos)[0])
-                    self.assertEqual(repos, [slug], "gh asks the named repository, on its host")
-            patches, why = self.ready(repo, "GH_REPO=o/r gh pr ready 5")
-            self.assertIsNone(patches)
-            self.assertIn("-R", why)
-
-    def stacked(self, repo: Path, base: str, reviewed: dict | None, url: str = "https://github.com/o/r/pull/5"):
-        """check() of `gh pr ready 5` for the PR feature -> `base`, the default branch main, and a review on record
-        only of the diff named in `reviewed` (digest -> receipt)."""
-        import review_gate
-        from review_common import Publication
-
-        real = review_gate.run
-        commit = {name: git("rev-parse", name, cwd=repo).strip() for name in ("feature", base, "main")}
+    def test_an_open_draft_is_made_ready(self):
+        calls = []
+        answers = {("git", "rev-parse", "--abbrev-ref"): "feature", ("gh", "pr", "view"): "OPEN true https://x/pull/3"}
 
         def run(args, cwd, timeout=300, env=None):
-            if args[:3] == ["gh", "pr", "view"]:
-                return subprocess.CompletedProcess(args, 0, f"{commit['feature']} {commit[base]} {url}\n", "")
-            host, owner, name = url.split("/")[2:5]
-            if args[:5] == ["gh", "api", "--hostname", host, f"repos/{owner}/{name}/commits/HEAD"]:
-                return subprocess.CompletedProcess(args, 0, commit["main"] + "\n", "")
-            return real(args, cwd, timeout, env)
+            calls.append(args[:3])
+            return subprocess.CompletedProcess(args, 0, answers.get(tuple(args[:3]), ""), "")
 
-        store = mock.Mock(**{"review_by_digest.side_effect": lambda digest: (reviewed or {}).get(digest)})
-        with mock.patch.object(review_gate, "run", run), mock.patch.object(review_gate, "ReceiptStore", return_value=store):
-            return review_gate.PublishGate(Publication.parse("gh pr ready 5", repo)).check()
+        with mock.patch.object(review_common, "run", run), \
+                mock.patch.object(review_common.GitAdapter, "default_base", return_value="origin/main"):
+            url = REAL_PUBLISH(review_common.GitAdapter(), self.work, "t", self.description)
+        self.assertEqual(url, "https://x/pull/3")
+        self.assertIn(["gh", "pr", "ready"], calls)
+        self.assertNotIn(["gh", "pr", "create"], calls)
 
-    def test_a_stacked_pr_may_have_the_whole_stack_reviewed(self):
-        clean = {"reviewer": "R", "summary": "stack reviewed", "findings": []}
-        with tempfile.TemporaryDirectory() as directory:
-            repo = self.repository(directory)
-            git("branch", "lower", "feature~1", cwd=repo)  # the PR under this one: c; this PR: d
-            whole = review_evidence.Repository(repo).patch("main").digest()  # review on the top branch, from main
-            decision, message = self.stacked(repo, "lower", {whole: clean})
-            self.assertEqual(decision, "allow")
-            self.assertIn("stack reviewed", message)
-            # The default branch is asked where the PR lives: its host and repository, from GitHub's address of it.
-            self.assertEqual(self.stacked(repo, "lower", {whole: clean}, url="https://ghe.example.org/team/tool/pull/5")[0], "allow")
-            blocked = {**clean, "findings": [finding(priority="P1", confirmed=True)]}
-            self.assertEqual(self.stacked(repo, "lower", {whole: blocked})[0], "deny", "the stack's blockers count")
-            self.assertEqual(self.stacked(repo, "lower", None)[0], "deny")
-            # A base older than the default branch: the stack from main lacks the PR's commit b.
-            git("branch", "old", "main~1", cwd=repo)
-            self.assertEqual(self.stacked(repo, "old", {whole: clean})[0], "deny")
+    def test_failing_tests_stop_it_before_the_review(self):
+        self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(2)})
+        self.assertEqual(self.publish(), 1)
+        self.assertEqual(self.published, [])
+        self.assertIn("тесты не прошли", self.output)
 
-    def test_gh_pr_ready_publishes_the_pr_as_github_has_it(self):
-        with tempfile.TemporaryDirectory() as directory:
-            repo = self.repository(directory)
-            head = git("rev-parse", "feature", cwd=repo).strip()
-            git("checkout", "-q", "main", cwd=repo)  # the local branch is not the PR's: GitHub's commits decide
-            self.assertEqual(self.ready(repo, "gh pr ready 5")[0].files, ["c.py", "d.py"])
-            patches, why = self.ready(repo, "gh pr ready 5", answer=f"{head} {'f' * 40}\n")
-            self.assertIsNone(patches)
-            self.assertIn("f" * 40, why, "the missing base commit is named")
-            self.assertIsNone(self.ready(repo, "gh pr ready", answer="")[0])
+    def test_tests_that_pass_on_the_base_stop_it(self):
+        self.commit({"m.py": "def f():\n    return 1  # same\n"})
+        self.assertEqual(self.publish(), 1)
+        self.assertEqual(self.published, [])
 
-    def test_a_crash_while_reading_the_review_denies_the_publication(self):
-        import review_gate
+    def test_a_confirmed_blocker_stops_it_with_the_list(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="breaks callers", confirmed=True)]})
+        self.assertEqual(self.publish(), 1)
+        self.assertEqual(self.published, [])
+        self.assertIn("breaks callers", self.output)
 
-        with self.assertRaises(OSError):
-            self.gate(store=mock.Mock(**{"review_by_digest.side_effect": OSError("disk")}))
+    def test_without_a_spec_or_a_description_it_is_refused(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+        with self.assertRaises(review_evidence.EvidenceError), contextlib.redirect_stdout(io.StringIO()):
+            cli.publish([[sys.executable, "-m", "unittest"]], None, None, None, None, None)
 
+    def test_merge_checks_the_head_the_pr_has(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.assertEqual(self.publish(), 0, self.output)
+        head = git("rev-parse", "HEAD", cwd=self.work).strip()
+        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+        merged = subprocess.CompletedProcess([], 0, "merged", "")
+        for pr_head, expected in (("f" * 40, 1), (head, 0)):
+            with self.subTest(pr_head=pr_head[:6]), \
+                    mock.patch.object(review_common.GitAdapter, "merge", return_value=(pr_head, ["gh", "pr", "merge", "1"])), \
+                    mock.patch.object(review_evidence, "run", return_value=merged) as run, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.merge("1"), expected)
+                self.assertEqual(run.called, expected == 0)
 
 
 if __name__ == "__main__":

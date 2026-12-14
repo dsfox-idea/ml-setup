@@ -5,8 +5,7 @@ Events (one script, registered for several hook events):
 - PreToolUse Edit/Write/NotebookEdit -> build.md; PostToolUse ExitPlanMode -> build.md and the StateM hint
 - PreToolUse Skill code-review/security-review -> review.md
 - Workplace work (skills, directories and programs a layer lists in hook_config) -> corporate.md and publish.md
-- PreToolUse Bash commit/push/PR -> publish.md (+ review.md): the first such command of a session is denied once
-  with the rules as the reason, because PreToolUse context arrives only after the command has run.
+- PreToolUse Bash commit/push/PR -> publish.md (+ review.md), as context like every other phase.
 - SessionStart compact -> forget what was shown (compaction may drop it); startup -> drop old session ledgers.
 Each phase is shown once per session; a phase without a rules file is skipped. Silent in review children
 (REVIEW_CHILD). Fail-open.
@@ -83,16 +82,15 @@ class PhaseRouter:
         self.tool_input = payload.get("tool_input") or {}
         self.cwd = Path(str(payload.get("cwd") or os.getcwd()))
 
-    def phases(self) -> tuple[list[str], bool]:
-        """(phases in display order, deny_once)."""
+    def phases(self) -> list[str]:
+        """The phases the event starts, in display order."""
         if self.event == "UserPromptSubmit":
-            return (["plan"] if self.payload.get("permission_mode") == "plan" else []), False
+            return ["plan"] if self.payload.get("permission_mode") == "plan" else []
         if self.event == "PostToolUse" and self.tool == "ExitPlanMode":
-            return ["build"], False
+            return ["build"]
         if self.event != "PreToolUse":
-            return [], False
+            return []
         phases: list[str] = []
-        deny_once = False
         if self.tool in ("Edit", "Write", "NotebookEdit"):
             phases.append("build")
         if self.tool == "Skill":
@@ -107,10 +105,9 @@ class PhaseRouter:
                 phases += WORKPLACE_PHASES
             if publishing:
                 phases += ["publish", "review"]
-                deny_once = True
         elif self._corporate_path(self._tool_paths()):
             phases += WORKPLACE_PHASES
-        return list(dict.fromkeys(phases)), deny_once
+        return list(dict.fromkeys(phases))
 
     def _bash(self) -> tuple[bool, bool]:
         corporate = publishing = False
@@ -160,18 +157,13 @@ class PhaseContext:
             elif self.payload.get("source") == "startup":
                 PhaseLedger.prune()
             return None
-        phases, deny_once = self.router.phases()
+        phases = self.router.phases()
         new = [phase for phase in phases if phase not in self.ledger.shown() and (PHASES / f"{phase}.md").is_file()]
         hint = tr(STATEM_HINT) if event == "PostToolUse" and self.router.tool == "ExitPlanMode" else ""
         if not new and not hint:
             return None
         text = "\n\n".join([self._render(phase) for phase in new] + ([hint] if hint else []))
         self.ledger.add(new)
-        if deny_once and "publish" in new:
-            reason = (
-                tr("Первая публикующая команда в сессии: сначала прочитай правила фазы ниже, проверь команду по ним и повтори ее, если она им соответствует.\n\n") + text
-            )
-            return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}
         return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
 
     @staticmethod

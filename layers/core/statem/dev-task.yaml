@@ -28,8 +28,9 @@ nodes:
   publish:
     prompt: |
       Phase rules: ~/.claude/phases/review.md and publish.md (read them unless they are already in context).
-      Record the tests and get the review (REV-2), publish the PR; fix P0-P1 in build or dispute them on the
-      person's decision.
+      Publish with one command (REV-2): python3 ~/.claude/hooks/review_evidence.py publish --tests "<runner>"
+      (one --tests per suite): tests, review against the run's spec.md, push and a ready PR. Fix P0-P1 in build and
+      publish again, or dispute them on the person's decision.
 
   report:
     prompt: |
