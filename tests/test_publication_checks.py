@@ -133,6 +133,7 @@ class PublicationChecksTest(PrePushFixture):
 FAKE_GH = """#!/bin/bash
 # gh for the test: the repository is o/r, every commit is on GitHub, a status is logged as "<commit> <state> <text>".
 [[ -n "${FAKE_GH_FAIL:-}" ]] && exit 1
+[[ -n "${FAKE_GH_POST_FAIL:-}" && "$*" == "api -X POST"* ]] && exit 1
 case "$*" in
   "repo view"*) echo o/r ;;
   "api -X POST repos/o/r/statuses/"*)
@@ -146,8 +147,10 @@ exit 0
 """
 FAKE_WINDOWS = """#!/bin/bash
 # windows.sh for the test: logs the scenario and the commit, takes FAKE_VM_SLEEP seconds, ends with FAKE_VM_EXIT.
+[[ -n "${FAKE_VM_LOST:-}" ]] && { echo "no SSH to the VM"; exit 1; }
 printf '%s %s\\n' "$1" "$VERIFY_COMMIT" >> "{log}"
 sleep "${FAKE_VM_SLEEP:-0}"
+printf 'end %s\\n' "$VERIFY_COMMIT" >> "{log}"
 if [[ "${FAKE_VM_EXIT:-0}" != 0 ]]; then echo "unit wizard 0"; echo "unit hooks 1"; exit 1; fi
 echo "unit wizard 0"; echo "unit hooks 0"
 """
@@ -169,7 +172,7 @@ class WindowsStepTest(PrePushFixture):
             # The VM answers when it is up: FAKE_SSH=0, or after `open` started it.
             "ssh": f"#!/bin/bash\n[[ \"${{FAKE_SSH:-0}}\" == 0 || -e {self.vm_up} ]] && exit 0\nexit 255\n",
             "open": f"#!/bin/bash\nprintf '%s\\n' \"$*\" >> {self.open_log}\n[[ -n \"${{FAKE_VM_BOOTS:-}}\" ]] && touch {self.vm_up}\nexit 0\n",
-            "osascript": "#!/bin/bash\nexit 0\n",
+            "osascript": f"#!/bin/bash\nprintf '%s\\n' \"$*\" >> {self.temp / 'notes.log'}\nexit 0\n",
             "fake-windows.sh": FAKE_WINDOWS.replace("{log}", str(self.vm_log)),
         }
         for name, text in programs.items():
@@ -178,12 +181,10 @@ class WindowsStepTest(PrePushFixture):
         self.environment = {"VERIFY_WINDOWS_SCRIPT": str(bin_dir / "fake-windows.sh"),
                             "WINDOWS_CHECK_STATE": str(self.temp / "state"), "WINDOWS_CHECK_LOGS": str(self.temp / "logs"),
                             "WINDOWS_CHECK_STEP": "1", "WINDOWS_CHECK_WAIT": "2"}
-        self.addCleanup(self.stop_runs)
         self.head = self.base = self.git("rev-parse", "HEAD").strip()
-
-    def stop_runs(self):
-        for pid_file in (self.temp / "state").glob("*.pid"):
-            subprocess.run(["kill", "-TERM", "-" + pid_file.read_text().strip()], capture_output=True)
+        # main as the remote has it: what a push changes is told against it
+        self.git("update-ref", "refs/remotes/origin/main", self.base)
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 
     def change(self, path: str) -> None:
         target = self.repo / path
@@ -227,8 +228,8 @@ class WindowsStepTest(PrePushFixture):
         self.assertLess(time.time() - started, 3, "the push waited for the VM")
         self.assertIn("background", result.stderr)
         self.assertEqual(self.final(self.head), "success The suites pass on Windows")
-        self.assertEqual(self.statuses(self.head)[0], "pending Running the suites in the Windows VM")
-        self.assertEqual(self.vm_runs(), [f"unit {self.head}"])
+        self.assertEqual(self.statuses(self.head)[:2], ["pending Waiting for the Windows VM", "pending Running the suites in the Windows VM"])
+        self.assertEqual(self.vm_runs(), [f"unit {self.head}", f"end {self.head}"])
 
     def test_failing_windows_suites_fail_the_status_not_the_push(self):
         self.change("ml_setup/x.py")
@@ -245,17 +246,38 @@ class WindowsStepTest(PrePushFixture):
         self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_SSH="255", FAKE_VM_BOOTS="1")
         self.assertEqual(self.final(self.head), "success The suites pass on Windows")
 
-    def test_a_newer_push_of_the_branch_replaces_the_running_check(self):
+    def test_runs_wait_their_turn_on_the_vm_and_each_commit_gets_its_result(self):
         self.change("setup.ps1")
         first = self.head
-        self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_VM_SLEEP="30")
-        deadline = time.time() + 10
-        while not self.vm_runs() and time.time() < deadline:
-            time.sleep(0.2)
+        self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_VM_SLEEP="2")
         self.change("setup.sh")
-        self.push_change(VERIFY_WINDOWS="fox@vm")
-        self.assertEqual(self.final(first), "error Replaced by a newer push of the branch")
+        self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_VM_SLEEP="2")
+        self.assertEqual(self.final(first), "success The suites pass on Windows")
         self.assertEqual(self.final(self.head), "success The suites pass on Windows")
+        runs = self.vm_runs()
+        self.assertEqual(len(runs), 4)
+        for start in (0, 2):  # one run ends before the next starts
+            self.assertEqual(runs[start].split()[1], runs[start + 1].split()[1], runs)
+
+    def test_a_docs_commit_after_a_windows_change_on_the_branch_is_checked(self):
+        self.change("setup.ps1")
+        self.change("docs/notes.md")
+        self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_VM_EXIT="1")
+        self.assertEqual(self.final(self.head), "failure The suites fail on Windows: hooks")
+
+    def test_suites_that_never_started_are_an_error_not_a_failure(self):
+        self.change("setup.ps1")
+        self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_VM_LOST="1")
+        self.assertTrue(self.final(self.head).startswith("error The suites did not start"), self.statuses(self.head))
+
+    def test_a_result_github_did_not_take_is_said_in_the_notification(self):
+        self.change("setup.ps1")
+        self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_GH_POST_FAIL="1")
+        notes = self.temp / "notes.log"
+        deadline = time.time() + 30
+        while not (notes.exists() and notes.read_text()) and time.time() < deadline:
+            time.sleep(0.2)
+        self.assertIn("did not reach GitHub", notes.read_text())
 
     def test_without_a_vm_it_warns_and_sets_no_status(self):
         self.change("setup.ps1")
@@ -268,8 +290,10 @@ class WindowsStepTest(PrePushFixture):
 
     def test_github_out_of_reach_does_not_stop_the_push(self):
         self.change("setup.ps1")
-        result = self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_GH_FAIL="1", WINDOWS_CHECK_ARRIVAL="1")
+        result = self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_GH_FAIL="1")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("gh does not see the GitHub repository", result.stderr)
+        self.assertNotIn("checked in the background", result.stderr)
 
     def test_other_changes_pass_at_once_without_the_vm(self):
         self.change("docs/notes.md")

@@ -21,27 +21,19 @@ export PYTHONUTF8=1
 # below>) is not run again. Only when every pushed commit is HEAD and the copy is clean.
 head=$(git rev-parse HEAD)
 reuse=true
-windows_revisions=""  # "<commit>:<branch>" that touch what behaves differently on Windows
+windows_revisions=""  # pushed commits that touch what behaves differently on Windows
 other_revisions=""
 while read -r local_ref local_sha remote_ref remote_sha; do
   [[ "$local_sha" =~ ^0+$ || "$local_sha" == "$head" ]] || reuse=false
   [[ "$local_sha" =~ ^0+$ ]] && continue
-  # What this push sends: from the remote's commit, or for a new branch from where it leaves the default branch.
-  if [[ "$remote_sha" =~ ^0+$ ]]; then
-    base=$(git merge-base origin/HEAD "$local_sha" 2>/dev/null || true)
-  else
-    base=$remote_sha
-  fi
-  if [[ -n "$base" ]]; then
-    paths=$(git diff --name-only "$base" "$local_sha" 2>/dev/null || true)
-  else
-    paths=$(git ls-tree -r --name-only "$local_sha" 2>/dev/null || true)  # no base known: all of it
-  fi
-  # Every pushed revision that touches what behaves differently on Windows gets its own VM run.
-  if grep -Eq '^(layers/core/hooks/|ml_setup/|setup\.sh$|setup\.ps1$|\.githooks/)' <<<"$paths"; then
-    [[ " $windows_revisions " == *" $local_sha:"* ]] || windows_revisions+=" $local_sha:${remote_ref#refs/heads/}"
-  else
+  [[ " $windows_revisions $other_revisions " == *" $local_sha "* ]] && continue  # one decision per commit
+  # Against main, not the branch's previous tip: a docs commit after a Windows change on the branch still carries
+  # that change. When the difference cannot be told, the commit is checked.
+  if base=$(git merge-base origin/HEAD "$local_sha" 2>/dev/null) && paths=$(git diff --name-only "$base" "$local_sha" 2>/dev/null) \
+      && ! grep -Eq '^(layers/core/hooks/|ml_setup/|setup\.sh$|setup\.ps1$|\.githooks/)' <<<"$paths"; then
     other_revisions+=" $local_sha"
+  else
+    windows_revisions+=" $local_sha"
   fi
 done
 [[ -z "$(git status --porcelain)" ]] || reuse=false
@@ -69,7 +61,7 @@ if [[ -n "$windows_revisions" ]]; then
   export VERIFY_WINDOWS
   if [[ -n "${VERIFY_WINDOWS:-}" ]]; then
     for revision in $windows_revisions; do
-      "$checker" "${revision%%:*}" "${revision#*:}" || true
+      "$checker" "$revision" || true
     done
   else
     printf '%s\n' 'Warning: this push changes hooks, the wizard or the setup scripts, and this clone has no Windows VM (VERIFY_WINDOWS): run .githooks/windows-check <commit> where one is, main waits for its status.' >&2
