@@ -53,6 +53,46 @@ def history_rewrite(command: str, cwd: Path) -> str | None:
     return None
 
 
+EVIDENCE_MARKS = ("review-gate/", "review-gate\\", "approvals.json", "no-spec.json")
+EVIDENCE_READERS = {"cat", "head", "tail", "less", "ls", "jq", "wc", "stat", "grep", "rg", "file", "diff"}
+
+
+def touches_evidence(command: str, cwd: Path) -> bool:
+    """A line that names the receipts or a run's approval records and may write them: anything but a plain reader, or
+    a redirection. Only review_evidence.py and the hooks write them; a slip of the shell must not forge one."""
+    if not any(mark in command for mark in EVIDENCE_MARKS):
+        return False
+    programs = [Path(words[0]).name.lower() for words, _directory in ShellCommand(command).programs(cwd)]
+    return ">" in command or any(program not in EVIDENCE_READERS for program in programs)
+
+
+def published_branch_push(command: str, cwd: Path) -> str | None:
+    """A branch with a PR that publish opened (its git config mark), which a plain `git push` of the line sends: its
+    next commits go through publish, with tests and a review. Read from the local git config, no network."""
+    for words, directory in ShellCommand(command).launched(cwd, {"git"}):
+        subcommand, push_directory = git_subcommand(words, directory)
+        if subcommand != "push":
+            continue
+        arguments = words[words.index("push") + 1:]
+        if any(word in ("--dry-run", "-n", "--delete", "-d") for word in arguments):
+            continue
+        refspecs = [word for word in arguments if not word.startswith("-")][1:]
+        # Both sides of src:dst: a fix prepared on another local branch still lands on the PR's branch.
+        sides = [side for spec in refspecs for side in spec.lstrip("+").split(":", 1)] or ["HEAD"]
+        for source in sides:
+            try:
+                if source in ("HEAD", "@", ""):
+                    answer = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], push_directory, 10)
+                    source = answer.stdout.strip() if answer.returncode == 0 else ""
+                name = source.removeprefix("refs/heads/")
+                if name and run(["git", "config", "--get", f"branch.{name}.ml-setup-published"], push_directory,
+                                10).stdout.strip() == "true":
+                    return name
+            except (OSError, subprocess.SubprocessError):
+                continue  # git cannot tell: no mark
+    return None
+
+
 def git_subcommand(words: list[str], directory: Path) -> tuple[str | None, Path]:
     """`git -C dir -c k=v push ...` -> ("push", dir)."""
     index = 1
@@ -753,9 +793,14 @@ def decide(payload: dict, protected=None) -> dict | None:
         return deny(tr("Push заблокирован: не удалось заранее определить ветку (переменная, подстановка или неизвестная текущая ветка), а в основную ветку код попадает только через PR. Назови ветку явно: `git push -u origin <ветка>`."))
     if branch:
         return deny(tr("Push в {branch} заблокирован: код попадает в основную ветку только через PR. Закоммить в рабочую ветку, запушь ее и открой PR (`gh pr create`).", branch=branch))
+    if touches_evidence(command, cwd):
+        return deny(tr("Квитанции тестов и ревью и утверждения человека пишут только review_evidence.py и хуки: команда их не трогает. Читать можно cat, jq, ls; состояние — review_evidence.py status."))
     rewrite = history_rewrite(command, cwd)
     if rewrite:
         return deny(tr("PUB-2: git {operation} переписывает историю или выбрасывает правки — только по явной просьбе человека, и выполняет ее он сам. Откатывай через git revert.", operation=rewrite))
+    published = published_branch_push(command, cwd)
+    if published:
+        return deny(tr("У ветки {branch} уже есть PR: ее следующие коммиты отправляет только review_evidence.py publish, с тестами и ревью.", branch=published))
     actions = gh_actions(command, cwd)
     if any(action == "topic" for action, _slug, _host, _directory in actions):
         return deny(tr("Темы репозитория добавляет только человек: тема {direct_push_topic} разрешает агентам пушить прямо в main, и ее нельзя отличить по тексту команды. Попроси человека добавить тему самому.", direct_push_topic=DIRECT_PUSH_TOPIC))

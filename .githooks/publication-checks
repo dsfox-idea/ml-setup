@@ -21,8 +21,25 @@ export PYTHONUTF8=1
 # below>) is not run again. Only when every pushed commit is HEAD and the copy is clean.
 head=$(git rev-parse HEAD)
 reuse=true
+windows_revisions=""
 while read -r local_ref local_sha remote_ref remote_sha; do
   [[ "$local_sha" =~ ^0+$ || "$local_sha" == "$head" ]] || reuse=false
+  [[ "$local_sha" =~ ^0+$ ]] && continue
+  # What this push sends: from the remote's commit, or for a new branch from where it leaves the default branch.
+  if [[ "$remote_sha" =~ ^0+$ ]]; then
+    base=$(git merge-base origin/HEAD "$local_sha" 2>/dev/null || true)
+  else
+    base=$remote_sha
+  fi
+  if [[ -n "$base" ]]; then
+    paths=$(git diff --name-only "$base" "$local_sha" 2>/dev/null || true)
+  else
+    paths=$(git ls-tree -r --name-only "$local_sha" 2>/dev/null || true)  # no base known: all of it
+  fi
+  # Every pushed revision that touches what behaves differently on Windows gets its own VM run.
+  if grep -Eq '^(layers/core/hooks/|ml_setup/|setup\.sh$|setup\.ps1$|\.githooks/)' <<<"$paths"; then
+    [[ " $windows_revisions " == *" $local_sha "* ]] || windows_revisions+=" $local_sha"
+  fi
 done
 [[ -z "$(git status --porcelain)" ]] || reuse=false
 
@@ -36,6 +53,23 @@ suite() {  # suite <folder> <what fails>
 }
 suite tests wizard
 suite layers/core/hooks hook
+# Hooks, the wizard and the setup scripts behave differently on Windows (paths, encodings, processes): such a push
+# runs the suites in the Windows VM too. Without a VM (VERIFY_WINDOWS unset or not answering) it warns and goes on.
+if [[ -n "$windows_revisions" ]]; then
+  windows="$repository/.claude/skills/verify-ml-setup/scripts/windows.sh"
+  # The VM of this clone: the variable, or `git config verify.windows <user>@<host>` kept in the clone only.
+  VERIFY_WINDOWS=${VERIFY_WINDOWS:-$(git config --get verify.windows || true)}
+  export VERIFY_WINDOWS
+  if [[ -n "${VERIFY_WINDOWS:-}" ]] && ssh -i "${VERIFY_WINDOWS_KEY:-$HOME/.ssh/winvm}" -o BatchMode=yes -o ConnectTimeout=5 \
+      "$VERIFY_WINDOWS" ver >/dev/null 2>&1; then
+    for revision in $windows_revisions; do
+      VERIFY_COMMIT=$revision "$windows" unit >&2 \
+        || { printf '%s\n' "Refusing push: the suites fail in the Windows VM on ${revision:0:10}." >&2; exit 1; }
+    done
+  else
+    printf '%s\n' 'Warning: this push changes hooks, the wizard or the setup scripts, and no Windows VM answers (VERIFY_WINDOWS): not checked on Windows.' >&2
+  fi
+fi
 if command -v gitleaks >/dev/null 2>&1; then
   gitleaks git --no-banner --redact . >/dev/null 2>&1 || { printf '%s\n' 'Refusing push: gitleaks found a secret.' >&2; exit 1; }
 fi

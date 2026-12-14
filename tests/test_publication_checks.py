@@ -32,8 +32,9 @@ exit "${{FAKE_EXIT:-0}}"
 """
 
 
-@unittest.skipIf(os.name == "nt", "the hook is a bash script; a fake uv without .exe is not found on Windows")
-class PublicationChecksTest(HermeticTest):
+class PrePushFixture(HermeticTest):
+    """A copy of the hooks in a temporary repository, with a fake uv that logs the suites it is asked to run."""
+
     real_programs = ("git", "bash")
 
     def setUp(self):
@@ -68,13 +69,18 @@ class PublicationChecksTest(HermeticTest):
 
     def push(self, pushed: str | None = None, fail: bool = False) -> subprocess.CompletedProcess:
         refs = f"refs/heads/feature {pushed or self.head} refs/heads/feature {'0' * 40}\n"
-        environment = {**os.environ, "PATH": self.path, **({"FAKE_EXIT": "1"} if fail else {})}
+        environment = {**{key: value for key, value in os.environ.items() if key != "VERIFY_WINDOWS"}, "PATH": self.path,
+                       **({"FAKE_EXIT": "1"} if fail else {})}
         return subprocess.run(["bash", str(self.repo / ".githooks" / "publication-checks"), "origin",
                                "https://github.com/dsfox-idea/ml-setup.git"], cwd=self.repo, input=refs, env=environment,
                               capture_output=True, text=True, timeout=120)
 
     def suite_runs(self) -> list[str]:
         return self.log.read_text().splitlines() if self.log.exists() else []
+
+
+@unittest.skipIf(os.name == "nt", "the hook is a bash script; a fake uv without .exe is not found on Windows")
+class PublicationChecksTest(PrePushFixture):
 
     def test_a_suite_with_a_passing_receipt_of_the_pushed_commit_is_not_run_again(self):
         self.record(*SUITES)
@@ -122,6 +128,90 @@ class PublicationChecksTest(HermeticTest):
         self.assertEqual(result.returncode, 1)
         self.assertIn("Refusing push: wizard tests fail.", result.stderr)
 
+
+
+@unittest.skipIf(os.name == "nt", "the hook is a bash script with fake programs")
+class WindowsStepTest(PrePushFixture):
+    """A push that changes hooks, the wizard or the setup scripts also runs the suites in the Windows VM; without one
+    it warns and goes on."""
+
+    def setUp(self):
+        super().setUp()
+        self.record("tests", "layers/core/hooks")
+        bin_dir = Path(self.path.split(os.pathsep)[0])
+        self.vm_log = bin_dir.parent / "vm.log"
+        ssh = bin_dir / "ssh"
+        ssh.write_text("#!/bin/bash\nexit ${FAKE_SSH:-0}\n")
+        ssh.chmod(0o755)
+        windows = self.repo / ".claude" / "skills" / "verify-ml-setup" / "scripts" / "windows.sh"
+        windows.parent.mkdir(parents=True)
+        windows.write_text(f"#!/bin/bash\nprintf '%s\\n' \"$*\" >> {self.vm_log}\nexit ${{FAKE_VM_EXIT:-0}}\n")
+        windows.chmod(0o755)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "the VM script")
+        self.head = self.base = self.git("rev-parse", "HEAD").strip()
+        self.record("tests", "layers/core/hooks")
+
+    def change(self, path: str) -> None:
+        target = self.repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("x\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "change")
+        self.head = self.git("rev-parse", "HEAD").strip()
+        self.record("tests", "layers/core/hooks")
+
+    def push_change(self, **environment) -> subprocess.CompletedProcess:
+        refs = f"refs/heads/feature {self.head} refs/heads/feature {self.base}\n"
+        return subprocess.run(["bash", str(self.repo / ".githooks" / "publication-checks"), "origin",
+                               "https://github.com/dsfox-idea/ml-setup.git"], cwd=self.repo, input=refs,
+                              env={**{key: value for key, value in os.environ.items() if key != "VERIFY_WINDOWS"},
+                                   "PATH": self.path, **environment}, capture_output=True, text=True, timeout=120)
+
+    def vm_runs(self) -> list[str]:
+        return self.vm_log.read_text().splitlines() if self.vm_log.exists() else []
+
+    def test_a_hook_change_runs_the_windows_suites(self):
+        self.change("layers/core/hooks/new_hook.py")
+        result = self.push_change(VERIFY_WINDOWS="fox@vm")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.vm_runs(), ["unit"])
+
+    def test_failing_windows_suites_refuse_the_push(self):
+        self.change("ml_setup/x.py")
+        result = self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_VM_EXIT="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Windows VM", result.stderr)
+
+    def test_without_a_vm_it_warns_and_pushes(self):
+        self.change("setup.ps1")
+        for environment in ({}, {"VERIFY_WINDOWS": "fox@vm", "FAKE_SSH": "255"}):
+            with self.subTest(environment=environment):
+                result = self.push_change(**environment)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Warning", result.stderr)
+        self.assertEqual(self.vm_runs(), [])
+
+    def test_every_pushed_revision_that_touches_windows_is_checked(self):
+        self.change("setup.ps1")
+        windows_change = self.head
+        self.git("checkout", "-q", "-b", "docs", self.base)
+        self.change("docs/notes.md")
+        refs = (f"refs/heads/feature {windows_change} refs/heads/feature {self.base}\n"
+                f"refs/heads/docs {self.head} refs/heads/docs {self.base}\n")
+        result = subprocess.run(["bash", str(self.repo / ".githooks" / "publication-checks"), "origin",
+                                 "https://github.com/dsfox-idea/ml-setup.git"], cwd=self.repo, input=refs,
+                                env={**os.environ, "PATH": self.path, "VERIFY_WINDOWS": "fox@vm", "FAKE_VM_EXIT": "1"},
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 1, "the setup.ps1 branch was not checked")
+        self.assertIn(windows_change[:10], result.stderr)
+
+    def test_other_changes_need_no_vm(self):
+        self.change("docs/notes.md")
+        result = self.push_change(VERIFY_WINDOWS="fox@vm")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.vm_runs(), [])
+        self.assertNotIn("Warning", result.stderr)
 
 if __name__ == "__main__":
     unittest.main()

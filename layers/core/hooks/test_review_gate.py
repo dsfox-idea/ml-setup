@@ -94,6 +94,31 @@ class ReviewGateTest(HermeticTest):
                     self.assertIn("review_evidence.py", reason)
         self.assertIn("merge", self.decide("gh pr merge 5")["hookSpecificOutput"]["permissionDecisionReason"])
 
+    def test_a_published_branch_takes_its_commits_through_publish(self):
+        def config(args, cwd, timeout=300, env=None):
+            if args[:3] == ["git", "rev-parse", "--abbrev-ref"]:
+                return subprocess.CompletedProcess(args, 0, "feature\n", "")
+            marked = args[:3] == ["git", "config", "--get"] and args[3] == "branch.feature.ml-setup-published"
+            return subprocess.CompletedProcess(args, 0 if marked else 1, "true\n" if marked else "", "")
+
+        with mock.patch.object(review_gate, "run", side_effect=config):
+            for command in ("git push", "git push origin feature", "git push -u origin HEAD", "git push origin fix:feature"):
+                with self.subTest(command=command):
+                    self.assertIn("publish", self.decide(command)["hookSpecificOutput"]["permissionDecisionReason"])
+            self.assertIsNone(self.decide("git push origin other"))
+            self.assertIsNone(self.decide("git push --dry-run"))
+
+    def test_receipts_and_approvals_are_written_only_by_the_tools(self):
+        for command in ("echo '{}' > ~/.claude/review-gate/receipts/test/x/1.json",
+                        "python3 -c \"open('runs/t/approvals.json','w').write('{}')\"",
+                        "rm ~/.local/state/statem/p/runs/t/no-spec.json", "cp a.json ~/.claude/review-gate/receipts/review/"):
+            with self.subTest(command=command):
+                self.assertIn("review_evidence.py", self.decide(command)["hookSpecificOutput"]["permissionDecisionReason"])
+        for command in ("cat ~/.claude/review-gate/receipts/review/x.json", "jq . runs/t/approvals.json",
+                        "python3 ~/.claude/hooks/review_evidence.py status"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))
+
     def test_history_rewrites_are_left_to_the_person(self):
         for command in ("git commit --amend --no-edit", "git -C sub reset --hard HEAD~1", "git checkout -- a.py",
                         "git push --force origin feature", "git push -f", "git push origin +feature",
@@ -109,7 +134,12 @@ class ReviewGateTest(HermeticTest):
                 self.assertIsNone(self.decide(command))
 
     def test_pushes_of_working_branches_views_and_mentions_pass_without_asking_anyone(self):
-        with mock.patch.object(review_gate, "run", side_effect=AssertionError("the gate asked a program")):
+        def local_only(args, cwd, timeout=300, env=None):
+            if args[0] != "git" or args[1:2] not in (["rev-parse"], ["config"]):
+                raise AssertionError(f"the gate ran {args}")
+            return subprocess.CompletedProcess(args, 1, "", "")
+
+        with mock.patch.object(review_gate, "run", side_effect=local_only):
             for command in ("git push", "git push -u origin feature", "git push --dry-run", "gh pr view", "gh pr list",
                             "gh pr checks 5", "echo 'gh pr ready'", "git commit -m 'never `gh pr create` here'",
                             "git status"):

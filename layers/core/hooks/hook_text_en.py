@@ -24,6 +24,14 @@ ENGLISH = {
     'записано: правки без ТЗ и плана, поведение не меняется ({reason}); довод проверит ревьюер':
         'recorded: edits without a spec and a plan, the behaviour stays ({reason}); the reviewer checks the reason',
     # publish and merge (review_evidence), review_gate
+    'publish остановлен: в запуске {run} не утверждены ТЗ и план (и нет no-spec)':
+        'publish stopped: in the run {run} the spec and the plan are not approved (and there is no no-spec)',
+    '{path} пишут только review_evidence.py и хуки: квитанции и утверждения человека не правятся вручную.':
+        "Only review_evidence.py and the hooks write {path}: receipts and the person's approvals are not edited by hand.",
+    'Квитанции тестов и ревью и утверждения человека пишут только review_evidence.py и хуки: команда их не трогает. Читать можно cat, jq, ls; состояние — review_evidence.py status.':
+        "Only review_evidence.py and the hooks write the test and review receipts and the person's approvals: the command does not touch them. Read them with cat, jq, ls; the state: review_evidence.py status.",
+    'У ветки {branch} уже есть PR: ее следующие коммиты отправляет только review_evidence.py publish, с тестами и ревью.':
+        'The branch {branch} already has a PR: only review_evidence.py publish sends its next commits, with tests and a review.',
     'ревью этого HEAD по этим требованиям уже есть: публикую без нового круга':
         'this HEAD already has a review for these requirements: publishing without a new round',
     '\n\nТесты на старом коде не прогонялись ({why}). Проверь сама, что новые или измененные тесты падают без этого изменения: изменение поведения без такого теста — находка.':

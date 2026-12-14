@@ -14,6 +14,7 @@ nodes:
       Write $STATEM_STATE_DIR/runs/$STATEM_RUN_ID/spec.md: goal, scope, behaviour, acceptance criteria, settled
       questions. Ask for approval with a question form headed "ТЗ" whose text names runs/<id>/spec.md, with the option "Утверждаю".
       A change that keeps behaviour needs no spec: review_evidence.py no-spec "<why>", then go to build.
+      The edit gate (task_gate) and publish check the approvals; the transitions here are bookkeeping.
 
   plan:
     prompt: |
@@ -43,28 +44,16 @@ nodes:
 edges:
   - from: spec
     to: plan
-    condition:
-      - type: manual
-        text: "The person approved spec.md."
-      - type: command
-        run: 'python3 -I -S "$HOME/.claude/hooks/review_evidence.py" approved spec --repo "$STATEM_PROJECT_DIR"'
+    condition: "The person approved spec.md."
   - from: spec
     to: build
-    condition:
-      - type: manual
-        text: "The change keeps behaviour: no-spec is recorded with the reason."
-      - type: command
-        run: 'python3 -I -S "$HOME/.claude/hooks/review_evidence.py" approved spec --repo "$STATEM_PROJECT_DIR"'
+    condition: "The change keeps behaviour: no-spec is recorded with the reason."
   - from: plan
     to: spec
     condition: "Planning found a question about the result: back to the spec."
   - from: plan
     to: build
-    condition:
-      - type: manual
-        text: "The person approved plan.md."
-      - type: command
-        run: 'python3 -I -S "$HOME/.claude/hooks/review_evidence.py" approved plan --repo "$STATEM_PROJECT_DIR"'
+    condition: "The person approved plan.md."
   - from: build
     to: publish
     condition: "The planned change is implemented, tested and committed."
