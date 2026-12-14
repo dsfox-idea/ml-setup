@@ -116,6 +116,13 @@ class PipelinePageTest(HermeticTest):
         self.assertEqual(len(visible_ru), len(visible_en))
         self.assertFalse([text for text in visible_en if CYRILLIC.search(text)])
 
+    def test_the_page_offers_the_stages_and_the_whole_path_in_both_languages(self):
+        for view in ("stages", "all"):
+            with self.subTest(view=view):
+                button = re.search(rf'<button type="button" data-view="{view}">(.*?)</button>', self.text)
+                self.assertIsNotNone(button, f"no view button {view}")
+                self.assertRegex(button.group(1), r'<span lang="ru">[^<]+</span><span lang="en">[^<]+</span>')
+
     def test_the_page_needs_no_network(self):
         self.assertNotRegex(self.text, r"<script[^>]+src=|<link[^>]+stylesheet|(?:src|href)=\"https?:|url\(\s*['\"]?https?:")
 

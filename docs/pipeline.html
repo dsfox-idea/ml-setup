@@ -32,6 +32,9 @@
   button:focus-visible, [tabindex]:focus-visible { outline:3px solid var(--person); outline-offset:2px; }
   .node:focus { outline:none; } .node:focus-visible .shape { stroke-width:3.5; }
 
+  .viewbar { display:flex; align-items:center; gap:12px; margin-bottom:16px; }
+  .viewlabel { color:var(--label-2); font-size:13px; }
+  .band-title { font-size:15px; font-weight:700; }
   .tiles { display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); gap:16px; margin-bottom:24px; list-style:none; padding:0; }
   .tile { position:relative; height:100%; width:100%; display:flex; flex-direction:column; align-items:flex-start; justify-content:flex-start; text-align:left; font:inherit; color:inherit; background:var(--cell); border:0; border-radius:14px;
           padding:16px; box-shadow:var(--shadow); cursor:pointer; transition:transform .15s ease, box-shadow .15s ease; }
@@ -95,6 +98,12 @@
     <button type="button" data-lang-choice="ru">RU</button><button type="button" data-lang-choice="en">EN</button>
   </div>
 </header>
+<div class="viewbar">
+  <span class="viewlabel"><span lang="ru">Вид</span><span lang="en">View</span></span>
+  <div class="segmented" role="group" aria-label="View">
+    <button type="button" data-view="stages"><span lang="ru">По этапам</span><span lang="en">By stage</span></button><button type="button" data-view="all"><span lang="ru">Целиком</span><span lang="en">Whole path</span></button>
+  </div>
+</div>
 <ol class="tiles" id="tiles" aria-label="Stages"></ol>
 <section class="panel" id="panel" aria-live="polite">
   <div class="panel-head">
@@ -255,7 +264,7 @@ const byId = Object.fromEntries(NODES.map(node => [node.id, node]));
 const stageById = Object.fromEntries(STAGES.map(stage => [stage.id, stage]));
 const lang = () => document.documentElement.getAttribute("data-lang");
 const text = value => value[lang()];
-let current = STAGES[0].id;
+let current = STAGES[0].id, whole = false;
 const HINT = document.getElementById("info").innerHTML;  // both languages: CSS shows one
 
 function el(name, attributes, parent) {
@@ -324,8 +333,34 @@ function route(a, b, back, lanes) {
     const toRight = a.col < b.col, start = anchor(a, toRight ? "right" : "left"), end = anchor(b, toRight ? "left" : "right");
     return {d:`M${start.x},${start.y} L${end.x},${end.y}`, label:{x:(start.x + end.x) / 2, y:start.y - 8}};
   }
+  if (b.row - a.row > 1.5) {  // a long way down to another column: along the free column next to the source (1 or 3)
+    const toLeft = b.col < a.col, cx = X0 + (a.col + (toLeft ? -1 : 1)) * W + W / 2 + (toLeft ? -40 : 40);
+    const start = anchor(a, a.shape === "fork" ? (toLeft ? "left" : "right") : "bottom"), end = anchor(b, "top");
+    const y1 = a.shape === "fork" ? start.y : start.y + 14, y2 = end.y - 16;
+    return {d:`M${start.x},${start.y} L${start.x},${y1} L${cx},${y1} L${cx},${y2} L${end.x},${y2} L${end.x},${end.y}`,
+            label:{x:cx, y:(y1 + y2) / 2}};  // on its own vertical: the row it leaves is busy with other labels
+  }
   const start = anchor(a, a.col < b.col ? "right" : "left"), end = anchor(b, "top");
   return {d:`M${start.x},${start.y} L${end.x},${start.y} L${end.x},${end.y}`, label:{x:(start.x + end.x) / 2, y:start.y - 8}};
+}
+
+// The whole path on one map: each stage a band in its colour, its rows one after another, every edge a real arrow.
+const BAND_HEAD = 36, BAND_GAP = 16;
+function fullLayout() {
+  const items = [], bands = [];
+  let y = Y0;
+  for (const stage of STAGES) {
+    const nodes = NODES.filter(node => node.stage === stage.id), first = Math.min(...nodes.map(node => node.row));
+    const count = Math.max(...nodes.map(node => node.row)) - first + 1, top = y;
+    y += BAND_HEAD;
+    nodes.forEach(node => items.push({...node, row: (y - Y0) / H + node.row - first}));
+    y += count * H;
+    bands.push({stage, top, height: y - top});
+    y += BAND_GAP;
+  }
+  const placed = Object.fromEntries(items.map(item => [item.id, item]));
+  const links = EDGES.map(([from, to, label, back]) => ({a: placed[from], b: placed[to], label, back}));
+  return {items, bands, links, height: y + Y0};
 }
 
 function drawNode(layer, item) {
@@ -366,22 +401,40 @@ function drawNode(layer, item) {
 }
 
 function draw() {
-  const {items, portals, links} = layout(current), all = [...items, ...portals];
   const svg = document.getElementById("map");
   svg.innerHTML = "";
-  const cols = all.map(item => item.col);
-  for (const {a, b, back} of links) {  // a loop back inside the stage runs along column 1 or 3
-    if (back && a.shape !== "portal" && b.shape !== "portal") cols.push(a.col > b.col ? 3 : 1);
+  let all, links, bands = [], first = 0, width, height;
+  if (whole) {
+    const full = fullLayout();
+    ({links, bands} = full);
+    all = full.items;
+    width = X0 * 2 + 5 * W; height = full.height;
+    svg.setAttribute("aria-label", lang() === "ru" ? "Весь путь задачи" : "The whole path of a task");
+  } else {
+    const staged = layout(current);
+    all = [...staged.items, ...staged.portals]; links = staged.links;
+    const cols = all.map(item => item.col);
+    for (const {a, b, back} of links) {  // a loop back inside the stage runs along column 1 or 3
+      if (back && a.shape !== "portal" && b.shape !== "portal") cols.push(a.col > b.col ? 3 : 1);
+    }
+    first = Math.min(...cols);
+    const last = Math.max(...cols), rows = Math.max(...all.map(item => item.row)) + 1;
+    width = X0 * 2 + (last - first + 1) * W; height = Y0 * 2 + rows * H;
+    svg.setAttribute("aria-label", `${stageById[current].n}. ${text(stageById[current])}`);
   }
-  const first = Math.min(...cols), last = Math.max(...cols);
-  const rows = Math.max(...all.map(item => item.row)) + 1, width = X0 * 2 + (last - first + 1) * W, height = Y0 * 2 + rows * H;
   svg.setAttribute("width", width); svg.setAttribute("height", height); svg.setAttribute("viewBox", `${first * W} 0 ${width} ${height}`);
-  svg.setAttribute("aria-label", `${stageById[current].n}. ${text(stageById[current])}`);
+  const bandLayer = el("g", {}, svg);
+  for (const {stage, top, height: tall} of bands) {
+    const tint = `var(--s${stage.n})`;
+    el("rect", {x:4, y:top, width:width - 8, height:tall, rx:14, fill:`color-mix(in srgb, ${tint} 6%, var(--cell))`}, bandLayer);
+    el("rect", {x:4, y:top, width:6, height:tall, rx:3, fill:tint}, bandLayer);
+    el("text", {x:24, y:top + 24, class:"band-title", style:`fill:${tint}`}, bandLayer).textContent = `${stage.n}. ${text(stage)}`;
+  }
   const marker = el("marker", {id:"arrow", viewBox:"0 0 10 10", refX:"9", refY:"5", markerWidth:"7", markerHeight:"7", orient:"auto-start-reverse"}, el("defs", {}, svg));
   el("path", {d:"M0,0 L10,5 L0,10 z", fill:"var(--label-2)"}, marker);
   const edgeLayer = el("g", {}, svg), nodeLayer = el("g", {}, svg), lanes = {left:0, right:0};
   for (const {a, b, label, back} of links) {
-    const path = route(a, b, back, lanes), group = el("g", {class:"edge" + (back ? " back" : "")}, edgeLayer);
+    const path = route(a, b, back, lanes), group = el("g", {class:"edge" + (back ? " back" : ""), "data-from":a.id, "data-to":b.id}, edgeLayer);
     el("path", {d:path.d, "marker-end":"url(#arrow)"}, group);
     if (label) {
       const backing = el("rect", {rx:4, fill:"var(--cell)"}, group);
@@ -398,12 +451,30 @@ function show(node) {
   document.querySelectorAll(".node.sel").forEach(item => item.classList.remove("sel"));
   document.querySelector(`.node[data-id="${node.id}"]`)?.classList.add("sel");
   const info = document.getElementById("info");
-  const hooks = (node.hooks || []).map(hook => `<li><code>${hook.script}</code> · ${hook.event} · ${hook.agents.join(", ")} · ${hook.timeout} s</li>`).join("");
-  const commands = (node.commands || []).map(name => `<code>${name}</code>`).join(" ");
-  info.innerHTML = `<h3>${node[lang()]}</h3><p>${text(node.info)}</p>`
-    + (hooks ? `<p><b>${lang() === "ru" ? "Хуки" : "Hooks"}</b></p><ul>${hooks}</ul>` : "")
-    + (commands ? `<p><b>review_evidence.py:</b> ${commands}</p>` : "")
-    + (node.statem ? `<p><b>StateM:</b> <code>${node.statem}</code></p>` : "");
+  const make = (name, content, parent) => {  // text only: a step's words may hold <id> and the like
+    const element = document.createElement(name);
+    if (content !== undefined) element.textContent = content;
+    if (parent) parent.appendChild(element);
+    return element;
+  };
+  info.replaceChildren();
+  make("h3", node[lang()], info);
+  make("p", text(node.info), info);
+  if (node.hooks) {
+    make("b", lang() === "ru" ? "Хуки" : "Hooks", make("p", undefined, info));
+    const list = make("ul", undefined, info);
+    for (const hook of node.hooks) {
+      const line = make("li", undefined, list);
+      make("code", hook.script, line);
+      line.append(` · ${hook.event} · ${hook.agents.join(", ")} · ${hook.timeout} s`);
+    }
+  }
+  for (const [name, values] of [["review_evidence.py:", node.commands || []], ["StateM:", node.statem ? [node.statem] : []]]) {
+    if (!values.length) continue;
+    const line = make("p", undefined, info);
+    make("b", name, line);
+    values.forEach(value => { line.append(" "); make("code", value, line); });
+  }
   info.dataset.node = node.id;
 }
 
@@ -415,7 +486,7 @@ function listTiles() {
     const item = document.createElement("li"), tile = document.createElement("button");
     tile.type = "button"; tile.className = "tile"; tile.dataset.stage = stage.id;
     tile.style.setProperty("--stage", `var(--s${stage.n})`);
-    tile.setAttribute("aria-current", String(stage.id === current));
+    tile.setAttribute("aria-current", String(!whole && stage.id === current));
     const badge = document.createElement("span"), title = document.createElement("h3"), gist = document.createElement("p");
     badge.className = "badge"; badge.textContent = stage.n;
     title.textContent = text(stage);
@@ -435,8 +506,11 @@ function listTiles() {
 
 function describe() {
   const stage = stageById[current], panel = document.getElementById("panel");
-  panel.style.setProperty("--stage", `var(--s${stage.n})`);
-  document.getElementById("stage-title").textContent = `${stage.n}. ${text(stage)}`;
+  panel.style.setProperty("--stage", whole ? "var(--label)" : `var(--s${stage.n})`);
+  document.getElementById("stage-title").textContent = whole ? (lang() === "ru" ? "Весь путь" : "The whole path")
+    : `${stage.n}. ${text(stage)}`;
+  document.querySelectorAll("[data-view]").forEach(button =>
+    button.setAttribute("aria-pressed", String(button.dataset.view === (whole ? "all" : "stages"))));
 }
 
 function listIssues() {
@@ -444,11 +518,17 @@ function listIssues() {
 }
 
 function select(stageId, remember, focus) {
-  current = stageById[stageId] ? stageId : STAGES[0].id;
-  if (remember) history.replaceState(null, "", `#stage-${stageById[current].n}`);
+  if (stageId === "all") {
+    whole = true;
+  } else {
+    whole = false;
+    current = stageById[stageId] ? stageId : STAGES[0].id;
+  }
+  if (remember) history.replaceState(null, "", whole ? "#all" : `#stage-${stageById[current].n}`);
   listTiles(); describe(); draw();
+  document.querySelector(".canvas").scrollLeft = 0;  // a new map starts at its left edge, also on a phone
   const info = document.getElementById("info"), selected = info.dataset.node;
-  if (selected && byId[selected].stage === current) {
+  if (selected && (whole || byId[selected].stage === current)) {
     show(byId[selected]);
   } else {
     info.innerHTML = HINT;
@@ -458,6 +538,7 @@ function select(stageId, remember, focus) {
 }
 
 function fromHash() {
+  if (location.hash === "#all") return "all";
   const found = /^#stage-(\d+)$/.exec(location.hash);
   return (found && STAGES.find(stage => stage.n === Number(found[1]))?.id) || STAGES[0].id;
 }
@@ -468,15 +549,17 @@ function apply(value) {
   try { localStorage.setItem("pipeline-lang", value); } catch (error) { /* file:// may have no storage */ }
   document.querySelectorAll("[data-lang-choice]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.langChoice === value)));
   listIssues();
-  select(current, false);
+  select(whole ? "all" : current, false);
 }
 
 let saved = null;
 try { saved = localStorage.getItem("pipeline-lang"); } catch (error) { saved = null; }
-current = fromHash();
+select(fromHash(), false);
 apply(saved || ((navigator.language || "en").toLowerCase().startsWith("ru") ? "ru" : "en"));
 document.querySelectorAll("[data-lang-choice]").forEach(button => button.addEventListener("click", () => apply(button.dataset.langChoice)));
 window.addEventListener("hashchange", () => select(fromHash(), false));
+document.querySelectorAll("[data-view]").forEach(button => button.addEventListener("click",
+  () => select(button.dataset.view === "all" ? "all" : current, true)));
 </script>
 </body>
 </html>
