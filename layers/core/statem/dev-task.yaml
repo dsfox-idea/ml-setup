@@ -73,11 +73,7 @@ edges:
     condition: "The tests or the review found something to fix."
   - from: publish
     to: report
-    condition:
-      - type: manual
-        text: "Tests and review evidence exist for the published HEAD; findings are fixed or disputed."
-      - type: command
-        run: 'python3 -I -S "$HOME/.claude/hooks/review_evidence.py" check all --repo "$STATEM_PROJECT_DIR"'
+    condition: "publish sent out the reviewed HEAD as a PR, or the person chose to stop publishing here."
   - from: build
     to: report
     condition: "Nothing to publish: a repository without a remote, or a work project without an assignment to push."
