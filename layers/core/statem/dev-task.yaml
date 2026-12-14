@@ -2,24 +2,25 @@ name: dev-task
 initial: spec
 
 # The path of a task that edits a working copy (rules 41, REV-2): spec, plan, build, publish, report.
-# The spec and the plan live in the run's folder; the person approves each through a question form (header "ТЗ" /
-# "План", answer "Утверждаю") or by writing "утверждаю ТЗ" / "утверждаю план": the task_gate hook records it with the
-# file's sha256, and edits of the working copy wait for both (or for `review_evidence.py no-spec "<why>"`).
+# The spec and the plan live in the run's folder; the person approves them once, through a question form headed
+# "План" (answer "Утверждаю") or by writing "утверждаю план": the task_gate hook records the sha256 of both files, and
+# edits of the working copy wait for it (or for `review_evidence.py no-spec "<why>"`).
 
 nodes:
   spec:
     prompt: |
       Phase rules: ~/.claude/phases/plan.md (read it unless it is already in context).
       Research the task and ask the person until no question about the result is left (rules 23, 41).
-      Write $STATEM_STATE_DIR/runs/$STATEM_RUN_ID/spec.md: goal, scope, behaviour, acceptance criteria, settled
-      questions. Ask for approval with a question form headed "ТЗ" whose text names runs/<id>/spec.md, with the option "Утверждаю".
+      Write $STATEM_STATE_DIR/runs/$STATEM_RUN_ID/spec.md: goal, scope, behaviour, the user's path with every branch
+      and error, acceptance criteria, settled questions. It is approved together with the plan, not on its own.
       A change that keeps behaviour needs no spec: review_evidence.py no-spec "<why>", then go to build.
       The edit gate (task_gate) and publish check the approvals; the transitions here are bookkeeping.
 
   plan:
     prompt: |
-      Write $STATEM_STATE_DIR/runs/$STATEM_RUN_ID/plan.md from the approved spec: every step decided (PLAN-3).
-      Ask for approval with a question form headed "План" whose text names runs/<id>/plan.md, with the option "Утверждаю".
+      Write $STATEM_STATE_DIR/runs/$STATEM_RUN_ID/plan.md from the spec: every step decided (PLAN-3).
+      Show both files and ask once, with a question form headed "План" whose text names runs/<id>/plan.md, with the
+      option "Утверждаю": the answer approves the plan and the spec. Remarks that change the spec: back to spec.
 
   build:
     prompt: |
@@ -44,16 +45,16 @@ nodes:
 edges:
   - from: spec
     to: plan
-    condition: "The person approved spec.md."
+    condition: "spec.md is written and no question about the result is left."
   - from: spec
     to: build
     condition: "The change keeps behaviour: no-spec is recorded with the reason."
   - from: plan
     to: spec
-    condition: "Planning found a question about the result: back to the spec."
+    condition: "Planning or the person's remarks change the spec: back to research with them."
   - from: plan
     to: build
-    condition: "The person approved plan.md."
+    condition: "The person approved the plan together with the spec."
   - from: build
     to: publish
     condition: "The planned change is implemented, tested and committed."

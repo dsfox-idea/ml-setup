@@ -1185,8 +1185,7 @@ class PublishTest(HermeticTest):
         for name in ("spec.md", "plan.md"):
             (run_dir / name).write_text(f"{name}\n", encoding="utf-8")
         self.task = review_evidence.TaskRun(run_dir)
-        self.task.approve("spec", "test")
-        self.task.approve("plan", "test")
+        self.task.approve("test")
         self.enterContext(mock.patch.dict(os.environ, {"STATEM_STATE_DIR": str(self.state)}))
 
         def review_and_prove(description, patch, cwd, scratch=None, carried=(), deadline=None):

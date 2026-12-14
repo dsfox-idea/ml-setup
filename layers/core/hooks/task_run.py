@@ -1,7 +1,8 @@
 """The active StateM run of a project and what the person approved in it: the spec and the plan of the task.
 
-A run keeps `spec.md` and `plan.md` in its folder (~/.local/state/statem/<project>/runs/<id>). An approval records
-the sha256 of the file the person approved; editing the file afterwards voids it. `no-spec.json` records the
+A run keeps `spec.md` and `plan.md` in its folder (~/.local/state/statem/<project>/runs/<id>). The person approves
+once, the plan together with the spec: the approval records the sha256 of both files; editing either afterwards voids
+it. `no-spec.json` records the
 agent's statement that a change does not alter behaviour, which the reviewer then checks.
 
 Only hooks write approvals: task_gate.py records them from the person's answer to a question form or from the
@@ -105,15 +106,19 @@ class TaskRun:
         temporary.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(temporary, target)
 
-    def approve(self, kind: str, source: str) -> str | None:
-        """Records the person's approval of the file as it is now; None when there is no file to approve."""
-        digest = self.digest(kind)
-        if digest is None:
-            return None
+    def approve(self, source: str) -> str | None:
+        """Records the person's one approval of the plan together with the spec it builds on, both as they are now.
+        Returns the name of a missing or empty file, then nothing is recorded; None when both are recorded."""
+        digests = {kind: self.digest(kind) for kind in self.FILES}
+        missing = [self.FILES[kind] for kind, digest in digests.items() if digest is None]
+        if missing:
+            return ", ".join(missing)
+        at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         approvals = self._read(self.APPROVALS)
-        approvals[kind] = {"sha256": digest, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "source": source}
+        for kind, digest in digests.items():
+            approvals[kind] = {"sha256": digest, "at": at, "source": source}
         self._write(self.APPROVALS, approvals)
-        return digest
+        return None
 
     def approved(self, kind: str) -> bool:
         record = self._read(self.APPROVALS).get(kind)

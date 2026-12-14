@@ -1061,6 +1061,13 @@ class ReviewPrompt:
         "тесты, которые проверяют реализацию, а не поведение."
     )
 
+    TESTER = (
+        "Затем посмотри на готовый результат глазами тестировщика. Пройди путь пользователя из требований (раздел «Путь "
+        "пользователя» ТЗ, если он есть) по каждой развилке и ошибке на коде после изменения. Перебери граничные входы: "
+        "пусто, очень много, повтор, отмена посередине, сбой внешнего вызова, второй запуск. Ищи слабые места: что "
+        "сломается первым при обычной работе. Незакрытый случай обычной работы — P1, надуманный — не выше P2."
+    )
+
     def __init__(self, checklist: str):
         self.checklist = checklist
 
@@ -1098,7 +1105,7 @@ class ReviewPrompt:
             tools = tr(self.RUNS).format(
                 where=tr("рабочей копии репозитория с изменением"),
                 files=tr("только в каталоге {scratch}: в рабочей копии не создавай и не меняй ни одного файла, иначе ревью не засчитают; тесты запускай так, чтобы они не писали в рабочую копию", scratch=scratch))
-        return tr(self.TEMPLATE).format(checklist=self.checklist, tools=tools if runs else tr(self.READS),
+        return tr(self.TEMPLATE).format(checklist=self.checklist + "\n\n" + tr(self.TESTER), tools=tools if runs else tr(self.READS),
                                     description=description[:DESCRIPTION_CHARS + EARLIER_CHARS], patch=patch)
 
 

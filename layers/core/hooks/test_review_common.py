@@ -636,6 +636,15 @@ class CoreRunnerPolicyTest(HermeticTest):
         self.assertIn("1.", prompt.checklist)
         self.assertNotIn("**Why:**", prompt.checklist)
 
+    def test_every_reviewer_is_asked_to_walk_the_user_path_as_a_tester(self):
+        for prompt in (review_common.ReviewPrompt.from_checklist(), review_common.ReviewPrompt.inline()):
+            for runs in (True, False):
+                with self.subTest(checklist=prompt.checklist[:20], runs=runs):
+                    text = prompt.render("the spec", "the diff", runs=runs)
+                    self.assertIn("глазами тестировщика", text)
+                    self.assertIn("Путь пользователя", text)
+                    self.assertIn("отмена посередине", text)
+
 
 if __name__ == "__main__":
     unittest.main()

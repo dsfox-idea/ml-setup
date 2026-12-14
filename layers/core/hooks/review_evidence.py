@@ -732,7 +732,7 @@ class EvidenceCommands:
         if task_run is None:
             raise EvidenceError(tr("нет активного запуска StateM: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>"))
         if not task_run.ready_to_edit():
-            raise EvidenceError(tr("publish остановлен: в запуске {run} не утверждены ТЗ и план (и нет no-spec)", run=str(task_run.directory)))
+            raise EvidenceError(tr("publish остановлен: в запуске {run} не утвержден план вместе с ТЗ (и нет no-spec)", run=str(task_run.directory)))
         requirements = description
         if requirements is None:
             requirements = task_run.path("spec") if task_run.digest("spec") else None
