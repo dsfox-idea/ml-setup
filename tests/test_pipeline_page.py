@@ -80,7 +80,7 @@ class PipelinePageTest(HermeticTest):
     def test_the_layout_belongs_to_the_current_model(self):
         """docs/tools/build_layout.mjs lays the page out with ELK; a change of the model needs a new layout."""
         model_text = re.search(r'<script type="application/json" id="model">(.*?)</script>', self.text, re.DOTALL).group(1)
-        self.assertEqual(self.layout["model_sha256"], hashlib.sha256(model_text.encode()).hexdigest(),
+        self.assertEqual(self.layout["model_sha256"], hashlib.sha256(model_text.replace("\r\n", "\n").encode()).hexdigest(),
                          "the layout is stale: cd docs/tools && npm ci && node build_layout.mjs")
 
     def test_each_view_lays_out_exactly_its_steps_in_lanes_left_to_right(self):
@@ -96,6 +96,7 @@ class PipelinePageTest(HermeticTest):
                     order = ["human", "agent", "tools", "checks"]
                     names = [lane[0] for lane in entry["lanes"]]
                     self.assertEqual(names, sorted(names, key=order.index))
+                    self.assertEqual(names[:3], ["human", "agent", "tools"], "the three lanes of the path in every view")
                     for left, right in zip(entry["lanes"], entry["lanes"][1:]):
                         self.assertLessEqual(left[1] + left[2], right[1], f"lanes {left[0]} and {right[0]} overlap")
 
