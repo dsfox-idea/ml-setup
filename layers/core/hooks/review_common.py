@@ -30,7 +30,7 @@ HOOKS = Path(__file__).resolve().parent
 SCHEMA = HOOKS / "codex_review_schema.json"
 CHECKLIST = HOOKS / "review_checklist.md"
 MAX_PATCH_CHARS = 400_000
-# The author's description, and room after it for the findings of the earlier round that a later round must check.
+# The author's description, and room after it for the open findings of earlier rounds a later round must not repeat.
 DESCRIPTION_CHARS = 8000
 EARLIER_CHARS = 32_000
 DOC_SUFFIXES = {".md", ".markdown", ".rst", ".adoc"}
@@ -73,28 +73,36 @@ def cap_minor(findings: list[dict]) -> None:
     findings[:] = kept
 
 
-def carry(findings: list[dict], carried, fixed) -> None:
-    """The open P0-P1 of an earlier round (each with its number there, `_number`) join this round's findings, still
-    blocking, unless the reviewer listed the number as fixed or reported the finding again itself. Old proofs are not
-    run again: their scripts lived in the earlier round's copy, and their exit codes say nothing about a fix."""
+def carry(findings: list[dict], carried) -> None:
+    """The P0-P1 of earlier rounds that are not fixed join this round's findings, still blocking: `_status` "open" (its
+    proof, run again on the new code, still shows the defect) as confirmed, "unknown" (the proof could not run again)
+    as unchecked, for the agent to show the fix with a test (review_evidence.py fixed). A fixed one never gets here.
+    `since` keeps the round that found it; the title stays as it was, so the backlog names it the same."""
     # Reported again: the same file and title at P0-P1. A P2 of the same name may be another defect of the file; when
     # two earlier blockers share a name, which one was reported again is a guess, so both stay.
     seen = {(item.get("file"), item.get("title")) for item in findings if item.get("priority") in ("P0", "P1")}
     names = Counter((item.get("file"), item.get("title")) for item in carried)  # _shared: counted over a whole round
-    checked = {number for number in fixed or [] if isinstance(number, int)}
     for item in carried:
         key = (item.get("file"), item.get("title"))
-        if item.get("_number") in checked or (key in seen and names[key] == 1 and not item.get("_shared")):
+        if key in seen and names[key] == 1 and not item.get("_shared"):
             continue
-        kept = {key: value for key, value in item.items() if key not in ("_number", "_shared", "confirmed", "proof_check")}
-        kept["title"] = tr("(круг ранее, не подтверждено исправление) {title}", title=item.get("title", ""))
-        findings.append({**kept, "confirmed": False, "proof_unchecked": True})
+        kept = {key: value for key, value in item.items()
+                if not key.startswith("_") and key not in ("confirmed", "proof_check", "proof_unchecked")}
+        if item.get("_status") == "open":
+            findings.append({**kept, "confirmed": True, "proof_check": item.get("_check") or item.get("proof_check")})
+        else:
+            findings.append({**kept, "confirmed": False, "proof_unchecked": True})
 
 
 def proof_label(item: dict) -> str:
     """How a finding was checked; empty for P2-P3, which no run checks."""
     if item.get("priority") not in BLOCKING:
         return ""
+    if item.get("since") and item.get("confirmed"):
+        return tr("воспроизводится с круга {round}", round=item["since"])
+    if item.get("since"):
+        return tr("с круга {round}, доказательство не запустилось: исправил — покажи тестом, review_evidence.py fixed <номер> --commit <коммит> -- <раннер>",
+                  round=item["since"])
     if item.get("confirmed"):
         return tr("подтверждена запуском")
     if item.get("proof_unchecked"):
@@ -1059,7 +1067,7 @@ class ReviewPrompt:
 
 {tools}
 
-Ответ — JSON по схеме: completed (true, если ты проверил весь дифф; false, если остановился раньше, например ждешь согласования или ответа), summary (1–3 предложения по-русски), findings (priority, file, line, title, body по-русски; body — один абзац с условием, при котором дефект проявляется; proof) и fixed (номера находок прошлого круга, исправление которых ты проверил по диффу; в первом круге — пустой список).
+Ответ — JSON по схеме: completed (true, если ты проверил весь дифф; false, если остановился раньше, например ждешь согласования или ответа), summary (1–3 предложения по-русски) и findings (priority, file, line, title, body по-русски; body — один абзац с условием, при котором дефект проявляется; proof).
 
 Описание PR:
 {description}
@@ -1235,7 +1243,7 @@ class CodexReviewer:
                                               timeout=self._left(deadline, 0)))
             cap_minor(answer["findings"])
             ProofCheck.unconfirmed(answer["findings"])
-            carry(answer["findings"], carried, answer.get("fixed"))
+            carry(answer["findings"], carried)
             return answer
         self.writable = scratch
         answer = self._checked(self._exec(self.prompt.render(description, patch, runs=True, scratch=scratch), SCHEMA,
@@ -1245,10 +1253,27 @@ class CodexReviewer:
                                                                     timeout=remaining, effort="low"))
         cap_minor(answer["findings"])
         check.confirm(answer["findings"])
-        carry(answer["findings"], carried, answer.get("fixed"))
+        carry(answer["findings"], carried)
         if check.problem:
             self.warnings.append(check.problem)
         return answer
+
+    def recheck(self, items: list[dict], cwd: Path, deadline: float | None = None) -> list[str]:
+        """The proofs of earlier findings, run again in `cwd` on the new code before the review (ProofCheck.recheck)."""
+        if not items:
+            return []
+        reason = SandboxSupport.codex()
+        if reason:
+            return ["unknown"] * len(items)
+        remaining = min(self.PROOF_TIME, (deadline or time.monotonic() + self.TIMEOUT) - time.monotonic() - self.PROOF_TIME - 60)
+        if remaining < 30:
+            return ["unknown"] * len(items)
+        check = ProofCheck(lambda prompt, schema: self._exec_schema(prompt, schema, "workspace-write", cwd,
+                                                                    timeout=remaining, effort="low"))
+        statuses = check.recheck(items)
+        if check.problem:
+            self.warnings.append(check.problem)
+        return statuses
 
     @staticmethod
     def _checked(answer: dict) -> dict:
@@ -1444,7 +1469,7 @@ class ClaudeReviewer:
                 self.prompt.render(description, patch), schema)
             structured = self._checked(structured)
             ProofCheck.unconfirmed(structured["findings"])
-            carry(structured["findings"], carried, structured.get("fixed"))
+            carry(structured["findings"], carried)
             return structured
         claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob,Bash", cwd, timeout=left(1800, CodexReviewer.PROOF_TIME),
                                 settings=CLAUDE_SANDBOX, writable=scratch)
@@ -1453,10 +1478,28 @@ class ClaudeReviewer:
         verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=left(900), settings=CLAUDE_SANDBOX, writable=scratch)
         check = ProofCheck(lambda prompt, answer_schema: verifier.ask(prompt, json.dumps(answer_schema))[0])
         check.confirm(structured["findings"])
-        carry(structured["findings"], carried, structured.get("fixed"))
+        carry(structured["findings"], carried)
         if check.problem:
             self.warnings.append(check.problem)
         return structured
+
+    def recheck(self, items: list[dict], cwd: Path, deadline: float | None = None) -> list[str]:
+        """The proofs of earlier findings, run again in `cwd` on the new code before the review (ProofCheck.recheck)."""
+        if not items:
+            return []
+        if SandboxSupport.claude():
+            return ["unknown"] * len(items)
+        seconds = CodexReviewer.PROOF_TIME
+        if deadline is not None:
+            seconds = int(min(seconds, deadline - time.monotonic() - CodexReviewer.PROOF_TIME - 60))
+        if seconds < 30:
+            return ["unknown"] * len(items)
+        verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=seconds, settings=CLAUDE_SANDBOX)
+        check = ProofCheck(lambda prompt, answer_schema: verifier.ask(prompt, json.dumps(answer_schema))[0])
+        statuses = check.recheck(items)
+        if check.problem:
+            self.warnings.append(check.problem)
+        return statuses
 
     @staticmethod
     def _checked(structured: dict) -> dict:
@@ -1573,6 +1616,166 @@ class ProofCheck:
             prints_itself = observed in self._flat(self._echoed(item["proof"]["command"]))
             item["confirmed"] = bool(result) and not prints_itself and observed in self._flat(output)
             item["proof_check"] = {"exit_code": result.get("exit_code"), "output_tail": output[-1500:]}
+
+
+    # What a shell prints when the proof itself cannot start: its script or program is missing.
+    MISSING = ("no such file or directory", "can't open file", "cannot find module", "command not found",
+               "modulenotfounderror")
+
+    def recheck(self, items: list[dict]) -> list[str]:
+        """Runs the proofs of earlier findings again on the new code: "open" when the output still shows what the
+        reviewer quoted, "fixed" when it does not and the command ran, "unknown" when it could not run (exit 126 or
+        127, a missing script or program, a failed rerun) or proved nothing (no proof, or it prints the quote itself)."""
+        statuses = ["unknown"] * len(items)
+        pending = [(index, item) for index, item in enumerate(items)
+                   if (item.get("proof") or {}).get("command", "").strip() and (item.get("proof") or {}).get("observed", "").strip()
+                   and self._flat(item["proof"]["observed"]) not in self._flat(self._echoed(item["proof"]["command"]))]
+        if not pending:
+            return statuses
+        commands = "\n".join(f"{number}. {item['proof']['command'].strip()}" for number, (_, item) in enumerate(pending, 1))
+        try:
+            answer = self.rerun(tr(PROOF_PROMPT).format(commands=commands), PROOF_SCHEMA)
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
+            self.problem = tr("перепроверка не прошла ({name}), находки с доказательством P0–P1 блокируют", name=type(error).__name__)
+            return statuses
+        results = {result.get("index"): result for result in answer.get("results", []) if isinstance(result, dict)}
+        for number, (index, item) in enumerate(pending, 1):
+            result = results.get(number)
+            if not result:
+                continue
+            output = str(result.get("output", ""))
+            item["_check"] = {"exit_code": result.get("exit_code"), "output_tail": output[-1500:]}
+            if self._flat(item["proof"]["observed"]) in self._flat(output):
+                statuses[index] = "open"
+            elif result.get("exit_code") not in (126, 127) and not any(marker in output.lower() for marker in self.MISSING):
+                statuses[index] = "fixed"
+        return statuses
+
+
+class ProofScripts:
+    """The files a reviewer's proofs run (scripts it wrote in its copy, its scratch folder or the temp folder), kept
+    with the receipts: the copy is deleted after the review, and a later round runs the proofs again on the new code
+    (ProofCheck.recheck). Only files the proof's command names are kept, up to LIMIT bytes a finding."""
+
+    LIMIT = 1_000_000
+
+    def __init__(self, root: Path):
+        self.root = root  # the receipts folder: kept files go under root / place
+        self.created: list[tuple[Path, str]] = []  # what restore() made: a file, a folder it made, a temp folder
+
+    @staticmethod
+    def _named(name: str, command: str) -> bool:
+        return re.search(r"(?<![\w.\-/])(?:\./)?" + re.escape(name) + r"(?![\w.\-/])", command) is not None
+
+    @staticmethod
+    def _temp_roots() -> list[Path]:
+        roots = {Path(tempfile.gettempdir()).resolve()}
+        for name in ("/tmp", "/private/tmp"):
+            if Path(name).is_dir():
+                roots.add(Path(name).resolve())
+        return list(roots)
+
+    def _files(self, command: str, cwd: Path, scratch: Path | None, worktree: Path | None) -> list[tuple[str, Path, str]] | None:
+        """(the name in the command, the file, "relative" or "absolute") for each file the command names; None when
+        they are over LIMIT."""
+        found: dict[str, tuple[str, Path, str]] = {}
+        if worktree is not None:
+            listed = run(["git", "ls-files", "--others", "-z"], worktree, 60).stdout.split("\0")
+            for name in filter(None, listed):
+                path = (worktree / name).resolve()
+                if path.is_file() and path.is_relative_to(cwd.resolve()):
+                    relative = path.relative_to(cwd.resolve()).as_posix()
+                    # by its path from the copy's folder, or by its full path (restore() moves that to the new copy)
+                    if self._named(relative, command) or any(spelling in command for spelling in (str(path), str(cwd / relative))):
+                        found[relative] = (relative, path, "relative")
+        if scratch is not None and scratch.is_dir():
+            for path in scratch.rglob("*"):
+                if path.is_file():
+                    for spelling in dict.fromkeys([str(path), str(path.resolve())]):
+                        if spelling in command:
+                            found[spelling] = (spelling, path, "absolute")
+        temps = self._temp_roots()
+        for spelling in re.findall(r"(?<![\w.])(/[^\s'\"`;|&<>()]+)", command):
+            path = Path(spelling)
+            inside = worktree is not None and path.resolve().is_relative_to(worktree.resolve())  # the copy's own: above
+            if spelling not in found and not inside and path.is_file() and any(path.resolve().is_relative_to(root) for root in temps):
+                found[spelling] = (spelling, path, "absolute")
+        if sum(path.stat().st_size for _, path, _ in found.values()) > self.LIMIT:
+            return None
+        return list(found.values())
+
+    def keep(self, findings: list[dict], cwd: Path, scratch: Path | None, worktree: Path | None, place: str) -> None:
+        """After a review: copies the files of each P0-P1 proof to root / place / <number> and records them in the
+        proof (`kept`). A proof whose command names no file of the copy runs as it is next time."""
+        for index, item in enumerate(findings, 1):
+            proof = item.get("proof") or {}
+            command = proof.get("command", "")
+            if item.get("priority") not in BLOCKING or not command.strip() or proof.get("kept"):
+                continue
+            files = self._files(command, cwd, scratch, worktree)
+            if files is None:
+                proof["kept"] = {"over_limit": True}
+                continue
+            # The copy's folder by both spellings (/var and /private/var on macOS): a later round's copy replaces it.
+            spellings = list(dict.fromkeys([str(cwd), str(cwd.resolve())]))
+            folder = f"{place}/{index}"
+            entries = []
+            for number, (name, path, kind) in enumerate(files):
+                copy = self.root / folder / str(number)
+                copy.parent.mkdir(parents=True, exist_ok=True)
+                copy.write_bytes(path.read_bytes())
+                entries.append({"name": name, "kind": kind, "file": Path(name).name})
+            proof["kept"] = {"folder": folder, "files": entries, "copy": spellings}
+
+    def restore(self, item: dict, cwd: Path, scratch: Path | None) -> dict | None:
+        """Before a later round: the finding with its proof's files back in place, a name under the old scratch or
+        temp folder replaced by a fresh copy's; None when its files were not kept."""
+        proof = dict(item.get("proof") or {})
+        kept = proof.get("kept") or {}
+        if kept.get("over_limit"):
+            return None
+        command = proof.get("command", "")
+        for spelling in sorted(kept.get("copy", []), key=len, reverse=True):
+            command = command.replace(spelling, str(cwd))  # a full path into the earlier copy: this round's copy
+        if kept.get("files"):
+            target = scratch if scratch is not None else Path(tempfile.mkdtemp(prefix="review-proof-"))
+            if scratch is None:
+                self.created.append((target, "tree"))
+            for number, entry in enumerate(kept["files"]):
+                stored = self.root / kept["folder"] / str(number)
+                if not stored.is_file():
+                    return None
+                if entry["kind"] == "relative":
+                    path = cwd / entry["name"]
+                    if path.exists():
+                        continue  # the change committed it: the new code's own file is the one to run
+                else:
+                    path = target / "proof" / kept["folder"].replace("/", "-") / str(number) / entry["file"]
+                    command = command.replace(entry["name"], str(path))
+                missing, parent = [], path.parent
+                while not parent.exists():
+                    missing.append(parent)
+                    parent = parent.parent
+                path.parent.mkdir(parents=True, exist_ok=True)
+                self.created += [(folder, "folder") for folder in reversed(missing)]
+                path.write_bytes(stored.read_bytes())
+                self.created.append((path, "file"))
+        proof["command"] = command
+        return {**item, "proof": proof}
+
+    def remove(self) -> None:
+        """Takes the restored files away before the review: the reviewer reads only the change."""
+        for path, kind in reversed(self.created):
+            if kind == "tree":
+                shutil.rmtree(path, ignore_errors=True)
+            elif kind == "file":
+                path.unlink(missing_ok=True)
+            else:
+                try:
+                    path.rmdir()  # only when empty: the rerun may have left files of its own
+                except OSError:
+                    pass
+        self.created = []
 
 
 class WorkingCopyChanged(RuntimeError):

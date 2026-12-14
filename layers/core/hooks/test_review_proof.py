@@ -530,13 +530,29 @@ class ReviewRoundsTest(HermeticTest):
         self.answers = []
         self.deadlines = []
 
+        self.rechecks = []  # what each rerun of earlier proofs answers; "open" for every finding without one
+        self.rechecked = []
+        self.writes = []  # files the reviewer of each round writes in its copy, as a reproduction script would be
+        self.seen_in_copy = []
+
         def review_and_prove(description, patch, cwd, scratch=None, carried=(), deadline=None):
             self.deadlines.append(deadline)
             self.calls.append((description, patch))
             self.carried.append(list(carried))
-            return self.answers.pop(0) if self.answers else {"completed": True, "summary": "ok", "findings": []}
+            self.seen_in_copy.append(sorted(path.name for path in Path(cwd).iterdir()))
+            for name, content in (self.writes.pop(0) if self.writes else {}).items():
+                (Path(cwd) / name).write_text(content)
+            answer = self.answers.pop(0) if self.answers else {"completed": True, "summary": "ok", "findings": []}
+            review_common.carry(answer["findings"], carried)  # as the reviewers do after their own findings
+            return answer
+
+        def recheck(items, cwd, deadline=None):
+            self.rechecked.append([(item["title"], item["proof"]["command"], sorted(path.name for path in Path(cwd).iterdir()))
+                                   for item in items])
+            return self.rechecks.pop(0) if self.rechecks else ["open"] * len(items)
         reviewer = mock.Mock(label="R", cost_usd=0, warnings=[])
         reviewer.review_and_prove.side_effect = review_and_prove
+        reviewer.recheck.side_effect = recheck
         patcher = mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=reviewer)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -680,6 +696,53 @@ class ReviewRoundsTest(HermeticTest):
         self.commit("c.py", "second = 2\n")
         self.review()
         self.assertEqual([item["title"] for item in self.carried[1]], ["a blocker"])
+        self.assertEqual([title for title, _, _ in self.rechecked[0]], ["a blocker"])
+
+    def blocker_of_round_one(self, status: str, **proof) -> None:
+        self.commit("b.py", "first = 1\n")
+        self.writes.append({"repro.py": "print('boom')\n"})
+        self.answers.append({"summary": "s", "findings": [
+            finding("P1", title="a blocker", confirmed=True, command=proof.get("command", "python3 repro.py"), observed="boom"),
+            finding("P2", title="a nicety")]})
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.rechecks.append([status])
+        self.review()
+
+    def test_a_fixed_blocker_is_not_shown_to_the_next_reviewer(self):
+        self.blocker_of_round_one("fixed")
+        description = self.calls[1][0]
+        self.assertNotIn("a blocker", description)
+        self.assertIn("- P2 a.py a nicety", description, "what is open is named, once, by its title")
+        self.assertEqual(self.receipt()["findings"], [])
+        self.assertEqual([(entry["title"], entry["how"], entry["since"]) for entry in self.receipt()["resolved"]],
+                         [("a blocker", "rerun", 1)])
+        self.assertIn("a blocker", self.output)
+        self.assertIn(review_evidence.tr("доказательство больше не срабатывает"), self.output)
+
+    def test_the_proof_script_of_a_round_comes_back_for_the_rerun_and_leaves_before_the_review(self):
+        self.blocker_of_round_one("open")
+        [(title, command, in_copy)] = self.rechecked[0]
+        self.assertEqual((title, command), ("a blocker", "python3 repro.py"))
+        self.assertIn("repro.py", in_copy, "the script was kept after round 1 and put back for the rerun")
+        self.assertNotIn("repro.py", self.seen_in_copy[1], "the reviewer of round 2 does not get it")
+
+    def test_a_blocker_still_shown_by_its_proof_stays_confirmed_with_its_round(self):
+        self.blocker_of_round_one("open")
+        [carried] = self.receipt()["findings"]
+        self.assertEqual((carried["title"], carried["since"], carried["confirmed"]), ("a blocker", 1, True))
+        self.assertTrue(blocks(carried))
+        self.assertIn(review_evidence.tr("воспроизводится с круга {round}", round=1), self.output)
+        self.assertIn("- P1 a.py a blocker", self.calls[1][0], "known and open: named by its title")
+        self.assertNotIn("print('boom')", self.calls[1][0])
+
+    def test_a_blocker_whose_proof_does_not_run_stays_blocking_and_asks_for_a_test(self):
+        self.blocker_of_round_one("unknown")
+        [carried] = self.receipt()["findings"]
+        self.assertTrue(carried["proof_unchecked"])
+        self.assertTrue(blocks(carried))
+        self.assertEqual(carried["title"], "a blocker", "the title stays: the backlog names it the same")
+        self.assertIn("review_evidence.py fixed", self.output)
 
     def test_the_reviewer_reads_the_documents_of_a_change_with_code(self):
         self.commit("b.py", "first = 1\n")
@@ -756,14 +819,14 @@ class ReviewRoundsTest(HermeticTest):
         self.review()
         self.commit("c.py", "second = 2\n")
         self.review()
-        self.assertIn("30. P2 a.py:1 finding 30", review_common.ReviewPrompt("c").render(self.calls[-1][0], "diff", runs=False))
+        self.assertIn("- P2 a.py finding 30", review_common.ReviewPrompt("c").render(self.calls[-1][0], "diff", runs=False))
         # A long reason for a large diff takes the description's room, not the findings'.
         self.commit("d.py", "third = 3\n")
         self.answers.append({"completed": True, "summary": "s", "findings": [finding(priority="P1", title="open", confirmed=True)]})
         self.review()
         self.commit("e.py", "".join(f"value_{index} = {index}\n" for index in range(900)))
         self.review(large_diff="why " * 5000)
-        self.assertIn("1. P1 a.py:1 open", review_common.ReviewPrompt("c").render(self.calls[-1][0], "diff", runs=False))
+        self.assertIn("- P1 a.py open", review_common.ReviewPrompt("c").render(self.calls[-1][0], "diff", runs=False))
 
     def test_a_module_moved_to_a_test_file_is_not_a_change_of_tests_alone(self):
         self.two_clean_rounds()
@@ -823,33 +886,146 @@ class SandboxSupportTest(HermeticTest):
 
 
 class CarriedBlockerTest(HermeticTest):
-    """An open P0-P1 of the earlier round stays blocking unless the next round's reviewer checked it as fixed."""
+    """An open P0-P1 of the earlier round joins the next round's findings, still blocking, as its rerun found it."""
 
-    def answer_with(self, answer: dict) -> dict:
+    def answer_with(self, answer: dict, status: str = "open") -> dict:
         def ask(self, prompt, schema):
             if "Выполни по очереди" in prompt:
                 return {"results": []}, None
             return answer, None
 
         carried = [{**finding("P1", command="python3 r.py", observed="boom", title="still there?", confirmed=True),
-                    "_number": 3}]
+                    "_number": 3, "_status": status, "since": 1}]
         with mock.patch.object(review_common.SandboxSupport, "claude", return_value=None), \
                 mock.patch.object(review_common.HeadlessClaude, "ask", ask):
             return review_common.ClaudeReviewer(Path("/tmp")).review_and_prove("req", "diff", Path("/tmp"), carried=carried)
 
-    def test_a_blocker_not_checked_as_fixed_keeps_blocking(self):
-        answer = self.answer_with({"completed": True, "summary": "s", "findings": [], "fixed": []})
-        self.assertEqual(len(answer["findings"]), 1)
-        self.assertIn("still there?", answer["findings"][0]["title"])
-        self.assertTrue(blocks(answer["findings"][0]))
+    def test_a_blocker_its_rerun_still_shows_keeps_blocking_as_confirmed(self):
+        [item] = self.answer_with({"completed": True, "summary": "s", "findings": []})["findings"]
+        self.assertEqual((item["title"], item["confirmed"], item["since"]), ("still there?", True, 1))
+        self.assertTrue(blocks(item))
+        self.assertFalse(any(key.startswith("_") for key in item))
 
-    def test_a_blocker_checked_as_fixed_goes(self):
-        self.assertEqual(self.answer_with({"completed": True, "summary": "s", "findings": [], "fixed": [3]})["findings"], [])
+    def test_a_blocker_whose_rerun_did_not_run_keeps_blocking_unchecked(self):
+        [item] = self.answer_with({"completed": True, "summary": "s", "findings": []}, status="unknown")["findings"]
+        self.assertTrue(item["proof_unchecked"])
+        self.assertTrue(blocks(item))
+        self.assertIn("fixed", review_common.proof_label(item))
 
     def test_a_blocker_reported_again_is_not_doubled(self):
         again = finding("P1", title="still there?")
-        answer = self.answer_with({"completed": True, "summary": "s", "findings": [again], "fixed": []})
+        answer = self.answer_with({"completed": True, "summary": "s", "findings": [again]})
         self.assertEqual(len(answer["findings"]), 1)
+
+    def test_an_answer_without_fixed_is_accepted_by_the_schema(self):
+        schema = json.loads(review_common.SCHEMA.read_text(encoding="utf-8"))
+        self.assertNotIn("fixed", schema["properties"])
+        self.assertNotIn("fixed", schema["required"])
+
+
+class ProofRecheckTest(HermeticTest):
+    """The proof of an earlier finding, run again on the new code: still shows the defect, fixed, or could not run."""
+
+    def statuses(self, results, items=None, error=None):
+        def rerun(prompt, schema):
+            if error:
+                raise error
+            return {"results": results}
+        items = items or [finding("P1", command=f"python3 r{index}.py", observed="boom") for index in range(len(results) or 1)]
+        check = review_common.ProofCheck(rerun)
+        return check.recheck(items), check
+
+    def test_the_three_outcomes(self):
+        statuses, _ = self.statuses([
+            {"index": 1, "exit_code": 1, "output": "Traceback ... boom"},
+            {"index": 2, "exit_code": 0, "output": "all good"},
+            {"index": 3, "exit_code": 1, "output": "AssertionError: 2 != 3"},
+            {"index": 4, "exit_code": 127, "output": "sh: r3.py: command not found"},
+            {"index": 5, "exit_code": 2, "output": "python3: can't open file 'r4.py': [Errno 2] No such file or directory"},
+        ])
+        self.assertEqual(statuses, ["open", "fixed", "fixed", "unknown", "unknown"])
+
+    def test_a_failed_rerun_proves_nothing(self):
+        statuses, check = self.statuses([], items=[finding("P1", command="python3 r.py", observed="boom")], error=RuntimeError("down"))
+        self.assertEqual(statuses, ["unknown"])
+        self.assertTrue(check.problem)
+
+    def test_a_proof_that_prints_its_quote_or_has_none_is_not_run(self):
+        items = [finding("P1", command="echo boom", observed="boom"), finding("P1")]
+        statuses, _ = self.statuses([{"index": 1, "exit_code": 0, "output": "nothing"}], items=items)
+        self.assertEqual(statuses, ["unknown", "unknown"])
+
+
+class ProofScriptsTest(HermeticTest):
+    """A proof's scripts outlive the review copy: kept with the receipts, put back for the next round, then removed."""
+
+    real_programs = ("git",)
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.top = Path(folder.name).resolve()
+        self.store = self.top / "receipts"
+
+    def copy(self, name: str) -> Path:
+        path = self.top / name
+        path.mkdir()
+        git("init", "-q", str(path), cwd=self.top)
+        (path / "tracked.py").write_text("x = 1\n")
+        git("add", "-A", cwd=path)
+        return path
+
+    def test_a_script_of_the_copy_comes_back_at_its_place_and_goes_again(self):
+        first = self.copy("first")
+        (first / "repro.py").write_text("print('boom')\n")
+        found = [finding("P1", command="python3 repro.py && python3 tracked.py", observed="boom"), finding("P2", command="python3 repro.py")]
+        review_common.ProofScripts(self.store).keep(found, first, None, first, "scripts/d1")
+        self.assertEqual([entry["name"] for entry in found[0]["proof"]["kept"]["files"]], ["repro.py"], "a tracked file is the code's own")
+        self.assertNotIn("kept", found[1]["proof"], "a P2 is not run again")
+        second = self.copy("second")
+        scripts = review_common.ProofScripts(self.store)
+        restored = scripts.restore(found[0], second, None)
+        self.assertEqual(restored["proof"]["command"], found[0]["proof"]["command"])
+        self.assertEqual((second / "repro.py").read_text(), "print('boom')\n")
+        scripts.remove()
+        self.assertFalse((second / "repro.py").exists())
+
+    def test_a_full_path_into_the_old_copy_points_into_the_new_one(self):
+        first = self.copy("first-full")
+        (first / "repro.py").write_text("print('boom')\n")
+        item = finding("P1", command=f"python3 {first}/repro.py && python3 {first}/tracked.py", observed="boom")
+        review_common.ProofScripts(self.store).keep([item], first, None, first, "scripts/d4")
+        self.assertEqual([entry["name"] for entry in item["proof"]["kept"]["files"]], ["repro.py"], "the tracked file comes from the new code")
+        second = self.copy("second-full")
+        scripts = review_common.ProofScripts(self.store)
+        command = scripts.restore(item, second, None)["proof"]["command"]
+        self.assertEqual(command, f"python3 {second}/repro.py && python3 {second}/tracked.py")
+        self.assertTrue((second / "repro.py").is_file())
+        scripts.remove()
+
+    def test_a_script_of_the_scratch_folder_comes_back_under_the_new_one(self):
+        old, new = self.top / "scratch-old", self.top / "scratch-new"
+        old.mkdir()
+        new.mkdir()
+        (old / "r.sh").write_text("echo boom\n")
+        item = finding("P1", command=f"sh {old}/r.sh", observed="boom")
+        review_common.ProofScripts(self.store).keep([item], self.top, old, None, "scripts/d2")
+        scripts = review_common.ProofScripts(self.store)
+        restored = scripts.restore(item, self.top, new)
+        command = restored["proof"]["command"]
+        self.assertNotIn(str(old), command)
+        restored_file = Path(command.split()[1])
+        self.assertTrue(restored_file.is_relative_to(new))
+        self.assertEqual(restored_file.read_text(), "echo boom\n")
+        scripts.remove()
+        self.assertFalse(restored_file.exists())
+
+    def test_scripts_over_the_limit_are_not_kept_and_the_proof_cannot_run_again(self):
+        first = self.copy("big")
+        (first / "repro.py").write_text("x" * (review_common.ProofScripts.LIMIT + 1))
+        item = finding("P1", command="python3 repro.py", observed="boom")
+        review_common.ProofScripts(self.store).keep([item], first, None, first, "scripts/d3")
+        self.assertIsNone(review_common.ProofScripts(self.store).restore(item, first, None))
 
 
 class ReviewFindingsOfProofTest(HermeticTest):
@@ -1116,18 +1292,15 @@ class CodexHookFailureTest(HermeticTest):
 
 class CarryTest(HermeticTest):
     def test_a_carried_blocker_stands_unless_reported_again_as_one(self):
-        blocker = {**finding(priority="P1", title="t"), "_number": 3}
+        blocker = {**finding(priority="P1", title="t"), "_number": 3, "_status": "unknown", "since": 1}
         for again, kept in (([], True), ([finding(priority="P2", title="t")], True), ([finding(priority="P1", title="t")], False)):
             with self.subTest(again=again):
                 findings = list(again)
-                review_common.carry(findings, [blocker], [])
+                review_common.carry(findings, [blocker])
                 self.assertEqual(any(item.get("proof_unchecked") for item in findings), kept)
-        findings = []
-        review_common.carry(findings, [blocker], [3])
-        self.assertEqual(findings, [], "listed as fixed")
         # Two blockers of one name: which one was reported again is a guess, so both stay.
         findings = [{**finding(priority="P1", title="t"), "line": 80}]
-        review_common.carry(findings, [blocker, {**blocker, "line": 80, "_number": 4}], [])
+        review_common.carry(findings, [blocker, {**blocker, "line": 80, "_number": 4}])
         self.assertEqual(sorted(item["line"] for item in findings if item.get("proof_unchecked")), [1, 80])
 
 
@@ -1171,6 +1344,7 @@ class PublishTest(HermeticTest):
             return self.answers.pop(0) if self.answers else {"completed": True, "summary": "ok", "findings": []}
         reviewer = mock.Mock(label="R", cost_usd=0, warnings=[])
         reviewer.review_and_prove.side_effect = review_and_prove
+        reviewer.recheck.side_effect = lambda items, cwd, deadline=None: ["unknown"] * len(items)
         self.reviewer = reviewer
         self.enterContext(mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=reviewer))
         self.published = []
@@ -1208,6 +1382,75 @@ class PublishTest(HermeticTest):
         self.assertIn("f returns 2.", body)
         self.assertIn("## Follow-ups", body)
         self.assertIn("P2 a.py:1 a nicety", body)
+
+    def head(self) -> str:
+        return git("rev-parse", "HEAD", cwd=self.work).strip()
+
+    def fixed(self, number: int, commit: str) -> int:
+        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = cli.fixed(number, commit, [sys.executable, "-m", "unittest"])
+        self.output = out.getvalue()
+        return code
+
+    def first_round_with_a_blocker(self) -> None:
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="f returns one", confirmed=True)]})
+        self.assertEqual(self.publish(), 1)
+
+    def test_a_fix_shown_by_a_test_leaves_the_next_round(self):
+        self.first_round_with_a_blocker()
+        self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(3)})
+        self.assertEqual(self.fixed(1, self.head()), 0, self.output)
+        self.assertEqual(self.publish(), 0, self.output)
+        description = self.reviewer.review_and_prove.call_args_list[-1].args[0]
+        self.assertNotIn("f returns one", description)
+        self.assertEqual(self.reviewer.review_and_prove.call_args_list[-1].kwargs["carried"], [])
+        self.assertIn(review_evidence.tr("тест `{test}` падает до {commit} и проходит после", test=f"{sys.executable} -m unittest",
+                                         commit=self.head()[:10]), self.output)
+
+    def test_a_test_that_passes_before_the_fix_does_not_show_it(self):
+        self.first_round_with_a_blocker()
+        self.commit({"other.py": "y = 1\n"})
+        with self.assertRaisesRegex(review_evidence.EvidenceError, review_evidence.tr("тест проходит и до исправления ({commit}^): он не ловит дефект", commit=self.head()[:10]).replace("(", r"\(").replace(")", r"\)").replace("^", r"\^")):
+            self.fixed(1, self.head())
+
+    def test_a_test_that_fails_on_head_does_not_show_the_fix(self):
+        self.first_round_with_a_blocker()
+        self.commit({"m.py": "def f():\n    return 4\n", "test_m.py": self.unit_test(3)})
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "HEAD"):
+            self.fixed(1, self.head())
+
+    def test_a_commit_of_the_round_itself_or_unknown_is_refused(self):
+        self.first_round_with_a_blocker()
+        round_head = self.head()
+        self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(3)})
+        for commit in (round_head, "no-such-commit"):
+            with self.subTest(commit=commit), self.assertRaises(review_evidence.EvidenceError):
+                self.fixed(1, commit)
+        with self.assertRaises(review_evidence.EvidenceError):
+            self.fixed(5, self.head())
+
+    def test_the_first_commit_has_no_code_before_it_to_fail_on(self):
+        self.first_round_with_a_blocker()
+        self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(3)})
+        root = git("rev-list", "--max-parents=0", "HEAD", cwd=self.work).strip()
+        with mock.patch.object(review_evidence.Repository, "is_ancestor", return_value=True), \
+                mock.patch.object(review_evidence, "run", side_effect=lambda argv, cwd, timeout: subprocess.run(
+                    argv, cwd=cwd, capture_output=True, text=True, timeout=timeout) if argv[:3] != ["git", "merge-base", "--is-ancestor"]
+                    else subprocess.CompletedProcess(argv, 1, "", "")):
+            with self.assertRaisesRegex(review_evidence.EvidenceError, review_evidence.tr("тест не запустился на коде до {commit}: {why}",
+                                                                                          commit=root[:10], why="")[:20]):
+                self.fixed(1, root)
+
+    def test_fixed_needs_git(self):
+        repository = mock.Mock(adapter=object())
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "git"):
+            review_evidence.EvidenceCommands(repository, self.store).fixed(1, "abc", [sys.executable, "-m", "unittest"])
+
+    def test_a_follow_up_marked_fixed_is_not_filed(self):
+        receipt = {"findings": [finding("P2", title="nicety"), finding("P2", title="other")], "fixes": {"1": {"commit": "c"}}}
+        self.assertEqual(review_evidence.EvidenceCommands._follow_ups(receipt), [2])
 
     def test_findings_left_after_two_rounds_go_to_the_backlog_and_the_pr_is_published(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})

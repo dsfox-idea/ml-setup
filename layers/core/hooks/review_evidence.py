@@ -38,8 +38,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import shutil  # noqa: E402
 
 from review_common import (  # noqa: E402
-    BLOCKING, DESCRIPTION_CHARS, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, PatchSet, Publication, PullRequestSource, ShellCommand,
-    ReviewPrompt, ReviewSandbox, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
+    BLOCKING, DESCRIPTION_CHARS, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, PatchSet, ProofScripts, Publication,
+    PullRequestSource, ShellCommand, ReviewPrompt, ReviewSandbox, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
 from hook_text import tr  # noqa: E402
 from task_run import TaskRun  # noqa: E402
@@ -549,13 +549,7 @@ class EvidenceCommands:
             return 1 if any(blocks(item) and str(index) not in known.get("disputes", {})
                             for index, item in enumerate(known["findings"], 1)) else 0
         key = self.repository.rounds_key(base)
-        previous = next((entry for entry in reversed(self.store.rounds(key)) if entry["head"] != head
-                         and self.repository.is_ancestor(entry["head"])), None) if key else None
-        earlier = self.store.review_by_digest(previous["digest"]) if previous else None
-        if previous and earlier is not None:
-            # The receipt is shared by every working copy and the local history is not: a full review elsewhere (for
-            # example the first one after receipts began to record `completed`) restarts the count.
-            previous = {**previous, "round": earlier.get("round", previous["round"])}
+        previous, earlier = self._previous_round(key, head)
         if previous and earlier is not None and previous["round"] >= MAX_ROUNDS:
             delta = self.repository.patch_between(previous["head"])
             # A rename names only its new path: a module moved to a test file is not a change of tests alone.
@@ -572,25 +566,39 @@ class EvidenceCommands:
                                    reason=large) + requirements_text
         # Cut here, before the earlier round's findings follow: they must reach the reviewer whole.
         requirements_text = requirements_text[:DESCRIPTION_CHARS]
-        number, carried = 1, []
+        number, earlier_open, resolved = 1, [], []
         if previous and earlier is not None:
             delta = self.repository.patch_between(previous["head"])
             if delta.parts:
-                # Only what changed since the last round, and whether its findings are fixed.
+                # Only what changed since the last round. Its open P0-P1 have their proofs run again on the new code
+                # first (_recheck); a fix the agent showed with a test (fixed) is out already.
                 reviewed, number = delta, previous["round"] + 1
-                requirements_text += self._earlier_findings(earlier, previous)
-                carried = [{**item, "_number": index} for index, item in enumerate(earlier["findings"], 1)
-                           if blocks(item) and str(index) not in earlier.get("disputes", {})]
+                fixes = earlier.get("fixes", {})
+                earlier_open = [{**item, "_number": index, "since": item.get("since") or previous["round"]}
+                                for index, item in enumerate(earlier["findings"], 1)
+                                if blocks(item) and str(index) not in earlier.get("disputes", {}) and str(index) not in fixes]
+                resolved = [{"number": int(index), "priority": earlier["findings"][int(index) - 1]["priority"],
+                             "file": earlier["findings"][int(index) - 1]["file"], "title": earlier["findings"][int(index) - 1]["title"],
+                             "since": earlier["findings"][int(index) - 1].get("since") or previous["round"], "how": "fixed", **fix}
+                            for index, fix in fixes.items() if index.isdigit() and 1 <= int(index) <= len(earlier["findings"])]
         workdir = reviewed.workdir(self.repository.root)
         reviewer = ReviewerChoice.make(workdir, self.repository, previous["head"] if number > 1 else base)
         started = time.time()
+        deadline = time.monotonic() + REVIEW_SECONDS
         try:
             # A copy to run reproductions in: a git worktree at HEAD, or the working copy checked for changes after.
             sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter,
                                     status=ReviewSandbox.STATUS)
             with sandbox as cwd:
+                carried, rerun = self._recheck(reviewer, earlier_open, cwd, sandbox.scratch, deadline)
+                resolved += rerun
+                if number > 1:
+                    requirements_text += self._known(earlier, previous, {entry["number"] for entry in resolved}, key)
                 answer = reviewer.review_and_prove(requirements_text, reviewed.text(), cwd, sandbox.scratch, carried=carried,
-                                                   deadline=time.monotonic() + REVIEW_SECONDS)
+                                                   deadline=deadline)
+                # The proofs' scripts outlive the copy: the next round runs them again on its code.
+                ProofScripts(self.store.root).keep(answer["findings"], cwd, sandbox.scratch, sandbox.worktree,
+                                                   f"scripts/{patches.digest()}")
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             if isinstance(error, WorkingCopyChanged):
                 raise EvidenceError(str(error)) from error
@@ -619,6 +627,8 @@ class EvidenceCommands:
             "proof_problem": not settled(reviewer.warnings),
             "behavior_reason": stated_reason(self.store, head),
             "disputes": {}, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            # Findings of earlier rounds fixed since: the reviewer of this round did not see them.
+            "resolved": resolved,
         }
         path = self.store.put_review(receipt)
         if key:
@@ -631,8 +641,16 @@ class EvidenceCommands:
             print(f"! {warning}")
         for index, item in enumerate(receipt["findings"], 1):
             proof = item.get("proof") or {}
-            mark = tr("✔ подтверждена: {command}", command=proof.get("command", "")) if item.get("confirmed") else proof_label(item)
+            mark = tr("✔ подтверждена: {command}", command=proof.get("command", "")) if item.get("confirmed") and not item.get("since") \
+                else proof_label(item)
             print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']}{f' [{mark}]' if mark else ''}\n   {item['body']}")
+        if resolved:
+            print(tr("исправлены после прошлых кругов, ревьюер их не видел:"))
+            for entry in resolved:
+                how = (tr("доказательство больше не срабатывает") if entry["how"] == "rerun"
+                       else tr("тест `{test}` падает до {commit} и проходит после", test=entry.get("test", ""), commit=entry.get("commit", "")[:10]))
+                print(tr("- {priority} {file} — {title} (с круга {round}): {how}", priority=entry["priority"], file=entry["file"],
+                         title=entry["title"], round=entry["since"], how=how))
         follow_ups = [item for item in receipt["findings"] if not blocks(item)]
         if number >= MAX_ROUNDS and any(blocks(item) for item in receipt["findings"]):
             print(tr("Это круг {round}: оставшиеся P0–P1 publish заведет задачами в бэклог и опубликует PR, без вопроса человеку.", round=number))
@@ -656,12 +674,62 @@ class EvidenceCommands:
         return 1 if any(blocks(item) and str(index) not in receipt.get("disputes", {})
                         for index, item in enumerate(receipt["findings"], 1)) else 0
 
-    @staticmethod
-    def _earlier_findings(earlier: dict, previous: dict) -> str:
-        listed = "\n".join(f"{index}. {item['priority']} {item['file']}:{item['line']} {item['title']}: {item['body'][:400]}"
-                            for index, item in enumerate(earlier["findings"], 1)) or tr("(находок не было)")
-        return (tr("\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}). Проверь, исправлены ли его находки, и нет ли дефектов в этих изменениях. Номера находок, исправление которых ты проверил по этому диффу, перечисли в fixed; неисправленные P0–P1 останутся блокирующими сами, повторять их не нужно. Находки круга {round}:\n{listed}", number=previous["round"] + 1, round=previous["round"], head=previous["head"][:10],
-                   listed=listed))
+    def _previous_round(self, key: str | None, head: str) -> tuple[dict | None, dict | None]:
+        """The last round of this branch before HEAD and its receipt, or (None, None)."""
+        previous = next((entry for entry in reversed(self.store.rounds(key)) if entry["head"] != head
+                         and self.repository.is_ancestor(entry["head"])), None) if key else None
+        earlier = self.store.review_by_digest(previous["digest"]) if previous else None
+        if previous is None or earlier is None:
+            return None, None
+        # The receipt is shared by every working copy and the local history is not: a full review elsewhere (for
+        # example the first one after receipts began to record `completed`) restarts the count.
+        return {**previous, "round": earlier.get("round", previous["round"])}, earlier
+
+    def _recheck(self, reviewer, items: list[dict], cwd: Path, scratch: Path | None,
+                 deadline: float) -> tuple[list[dict], list[dict]]:
+        """Runs the proofs of the earlier round's open P0-P1 again on the new code, their kept scripts back in the copy
+        and taken away before the review. Returns those still open, to carry (`_status` "open" or "unknown"), and the
+        fixed ones."""
+        if not items:
+            return [], []
+        scripts = ProofScripts(self.store.root)
+        restored = [scripts.restore(item, cwd, scratch) for item in items]
+        runnable = [copy for copy in restored if copy is not None]
+        try:
+            statuses = iter(reviewer.recheck(runnable, cwd, deadline) if runnable else [])
+        finally:
+            scripts.remove()
+        carried, fixed = [], []
+        for item, copy in zip(items, restored):
+            status = next(statuses, "unknown") if copy is not None else "unknown"
+            if status == "fixed":
+                fixed.append({"number": item["_number"], "priority": item["priority"], "file": item["file"],
+                              "title": item["title"], "since": item["since"], "how": "rerun"})
+            else:
+                carried.append({**item, "_status": status, "_check": copy.get("_check") if copy else None})
+        log(f"recheck: {len(fixed)} fixed, {sum(item['_status'] == 'open' for item in carried)} open, "
+            f"{sum(item['_status'] == 'unknown' for item in carried)} unknown")
+        return carried, fixed
+
+    def _known(self, earlier: dict, previous: dict, fixed: set[int], key: str | None) -> str:
+        """What a later round's reviewer is told about earlier rounds: only the findings still open (this PR's backlog
+        too), one line each, so it does not report them again. A fixed one is not named at all."""
+        lines, seen = [], set()
+        gone = {(item["file"], item["title"]) for index, item in enumerate(earlier["findings"], 1)
+                if index in fixed or str(index) in earlier.get("fixes", {})}
+        entries = [item for index, item in enumerate(earlier["findings"], 1)
+                   if index not in fixed and str(index) not in earlier.get("fixes", {})]
+        for entry in [*entries, *(self.store.backlog(key) if key else [])]:
+            name = (entry["file"], entry["title"])
+            if name in seen or name in gone:
+                continue
+            seen.add(name)
+            lines.append(f"- {entry['priority']} {entry['file']} {entry['title']}")
+        text = tr("\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}): ищи дефекты в них.",
+                  number=previous["round"] + 1, round=previous["round"], head=previous["head"][:10])
+        if lines:
+            text += tr("\nУже известно и не исправлено — не сообщай это снова:\n{listed}", listed="\n".join(lines))
+        return text
 
     @staticmethod
     def _reviewers(receipt: dict) -> list[str]:
@@ -691,7 +759,7 @@ class EvidenceCommands:
     def _follow_ups(receipt: dict) -> list[int]:
         """The findings that do not block and that nobody disputed as false: they go to the backlog."""
         return [index for index, item in enumerate(receipt.get("findings", []), 1)
-                if not blocks(item) and str(index) not in receipt.get("disputes", {})]
+                if not blocks(item) and str(index) not in receipt.get("disputes", {}) and str(index) not in receipt.get("fixes", {})]
 
     def _filed(self, receipt: dict) -> list[dict]:
         """What this PR has in the backlog so far: kept per PR (its rounds), so a later round does not drop it."""
@@ -748,10 +816,58 @@ class EvidenceCommands:
         print(f"finding #{number} disputed; the gate will show the reason to the user")
         return 0
 
+    FIX_SECONDS = 600
+
+    def fixed(self, number: int, commit: str, argv: list[str], cwd: str | None = None) -> int:
+        """Marks finding `number` of the last round as fixed in `commit`: the test fails on the code before `commit`
+        (HEAD's tests on its parent, as test checks a change on its base) and passes on HEAD. The next round does not
+        show the finding to the reviewer. Git only: the code before the fix runs in a copy."""
+        if not isinstance(self.repository.adapter, GitAdapter):
+            raise EvidenceError(tr("fixed работает только в git: код до исправления запускается в копии репозитория"))
+        refusal = RunnerPolicy().refusal(argv)
+        if refusal:
+            raise EvidenceError(refusal)
+        head = self.repository.head()
+        previous, earlier = self._previous_round(self.repository.rounds_key(self.repository.default_base()), head)
+        if earlier is None:
+            raise EvidenceError(tr("нет прошлого круга ревью этой ветки: отмечать нечего"))
+        if not 1 <= number <= len(earlier["findings"]):
+            raise EvidenceError(tr("в круге {round} нет находки #{number}", round=previous["round"], number=number))
+        resolved = run(["git", "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}"], self.repository.root, 30).stdout.strip()
+        if not resolved or not self.repository.is_ancestor(resolved) or \
+                run(["git", "merge-base", "--is-ancestor", resolved, previous["head"]], self.repository.root, 30).returncode == 0:
+            raise EvidenceError(tr("коммит {commit} не из этой ветки после круга {round}", commit=commit, round=previous["round"]))
+        if self.repository.is_clean(untracked=True) is False:
+            raise EvidenceError("uncommitted or untracked files: commit or remove them, the test must run on HEAD")
+        directory = (self.repository.root / cwd).resolve() if cwd else self.repository.path
+        try:
+            before = BaseRun(self.repository).run(argv, directory, self.FIX_SECONDS, f"{resolved}^")
+        except RuntimeError as error:  # no parent (the first commit), or the copy could not be made
+            raise EvidenceError(tr("тест не запустился на коде до {commit}: {why}", commit=resolved[:10], why=str(error)[:300])) from error
+        if before.get("unsupported") or before.get("skipped"):
+            raise EvidenceError(tr("тест не запустился на коде до {commit}: {why}", commit=resolved[:10],
+                                   why=before.get("unsupported") or before.get("skipped")))
+        if not before.get("exit_code"):
+            raise EvidenceError(tr("тест проходит и до исправления ({commit}^): он не ловит дефект", commit=resolved[:10]))
+        after, output = BaseRun._run(argv, directory, self.FIX_SECONDS)
+        if after:
+            raise EvidenceError(tr("тест падает и с исправлением (HEAD {head}, exit {code}):\n{tail}",
+                                   head=head[:10], code=after, tail=output[-1500:]))
+        earlier.setdefault("fixes", {})[str(number)] = {"commit": resolved, "test": " ".join(argv), "before": before["exit_code"],
+                                                       "after": after, "head": head}
+        self.store.put_review(earlier)
+        item = earlier["findings"][number - 1]
+        log(f"fixed {earlier['head'][:10]} #{number} in {resolved[:10]}: {' '.join(argv)}")
+        print(tr("находка #{number} {title} отмечена исправленной в {commit}: следующий круг ее не покажет",
+                 number=number, title=item["title"], commit=resolved[:10]))
+        return 0
+
     PUBLISH_RULES = (
         "publish: тесты на HEAD и на базе → ревью диффа (требования — ТЗ запуска или --description) → при "
         "подтвержденных P0–P1 в первом круге остановка со списком: исправь и запусти publish снова (второй круг "
-        "смотрит только изменения) → P0–P1, оставшиеся после второго круга, и все P2–P3 заводятся задачами в бэклог "
+        "смотрит только изменения; доказательства прошлых находок перед ним повторяются на новом коде, и исправленное "
+        "ревьюер не видит; без доказательства исправление показывает review_evidence.py fixed <номер> --commit <коммит> -- <раннер>) "
+        "→ P0–P1, оставшиеся после второго круга, и все P2–P3 заводятся задачами в бэклог "
         "(GitHub issue на находку) → push ветки и готовый PR (открытый PR обновляется). Мерж — только по просьбе "
         "человека: review_evidence.py merge <номер>."
     )
@@ -896,6 +1012,12 @@ def main(arguments: list[str]) -> int:
     merge = commands.add_parser("merge", help="merge a PR whose head has tests and a review on record")
     merge.add_argument("number")
     merge.add_argument("--repo", default=os.getcwd())
+    fixed = commands.add_parser("fixed", help="mark a finding of the last round fixed: the test fails before the commit, passes on HEAD")
+    fixed.add_argument("number", type=int)
+    fixed.add_argument("--commit", required=True)
+    fixed.add_argument("--cwd")
+    fixed.add_argument("--repo", default=os.getcwd())
+    fixed.add_argument("argv", nargs=argparse.REMAINDER)
     for name in ("test", "review", "dispute", "check", "status"):
         sub = commands.add_parser(name)
         sub.add_argument("--repo", default=os.getcwd())
@@ -930,6 +1052,9 @@ def main(arguments: list[str]) -> int:
             return cli.review(options.requirements.expanduser().resolve(), options.base, options.large_diff)
         if options.action == "dispute":
             return cli.dispute(options.number, options.reason)
+        if options.action == "fixed":
+            argv = options.argv[1:] if options.argv[:1] == ["--"] else options.argv
+            return cli.fixed(options.number, options.commit, argv, options.cwd)
         if options.action == "publish":
             # A runner is one command: the shell reader splits it as the shell would (no shell runs it).
             runners = [ShellCommand(runner).commands() for runner in options.tests]
