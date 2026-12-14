@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,7 +28,7 @@ class TaskGateTest(HermeticTest):
     def setUp(self):
         super().setUp()
         temp = Path(tempfile.mkdtemp()).resolve()
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(temp)], check=False))
+        self.addCleanup(shutil.rmtree, temp, True)  # rm is not a program on Windows
         self.repo = temp / "repo"
         self.repo.mkdir()
         subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True, timeout=30)
