@@ -34,7 +34,9 @@
 
   .viewbar { display:flex; align-items:center; gap:12px; margin-bottom:16px; }
   .viewlabel { color:var(--label-2); font-size:13px; }
-  .band-title { font-size:15px; font-weight:700; }
+  .band-title { font-size:14px; font-weight:700; }
+  .lane-title { font-size:20px; font-weight:700; }
+  .lane-divider { stroke:var(--separator); stroke-width:1; stroke-dasharray:2 4; }
   .tiles { display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); gap:16px; margin-bottom:24px; list-style:none; padding:0; }
   .tile { position:relative; height:100%; width:100%; display:flex; flex-direction:column; align-items:flex-start; justify-content:flex-start; text-align:left; font:inherit; color:inherit; background:var(--cell); border:0; border-radius:14px;
           padding:16px; box-shadow:var(--shadow); cursor:pointer; transition:transform .15s ease, box-shadow .15s ease; }
@@ -53,30 +55,45 @@
   .tile dt { color:var(--label-2); font-weight:600; margin-top:6px; }
   .tile dd { margin:0; }
   .legend { display:flex; flex-wrap:wrap; gap:4px 16px; color:var(--label-2); font-size:13px; }
+  .legend .h-chip { display:inline-block; background:var(--gate); color:var(--on-badge); border-radius:9px; padding:0 7px; font-size:12px; line-height:18px; }
   .legend i { display:inline-block; width:16px; height:11px; border:2px solid; border-radius:3px; margin-right:6px; vertical-align:-1px; }
   .canvas { overflow:auto; } .canvas svg { display:block; margin:0 auto; }
-  aside { position:sticky; top:16px; background:var(--bg); border-radius:12px; padding:16px; font-size:13px; line-height:18px; max-height:calc(100vh - 32px); overflow:auto; }
+  /* A step's hook checks open in a card over the map: the map under it stays as it is. */
+  .map-wrap { position:relative; min-width:0; }
+  .hook-card { position:absolute; z-index:3; background:var(--cell); border:1px solid var(--separator); border-radius:14px; box-shadow:0 8px 28px rgba(0,0,0,.22); overflow:auto; }
+  .hook-card header { position:sticky; top:0; z-index:1; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 12px 4px 16px; background:var(--cell); }
+  .hook-card h3 { margin:0; font-size:15px; line-height:20px; font-weight:600; }
+  .hook-card .close { flex:none; width:32px; height:32px; border:0; border-radius:50%; background:var(--fill); color:var(--label); font:600 17px var(--font); cursor:pointer; }
+  .hook-card svg { display:block; }
+  @media (min-width: 961px) { .canvas svg { max-width:100%; height:auto; } }
+  /* the details float over the page, only for a chosen step: the map has the panel's whole width */
+  .panel { grid-template-columns:minmax(0,1fr); }
+  aside { position:fixed; right:16px; bottom:16px; width:360px; max-height:45vh; z-index:4; background:var(--cell); border-radius:12px; padding:16px;
+          box-shadow:0 8px 28px rgba(0,0,0,.22); font-size:14px; line-height:20px; overflow:auto; }
+  aside:not([data-node]) { display:none; }
+  aside .close { float:right; margin:-6px -6px 4px 8px; width:32px; height:32px; border:0; border-radius:50%; background:var(--fill); color:var(--label); font:600 17px var(--font); cursor:pointer; }
   aside h3 { margin:0 0 8px; font-size:15px; line-height:20px; font-weight:600; }
   aside p { margin:8px 0; } aside ul { margin:4px 0; padding-left:18px; } aside .hint { color:var(--label-2); }
   code { font:12px var(--mono); background:var(--fill); border-radius:4px; padding:1px 4px; }
 
-  svg text { fill:var(--label); font:13px var(--font); }
+  svg text { fill:var(--label); font:15px var(--font); }
+  .hook-toggle { cursor:pointer; }
+  .hook-toggle rect { fill:var(--gate); filter:drop-shadow(0 1px 2px rgba(0,0,0,.35)); transition:filter .15s ease; }
+  .hook-toggle:hover rect { filter:drop-shadow(0 2px 5px rgba(0,0,0,.45)) brightness(1.12); }
+  .hook-toggle:focus { outline:none; } .hook-toggle:focus-visible rect { stroke:var(--person); stroke-width:3; }
+  .hook-toggle text { fill:var(--on-badge); font-weight:700; font-size:13px; pointer-events:none; }
   .node { cursor:pointer; } .node:hover .shape { stroke-width:2.6; }
   .node.sel .shape { stroke-width:3.2; }
   .edge path { fill:none; stroke:var(--label-2); stroke-width:1.4; }
   .edge.back path { stroke-dasharray:5 4; }
   .edge text { fill:var(--label-2); font-size:12px; }
   .portal text { font-weight:600; }
+  .go { fill:var(--person); font-weight:600; }
 
   .issues { margin-top:40px; max-width:980px; }
   .issues ol { padding:0; list-style:none; margin:12px 0 0; }
   .issues li { background:var(--cell); border-radius:14px; box-shadow:var(--shadow); padding:16px 16px 16px 52px; position:relative; }
   .issues li b.n { position:absolute; left:16px; top:16px; width:24px; height:24px; border-radius:50%; background:var(--gate); color:var(--on-badge); display:grid; place-items:center; font-size:13px; }
-  @media (max-width: 1480px) {
-    .panel { grid-template-columns:minmax(0,1fr); }
-    aside { position:fixed; top:auto; right:16px; bottom:16px; width:340px; max-height:45vh; background:var(--cell); box-shadow:0 8px 28px rgba(0,0,0,.18); z-index:2; }
-    aside:not([data-node]) { display:none; }  /* over the page, it shows only a chosen step */
-  }
   @media (max-width: 960px) {
     main { padding:20px 16px 32px; }
     .tiles { grid-template-columns:1fr; gap:8px; }
@@ -115,10 +132,13 @@
       <span><i style="border-color:var(--gate)"></i><span lang="ru">хук разрешает или отклоняет</span><span lang="en">a hook allows or refuses</span></span>
       <span>◇ <span lang="ru">развилка</span><span lang="en">fork</span></span>
       <span>- - › <span lang="ru">возврат</span><span lang="en">going back</span></span>
-      <span><b style="color:var(--gate)">H</b> <span lang="ru">хук на шаге</span><span lang="en">a hook at the step</span></span>
+      <span><b class="h-chip">H ›</b> <span lang="ru">хуки шага: их проверки</span><span lang="en">the step's hooks: their checks</span></span>
     </div>
   </div>
-  <div class="canvas"><svg id="map" xmlns="http://www.w3.org/2000/svg" role="img"></svg></div>
+  <div class="map-wrap">
+    <div class="canvas"><svg id="map" xmlns="http://www.w3.org/2000/svg" role="img"></svg></div>
+    <div class="hook-card" id="hook-card" role="dialog" hidden></div>
+  </div>
   <aside id="info">
     <h3><span lang="ru">Подробности</span><span lang="en">Details</span></h3>
     <p class="hint"><span lang="ru">Нажми на шаг, развилку или переход в другой этап.</span><span lang="en">Click a step, a fork or a link to another stage.</span></p>
@@ -144,76 +164,76 @@
     {"n": 5, "id": "done", "ru": "Завершение", "en": "Completion", "gist": {"ru": "Отчет и закрытие запуска.", "en": "The report, the run closed."}, "entry": {"ru": "PR опубликован или публиковать нечего", "en": "the PR is published, or there is nothing to publish"}, "exit": {"ru": "отчет; запуск закрыт", "en": "the report; the run is closed"}, "who": {"ru": "агент", "en": "the agent"}}
   ],
   "nodes": [
-    {"id": "msg", "stage": "brief", "kind": "human", "col": 2, "row": 0, "ru": "Человек пишет сообщение", "en": "A person writes a message",
+    {"id": "msg", "stage": "brief", "kind": "human", "lane": "human", "ru": "Человек пишет сообщение", "en": "A person writes a message",
      "info": {"ru": "Правила уже в контексте: CLAUDE.md (Claude) или AGENTS.md (Codex) с блоком ml-setup. В режиме плана Claude получает правила plan.md, после сжатия контекста фазы показываются заново.", "en": "The rules are already in context: CLAUDE.md (Claude) or AGENTS.md (Codex) with the ml-setup block. In plan mode Claude gets the plan.md rules; after compaction the phases are shown again."},
      "hooks": [{"script": "phase_context.py", "event": "UserPromptSubmit", "agents": ["claude"], "timeout": 10},
                {"script": "phase_context.py", "event": "SessionStart", "agents": ["claude"], "timeout": 10}]},
-    {"id": "kind", "stage": "brief", "shape": "fork", "col": 2, "row": 1, "ru": "Вопрос или поручение?", "en": "A question or a request?",
+    {"id": "kind", "stage": "brief", "shape": "fork", "lane": "agent", "ru": "Вопрос или поручение?", "en": "A question or a request?",
      "info": {"ru": "Правило 28: «сделай X» — делать; «почему X», «что думаешь», проблема без просьбы — оценить и остановиться; сомнение — один вопрос.", "en": "Rule 28: 'do X' — do it; 'why X', 'what do you think', a problem without a request — assess and stop; in doubt — one question."}},
-    {"id": "answer", "stage": "brief", "kind": "end", "col": 0, "row": 1, "ru": "Ответить или оценить и остановиться", "en": "Answer or assess, then stop",
+    {"id": "answer", "stage": "brief", "kind": "end", "lane": "agent", "ru": "Ответить или оценить и остановиться", "en": "Answer or assess, then stop",
      "info": {"ru": "Правило 28: правок без просьбы нет.", "en": "Rule 28: no edits without a request."}},
-    {"id": "clarify", "stage": "brief", "kind": "human", "col": 4, "row": 1, "ru": "Один уточняющий вопрос", "en": "One clarifying question",
+    {"id": "clarify", "stage": "brief", "kind": "human", "lane": "human", "ru": "Один уточняющий вопрос", "en": "One clarifying question",
      "info": {"ru": "Ответ человека возвращает к разбору сообщения.", "en": "The answer goes back to reading the message."}},
-    {"id": "run", "stage": "brief", "kind": "agent", "col": 2, "row": 2, "ru": "Запуск StateM dev-task: узел spec", "en": "A StateM dev-task run: node spec", "statem": "spec",
+    {"id": "run", "stage": "brief", "kind": "agent", "lane": "agent", "ru": "Запуск StateM dev-task: узел spec", "en": "A StateM dev-task run: node spec", "statem": "spec",
      "info": {"ru": "Каждое поручение, которое меняет файлы рабочей копии: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>. Пока запуск не в report или cancel, Stop-хук не дает Claude закончить работу. Переходы ранбука — учетные шаги без проверок командами: утверждение проверяют гейт правок и publish. Человек может остановить задачу из любого узла — узел cancel.", "en": "Every request that changes working-copy files: statem start ~/.claude/statem/dev-task.yaml --run-id <task>. Until the run reaches report or cancel, the Stop hook keeps Claude working. The runbook's transitions are bookkeeping without command checks: the edit gate and publish check the approval. The person can stop the task from any node: the cancel node."},
      "hooks": [{"script": "statem_stop.py", "event": "Stop", "agents": ["claude"], "timeout": 30}]},
-    {"id": "nochange", "stage": "brief", "shape": "fork", "col": 2, "row": 3, "ru": "Поведение не меняется?", "en": "Does behaviour stay the same?",
+    {"id": "nochange", "stage": "brief", "shape": "fork", "lane": "agent", "ru": "Поведение не меняется?", "en": "Does behaviour stay the same?",
      "info": {"ru": "Опечатка, переименование, рефакторинг без смены поведения: ТЗ и план не нужны, агент записывает довод, ревьюер его проверит.", "en": "A typo, a rename, a refactoring that keeps behaviour: no spec or plan; the agent records the reason and the reviewer checks it."}},
-    {"id": "nospec", "stage": "brief", "kind": "tool", "col": 4, "row": 3, "ru": "review_evidence.py no-spec «почему»", "en": "review_evidence.py no-spec \"why\"", "commands": ["no-spec"],
+    {"id": "nospec", "stage": "brief", "kind": "tool", "lane": "tools", "ru": "review_evidence.py no-spec «почему»", "en": "review_evidence.py no-spec \"why\"", "commands": ["no-spec"],
      "info": {"ru": "Записывает исключение в запуск. Гейт пропускает правки, ревьюер получает довод: изменение поведения без ТЗ — находка.", "en": "Records the exception in the run. The gate lets edits through; the reviewer gets the reason: a behaviour change without a spec is a finding."}},
-    {"id": "research", "stage": "brief", "kind": "agent", "col": 2, "row": 4, "ru": "Исследовать код, документацию, логи", "en": "Research the code, docs, logs",
+    {"id": "research", "stage": "brief", "kind": "agent", "lane": "agent", "ru": "Исследовать код, документацию, логи", "en": "Research the code, docs, logs",
      "info": {"ru": "Правило 41 и PLAN-3: факты выясняй сама, спрашивай предпочтения и выбор между кандидатами.", "en": "Rule 41 and PLAN-3: find facts yourself; ask preferences and choices between candidates."}},
-    {"id": "open", "stage": "brief", "shape": "fork", "col": 2, "row": 5, "ru": "Остались вопросы о результате?", "en": "Open questions about the result?",
+    {"id": "open", "stage": "brief", "shape": "fork", "lane": "agent", "ru": "Остались вопросы о результате?", "en": "Open questions about the result?",
      "info": {"ru": "Воронка: цель и границы → поведение и форма → детали. ТЗ готово, когда вопросов не осталось.", "en": "A funnel: goal and scope → behaviour and form → details. The spec is ready when no question is left."}},
-    {"id": "ask", "stage": "brief", "kind": "human", "col": 4, "row": 5, "ru": "Форма вопросов: независимые вместе, зависимые следом", "en": "A question form: independent together, dependent next",
+    {"id": "ask", "stage": "brief", "kind": "human", "lane": "human", "ru": "Форма вопросов: независимые вместе, зависимые следом", "en": "A question form: independent together, dependent next",
      "info": {"ru": "Правило 23: у каждого вопроса 2–4 варианта и рекомендация. Ответы — новые вводные: снова исследование.", "en": "Rule 23: each question has 2–4 options and a recommendation. The answers are new inputs: research again."}},
-    {"id": "spec", "stage": "brief", "kind": "agent", "col": 2, "row": 6, "ru": "spec.md: цель, путь пользователя, критерии", "en": "spec.md: goal, user path, criteria",
+    {"id": "spec", "stage": "brief", "kind": "agent", "lane": "agent", "ru": "spec.md: цель, путь пользователя, критерии", "en": "spec.md: goal, user path, criteria",
      "info": {"ru": "Файл в каталоге запуска, вне репозитория. Путь пользователя — шаги человека от начала до результата со всеми развилками и ошибками; ревьюер потом пройдет его на готовом коде. ТЗ — требования для ревьюера и основа описания PR. Отдельно оно не утверждается.", "en": "A file in the run's folder, outside the repository. The user's path is the person's steps from the start to the result with every branch and error; the reviewer later walks it on the finished code. The spec is the reviewer's requirements and the base of the PR description. It is not approved on its own."}},
-    {"id": "plan", "stage": "brief", "kind": "agent", "col": 2, "row": 7, "ru": "plan.md: шаги без решений исполнителя", "en": "plan.md: steps that leave no decisions", "statem": "plan",
+    {"id": "plan", "stage": "brief", "kind": "agent", "lane": "agent", "ru": "plan.md: шаги без решений исполнителя", "en": "plan.md: steps that leave no decisions", "statem": "plan",
      "info": {"ru": "PLAN-3: план опирается на ТЗ запуска и утверждается вместе с ним.", "en": "PLAN-3: the plan builds on the run's spec and is approved together with it."}},
-    {"id": "approveplan", "stage": "brief", "shape": "fork", "kind": "human", "col": 2, "row": 8, "ru": "Форма «План»: утверждаю?", "en": "Form \"Plan\": approve?", "commands": ["approved"],
+    {"id": "approveplan", "stage": "brief", "shape": "fork", "kind": "human", "lane": "human", "ru": "Форма «План»: утверждаю?", "en": "Form \"Plan\": approve?", "commands": ["approved"],
      "info": {"ru": "Одно утверждение на оба файла. Вопрос называет путь runs/<id>/plan.md — так хук task_gate находит запуск, даже если сессия открыта в другом каталоге, и записывает ответ человека с отпечатками spec.md и plan.md (форма AskUserQuestion или request_user_input; запасной путь — сообщение «утверждаю план»). Правка любого файла после утверждения его снимает. План агент пишет целиком последним сообщением в чате прямо над формой, не ссылкой; ответ свободным текстом утверждением не считается. Замечания к плану — правка плана и тот же вопрос снова; замечания, которые меняют ТЗ, — обратно к исследованию. После утверждения в Claude приходят правила build.md.", "en": "One approval for both files. The question names the path runs/<id>/plan.md, so the task_gate hook finds the run even when the session sits in another folder, and records the person's answer with the sha256 of spec.md and plan.md (AskUserQuestion or request_user_input; fallback — the message \"approve plan\"). Editing either file afterwards voids it. The agent writes the whole plan as its last chat message right above the form, not a link; a free-text answer is no approval. Remarks on the plan: the plan is fixed and the same question asked again; remarks that change the spec: back to research. After the approval Claude gets the build.md rules."},
      "hooks": [{"script": "task_gate.py", "event": "PostToolUse", "agents": ["claude", "codex"], "timeout": 10},
                {"script": "task_gate.py", "event": "UserPromptSubmit", "agents": ["claude", "codex"], "timeout": 10},
                {"script": "phase_context.py", "event": "PostToolUse", "agents": ["claude"], "timeout": 10}]},
-    {"id": "edit", "stage": "build", "kind": "gate", "col": 2, "row": 1, "ru": "Правки рабочей копии: гейт ждет утвержденного плана", "en": "Working-copy edits: the gate waits for the approved plan", "statem": "build",
+    {"id": "edit", "stage": "build", "kind": "gate", "lane": "agent", "ru": "Правки рабочей копии: гейт ждет утвержденного плана", "en": "Working-copy edits: the gate waits for the approved plan", "statem": "build",
      "info": {"ru": "task_gate отклоняет Edit/Write/NotebookEdit (Claude) и apply_patch (Codex) в рабочей копии без утвержденного плана активного запуска или no-spec. Первая правка приносит правила build.md. shell_quoting отклоняет обратную кавычку внутри python -c \"…\". Файлы квитанций и утверждений (review-gate/, approvals.json, no-spec.json) вручную не правятся.", "en": "task_gate refuses Edit/Write/NotebookEdit (Claude) and apply_patch (Codex) in a working copy without an approved plan of the active run, or no-spec. The first edit brings the build.md rules. shell_quoting refuses a backtick inside python -c \"…\". Receipt and approval files (review-gate/, approvals.json, no-spec.json) are not edited by hand."},
      "hooks": [{"script": "task_gate.py", "event": "PreToolUse", "agents": ["claude", "codex"], "timeout": 10},
                {"script": "phase_context.py", "event": "PreToolUse", "agents": ["claude"], "timeout": 10},
                {"script": "shell_quoting.py", "event": "PreToolUse", "agents": ["claude"], "timeout": 10}]},
-    {"id": "tests", "stage": "build", "kind": "agent", "col": 2, "row": 2, "ru": "Тесты и граничные случаи, коммит", "en": "Tests and edge cases, commit",
+    {"id": "tests", "stage": "build", "kind": "agent", "lane": "agent", "ru": "Тесты и граничные случаи, коммит", "en": "Tests and edge cases, commit",
      "info": {"ru": "BUILD-3, BUILD-4. На основной ветке сначала рабочая ветка (PUB-3).", "en": "BUILD-3, BUILD-4. On the main branch, a working branch first (PUB-3)."}},
-    {"id": "green", "stage": "build", "shape": "fork", "col": 2, "row": 3, "ru": "Тесты зеленые?", "en": "Tests pass?", "info": {"ru": "Нет — обратно к правкам.", "en": "No — back to edits."}},
-    {"id": "where", "stage": "build", "shape": "fork", "col": 2, "row": 4, "ru": "Публиковать?", "en": "Publish?",
+    {"id": "green", "stage": "build", "shape": "fork", "lane": "agent", "ru": "Тесты зеленые?", "en": "Tests pass?", "info": {"ru": "Нет — обратно к правкам.", "en": "No — back to edits."}},
+    {"id": "where", "stage": "build", "shape": "fork", "lane": "agent", "ru": "Публиковать?", "en": "Publish?",
      "info": {"ru": "PUB-3: без remote — коммит в текущую ветку; рабочий проект — только по поручению; личный — сразу publish.", "en": "PUB-3: no remote — commit to the current branch; a work project — only on assignment; a personal one — publish right away."}},
-    {"id": "publish", "stage": "check", "kind": "tool", "col": 2, "row": 1, "ru": "publish, шаг 1: тесты на HEAD и на коде базы", "en": "publish, step 1: tests on HEAD and on the base code", "statem": "publish", "commands": ["publish", "test"],
+    {"id": "publish", "stage": "check", "kind": "tool", "lane": "tools", "ru": "publish, шаг 1: тесты на HEAD и на коде базы", "en": "publish, step 1: tests on HEAD and on the base code", "statem": "publish", "commands": ["publish", "test"],
      "info": {"ru": "Одна команда review_evidence.py publish (REV-2). Сначала проверяет утвержденный план запуска (или no-spec): без него код не уходит в PR. Затем тесты пишутся квитанцией (агент не может сказать «прошли», не запустив их); на коде базы хотя бы один тест должен упасть — так видно, что тесты проверяют изменение. Если базу прогнать нельзя, это поручается проверить ревьюеру.", "en": "One command, review_evidence.py publish (REV-2). First it checks the run's approved plan (or no-spec): without it no code reaches a PR. Then the tests are recorded as a receipt (the agent cannot say they pass without running them); on the base at least one test must fail, showing the tests check the change. When the base cannot run, the reviewer is asked to check it."}},
-    {"id": "testsok", "stage": "check", "shape": "fork", "col": 2, "row": 2, "ru": "Тесты прошли и ловят изменение?", "en": "Tests pass and catch the change?", "info": {"ru": "Нет — исправить или добавить тест.", "en": "No — fix, or add a test."}},
-    {"id": "review", "stage": "check", "kind": "tool", "col": 2, "row": 3, "ru": "publish, шаг 2: ревью Codex и штурм тестировщика", "en": "publish, step 2: a Codex review and a tester's attack", "commands": ["review"], "consts": {"SPLIT_LINES": 800},
+    {"id": "testsok", "stage": "check", "shape": "fork", "lane": "tools", "ru": "Тесты прошли и ловят изменение?", "en": "Tests pass and catch the change?", "info": {"ru": "Нет — исправить или добавить тест.", "en": "No — fix, or add a test."}},
+    {"id": "review", "stage": "check", "kind": "tool", "lane": "tools", "ru": "publish, шаг 2: ревью Codex и штурм тестировщика", "en": "publish, step 2: a Codex review and a tester's attack", "commands": ["review"], "consts": {"SPLIT_LINES": 800},
      "info": {"ru": "Один Codex с чек-листом сетапа (без него — Claude), требования — ТЗ запуска. Сначала классы ошибок из чек-листа, затем штурм глазами тестировщика: пройти путь пользователя из ТЗ по каждой развилке на готовом коде, перебрать граничные входы (пусто, очень много, повтор, отмена посередине, сбой внешнего вызова, второй запуск), найти слабые места. Незакрытый случай обычной работы — P1. Ревьюер видит код и Markdown и доказывает запуском только P0–P1. Дифф больше 800 строк кода — разделить на PR или --large-diff. В самом ml-setup push изменений хуков, мастера и setup-скриптов запускает Windows-наборы в ВМ в фоне и не ждет их: итог — статус windows на коммите, без него GitHub не смержит PR.", "en": "One Codex with the setup's checklist (without it, Claude), the run's spec as the requirements. First the checklist's failure classes, then a tester's attack: walk the user's path from the spec through every branch on the finished code, try the edge inputs (empty, very many, a repeat, a cancel halfway, a failing external call, a second run), find weak spots. An uncovered case of ordinary use is P1. The reviewer sees code and Markdown and proves only P0–P1 by a run. A diff over 800 lines of code: split it into PRs or --large-diff. In ml-setup itself a push that changes hooks, the wizard or the setup scripts starts the suites in the Windows VM in the background and does not wait: the commit status windows carries the result, and GitHub merges no PR without it."}},
-    {"id": "p01", "stage": "check", "shape": "fork", "col": 2, "row": 4, "ru": "Подтвержденные P0–P1?", "en": "Confirmed P0–P1?", "consts": {"BLOCKING": "P0, P1"},
+    {"id": "p01", "stage": "check", "shape": "fork", "lane": "tools", "ru": "Подтвержденные P0–P1?", "en": "Confirmed P0–P1?", "consts": {"BLOCKING": "P0, P1"},
      "info": {"ru": "Блокируют только P0, P1 из обычной работы, подтвержденные запуском, и только в первом круге. P2 и P3 publish заводит задачами в бэклог: GitHub issue на находку, ссылки — в описании PR.", "en": "Only P0, P1 of ordinary use confirmed by a run block, and only in the first round. P2 and P3 are filed by publish as backlog tasks: a GitHub issue per finding, linked from the PR description."}},
-    {"id": "round", "stage": "check", "shape": "fork", "col": 4, "row": 4, "ru": "Кругов уже 2?", "en": "Two rounds already?", "consts": {"MAX_ROUNDS": 2},
+    {"id": "round", "stage": "check", "shape": "fork", "lane": "tools", "ru": "Кругов уже 2?", "en": "Two rounds already?", "consts": {"MAX_ROUNDS": 2},
      "info": {"ru": "Второй круг смотрит только изменения после первого. С него P0–P1 больше не останавливают publish: остаток уходит в бэклог. Следующий коммит получает следующий круг сам.", "en": "The second round reads only the changes since the first. From it on, P0–P1 no longer stop publish: what is left goes to the backlog. A later commit gets the next round by itself."}},
-    {"id": "backlog", "stage": "check", "kind": "tool", "col": 4, "row": 5, "ru": "Остаток в бэклог: GitHub issue на находку", "en": "What is left to the backlog: a GitHub issue per finding", "commands": ["dispute"],
+    {"id": "backlog", "stage": "check", "kind": "tool", "lane": "tools", "ru": "Остаток в бэклог: GitHub issue на находку", "en": "What is left to the backlog: a GitHub issue per finding", "commands": ["dispute"],
      "info": {"ru": "publish сам заводит issue с меткой follow-up на каждую оставшуюся P0–P1, помечает ее в квитанции как ушедшую в бэклог (merge ее больше не держит) и публикует PR. Человека не спрашивают. Без GitHub — список в описании PR. Ложную находку агент снимает с причиной: dispute N --reason.", "en": "publish files an issue labelled follow-up for each P0–P1 left, marks it in the receipt as moved to the backlog (merge no longer holds on it) and publishes the PR. Nobody is asked. Without GitHub, a list in the PR description. A false finding the agent sets aside with a reason: dispute N --reason."}},
-    {"id": "pr", "stage": "ship", "kind": "gate", "col": 2, "row": 1, "ru": "push ветки и готовый PR (открытый — обновляется)", "en": "Push of the branch and a ready PR (an open one is updated)",
+    {"id": "pr", "stage": "ship", "kind": "gate", "lane": "tools", "ru": "push ветки и готовый PR (открытый — обновляется)", "en": "Push of the branch and a ready PR (an open one is updated)",
      "info": {"ru": "Это делает publish и помечает ветку: дальше обычный git push этой ветки review_gate отклоняет, ее коммиты идут только через publish. review_gate также отклоняет push в main и ветку по умолчанию, прямые gh pr create / ready / merge, команды PUB-2 и команды, которые трогают квитанции и утверждения, — одинаково в Claude и Codex, без сети и таймеров.", "en": "publish does it and marks the branch: from then on review_gate refuses a plain git push of that branch, its commits go only through publish. review_gate also refuses a push to main and the default branch, direct gh pr create / ready / merge, PUB-2 commands and commands that touch receipts and approvals — the same in Claude and Codex, without network or timers."},
      "hooks": [{"script": "review_gate.py", "event": "PreToolUse", "agents": ["claude", "codex"], "timeout": 60}]},
-    {"id": "mergeask", "stage": "ship", "shape": "fork", "kind": "human", "col": 2, "row": 2, "ru": "Человек просит смержить?", "en": "Does the person ask to merge?",
+    {"id": "mergeask", "stage": "ship", "shape": "fork", "kind": "human", "lane": "human", "ru": "Человек просит смержить?", "en": "Does the person ask to merge?",
      "info": {"ru": "PUB-3: мерж только по просьбе.", "en": "PUB-3: merge only on request."}},
-    {"id": "merge", "stage": "ship", "kind": "tool", "col": 4, "row": 2, "ru": "review_evidence.py merge N", "en": "review_evidence.py merge N", "commands": ["merge"],
+    {"id": "merge", "stage": "ship", "kind": "tool", "lane": "tools", "ru": "review_evidence.py merge N", "en": "review_evidence.py merge N", "commands": ["merge"],
      "info": {"ru": "Берет head PR с GitHub, проверяет его квитанции тестов и ревью и мержит ровно этот head.", "en": "Takes the PR's head from GitHub, checks its test and review receipts and merges exactly that head."}},
-    {"id": "local", "stage": "done", "kind": "end", "col": 0, "row": 1, "ru": "Коммит без публикации, отчет", "en": "Commit without publishing, report", "statem": "report",
+    {"id": "local", "stage": "done", "kind": "end", "lane": "agent", "ru": "Коммит без публикации, отчет", "en": "Commit without publishing, report", "statem": "report",
      "info": {"ru": "Переход build → report: репозиторий без remote или рабочий проект без поручения на push.", "en": "The build → report transition: a repository without a remote, or a work project without an assignment to push."}},
-    {"id": "report", "stage": "done", "kind": "end", "col": 2, "row": 1, "ru": "Отчет; запуск закрыт", "en": "Report; the run is closed", "statem": "report", "commands": ["check", "status"],
+    {"id": "report", "stage": "done", "kind": "end", "lane": "agent", "ru": "Отчет; запуск закрыт", "en": "Report; the run is closed", "statem": "report", "commands": ["check", "status"],
      "info": {"ru": "Правило 39. Переход publish → report — учетный шаг без проверки командой: качество держат publish (тесты и ревью до PR) и merge (квитанции head PR). Закрытый запуск ничего не разрешает.", "en": "Rule 39. The publish → report transition is a bookkeeping step with no command check: publish (tests and review before the PR) and merge (the receipts of the PR's head) hold the quality. A closed run allows nothing."}},
-    {"id": "cancel", "stage": "done", "kind": "end", "col": 4, "row": 1, "ru": "Отмена: человек остановил задачу", "en": "Cancel: the person stopped the task", "statem": "cancel",
+    {"id": "cancel", "stage": "done", "kind": "end", "lane": "human", "ru": "Отмена: человек остановил задачу", "en": "Cancel: the person stopped the task", "statem": "cancel",
      "info": {"ru": "Из любого узла запуска. Закрытый запуск ничего не разрешает.", "en": "From any node of the run. A closed run allows nothing."}}
   ],
   "edges": [
     ["msg", "kind"],
-    ["kind", "answer", {"ru": "вопрос, мнение", "en": "question, opinion"}],
+    ["kind", "answer", {"ru": "вопрос, мнение", "en": "question, opinion"}, false, {"exit": "E"}],
     ["kind", "clarify", {"ru": "неясно", "en": "unclear"}],
     ["clarify", "msg", {"ru": "ответ", "en": "answer"}, true],
     ["kind", "run", {"ru": "поручение", "en": "request"}],
@@ -228,60 +248,83 @@
     ["plan", "approveplan"],
     ["approveplan", "plan", {"ru": "правки плана", "en": "plan remarks"}, true],
     ["approveplan", "research", {"ru": "замечания к ТЗ", "en": "spec remarks"}, true],
-    ["approveplan", "edit", {"ru": "утверждаю", "en": "approve"}, false, {"out": [2, 9], "in": [2, 0]}],
-    ["nospec", "edit", null, false, {"out": [4, 4], "in": [2, 0]}],
+    ["approveplan", "edit", {"ru": "утверждаю", "en": "approve"}],
+    ["nospec", "edit", null, false, {"whole": "connector"}],
     ["edit", "tests"],
     ["tests", "green"],
     ["green", "edit", {"ru": "нет", "en": "no"}, true],
     ["green", "where", {"ru": "да", "en": "yes"}],
-    ["where", "local", {"ru": "нет remote или поручения", "en": "no remote or assignment"}, false, {"out": [0, 4], "in": [0, 0]}],
-    ["where", "publish", {"ru": "да", "en": "yes"}, false, {"out": [2, 5], "in": [2, 0]}],
+    ["where", "local", {"ru": "нет remote или поручения", "en": "no remote or assignment"}],
+    ["where", "publish", {"ru": "да", "en": "yes"}],
     ["publish", "testsok"],
-    ["testsok", "edit", {"ru": "нет", "en": "no"}, true, {"out": [0, 2], "in": [4, 1]}],
+    ["testsok", "edit", {"ru": "нет", "en": "no"}, true],
     ["testsok", "review", {"ru": "да", "en": "yes"}],
     ["review", "p01"],
-    ["p01", "round", {"ru": "да", "en": "yes"}],
-    ["p01", "pr", {"ru": "нет", "en": "no"}, false, {"out": [2, 5], "in": [2, 0]}],
-    ["round", "edit", {"ru": "нет: исправить", "en": "no: fix it"}, true, {"out": [4, 3], "in": [4, 1]}],
+    ["p01", "round", {"ru": "да", "en": "yes"}, false, {"exit": "E"}],
+    ["p01", "pr", {"ru": "нет", "en": "no"}],
+    ["round", "edit", {"ru": "нет: исправить", "en": "no: fix it"}, true],
     ["round", "backlog", {"ru": "да", "en": "yes"}],
-    ["backlog", "pr", null, false, {"out": [2, 5], "in": [2, 0]}],
+    ["backlog", "pr"],
     ["pr", "mergeask"],
     ["mergeask", "merge", {"ru": "да", "en": "yes"}],
-    ["mergeask", "report", {"ru": "нет", "en": "no"}, false, {"out": [2, 3], "in": [2, 0]}],
-    ["merge", "report", null, false, {"out": [4, 3], "in": [2, 0]}]
+    ["mergeask", "report", {"ru": "нет", "en": "no"}],
+    ["merge", "report"]
+  ],
+  "hookflows": [
+    {"node": "msg", "hook": "phase_context.py", "checks": [{"ru": "Режим плана?", "en": "Plan mode?", "yes": {"kind": "note", "ru": "Правила plan.md в контекст", "en": "plan.md rules into context", "more": {"ru": "В контекст: правила plan.md", "en": "Into context: the plan.md rules"}}}, {"ru": "Начало сессии или сжатие?", "en": "A session start or a compaction?", "yes": {"kind": "note", "ru": "История фаз сброшена", "en": "Phase history cleared", "more": {"ru": "На SessionStart (в том числе после сжатия) хук очищает историю показанных фаз и ничего не добавляет; правила фаз покажутся снова при следующем их событии.", "en": "On SessionStart (also after a compaction) the hook clears the history of shown phases and adds nothing; the phase rules show again at their next event."}}, "more": {"ru": "Начало сессии или сжатие контекста?", "en": "A session start or a compaction?"}}], "pass": {"ru": "Ничего не добавлено", "en": "Nothing added"}},
+    {"node": "run", "hook": "statem_stop.py", "checks": [{"ru": "Запуск не в report или cancel?", "en": "The run is not at report or cancel?", "yes": {"kind": "stop", "ru": "Ход не кончается", "en": "The turn goes on", "to": "run", "more": {"ru": "Не дает закончить ход: продолжай по узлу запуска", "en": "Keeps the turn going: go on with the run's node"}}, "more": {"ru": "Запуск этой сессии не в report или cancel?", "en": "This session's run is not at report or cancel?"}}], "pass": {"ru": "Ход заканчивается", "en": "The turn ends"}},
+    {"node": "approveplan", "hook": "task_gate.py", "checks": [{"ru": "Ответ — не «Утверждаю» на «План»?", "en": "Not \"Approve\" to \"Plan\"?", "yes": {"kind": "note", "ru": "Ничего не записано", "en": "Nothing recorded"}, "more": {"ru": "Не форма «План» с вариантом «Утверждаю» и не сообщение «утверждаю план»?", "en": "Not a \"Plan\" form answered \"Approve\", nor the message \"approve plan\"?"}}, {"ru": "Запуск не найден или файл пуст?", "en": "No run, or an empty file?", "yes": {"kind": "note", "ru": "Не записано, агенту сказано почему", "en": "Not recorded, the agent is told why", "more": {"ru": "Не записано: агенту сказано почему", "en": "Not recorded: the agent is told why"}}, "more": {"ru": "Запуск по пути runs/<id> не найден, или spec.md или plan.md пуст?", "en": "No run at the path runs/<id>, or spec.md or plan.md empty?"}}], "pass": {"ru": "Записано: гейт правок открыт", "en": "Recorded: the edit gate opens", "to": "edit", "more": {"ru": "Записаны отпечатки обоих файлов: гейт правок открыт", "en": "Both files' sha256 recorded: the edit gate is open"}}},
+    {"node": "approveplan", "hook": "phase_context.py", "checks": [{"ru": "План утвержден?", "en": "The plan approved?", "yes": {"kind": "note", "ru": "Правила build.md в контекст", "en": "build.md rules into context", "more": {"ru": "В контекст: правила build.md и подсказка StateM", "en": "Into context: the build.md rules and the StateM hint"}}, "more": {"ru": "План утвержден (ExitPlanMode)?", "en": "The plan approved (ExitPlanMode)?"}}], "pass": {"ru": "Ничего не добавлено", "en": "Nothing added"}},
+    {"node": "edit", "hook": "task_gate.py", "checks": [{"ru": "Правка квитанции или утверждения?", "en": "Editing a receipt or an approval?", "yes": {"kind": "deny", "ru": "Отказ: их пишут только хуки", "en": "Refused: only hooks write them", "again": true, "more": {"ru": "Отказ: их пишут только хуки и review_evidence", "en": "Refused: only the hooks and review_evidence write them"}}, "more": {"ru": "Правится квитанция или утверждение?", "en": "A receipt or an approval is edited?"}}, {"ru": "Нет утвержденного плана и no-spec?", "en": "No approved plan, no no-spec?", "yes": {"kind": "deny", "ru": "Отказ: утверди план", "en": "Refused: get the plan approved", "to": "approveplan", "more": {"ru": "Отказ: утверди план", "en": "Refused: get the plan approved"}}, "more": {"ru": "Рабочая копия без утвержденного плана и без no-spec?", "en": "A working copy without an approved plan or no-spec?"}}], "pass": {"ru": "Правка разрешена", "en": "The edit goes on", "to": "tests"}},
+    {"node": "edit", "hook": "shell_quoting.py", "checks": [{"ru": "Обратная кавычка в python -c?", "en": "A backtick in python -c?", "yes": {"kind": "deny", "ru": "Отказ: скрипт — в файл", "en": "Refused: put the script in a file", "again": true, "more": {"ru": "Отказ: скрипт — в файл", "en": "Refused: put the script in a file"}}, "more": {"ru": "Обратная кавычка в python -c \"…\"?", "en": "A backtick inside python -c \"…\"?"}}], "pass": {"ru": "Команда идет", "en": "The command runs"}},
+    {"node": "edit", "hook": "phase_context.py", "checks": [{"ru": "Первая правка в сессии?", "en": "The first edit of the session?", "yes": {"kind": "note", "ru": "Правила build.md в контекст", "en": "build.md rules into context", "more": {"ru": "В контекст: правила build.md", "en": "Into context: the build.md rules"}}}], "pass": {"ru": "Ничего не добавлено", "en": "Nothing added"}},
+    {"node": "pr", "hook": "review_gate.py", "checks": [{"ru": "Push в основную ветку?", "en": "A push to the main branch?", "yes": {"kind": "deny", "ru": "Отказ: сначала рабочая ветка", "en": "Refused: a working branch first", "to": "publish", "more": {"ru": "Отказ: рабочая ветка и publish", "en": "Refused: a working branch and publish"}}, "more": {"ru": "Push в основную ветку, или ветку не определить?", "en": "A push to the main branch, or a branch that cannot be told?"}}, {"ru": "Трогает квитанции, утверждения?", "en": "Touches receipts or approvals?", "yes": {"kind": "deny", "ru": "Отказ: только чтение", "en": "Refused: read only", "again": true, "more": {"ru": "Отказ: их можно только читать", "en": "Refused: they can only be read"}}, "more": {"ru": "Команда трогает квитанции или утверждения?", "en": "Does the command touch receipts or approvals?"}}, {"ru": "Переписывает историю (PUB-2)?", "en": "Rewrites history (PUB-2)?", "yes": {"kind": "deny", "ru": "Отказ: git revert или человек", "en": "Refused: git revert or the person", "again": true, "more": {"ru": "Отказ: откат через git revert", "en": "Refused: undo with git revert"}}, "more": {"ru": "PUB-2: amend, reset --hard, checkout --, push --force?", "en": "PUB-2: amend, reset --hard, checkout --, push --force?"}}, {"ru": "Push ветки с открытым PR?", "en": "A push of a branch with a PR?", "yes": {"kind": "deny", "ru": "Отказ: коммиты через publish", "en": "Refused: commits go via publish", "to": "publish", "more": {"ru": "Отказ: ее коммиты — через publish", "en": "Refused: its commits go through publish"}}, "more": {"ru": "Push ветки, у которой уже есть PR?", "en": "A push of a branch that has a PR?"}}, {"ru": "Тема репозитория через gh?", "en": "A repository topic via gh?", "yes": {"kind": "deny", "ru": "Отказ: попроси человека", "en": "Refused: ask the person", "again": true, "more": {"ru": "Отказ: темы добавляет человек", "en": "Refused: the person adds topics"}}, "more": {"ru": "Тема репозитория через gh?", "en": "A repository topic through gh?"}}, {"ru": "gh api с путем из переменной?", "en": "gh api with a path from a variable?", "yes": {"kind": "deny", "ru": "Отказ: путь прямо в команде", "en": "Refused: spell the path out", "again": true, "more": {"ru": "Отказ: путь прямо в команде", "en": "Refused: spell the path in the command"}}, "more": {"ru": "gh api с путем из переменной, файла или stdin?", "en": "gh api with a path from a variable, file or stdin?"}}, {"ru": "Запись кода через gh api?", "en": "Writing code via gh api?", "yes": {"kind": "deny", "ru": "Отказ: push ветки и publish", "en": "Refused: a branch push and publish", "to": "publish", "more": {"ru": "Отказ: push рабочей ветки и PR", "en": "Refused: push a working branch and a PR"}}, "more": {"ru": "Запись кода или веток через gh api?", "en": "Writing code or branches through gh api?"}}, {"ru": "Прямой gh pr create или ready?", "en": "A direct gh pr create or ready?", "yes": {"kind": "deny", "ru": "Отказ: PR открывает publish", "en": "Refused: publish opens the PR", "to": "publish", "more": {"ru": "Отказ: PR открывает publish", "en": "Refused: publish opens the PR"}}, "more": {"ru": "Прямой gh pr create или gh pr ready?", "en": "A direct gh pr create or gh pr ready?"}}, {"ru": "Прямой gh pr merge?", "en": "A direct gh pr merge?", "yes": {"kind": "deny", "ru": "Отказ: мерж через merge N", "en": "Refused: merge via merge N", "to": "merge", "more": {"ru": "Отказ: мерж через merge N", "en": "Refused: merge through merge N"}}}, {"ru": "Проверка дольше 50 с?", "en": "The check took over 50 s?", "yes": {"kind": "deny", "ru": "Отказ: повтори команду", "en": "Refused: run it again", "again": true, "more": {"ru": "Отказ: повтори команду", "en": "Refused: run the command again"}}, "more": {"ru": "Проверка не уложилась в 50 с?", "en": "The check took over 50 s?"}}], "pass": {"ru": "Команда идет", "en": "The command runs"}}
   ],
   "issues": [
     {"ru": "Квитанции и утверждения — локальные файлы пользователя, под которым работает и агент. Хуки не дают править их инструментами и командами, но от агента с теми же правами, который нарочно прячет запись, на той же машине защиты нет: это защита от промаха, не от злого умысла.", "en": "Receipts and approvals are local files of the same user the agent runs as. The hooks keep tools and commands from editing them, but an agent with the same rights that hides a write on purpose cannot be stopped on the same machine: a guard against a slip, not against intent."}
   ]
 }
 </script>
+<script type="application/json" id="layout">
+{"model_sha256": "b00e07d858b861a3ba6920f308be50aa270b5dadcc56e1426a4ecb68821f03eb", "views": [
+{"view":"brief","width":1514,"height":1166,"lanes":[["human",74,462],["agent",722,480],["tools",1274,224]],"bands":[],"nodes":{"msg":[256,13,200,72],"kind":[734,127,236,90],"answer":[990,259,200,72],"clarify":[256,259,200,72],"run":[752,259,200,72],"nochange":[734,373,236,90],"nospec":[1286,505,200,72],"research":[752,505,200,72],"open":[734,619,236,90],"ask":[256,751,200,72],"spec":[752,751,200,72],"plan":[752,865,200,72],"approveplan":[238,981,236,90],"jump:clarify:msg":[86,373,200,40],"jump:approveplan:research":[86,1113,200,40],"link:out:approveplan:build":[324,1113,200,40],"link:out:nospec:build":[1286,619,200,40]},"extra":[{"id":"jump:clarify:msg","shape":"portal","lane":"human","stage":"brief","home":"brief","target":"msg","outgoing":true,"back":true,"order":3.5},{"id":"jump:approveplan:research","shape":"portal","lane":"human","stage":"brief","home":"brief","target":"research","outgoing":true,"back":true,"order":12.5},{"id":"link:out:approveplan:build","shape":"portal","lane":"human","stage":"build","outgoing":true,"back":false,"order":12.5},{"id":"link:out:nospec:build","shape":"portal","lane":"tools","stage":"build","outgoing":true,"back":false,"order":6.5}],"edges":[{"from":"msg","to":"kind","label":null,"back":false,"dashed":false,"hidden":false,"points":[[356,86],[356,102],[853,102],[853,126]],"places":null,"box":null},{"from":"kind","to":"answer","label":{"ru":"вопрос, мнение","en":"question, opinion"},"back":false,"dashed":false,"hidden":false,"points":[[971,173],[989,173],[989,234],[1057,234],[1057,258]],"box":[979,154,121,16]},{"from":"kind","to":"clarify","label":{"ru":"неясно","en":"unclear"},"back":false,"dashed":false,"hidden":false,"points":[[733,173],[24,173],[24,234],[323,234],[323,258]],"box":[668,154,57,16]},{"from":"clarify","to":"jump:clarify:msg","label":{"ru":"ответ","en":"answer"},"back":false,"dashed":true,"hidden":false,"points":[[255,295],[24,295],[24,348],[153,348],[153,372]],"box":[197,276,50,16]},{"from":"kind","to":"run","label":{"ru":"поручение","en":"request"},"back":false,"dashed":false,"hidden":false,"points":[[853,218],[853,234],[819,234],[819,258]],"box":[859,222,70,16]},{"from":"run","to":"nochange","label":null,"back":false,"dashed":false,"hidden":false,"points":[[852,332],[852,372]],"places":null,"box":null},{"from":"nochange","to":"nospec","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[971,419],[989,419],[989,480],[1353,480],[1353,504]],"box":[979,400,31,16]},{"from":"nochange","to":"research","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[853,464],[853,480],[819,480],[819,504]],"box":[859,468,31,16]},{"from":"research","to":"open","label":null,"back":false,"dashed":false,"hidden":false,"points":[[852,578],[852,618]],"places":null,"box":null},{"from":"open","to":"ask","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[733,665],[35,665],[35,726],[323,726],[323,750]],"box":[694,646,31,16]},{"from":"ask","to":"research","label":{"ru":"ответы","en":"answers"},"back":true,"dashed":false,"hidden":false,"points":[[255,787],[24,787],[24,541],[751,541]],"box":[190,768,57,16]},{"from":"open","to":"spec","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[853,710],[853,726],[819,726],[819,750]],"box":[859,714,31,16]},{"from":"spec","to":"plan","label":null,"back":false,"dashed":false,"hidden":false,"points":[[852,824],[852,840],[819,840],[819,864]],"places":null,"box":null},{"from":"plan","to":"approveplan","label":null,"back":false,"dashed":false,"hidden":false,"points":[[852,938],[852,954],[357,954],[357,980]],"places":null,"box":null},{"from":"approveplan","to":"plan","label":{"ru":"правки плана","en":"plan remarks"},"back":true,"dashed":false,"hidden":false,"points":[[475,1027],[493,1027],[493,964],[971,964],[971,901],[953,901]],"box":[483,1008,89,16]},{"from":"approveplan","to":"jump:approveplan:research","label":{"ru":"замечания к ТЗ","en":"spec remarks"},"back":false,"dashed":true,"hidden":false,"points":[[237,1027],[24,1027],[24,1088],[153,1088],[153,1112]],"box":[127,1008,102,16]},{"from":"approveplan","to":"link:out:approveplan:build","label":{"ru":"утверждаю","en":"approve"},"back":false,"dashed":false,"hidden":false,"points":[[357,1072],[357,1088],[391,1088],[391,1112]],"box":[363,1076,70,16]},{"from":"nospec","to":"link:out:nospec:build","label":null,"back":false,"dashed":false,"hidden":false,"points":[[1386,578],[1386,594],[1353,594],[1353,618]],"places":null,"box":null}]},
+{"view":"build","width":812,"height":640,"lanes":[["human",12,128],["agent",164,480],["tools",668,128]],"bands":[],"nodes":{"edit":[194,95,200,72],"tests":[194,209,200,72],"green":[176,323,236,90],"where":[176,455,236,90],"link:in:edit:brief":[194,13,200,40],"link:out:where:done":[432,587,200,40],"link:out:where:check":[194,587,200,40],"link:in:edit:check":[432,13,200,40]},"extra":[{"id":"link:in:edit:brief","shape":"portal","lane":"agent","stage":"brief","outgoing":false,"back":false,"order":12.5},{"id":"link:out:where:done","shape":"portal","lane":"agent","stage":"done","outgoing":true,"back":false,"order":16.5},{"id":"link:out:where:check","shape":"portal","lane":"agent","stage":"check","outgoing":true,"back":false,"order":16.5},{"id":"link:in:edit:check","shape":"portal","lane":"agent","stage":"check","outgoing":false,"back":true,"order":12.5}],"edges":[{"from":"link:in:edit:brief","to":"edit","label":null,"back":false,"dashed":false,"hidden":false,"points":[[294,54],[294,70],[261,70],[261,94]],"places":null,"box":null},{"from":"link:in:edit:brief","to":"edit","label":null,"back":false,"dashed":false,"hidden":false,"points":[[294,54],[294,70],[261,70],[261,94]],"places":null,"box":null},{"from":"edit","to":"tests","label":null,"back":false,"dashed":false,"hidden":false,"points":[[294,168],[294,184],[261,184],[261,208]],"places":null,"box":null},{"from":"tests","to":"green","label":null,"back":false,"dashed":false,"hidden":false,"points":[[294,282],[294,322]],"places":null,"box":null},{"from":"green","to":"edit","label":{"ru":"нет","en":"no"},"back":true,"dashed":false,"hidden":false,"points":[[413,369],[431,369],[431,298],[413,298],[413,131],[395,131]],"box":[421,350,31,16]},{"from":"green","to":"where","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[295,414],[295,454]],"box":[301,418,31,16]},{"from":"where","to":"link:out:where:done","label":{"ru":"нет remote или поручения","en":"no remote or assignment"},"back":false,"dashed":false,"hidden":false,"points":[[413,501],[431,501],[431,562],[499,562],[499,586]],"box":[421,482,166,16]},{"from":"where","to":"link:out:where:check","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[295,546],[295,562],[261,562],[261,586]],"box":[301,550,31,16]},{"from":"link:in:edit:check","to":"edit","label":null,"back":false,"dashed":true,"hidden":false,"points":[[532,54],[532,70],[261,70],[261,94]],"places":null,"box":null},{"from":"link:in:edit:check","to":"edit","label":null,"back":false,"dashed":true,"hidden":false,"points":[[532,54],[532,70],[261,70],[261,94]],"places":null,"box":null}]},
+{"view":"check","width":868,"height":886,"lanes":[["human",12,128],["agent",164,128],["tools",316,536]],"bands":[],"nodes":{"publish":[366,95,200,72],"testsok":[348,209,236,90],"review":[604,341,200,72],"p01":[348,455,236,90],"round":[604,587,236,90],"backlog":[566,719,200,72],"link:in:publish:build":[366,13,200,40],"link:out:testsok:build":[366,341,200,40],"link:out:p01:ship":[366,587,200,40],"link:out:round:build":[328,719,200,40],"link:out:backlog:ship":[366,833,200,40]},"extra":[{"id":"link:in:publish:build","shape":"portal","lane":"tools","stage":"build","outgoing":false,"back":false,"order":16.5},{"id":"link:out:testsok:build","shape":"portal","lane":"tools","stage":"build","outgoing":true,"back":true,"order":18.5},{"id":"link:out:p01:ship","shape":"portal","lane":"tools","stage":"ship","outgoing":true,"back":false,"order":20.5},{"id":"link:out:round:build","shape":"portal","lane":"tools","stage":"build","outgoing":true,"back":true,"order":21.5},{"id":"link:out:backlog:ship","shape":"portal","lane":"tools","stage":"ship","outgoing":true,"back":false,"order":22.5}],"edges":[{"from":"link:in:publish:build","to":"publish","label":null,"back":false,"dashed":false,"hidden":false,"points":[[466,54],[466,70],[433,70],[433,94]],"places":null,"box":null},{"from":"publish","to":"testsok","label":null,"back":false,"dashed":false,"hidden":false,"points":[[466,168],[466,208]],"places":null,"box":null},{"from":"testsok","to":"link:out:testsok:build","label":{"ru":"нет","en":"no"},"back":false,"dashed":true,"hidden":false,"points":[[467,300],[467,316],[433,316],[433,340]],"box":[473,304,31,16]},{"from":"testsok","to":"review","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[585,255],[603,255],[603,316],[671,316],[671,340]],"box":[593,236,31,16]},{"from":"review","to":"p01","label":null,"back":false,"dashed":false,"hidden":false,"points":[[704,414],[704,430],[467,430],[467,454]],"places":null,"box":null},{"from":"p01","to":"round","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[585,501],[603,501],[603,562],[723,562],[723,586]],"box":[593,482,31,16]},{"from":"p01","to":"link:out:p01:ship","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[467,546],[467,562],[433,562],[433,586]],"box":[473,550,31,16]},{"from":"round","to":"link:out:round:build","label":{"ru":"нет: исправить","en":"no: fix it"},"back":false,"dashed":true,"hidden":false,"points":[[603,633],[585,633],[585,694],[395,694],[395,718]],"box":[493,636,102,16]},{"from":"round","to":"backlog","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[723,678],[723,694],[633,694],[633,718]],"box":[729,682,31,16]},{"from":"backlog","to":"link:out:backlog:ship","label":null,"back":false,"dashed":false,"hidden":false,"points":[[666,792],[666,808],[433,808],[433,832]],"places":null,"box":null}]},
+{"view":"ship","width":776,"height":508,"lanes":[["human",12,260],["agent",296,128],["tools",536,224]],"bands":[],"nodes":{"pr":[548,95,200,72],"mergeask":[24,209,236,90],"merge":[548,341,200,72],"link:in:pr:check":[548,13,200,40],"link:out:mergeask:done":[42,341,200,40],"link:out:merge:done":[548,455,200,40]},"extra":[{"id":"link:in:pr:check","shape":"portal","lane":"tools","stage":"check","outgoing":false,"back":false,"order":22.5},{"id":"link:out:mergeask:done","shape":"portal","lane":"human","stage":"done","outgoing":true,"back":false,"order":24.5},{"id":"link:out:merge:done","shape":"portal","lane":"tools","stage":"done","outgoing":true,"back":false,"order":25.5}],"edges":[{"from":"link:in:pr:check","to":"pr","label":null,"back":false,"dashed":false,"hidden":false,"points":[[648,54],[648,70],[615,70],[615,94]],"places":null,"box":null},{"from":"link:in:pr:check","to":"pr","label":null,"back":false,"dashed":false,"hidden":false,"points":[[648,54],[648,70],[615,70],[615,94]],"places":null,"box":null},{"from":"pr","to":"mergeask","label":null,"back":false,"dashed":false,"hidden":false,"points":[[648,168],[648,184],[143,184],[143,208]],"places":null,"box":null},{"from":"mergeask","to":"merge","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[261,255],[279,255],[279,316],[615,316],[615,340]],"box":[269,236,31,16]},{"from":"mergeask","to":"link:out:mergeask:done","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,300],[143,316],[109,316],[109,340]],"box":[149,304,31,16]},{"from":"merge","to":"link:out:merge:done","label":null,"back":false,"dashed":false,"hidden":false,"points":[[648,414],[648,430],[615,430],[615,454]],"places":null,"box":null}]},
+{"view":"done","width":938,"height":294,"lanes":[["human",12,224],["agent",308,462],["tools",794,128]],"bands":[],"nodes":{"local":[320,95,200,72],"report":[558,95,200,72],"cancel":[24,209,200,72],"link:in:local:build":[320,13,200,40],"link:in:report:ship":[558,13,200,40]},"extra":[{"id":"link:in:local:build","shape":"portal","lane":"agent","stage":"build","outgoing":false,"back":false,"order":25.5},{"id":"link:in:report:ship","shape":"portal","lane":"agent","stage":"ship","outgoing":false,"back":false,"order":26.5}],"edges":[{"from":"link:in:local:build","to":"local","label":null,"back":false,"dashed":false,"hidden":false,"points":[[420,54],[420,70],[387,70],[387,94]],"places":null,"box":null},{"from":"link:in:report:ship","to":"report","label":null,"back":false,"dashed":false,"hidden":false,"points":[[658,54],[658,70],[625,70],[625,94]],"places":null,"box":null},{"from":"link:in:report:ship","to":"report","label":null,"back":false,"dashed":false,"hidden":false,"points":[[658,54],[658,70],[625,70],[625,94]],"places":null,"box":null},{"from":"report","to":"cancel","label":null,"back":false,"dashed":false,"hidden":true,"points":[[658,168],[658,184],[91,184],[91,208]],"places":null,"box":null}]},
+{"view":"all","width":1903,"height":2900,"lanes":[["human",74,462],["agent",703,480],["tools",1255,632]],"bands":[["brief",-7,1096],["build",1091,490],["check",1583,736],["ship",2321,358],["done",2681,226]],"nodes":{"msg":[256,13,200,72],"kind":[715,127,236,90],"answer":[971,259,200,72],"clarify":[256,259,200,72],"run":[733,259,200,72],"nochange":[715,373,236,90],"nospec":[1285,505,200,72],"research":[733,505,200,72],"open":[715,619,236,90],"ask":[256,751,200,72],"spec":[733,751,200,72],"plan":[733,865,200,72],"approveplan":[238,979,236,90],"edit":[733,1111,200,72],"tests":[733,1225,200,72],"green":[715,1339,236,90],"where":[715,1471,236,90],"publish":[1285,1603,200,72],"testsok":[1267,1717,236,90],"review":[1523,1849,200,72],"p01":[1267,1963,236,90],"round":[1419,2095,236,90],"backlog":[1675,2227,200,72],"pr":[1285,2341,200,72],"mergeask":[238,2455,236,90],"merge":[1285,2587,200,72],"local":[971,2701,200,72],"report":[733,2701,200,72],"cancel":[256,2815,200,72],"jump:clarify:msg":[86,373,200,40],"jump:approveplan:plan":[86,1111,200,40],"jump:approveplan:research":[324,1111,200,40],"jump:nospec:edit":[1285,619,200,40],"jump:where:local":[733,1603,200,40],"jump:testsok:edit":[1285,1849,200,40],"jump:round:edit":[1437,2227,200,40]},"extra":[{"id":"jump:clarify:msg","shape":"portal","lane":"human","stage":"brief","home":"brief","target":"msg","outgoing":true,"back":true,"order":3.5},{"id":"jump:approveplan:plan","shape":"portal","lane":"human","stage":"brief","home":"brief","target":"plan","outgoing":true,"back":true,"order":12.5},{"id":"jump:approveplan:research","shape":"portal","lane":"human","stage":"brief","home":"brief","target":"research","outgoing":true,"back":true,"order":12.5},{"id":"jump:nospec:edit","shape":"portal","lane":"tools","stage":"build","home":"brief","target":"edit","outgoing":true,"back":false,"order":6.5},{"id":"jump:where:local","shape":"portal","lane":"agent","stage":"done","home":"build","target":"local","outgoing":true,"back":false,"order":16.5},{"id":"jump:testsok:edit","shape":"portal","lane":"tools","stage":"build","home":"check","target":"edit","outgoing":true,"back":true,"order":18.5},{"id":"jump:round:edit","shape":"portal","lane":"tools","stage":"build","home":"check","target":"edit","outgoing":true,"back":true,"order":21.5}],"edges":[{"from":"msg","to":"kind","label":null,"back":false,"dashed":false,"hidden":false,"points":[[356,86],[356,102],[834,102],[834,126]],"places":null,"box":null},{"from":"kind","to":"answer","label":{"ru":"вопрос, мнение","en":"question, opinion"},"back":false,"dashed":false,"hidden":false,"points":[[952,173],[970,173],[970,234],[1038,234],[1038,258]],"box":[960,154,121,16]},{"from":"kind","to":"clarify","label":{"ru":"неясно","en":"unclear"},"back":false,"dashed":false,"hidden":false,"points":[[714,173],[24,173],[24,234],[323,234],[323,258]],"box":[649,154,57,16]},{"from":"clarify","to":"jump:clarify:msg","label":{"ru":"ответ","en":"answer"},"back":false,"dashed":true,"hidden":false,"points":[[255,295],[24,295],[24,348],[153,348],[153,372]],"box":[197,276,50,16]},{"from":"kind","to":"run","label":{"ru":"поручение","en":"request"},"back":false,"dashed":false,"hidden":false,"points":[[834,218],[834,234],[800,234],[800,258]],"box":[840,222,70,16]},{"from":"run","to":"nochange","label":null,"back":false,"dashed":false,"hidden":false,"points":[[833,332],[833,372]],"places":null,"box":null},{"from":"nochange","to":"nospec","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[952,419],[970,419],[970,480],[1352,480],[1352,504]],"box":[960,400,31,16]},{"from":"nochange","to":"research","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[834,464],[834,480],[800,480],[800,504]],"box":[840,468,31,16]},{"from":"research","to":"open","label":null,"back":false,"dashed":false,"hidden":false,"points":[[833,578],[833,618]],"places":null,"box":null},{"from":"open","to":"ask","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[714,665],[35,665],[35,726],[323,726],[323,750]],"box":[675,646,31,16]},{"from":"ask","to":"research","label":{"ru":"ответы","en":"answers"},"back":true,"dashed":false,"hidden":false,"points":[[255,787],[24,787],[24,541],[732,541]],"box":[190,768,57,16]},{"from":"open","to":"spec","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[834,710],[834,726],[800,726],[800,750]],"box":[840,714,31,16]},{"from":"spec","to":"plan","label":null,"back":false,"dashed":false,"hidden":false,"points":[[833,824],[833,840],[800,840],[800,864]],"places":null,"box":null},{"from":"plan","to":"approveplan","label":null,"back":false,"dashed":false,"hidden":false,"points":[[833,938],[833,954],[357,954],[357,978]],"places":null,"box":null},{"from":"approveplan","to":"jump:approveplan:plan","label":{"ru":"правки плана","en":"plan remarks"},"back":false,"dashed":true,"hidden":false,"points":[[237,1025],[24,1025],[24,1086],[153,1086],[153,1110]],"box":[140,1006,89,16]},{"from":"approveplan","to":"jump:approveplan:research","label":{"ru":"замечания к ТЗ","en":"spec remarks"},"back":false,"dashed":true,"hidden":false,"points":[[357,1070],[357,1086],[391,1086],[391,1110]],"box":[363,1074,102,16]},{"from":"approveplan","to":"edit","label":{"ru":"утверждаю","en":"approve"},"back":false,"dashed":false,"hidden":false,"points":[[475,1025],[493,1025],[493,1086],[800,1086],[800,1110]],"box":[483,1006,70,16]},{"from":"nospec","to":"jump:nospec:edit","label":null,"back":false,"dashed":false,"hidden":false,"points":[[1385,578],[1385,594],[1352,594],[1352,618]],"places":null,"box":null},{"from":"edit","to":"tests","label":null,"back":false,"dashed":false,"hidden":false,"points":[[833,1184],[833,1200],[800,1200],[800,1224]],"places":null,"box":null},{"from":"tests","to":"green","label":null,"back":false,"dashed":false,"hidden":false,"points":[[833,1298],[833,1338]],"places":null,"box":null},{"from":"green","to":"edit","label":{"ru":"нет","en":"no"},"back":true,"dashed":false,"hidden":false,"points":[[952,1385],[970,1385],[970,1314],[952,1314],[952,1147],[934,1147]],"box":[960,1366,31,16]},{"from":"green","to":"where","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[834,1430],[834,1470]],"box":[840,1434,31,16]},{"from":"where","to":"jump:where:local","label":{"ru":"нет remote или поручения","en":"no remote or assignment"},"back":false,"dashed":false,"hidden":false,"points":[[834,1562],[834,1578],[800,1578],[800,1602]],"box":[840,1566,166,16]},{"from":"where","to":"publish","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[952,1517],[970,1517],[970,1578],[1352,1578],[1352,1602]],"box":[960,1498,31,16]},{"from":"publish","to":"testsok","label":null,"back":false,"dashed":false,"hidden":false,"points":[[1385,1676],[1385,1716]],"places":null,"box":null},{"from":"testsok","to":"jump:testsok:edit","label":{"ru":"нет","en":"no"},"back":false,"dashed":true,"hidden":false,"points":[[1386,1808],[1386,1824],[1352,1824],[1352,1848]],"box":[1392,1812,31,16]},{"from":"testsok","to":"review","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[1504,1763],[1522,1763],[1522,1824],[1590,1824],[1590,1848]],"box":[1512,1744,31,16]},{"from":"review","to":"p01","label":null,"back":false,"dashed":false,"hidden":false,"points":[[1623,1922],[1623,1938],[1386,1938],[1386,1962]],"places":null,"box":null},{"from":"p01","to":"round","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[1504,2009],[1522,2009],[1522,2070],[1538,2070],[1538,2094]],"box":[1512,1990,31,16]},{"from":"p01","to":"pr","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[1386,2054],[1386,2322],[1352,2322],[1352,2340]],"box":[1392,2058,31,16]},{"from":"round","to":"jump:round:edit","label":{"ru":"нет: исправить","en":"no: fix it"},"back":false,"dashed":true,"hidden":false,"points":[[1538,2186],[1538,2202],[1504,2202],[1504,2226]],"box":[1544,2190,102,16]},{"from":"round","to":"backlog","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[1656,2141],[1674,2141],[1674,2202],[1742,2202],[1742,2226]],"box":[1664,2122,31,16]},{"from":"backlog","to":"pr","label":null,"back":false,"dashed":false,"hidden":false,"points":[[1775,2300],[1775,2316],[1352,2316],[1352,2340]],"places":null,"box":null},{"from":"pr","to":"mergeask","label":null,"back":false,"dashed":false,"hidden":false,"points":[[1385,2414],[1385,2430],[357,2430],[357,2454]],"places":null,"box":null},{"from":"mergeask","to":"merge","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[475,2501],[493,2501],[493,2562],[1352,2562],[1352,2586]],"box":[483,2482,31,16]},{"from":"mergeask","to":"report","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[357,2546],[357,2562],[24,2562],[24,2676],[800,2676],[800,2700]],"box":[363,2550,31,16]},{"from":"merge","to":"report","label":null,"back":false,"dashed":false,"hidden":false,"points":[[1385,2660],[1385,2676],[800,2676],[800,2700]],"places":null,"box":null},{"from":"merge","to":"local","label":null,"back":false,"dashed":false,"hidden":true,"points":[[1385,2660],[1385,2676],[1038,2676],[1038,2700]],"places":null,"box":null},{"from":"report","to":"cancel","label":null,"back":false,"dashed":false,"hidden":true,"points":[[833,2774],[833,2790],[323,2790],[323,2814]],"places":null,"box":null}]}
+], "chains": {
+"msg": {"width":544,"height":455,"nodes":{"chk:msg:0:0":[50,13,200,40],"chk:msg:0:1":[24,95,236,96],"chk:msg:0:2":[300,107,220,72],"chk:msg:0:3":[24,233,236,96],"chk:msg:0:4":[300,245,220,72],"chk:msg:0:5":[40,371,220,72]},"extra":[{"id":"chk:msg:0:0","shape":"pill","lane":"checks","stage":"brief","order":1,"ru":"phase_context.py","en":"phase_context.py","info":{"ru":"phase_context.py","en":"phase_context.py"}},{"id":"chk:msg:0:1","shape":"check","lane":"checks","stage":"brief","order":2,"ru":"Режим плана?","en":"Plan mode?","info":{"ru":"phase_context.py: Режим плана?","en":"phase_context.py: Plan mode?"}},{"id":"chk:msg:0:2","shape":"outcome","lane":"checks","stage":"brief","order":3,"kind":"note","ru":"Правила plan.md в контекст","en":"plan.md rules into context","info":{"ru":"В контекст: правила plan.md","en":"Into context: the plan.md rules"},"to":null,"again":false,"step":"msg"},{"id":"chk:msg:0:3","shape":"check","lane":"checks","stage":"brief","order":4,"ru":"Начало сессии или сжатие?","en":"A session start or a compaction?","info":{"ru":"phase_context.py: Начало сессии или сжатие контекста?","en":"phase_context.py: A session start or a compaction?"}},{"id":"chk:msg:0:4","shape":"outcome","lane":"checks","stage":"brief","order":5,"kind":"note","ru":"История фаз сброшена","en":"Phase history cleared","info":{"ru":"На SessionStart (в том числе после сжатия) хук очищает историю показанных фаз и ничего не добавляет; правила фаз покажутся снова при следующем их событии.","en":"On SessionStart (also after a compaction) the hook clears the history of shown phases and adds nothing; the phase rules show again at their next event."},"to":null,"again":false,"step":"msg"},{"id":"chk:msg:0:5","shape":"outcome","lane":"checks","stage":"brief","order":6,"kind":"pass","ru":"Ничего не добавлено","en":"Nothing added","info":{"ru":"Ничего не добавлено","en":"Nothing added"},"to":null,"again":false,"step":"msg"}],"edges":[{"from":"chk:msg:0:0","to":"chk:msg:0:1","label":null,"back":false,"dashed":false,"hidden":false,"points":[[150,54],[150,70],[143,70],[143,94]],"places":null,"box":null},{"from":"chk:msg:0:1","to":"chk:msg:0:2","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,143],[300,143]],"box":[268,124,31,16]},{"from":"chk:msg:0:1","to":"chk:msg:0:3","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,192],[143,232]],"box":[149,196,31,16]},{"from":"chk:msg:0:3","to":"chk:msg:0:4","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,281],[300,281]],"box":[268,262,31,16]},{"from":"chk:msg:0:3","to":"chk:msg:0:5","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,330],[143,346],[113,346],[113,370]],"box":[149,334,31,16]}]},
+"run": {"width":544,"height":317,"nodes":{"chk:run:0:0":[50,13,200,40],"chk:run:0:1":[24,95,236,96],"chk:run:0:2":[300,107,220,72],"chk:run:0:3":[40,233,220,72]},"extra":[{"id":"chk:run:0:0","shape":"pill","lane":"checks","stage":"brief","order":1,"ru":"statem_stop.py","en":"statem_stop.py","info":{"ru":"statem_stop.py","en":"statem_stop.py"}},{"id":"chk:run:0:1","shape":"check","lane":"checks","stage":"brief","order":2,"ru":"Запуск не в report или cancel?","en":"The run is not at report or cancel?","info":{"ru":"statem_stop.py: Запуск этой сессии не в report или cancel?","en":"statem_stop.py: This session's run is not at report or cancel?"}},{"id":"chk:run:0:2","shape":"outcome","lane":"checks","stage":"brief","order":3,"kind":"stop","ru":"Ход не кончается","en":"The turn goes on","info":{"ru":"Не дает закончить ход: продолжай по узлу запуска","en":"Keeps the turn going: go on with the run's node"},"to":"run","again":false,"step":"run"},{"id":"chk:run:0:3","shape":"outcome","lane":"checks","stage":"brief","order":4,"kind":"pass","ru":"Ход заканчивается","en":"The turn ends","info":{"ru":"Ход заканчивается","en":"The turn ends"},"to":null,"again":false,"step":"run"}],"edges":[{"from":"chk:run:0:0","to":"chk:run:0:1","label":null,"back":false,"dashed":false,"hidden":false,"points":[[150,54],[150,70],[143,70],[143,94]],"places":null,"box":null},{"from":"chk:run:0:1","to":"chk:run:0:2","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,143],[300,143]],"box":[268,124,31,16]},{"from":"chk:run:0:1","to":"chk:run:0:3","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,192],[143,208],[113,208],[113,232]],"box":[149,196,31,16]}]},
+"approveplan": {"width":544,"height":800,"nodes":{"chk:approveplan:0:0":[50,13,200,40],"chk:approveplan:0:1":[24,95,236,96],"chk:approveplan:0:2":[300,107,220,72],"chk:approveplan:0:3":[24,233,236,96],"chk:approveplan:0:4":[300,245,220,72],"chk:approveplan:0:5":[40,371,220,72],"chk:approveplan:1:0":[50,496,200,40],"chk:approveplan:1:1":[24,578,236,96],"chk:approveplan:1:2":[300,590,220,72],"chk:approveplan:1:3":[40,716,220,72]},"extra":[{"id":"chk:approveplan:0:0","shape":"pill","lane":"checks","stage":"brief","order":1,"ru":"task_gate.py","en":"task_gate.py","info":{"ru":"task_gate.py","en":"task_gate.py"}},{"id":"chk:approveplan:0:1","shape":"check","lane":"checks","stage":"brief","order":2,"ru":"Ответ — не «Утверждаю» на «План»?","en":"Not \"Approve\" to \"Plan\"?","info":{"ru":"task_gate.py: Не форма «План» с вариантом «Утверждаю» и не сообщение «утверждаю план»?","en":"task_gate.py: Not a \"Plan\" form answered \"Approve\", nor the message \"approve plan\"?"}},{"id":"chk:approveplan:0:2","shape":"outcome","lane":"checks","stage":"brief","order":3,"kind":"note","ru":"Ничего не записано","en":"Nothing recorded","info":{"ru":"Ничего не записано","en":"Nothing recorded"},"to":null,"again":false,"step":"approveplan"},{"id":"chk:approveplan:0:3","shape":"check","lane":"checks","stage":"brief","order":4,"ru":"Запуск не найден или файл пуст?","en":"No run, or an empty file?","info":{"ru":"task_gate.py: Запуск по пути runs/<id> не найден, или spec.md или plan.md пуст?","en":"task_gate.py: No run at the path runs/<id>, or spec.md or plan.md empty?"}},{"id":"chk:approveplan:0:4","shape":"outcome","lane":"checks","stage":"brief","order":5,"kind":"note","ru":"Не записано, агенту сказано почему","en":"Not recorded, the agent is told why","info":{"ru":"Не записано: агенту сказано почему","en":"Not recorded: the agent is told why"},"to":null,"again":false,"step":"approveplan"},{"id":"chk:approveplan:0:5","shape":"outcome","lane":"checks","stage":"brief","order":6,"kind":"pass","ru":"Записано: гейт правок открыт","en":"Recorded: the edit gate opens","info":{"ru":"Записаны отпечатки обоих файлов: гейт правок открыт","en":"Both files' sha256 recorded: the edit gate is open"},"to":"edit","again":false,"step":"approveplan"},{"id":"chk:approveplan:1:0","shape":"pill","lane":"checks","stage":"brief","order":1,"ru":"phase_context.py","en":"phase_context.py","info":{"ru":"phase_context.py","en":"phase_context.py"}},{"id":"chk:approveplan:1:1","shape":"check","lane":"checks","stage":"brief","order":2,"ru":"План утвержден?","en":"The plan approved?","info":{"ru":"phase_context.py: План утвержден (ExitPlanMode)?","en":"phase_context.py: The plan approved (ExitPlanMode)?"}},{"id":"chk:approveplan:1:2","shape":"outcome","lane":"checks","stage":"brief","order":3,"kind":"note","ru":"Правила build.md в контекст","en":"build.md rules into context","info":{"ru":"В контекст: правила build.md и подсказка StateM","en":"Into context: the build.md rules and the StateM hint"},"to":null,"again":false,"step":"approveplan"},{"id":"chk:approveplan:1:3","shape":"outcome","lane":"checks","stage":"brief","order":4,"kind":"pass","ru":"Ничего не добавлено","en":"Nothing added","info":{"ru":"Ничего не добавлено","en":"Nothing added"},"to":null,"again":false,"step":"approveplan"}],"edges":[{"from":"chk:approveplan:0:0","to":"chk:approveplan:0:1","label":null,"back":false,"dashed":false,"hidden":false,"points":[[150,54],[150,70],[143,70],[143,94]],"places":null,"box":null},{"from":"chk:approveplan:0:1","to":"chk:approveplan:0:2","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,143],[300,143]],"box":[268,124,31,16]},{"from":"chk:approveplan:0:1","to":"chk:approveplan:0:3","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,192],[143,232]],"box":[149,196,31,16]},{"from":"chk:approveplan:0:3","to":"chk:approveplan:0:4","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,281],[300,281]],"box":[268,262,31,16]},{"from":"chk:approveplan:0:3","to":"chk:approveplan:0:5","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,330],[143,346],[113,346],[113,370]],"box":[149,334,31,16]},{"from":"chk:approveplan:1:0","to":"chk:approveplan:1:1","label":null,"back":false,"dashed":false,"hidden":false,"points":[[150,537],[150,553],[143,553],[143,577]],"places":null,"box":null},{"from":"chk:approveplan:1:1","to":"chk:approveplan:1:2","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,626],[300,626]],"box":[268,607,31,16]},{"from":"chk:approveplan:1:1","to":"chk:approveplan:1:3","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,675],[143,691],[113,691],[113,715]],"box":[149,679,31,16]}]},
+"edit": {"width":544,"height":1145,"nodes":{"chk:edit:0:0":[50,13,200,40],"chk:edit:0:1":[24,95,236,96],"chk:edit:0:2":[300,107,220,72],"chk:edit:0:3":[24,233,236,96],"chk:edit:0:4":[300,245,220,72],"chk:edit:0:5":[40,371,220,72],"chk:edit:1:0":[50,496,200,40],"chk:edit:1:1":[24,578,236,96],"chk:edit:1:2":[300,590,220,72],"chk:edit:1:3":[40,716,220,72],"chk:edit:2:0":[50,841,200,40],"chk:edit:2:1":[24,923,236,96],"chk:edit:2:2":[300,935,220,72],"chk:edit:2:3":[40,1061,220,72]},"extra":[{"id":"chk:edit:0:0","shape":"pill","lane":"checks","stage":"build","order":1,"ru":"task_gate.py","en":"task_gate.py","info":{"ru":"task_gate.py","en":"task_gate.py"}},{"id":"chk:edit:0:1","shape":"check","lane":"checks","stage":"build","order":2,"ru":"Правка квитанции или утверждения?","en":"Editing a receipt or an approval?","info":{"ru":"task_gate.py: Правится квитанция или утверждение?","en":"task_gate.py: A receipt or an approval is edited?"}},{"id":"chk:edit:0:2","shape":"outcome","lane":"checks","stage":"build","order":3,"kind":"deny","ru":"Отказ: их пишут только хуки","en":"Refused: only hooks write them","info":{"ru":"Отказ: их пишут только хуки и review_evidence","en":"Refused: only the hooks and review_evidence write them"},"to":null,"again":true,"step":"edit"},{"id":"chk:edit:0:3","shape":"check","lane":"checks","stage":"build","order":4,"ru":"Нет утвержденного плана и no-spec?","en":"No approved plan, no no-spec?","info":{"ru":"task_gate.py: Рабочая копия без утвержденного плана и без no-spec?","en":"task_gate.py: A working copy without an approved plan or no-spec?"}},{"id":"chk:edit:0:4","shape":"outcome","lane":"checks","stage":"build","order":5,"kind":"deny","ru":"Отказ: утверди план","en":"Refused: get the plan approved","info":{"ru":"Отказ: утверди план","en":"Refused: get the plan approved"},"to":"approveplan","again":false,"step":"edit"},{"id":"chk:edit:0:5","shape":"outcome","lane":"checks","stage":"build","order":6,"kind":"pass","ru":"Правка разрешена","en":"The edit goes on","info":{"ru":"Правка разрешена","en":"The edit goes on"},"to":"tests","again":false,"step":"edit"},{"id":"chk:edit:1:0","shape":"pill","lane":"checks","stage":"build","order":1,"ru":"shell_quoting.py","en":"shell_quoting.py","info":{"ru":"shell_quoting.py","en":"shell_quoting.py"}},{"id":"chk:edit:1:1","shape":"check","lane":"checks","stage":"build","order":2,"ru":"Обратная кавычка в python -c?","en":"A backtick in python -c?","info":{"ru":"shell_quoting.py: Обратная кавычка в python -c \"…\"?","en":"shell_quoting.py: A backtick inside python -c \"…\"?"}},{"id":"chk:edit:1:2","shape":"outcome","lane":"checks","stage":"build","order":3,"kind":"deny","ru":"Отказ: скрипт — в файл","en":"Refused: put the script in a file","info":{"ru":"Отказ: скрипт — в файл","en":"Refused: put the script in a file"},"to":null,"again":true,"step":"edit"},{"id":"chk:edit:1:3","shape":"outcome","lane":"checks","stage":"build","order":4,"kind":"pass","ru":"Команда идет","en":"The command runs","info":{"ru":"Команда идет","en":"The command runs"},"to":null,"again":false,"step":"edit"},{"id":"chk:edit:2:0","shape":"pill","lane":"checks","stage":"build","order":1,"ru":"phase_context.py","en":"phase_context.py","info":{"ru":"phase_context.py","en":"phase_context.py"}},{"id":"chk:edit:2:1","shape":"check","lane":"checks","stage":"build","order":2,"ru":"Первая правка в сессии?","en":"The first edit of the session?","info":{"ru":"phase_context.py: Первая правка в сессии?","en":"phase_context.py: The first edit of the session?"}},{"id":"chk:edit:2:2","shape":"outcome","lane":"checks","stage":"build","order":3,"kind":"note","ru":"Правила build.md в контекст","en":"build.md rules into context","info":{"ru":"В контекст: правила build.md","en":"Into context: the build.md rules"},"to":null,"again":false,"step":"edit"},{"id":"chk:edit:2:3","shape":"outcome","lane":"checks","stage":"build","order":4,"kind":"pass","ru":"Ничего не добавлено","en":"Nothing added","info":{"ru":"Ничего не добавлено","en":"Nothing added"},"to":null,"again":false,"step":"edit"}],"edges":[{"from":"chk:edit:0:0","to":"chk:edit:0:1","label":null,"back":false,"dashed":false,"hidden":false,"points":[[150,54],[150,70],[143,70],[143,94]],"places":null,"box":null},{"from":"chk:edit:0:1","to":"chk:edit:0:2","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,143],[300,143]],"box":[268,124,31,16]},{"from":"chk:edit:0:1","to":"chk:edit:0:3","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,192],[143,232]],"box":[149,196,31,16]},{"from":"chk:edit:0:3","to":"chk:edit:0:4","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,281],[300,281]],"box":[268,262,31,16]},{"from":"chk:edit:0:3","to":"chk:edit:0:5","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,330],[143,346],[113,346],[113,370]],"box":[149,334,31,16]},{"from":"chk:edit:1:0","to":"chk:edit:1:1","label":null,"back":false,"dashed":false,"hidden":false,"points":[[150,537],[150,553],[143,553],[143,577]],"places":null,"box":null},{"from":"chk:edit:1:1","to":"chk:edit:1:2","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,626],[300,626]],"box":[268,607,31,16]},{"from":"chk:edit:1:1","to":"chk:edit:1:3","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,675],[143,691],[113,691],[113,715]],"box":[149,679,31,16]},{"from":"chk:edit:2:0","to":"chk:edit:2:1","label":null,"back":false,"dashed":false,"hidden":false,"points":[[150,882],[150,898],[143,898],[143,922]],"places":null,"box":null},{"from":"chk:edit:2:1","to":"chk:edit:2:2","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,971],[300,971]],"box":[268,952,31,16]},{"from":"chk:edit:2:1","to":"chk:edit:2:3","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,1020],[143,1036],[113,1036],[113,1060]],"box":[149,1024,31,16]}]},
+"pr": {"width":544,"height":1559,"nodes":{"chk:pr:0:0":[50,13,200,40],"chk:pr:0:1":[24,95,236,96],"chk:pr:0:2":[300,107,220,72],"chk:pr:0:3":[24,233,236,96],"chk:pr:0:4":[300,245,220,72],"chk:pr:0:5":[24,371,236,96],"chk:pr:0:6":[300,383,220,72],"chk:pr:0:7":[24,509,236,96],"chk:pr:0:8":[300,521,220,72],"chk:pr:0:9":[24,647,236,96],"chk:pr:0:10":[300,659,220,72],"chk:pr:0:11":[24,785,236,96],"chk:pr:0:12":[300,797,220,72],"chk:pr:0:13":[24,923,236,96],"chk:pr:0:14":[300,935,220,72],"chk:pr:0:15":[24,1061,236,96],"chk:pr:0:16":[300,1073,220,72],"chk:pr:0:17":[24,1199,236,96],"chk:pr:0:18":[300,1211,220,72],"chk:pr:0:19":[24,1337,236,96],"chk:pr:0:20":[300,1349,220,72],"chk:pr:0:21":[40,1475,220,72]},"extra":[{"id":"chk:pr:0:0","shape":"pill","lane":"checks","stage":"ship","order":1,"ru":"review_gate.py","en":"review_gate.py","info":{"ru":"review_gate.py","en":"review_gate.py"}},{"id":"chk:pr:0:1","shape":"check","lane":"checks","stage":"ship","order":2,"ru":"Push в основную ветку?","en":"A push to the main branch?","info":{"ru":"review_gate.py: Push в основную ветку, или ветку не определить?","en":"review_gate.py: A push to the main branch, or a branch that cannot be told?"}},{"id":"chk:pr:0:2","shape":"outcome","lane":"checks","stage":"ship","order":3,"kind":"deny","ru":"Отказ: сначала рабочая ветка","en":"Refused: a working branch first","info":{"ru":"Отказ: рабочая ветка и publish","en":"Refused: a working branch and publish"},"to":"publish","again":false,"step":"pr"},{"id":"chk:pr:0:3","shape":"check","lane":"checks","stage":"ship","order":4,"ru":"Трогает квитанции, утверждения?","en":"Touches receipts or approvals?","info":{"ru":"review_gate.py: Команда трогает квитанции или утверждения?","en":"review_gate.py: Does the command touch receipts or approvals?"}},{"id":"chk:pr:0:4","shape":"outcome","lane":"checks","stage":"ship","order":5,"kind":"deny","ru":"Отказ: только чтение","en":"Refused: read only","info":{"ru":"Отказ: их можно только читать","en":"Refused: they can only be read"},"to":null,"again":true,"step":"pr"},{"id":"chk:pr:0:5","shape":"check","lane":"checks","stage":"ship","order":6,"ru":"Переписывает историю (PUB-2)?","en":"Rewrites history (PUB-2)?","info":{"ru":"review_gate.py: PUB-2: amend, reset --hard, checkout --, push --force?","en":"review_gate.py: PUB-2: amend, reset --hard, checkout --, push --force?"}},{"id":"chk:pr:0:6","shape":"outcome","lane":"checks","stage":"ship","order":7,"kind":"deny","ru":"Отказ: git revert или человек","en":"Refused: git revert or the person","info":{"ru":"Отказ: откат через git revert","en":"Refused: undo with git revert"},"to":null,"again":true,"step":"pr"},{"id":"chk:pr:0:7","shape":"check","lane":"checks","stage":"ship","order":8,"ru":"Push ветки с открытым PR?","en":"A push of a branch with a PR?","info":{"ru":"review_gate.py: Push ветки, у которой уже есть PR?","en":"review_gate.py: A push of a branch that has a PR?"}},{"id":"chk:pr:0:8","shape":"outcome","lane":"checks","stage":"ship","order":9,"kind":"deny","ru":"Отказ: коммиты через publish","en":"Refused: commits go via publish","info":{"ru":"Отказ: ее коммиты — через publish","en":"Refused: its commits go through publish"},"to":"publish","again":false,"step":"pr"},{"id":"chk:pr:0:9","shape":"check","lane":"checks","stage":"ship","order":10,"ru":"Тема репозитория через gh?","en":"A repository topic via gh?","info":{"ru":"review_gate.py: Тема репозитория через gh?","en":"review_gate.py: A repository topic through gh?"}},{"id":"chk:pr:0:10","shape":"outcome","lane":"checks","stage":"ship","order":11,"kind":"deny","ru":"Отказ: попроси человека","en":"Refused: ask the person","info":{"ru":"Отказ: темы добавляет человек","en":"Refused: the person adds topics"},"to":null,"again":true,"step":"pr"},{"id":"chk:pr:0:11","shape":"check","lane":"checks","stage":"ship","order":12,"ru":"gh api с путем из переменной?","en":"gh api with a path from a variable?","info":{"ru":"review_gate.py: gh api с путем из переменной, файла или stdin?","en":"review_gate.py: gh api with a path from a variable, file or stdin?"}},{"id":"chk:pr:0:12","shape":"outcome","lane":"checks","stage":"ship","order":13,"kind":"deny","ru":"Отказ: путь прямо в команде","en":"Refused: spell the path out","info":{"ru":"Отказ: путь прямо в команде","en":"Refused: spell the path in the command"},"to":null,"again":true,"step":"pr"},{"id":"chk:pr:0:13","shape":"check","lane":"checks","stage":"ship","order":14,"ru":"Запись кода через gh api?","en":"Writing code via gh api?","info":{"ru":"review_gate.py: Запись кода или веток через gh api?","en":"review_gate.py: Writing code or branches through gh api?"}},{"id":"chk:pr:0:14","shape":"outcome","lane":"checks","stage":"ship","order":15,"kind":"deny","ru":"Отказ: push ветки и publish","en":"Refused: a branch push and publish","info":{"ru":"Отказ: push рабочей ветки и PR","en":"Refused: push a working branch and a PR"},"to":"publish","again":false,"step":"pr"},{"id":"chk:pr:0:15","shape":"check","lane":"checks","stage":"ship","order":16,"ru":"Прямой gh pr create или ready?","en":"A direct gh pr create or ready?","info":{"ru":"review_gate.py: Прямой gh pr create или gh pr ready?","en":"review_gate.py: A direct gh pr create or gh pr ready?"}},{"id":"chk:pr:0:16","shape":"outcome","lane":"checks","stage":"ship","order":17,"kind":"deny","ru":"Отказ: PR открывает publish","en":"Refused: publish opens the PR","info":{"ru":"Отказ: PR открывает publish","en":"Refused: publish opens the PR"},"to":"publish","again":false,"step":"pr"},{"id":"chk:pr:0:17","shape":"check","lane":"checks","stage":"ship","order":18,"ru":"Прямой gh pr merge?","en":"A direct gh pr merge?","info":{"ru":"review_gate.py: Прямой gh pr merge?","en":"review_gate.py: A direct gh pr merge?"}},{"id":"chk:pr:0:18","shape":"outcome","lane":"checks","stage":"ship","order":19,"kind":"deny","ru":"Отказ: мерж через merge N","en":"Refused: merge via merge N","info":{"ru":"Отказ: мерж через merge N","en":"Refused: merge through merge N"},"to":"merge","again":false,"step":"pr"},{"id":"chk:pr:0:19","shape":"check","lane":"checks","stage":"ship","order":20,"ru":"Проверка дольше 50 с?","en":"The check took over 50 s?","info":{"ru":"review_gate.py: Проверка не уложилась в 50 с?","en":"review_gate.py: The check took over 50 s?"}},{"id":"chk:pr:0:20","shape":"outcome","lane":"checks","stage":"ship","order":21,"kind":"deny","ru":"Отказ: повтори команду","en":"Refused: run it again","info":{"ru":"Отказ: повтори команду","en":"Refused: run the command again"},"to":null,"again":true,"step":"pr"},{"id":"chk:pr:0:21","shape":"outcome","lane":"checks","stage":"ship","order":22,"kind":"pass","ru":"Команда идет","en":"The command runs","info":{"ru":"Команда идет","en":"The command runs"},"to":null,"again":false,"step":"pr"}],"edges":[{"from":"chk:pr:0:0","to":"chk:pr:0:1","label":null,"back":false,"dashed":false,"hidden":false,"points":[[150,54],[150,70],[143,70],[143,94]],"places":null,"box":null},{"from":"chk:pr:0:1","to":"chk:pr:0:2","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,143],[300,143]],"box":[268,124,31,16]},{"from":"chk:pr:0:1","to":"chk:pr:0:3","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,192],[143,232]],"box":[149,196,31,16]},{"from":"chk:pr:0:3","to":"chk:pr:0:4","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,281],[300,281]],"box":[268,262,31,16]},{"from":"chk:pr:0:3","to":"chk:pr:0:5","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,330],[143,370]],"box":[149,334,31,16]},{"from":"chk:pr:0:5","to":"chk:pr:0:6","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,419],[300,419]],"box":[268,400,31,16]},{"from":"chk:pr:0:5","to":"chk:pr:0:7","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,468],[143,508]],"box":[149,472,31,16]},{"from":"chk:pr:0:7","to":"chk:pr:0:8","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,557],[300,557]],"box":[268,538,31,16]},{"from":"chk:pr:0:7","to":"chk:pr:0:9","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,606],[143,646]],"box":[149,610,31,16]},{"from":"chk:pr:0:9","to":"chk:pr:0:10","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,695],[300,695]],"box":[268,676,31,16]},{"from":"chk:pr:0:9","to":"chk:pr:0:11","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,744],[143,784]],"box":[149,748,31,16]},{"from":"chk:pr:0:11","to":"chk:pr:0:12","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,833],[300,833]],"box":[268,814,31,16]},{"from":"chk:pr:0:11","to":"chk:pr:0:13","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,882],[143,922]],"box":[149,886,31,16]},{"from":"chk:pr:0:13","to":"chk:pr:0:14","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,971],[300,971]],"box":[268,952,31,16]},{"from":"chk:pr:0:13","to":"chk:pr:0:15","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,1020],[143,1060]],"box":[149,1024,31,16]},{"from":"chk:pr:0:15","to":"chk:pr:0:16","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,1109],[300,1109]],"box":[268,1090,31,16]},{"from":"chk:pr:0:15","to":"chk:pr:0:17","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,1158],[143,1198]],"box":[149,1162,31,16]},{"from":"chk:pr:0:17","to":"chk:pr:0:18","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,1247],[300,1247]],"box":[268,1228,31,16]},{"from":"chk:pr:0:17","to":"chk:pr:0:19","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,1296],[143,1336]],"box":[149,1300,31,16]},{"from":"chk:pr:0:19","to":"chk:pr:0:20","label":{"ru":"да","en":"yes"},"back":false,"dashed":false,"hidden":false,"points":[[260,1385],[300,1385]],"box":[268,1366,31,16]},{"from":"chk:pr:0:19","to":"chk:pr:0:21","label":{"ru":"нет","en":"no"},"back":false,"dashed":false,"hidden":false,"points":[[143,1434],[143,1450],[113,1450],[113,1474]],"box":[149,1438,31,16]}]}
+}}
+</script>
 <script>
 const MODEL = JSON.parse(document.getElementById("model").textContent);
-const {nodes: NODES, edges: EDGES, stages: STAGES, issues: ISSUES} = MODEL;
-const W = 212, H = 96, X0 = 16, Y0 = 16, BW = 180, BH = 60, PW = 184, PH = 36;
+const LAYOUT = JSON.parse(document.getElementById("layout").textContent);
+const {nodes: NODES, stages: STAGES, issues: ISSUES} = MODEL;
 const NS = "http://www.w3.org/2000/svg";
 const byId = Object.fromEntries(NODES.map(node => [node.id, node]));
 const stageById = Object.fromEntries(STAGES.map(stage => [stage.id, stage]));
 const lang = () => document.documentElement.getAttribute("data-lang");
 const text = value => value[lang()];
-let current = STAGES[0].id, whole = false;
+let current = STAGES[0].id, whole = false, opened = "";  // opened: the step whose hook card is shown
 const HINT = document.getElementById("info").innerHTML;  // both languages: CSS shows one
+// The layout comes from ELK (docs/tools/build_layout.mjs): lanes are the actors, stages bands across them; a step's
+// hook checks have a layout of their own, for the card its H opens.
+const LANE_NAMES = {human: {ru: "Человек", en: "Person"}, agent: {ru: "Агент", en: "Agent"},
+                    tools: {ru: "Хуки и команды", en: "Hooks and commands"}};
+const LANE_TINT = {human: "var(--person)", agent: "var(--label-2)", tools: "var(--tool)"};
+const LANE_FILL = 6;  // % of the lane's colour in its column
+const HEAD = 66, GUTTER = 40, MARGIN = 12;
 
 function el(name, attributes, parent) {
   const element = document.createElementNS(NS, name);
   for (const [key, value] of Object.entries(attributes || {})) element.setAttribute(key, value);
   if (parent) parent.appendChild(element);
   return element;
-}
-function center(item) { return {x: X0 + item.col * W + W / 2, y: Y0 + item.row * H + H / 2}; }
-function half(item) {
-  if (item.shape === "fork") return {x: BW / 2 + 4, y: 34};
-  if (item.shape === "portal") return {x: PW / 2, y: PH / 2};
-  return {x: BW / 2, y: BH / 2};
-}
-function anchor(item, side) {
-  const c = center(item), h = half(item);
-  return {top:{x:c.x, y:c.y - h.y}, bottom:{x:c.x, y:c.y + h.y}, left:{x:c.x - h.x, y:c.y}, right:{x:c.x + h.x, y:c.y}}[side];
 }
 function wrap(value, width) {
   const lines = [];
@@ -293,158 +336,229 @@ function wrap(value, width) {
   return lines;
 }
 function colour(node) {
+  if (node.shape === "check") return "var(--gate)";
   if (node.shape === "fork") return node.kind === "human" ? "var(--person)" : "var(--label-2)";
-  return {human:"var(--person)", tool:"var(--tool)", gate:"var(--gate)"}[node.kind] || "var(--agent)";
+  return {human:"var(--person)", tool:"var(--tool)", gate:"var(--gate)", deny:"var(--gate)", stop:"var(--gate)",
+          pass:"var(--tool)"}[node.kind] || "var(--agent)";
+}
+function laidOut() {
+  const view = whole ? "all" : current;
+  return LAYOUT.views.find(entry => entry.view === view);
+}
+function brief(name) {
+  const head = name.split(":")[0];
+  return head.length <= 22 ? head : head.slice(0, Math.max(head.lastIndexOf(" ", 22), 12)) + "…";
+}
+// What a step of the map is: a node of the model, a link to another stage, or a part of a hook's checks (laid is then
+// the card's chain, map the map under it).
+function itemOf(id, laid, map = laid) {
+  if (byId[id]) return {...byId[id], shape: byId[id].shape === "fork" ? "fork" : "box"};
+  const extra = laid.extra.find(entry => entry.id === id);
+  if (extra.shape === "portal") {
+    const stage = stageById[extra.stage], name = `${stage.n}. ${text(stage)}`, target = extra.target && byId[extra.target];
+    const label = target ? `${extra.back ? "‹" : "›"} ${stage.n}. ${brief(text(target))}`
+      : extra.outgoing ? (extra.back ? `‹ ${name}` : `${name} ›`) : (lang() === "ru" ? `из ${name}` : `from ${name}`);
+    return {...extra, label, go: () => {
+      if (!whole) select(stage.id, true, "#stage-title");
+      if (target) { show(target); document.querySelector(`.node[data-id="${target.id}"]`)?.focus(); }
+    }};
+  }
+  if (extra.shape === "outcome") {  // where the agent goes from here: a step, the same step again, or on with the step
+    const target = byId[extra.to || extra.step], stage = stageById[target.stage], here = map.nodes[target.id];
+    const lead = extra.again ? (lang() === "ru" ? "↩ этот же шаг, иначе" : "↩ same step, other way")
+      : extra.to ? `→ ${here ? "" : `${stage.n}. `}${brief(text(target))}` : (lang() === "ru" ? "↪ шаг идет дальше" : "↪ the step goes on");
+    return {...extra, lead,
+            go: () => {
+              closeCard(false);
+              if (!here) select(stage.id, true);
+              show(byId[target.id]);
+              document.querySelector(`.node[data-id="${target.id}"]`)?.focus();
+            }};
+  }
+  return extra;
 }
 
-// The nodes of a stage and its links to other stages: an edge across stages becomes a link box in each of its two
-// maps, at the cell the model names; edges that share a cell share the box.
-function layout(stageId) {
-  const items = NODES.filter(node => node.stage === stageId), links = [], portals = new Map();
-  for (const [from, to, label, back, place] of EDGES) {
-    const a = byId[from], b = byId[to];
-    if (a.stage === stageId && b.stage === stageId) { links.push({a, b, label, back}); continue; }
-    if (a.stage !== stageId && b.stage !== stageId) continue;
-    const outgoing = a.stage === stageId, [col, row] = outgoing ? place.out : place.in;
-    const key = `${col},${row}`;
-    if (!portals.has(key)) {
-      portals.set(key, {id:`link-${key}`, shape:"portal", col, row, to:stageById[outgoing ? b.stage : a.stage], outgoing, back});
-    }
-    const portal = portals.get(key);
-    links.push(outgoing ? {a, b:portal, label, back} : {a:portal, b, label:null, back});
-  }
-  return {items, portals:[...portals.values()], links};
-}
-
-function route(a, b, back, lanes) {
-  if (back && a.shape !== "portal" && b.shape !== "portal") {  // back up inside a stage, along an empty column
-    const right = a.col > b.col, lane = lanes[right ? "right" : "left"]++;
-    const gx = X0 + (right ? 3 : 1) * W + W / 2 + (right ? 1 : -1) * (lane * 14 - 28);
-    const start = anchor(a, right ? "top" : "left"), end = anchor(b, right ? "right" : "left");
-    const d = right ? `M${start.x},${start.y} L${start.x},${start.y - 10} L${gx},${start.y - 10} L${gx},${end.y} L${end.x},${end.y}`
-                    : `M${start.x},${start.y} L${gx},${start.y} L${gx},${end.y} L${end.x},${end.y}`;
-    return {d, label:{x:gx, y:(start.y + end.y) / 2}};
-  }
-  if (a.col === b.col) {
-    const down = b.row > a.row, start = anchor(a, down ? "bottom" : "top"), end = anchor(b, down ? "top" : "bottom");
-    return {d:`M${start.x},${start.y} L${end.x},${end.y}`, label:{x:start.x + 8, y:(start.y + end.y) / 2 + 4, side:"start"}};
-  }
-  if (a.row === b.row) {
-    const toRight = a.col < b.col, start = anchor(a, toRight ? "right" : "left"), end = anchor(b, toRight ? "left" : "right");
-    return {d:`M${start.x},${start.y} L${end.x},${end.y}`, label:{x:(start.x + end.x) / 2, y:start.y - 8}};
-  }
-  if (b.row - a.row > 1.5) {  // a long way down to another column: along the free column next to the source (1 or 3)
-    const toLeft = b.col < a.col, cx = X0 + (a.col + (toLeft ? -1 : 1)) * W + W / 2 + (toLeft ? -40 : 40);
-    const start = anchor(a, a.shape === "fork" ? (toLeft ? "left" : "right") : "bottom"), end = anchor(b, "top");
-    const y1 = a.shape === "fork" ? start.y : start.y + 14, y2 = end.y - 16;
-    return {d:`M${start.x},${start.y} L${start.x},${y1} L${cx},${y1} L${cx},${y2} L${end.x},${y2} L${end.x},${end.y}`,
-            label:{x:cx, y:(y1 + y2) / 2}};  // on its own vertical: the row it leaves is busy with other labels
-  }
-  const start = anchor(a, a.col < b.col ? "right" : "left"), end = anchor(b, "top");
-  return {d:`M${start.x},${start.y} L${end.x},${start.y} L${end.x},${end.y}`, label:{x:(start.x + end.x) / 2, y:start.y - 8}};
-}
-
-// The whole path on one map: each stage a band in its colour, its rows one after another, every edge a real arrow.
-const BAND_HEAD = 36, BAND_GAP = 16;
-function fullLayout() {
-  const items = [], bands = [];
-  let y = Y0;
-  for (const stage of STAGES) {
-    const nodes = NODES.filter(node => node.stage === stage.id), first = Math.min(...nodes.map(node => node.row));
-    const count = Math.max(...nodes.map(node => node.row)) - first + 1, top = y;
-    y += BAND_HEAD;
-    nodes.forEach(node => items.push({...node, row: (y - Y0) / H + node.row - first}));
-    y += count * H;
-    bands.push({stage, top, height: y - top});
-    y += BAND_GAP;
-  }
-  const placed = Object.fromEntries(items.map(item => [item.id, item]));
-  const links = EDGES.map(([from, to, label, back]) => ({a: placed[from], b: placed[to], label, back}));
-  return {items, bands, links, height: y + Y0};
-}
-
-function drawNode(layer, item) {
-  const c = center(item), h = half(item);
-  const group = el("g", {class:"node" + (item.shape === "portal" ? " portal" : ""), "data-id":item.id, tabindex:0, role:"button"}, layer);
-  let label;
-  if (item.shape === "portal") {
-    const tint = `var(--s${item.to.n})`, name = `${item.to.n}. ${text(item.to)}`;
-    label = item.outgoing ? (item.back ? `‹ ${name}` : `${name} ›`) : (lang() === "ru" ? `из ${name}` : `from ${name}`);
-    el("rect", {class:"shape", x:c.x - h.x, y:c.y - h.y, width:PW, height:PH, rx:PH / 2, fill:`color-mix(in srgb, ${tint} 12%, var(--cell))`, stroke:tint, "stroke-width":1.4, "stroke-dasharray":item.back ? "5 4" : "none"}, group);
-    const t = el("text", {x:c.x, y:c.y + 4, "text-anchor":"middle", style:`fill:${tint}`}, group);
-    t.textContent = label;
-    group.setAttribute("aria-label", label);
-    const go = () => select(item.to.id, true, "#stage-title");
-    group.addEventListener("click", go);
-    group.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); go(); } });
-    return;
-  }
-  const stroke = colour(item);
-  const fill = {human:"var(--person)", gate:"var(--gate)", tool:"var(--tool)"}[item.kind];
-  const background = fill ? `color-mix(in srgb, ${fill} 8%, var(--cell))` : item.kind === "end" ? "var(--fill)" : "var(--cell)";
-  if (item.shape === "fork") {
-    el("polygon", {class:"shape", points:`${c.x},${c.y - h.y} ${c.x + h.x},${c.y} ${c.x},${c.y + h.y} ${c.x - h.x},${c.y}`, fill:background, stroke, "stroke-width":1.6}, group);
+function drawNode(layer, node, [x, y, w, h], laid) {
+  const group = el("g", {class:"node" + (node.shape === "portal" ? " portal" : ""), "data-id":node.id, tabindex:0, role:"button"}, layer);
+  const cx = x + w / 2, cy = y + h / 2;
+  const open = node.go || (() => show(node));
+  if (node.shape === "portal") {
+    const tint = `var(--s${stageById[node.stage].n})`;
+    el("rect", {class:"shape", x, y, width:w, height:h, rx:h / 2, fill:`color-mix(in srgb, ${tint} 12%, var(--cell))`, stroke:tint,
+                "stroke-width":1.4, "stroke-dasharray":node.back ? "5 4" : "none"}, group);
+    el("text", {x:cx, y:cy + 4, "text-anchor":"middle", style:`fill:${tint};font-weight:600`}, group).textContent = node.label;
+    group.setAttribute("aria-label", node.label);
+  } else if (node.shape === "pill") {
+    el("rect", {class:"shape", x, y, width:w, height:h, rx:h / 2, fill:"var(--cell)", stroke:"var(--gate)", "stroke-width":1.4}, group);
+    el("text", {x:cx, y:cy + 4, "text-anchor":"middle", style:"fill:var(--gate);font-weight:600"}, group).textContent = node.ru;
+    group.setAttribute("aria-label", node.ru);
   } else {
-    el("rect", {class:"shape", x:c.x - h.x, y:c.y - h.y, width:BW, height:BH, rx:item.kind === "end" ? BH / 2 : 10, fill:background, stroke, "stroke-width":item.kind === "gate" ? 2.2 : 1.4}, group);
+    const stroke = colour(node), tinted = {human:"var(--person)", gate:"var(--gate)", tool:"var(--tool)", deny:"var(--gate)",
+                                           stop:"var(--gate)", pass:"var(--tool)"}[node.kind];
+    const fill = tinted ? `color-mix(in srgb, ${tinted} 8%, var(--cell))` : node.kind === "end" ? "var(--fill)" : "var(--cell)";
+    if (node.shape === "fork" || node.shape === "check") {
+      el("polygon", {class:"shape", points:`${cx},${y} ${x + w},${cy} ${cx},${y + h} ${x},${cy}`, fill, stroke, "stroke-width":1.6}, group);
+    } else {
+      el("rect", {class:"shape", x, y, width:w, height:h, rx:node.kind === "end" ? h / 2 : 10, fill, stroke,
+                  "stroke-width":node.kind === "gate" ? 2.2 : 1.4}, group);
+    }
+    const small = node.id.startsWith("chk:"), size = small ? 14 : 15, step = small ? 17 : 18;
+    const room = (node.shape === "fork" || node.shape === "check" ? w * 0.62 : w - 18) / (size * 0.56);
+    const lines = wrap(node[lang()], Math.floor(room));
+    const all = node.lead ? [...lines, node.lead] : lines;
+    const t = el("text", {x:cx, y:cy - (all.length - 1) * step / 2 + 4.5, "text-anchor":"middle", style:`font-size:${size}px`}, group);
+    all.forEach((line, index) => {
+      const span = el("tspan", {x:cx, dy:index ? step : 0}, t);
+      span.textContent = line;
+      if (node.lead && index === all.length - 1) span.setAttribute("class", "go");
+    });
+    group.setAttribute("aria-label", node[lang()]);
+    if (node.hooks && MODEL.hookflows.some(flow => flow.node === node.id)) {  // a button on the step's corner opens its hook checks
+      const bx = x + w - 14, by = node.shape === "fork" ? y + 14 : y, shown = opened === node.id;
+      const toggle = el("g", {class:"hook-toggle", tabindex:0, role:"button", "data-step":node.id, "aria-expanded":String(shown),
+                              "aria-label":(lang() === "ru" ? "Проверки хуков: " : "Hook checks: ") + node[lang()]}, layer);
+      el("rect", {x:bx - 18, y:by - 11, width:36, height:22, rx:11}, toggle);
+      el("text", {x:bx, y:by + 4.5, "text-anchor":"middle"}, toggle).textContent = shown ? "H ‹" : "H ›";
+      const flip = event => { event.stopPropagation(); if (opened === node.id) closeCard(true); else openCard(node.id); };
+      toggle.addEventListener("click", flip);
+      toggle.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); flip(event); } });
+    }
   }
-  const lines = wrap(item[lang()], item.shape === "fork" ? 17 : 22);
-  const t = el("text", {x:c.x, y:c.y - (lines.length - 1) * 8 + 4.5, "text-anchor":"middle"}, group);
-  lines.forEach((line, index) => { el("tspan", {x:c.x, dy:index ? 16 : 0}, t).textContent = line; });
-  if (item.hooks) {  // a hook stands at this step
-    const bx = c.x + h.x - 8, by = c.y - (item.shape === "fork" ? h.y - 6 : h.y);
-    el("circle", {cx:bx, cy:by, r:9, fill:"var(--gate)"}, group);
-    el("text", {x:bx, y:by + 4, "text-anchor":"middle", style:"fill:var(--on-badge);font-weight:700;font-size:11px"}, group).textContent = "H";
+  group.addEventListener("click", open);
+  group.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } });
+}
+
+// An arrow as a curve: each turn of ELK's right-angled route becomes an arc (a quadratic curve with the turn as its
+// control point), as wide as the shorter of its two legs allows, up to 40 px. The curve stays inside the corner, so it
+// keeps the room ELK left around the steps.
+function curve(points) {
+  let d = `M${points[0][0]},${points[0][1]}`;
+  for (let i = 1; i < points.length - 1; i++) {
+    const [px, py] = points[i - 1], [cx, cy] = points[i], [nx, ny] = points[i + 1];
+    const before = Math.hypot(cx - px, cy - py), after = Math.hypot(nx - cx, ny - cy);
+    const r = Math.min(40, before / 2, after / 2);
+    if (r < 1) continue;
+    const ax = cx - (cx - px) / before * r, ay = cy - (cy - py) / before * r;
+    const bx = cx + (nx - cx) / after * r, by = cy + (ny - cy) / after * r;
+    d += ` L${ax.toFixed(1)},${ay.toFixed(1)} Q${cx},${cy} ${bx.toFixed(1)},${by.toFixed(1)}`;
   }
-  group.setAttribute("aria-label", item[lang()]);
-  group.addEventListener("click", () => show(item));
-  group.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); show(item); } });
+  const [lx, ly] = points[points.length - 1];
+  return d + ` L${lx},${ly}`;
 }
 
 function draw() {
-  const svg = document.getElementById("map");
-  svg.innerHTML = "";
-  let all, links, bands = [], first = 0, width, height;
-  if (whole) {
-    const full = fullLayout();
-    ({links, bands} = full);
-    all = full.items;
-    width = X0 * 2 + 5 * W; height = full.height;
-    svg.setAttribute("aria-label", lang() === "ru" ? "Весь путь задачи" : "The whole path of a task");
-  } else {
-    const staged = layout(current);
-    all = [...staged.items, ...staged.portals]; links = staged.links;
-    const cols = all.map(item => item.col);
-    for (const {a, b, back} of links) {  // a loop back inside the stage runs along column 1 or 3
-      if (back && a.shape !== "portal" && b.shape !== "portal") cols.push(a.col > b.col ? 3 : 1);
-    }
-    first = Math.min(...cols);
-    const last = Math.max(...cols), rows = Math.max(...all.map(item => item.row)) + 1;
-    width = X0 * 2 + (last - first + 1) * W; height = Y0 * 2 + rows * H;
-    svg.setAttribute("aria-label", `${stageById[current].n}. ${text(stageById[current])}`);
-  }
-  svg.setAttribute("width", width); svg.setAttribute("height", height); svg.setAttribute("viewBox", `${first * W} 0 ${width} ${height}`);
-  const bandLayer = el("g", {}, svg);
-  for (const {stage, top, height: tall} of bands) {
-    const tint = `var(--s${stage.n})`;
-    el("rect", {x:4, y:top, width:width - 8, height:tall, rx:14, fill:`color-mix(in srgb, ${tint} 6%, var(--cell))`}, bandLayer);
-    el("rect", {x:4, y:top, width:6, height:tall, rx:3, fill:tint}, bandLayer);
-    el("text", {x:24, y:top + 24, class:"band-title", style:`fill:${tint}`}, bandLayer).textContent = `${stage.n}. ${text(stage)}`;
-  }
+  const laid = laidOut(), svg = document.getElementById("map");
+  svg.replaceChildren();
+  const left = whole ? GUTTER : 0, width = left + laid.width + MARGIN * 2, height = HEAD + laid.height + MARGIN * 2;
+  svg.setAttribute("width", width); svg.setAttribute("height", height); svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("aria-label", whole ? (lang() === "ru" ? "Весь путь задачи" : "The whole path of a task")
+                                       : `${stageById[current].n}. ${text(stageById[current])}`);
   const marker = el("marker", {id:"arrow", viewBox:"0 0 10 10", refX:"9", refY:"5", markerWidth:"7", markerHeight:"7", orient:"auto-start-reverse"}, el("defs", {}, svg));
   el("path", {d:"M0,0 L10,5 L0,10 z", fill:"var(--label-2)"}, marker);
-  const edgeLayer = el("g", {}, svg), nodeLayer = el("g", {}, svg), lanes = {left:0, right:0};
-  for (const {a, b, label, back} of links) {
-    const path = route(a, b, back, lanes), group = el("g", {class:"edge" + (back ? " back" : ""), "data-from":a.id, "data-to":b.id}, edgeLayer);
-    el("path", {d:path.d, "marker-end":"url(#arrow)"}, group);
-    if (label) {
-      const backing = el("rect", {rx:4, fill:"var(--cell)"}, group);
-      const t = el("text", {x:path.label.x, y:path.label.y, "text-anchor":path.label.side || "middle"}, group);
-      t.textContent = text(label);
-      const box = t.getBBox();
-      for (const [key, value] of Object.entries({x:box.x - 4, y:box.y - 1, width:box.width + 8, height:box.height + 2})) backing.setAttribute(key, value);
+  const map = el("g", {transform:`translate(${left + MARGIN}, ${HEAD + MARGIN})`}, svg);
+  // lanes: a column per actor in its colour, its name on top
+  laid.lanes.forEach(([name, x, w], index) => {
+    const tint = LANE_TINT[name];
+    el("rect", {x, y:-HEAD + 2, width:w, height:laid.height + HEAD + MARGIN - 2, rx:10, fill:`color-mix(in srgb, ${tint} ${LANE_FILL}%, var(--cell))`}, map);
+    const title = el("text", {x:x + w / 2, y:-HEAD + 38, "text-anchor":"middle", class:"lane-title", style:`fill:${tint}`}, map);
+    title.textContent = text(LANE_NAMES[name]);
+    if (title.getComputedTextLength() > w - 12) {  // a narrow lane: the name in two lines, split where they come out even
+      const words = text(LANE_NAMES[name]).split(" ");
+      const cut = words.length < 2 ? 1 : [...words.keys()].slice(1).sort((a, b) =>
+        Math.abs(words.slice(0, a).join(" ").length - words.slice(a).join(" ").length)
+        - Math.abs(words.slice(0, b).join(" ").length - words.slice(b).join(" ").length))[0];
+      title.textContent = "";
+      title.setAttribute("y", -HEAD + 27);
+      [words.slice(0, cut).join(" "), words.slice(cut).join(" ")].filter(Boolean).forEach((line, index) =>
+        el("tspan", {x:x + w / 2, dy:index ? 23 : 0}, title).textContent = line);
+    }
+    if (index) {  // a thin divider halfway between this lane and the one before
+      const gap = (laid.lanes[index - 1][1] + laid.lanes[index - 1][2] + x) / 2;
+      el("line", {x1:gap, y1:-HEAD + 4, x2:gap, y2:laid.height + MARGIN, class:"lane-divider"}, map);
+    }
+  });
+  // stages: a band across the lanes, its number and name in the gutter on the left
+  for (const [id, y, h] of laid.bands) {
+    const stage = stageById[id], tint = `var(--s${stage.n})`, x0 = laid.lanes[0][1], x1 = laid.lanes.at(-1)[1] + laid.lanes.at(-1)[2];
+    el("rect", {x:x0 - 8, y, width:x1 - x0 + 16, height:h, rx:12, fill:`color-mix(in srgb, ${tint} 6%, transparent)`}, map);
+    el("rect", {x:-GUTTER + 4, y, width:6, height:h, rx:3, fill:tint}, map);
+    el("text", {x:-GUTTER + 26, y:y + h / 2, "text-anchor":"middle", class:"band-title", style:`fill:${tint}`,
+                transform:`rotate(-90 ${-GUTTER + 26} ${y + h / 2})`}, map).textContent = `${stage.n}. ${text(stage)}`;
+  }
+  drawGraph(map, laid);
+}
+
+// The arrows and steps of a layout: the map, or a hook card's chain over the map.
+function drawGraph(layer, laid, map = laid) {
+  const edgeLayer = el("g", {}, layer), nodeLayer = el("g", {}, layer);
+  for (const edge of laid.edges.filter(edge => !edge.hidden)) {  // a hidden edge only ties a lone step for the layout
+    const group = el("g", {class:"edge" + (edge.back || edge.dashed ? " back" : ""), "data-from":edge.from, "data-to":edge.to}, edgeLayer);
+    el("path", {d:curve(edge.points), "marker-end":"url(#arrow)"}, group);
+    if (edge.label && edge.box) {
+      const [x, y, w, h] = edge.box;
+      el("rect", {x:x - 2, y, width:w + 4, height:h, rx:4, fill:"var(--cell)"}, group);
+      el("text", {x:x + w / 2, y:y + h - 4, "text-anchor":"middle"}, group).textContent = text(edge.label);
     }
   }
-  all.forEach(item => drawNode(nodeLayer, item));
+  for (const [id, box] of Object.entries(laid.nodes)) drawNode(nodeLayer, itemOf(id, laid, map), box, laid);
+}
+
+// A step's hook checks in a card beside the step: right of it, or left when the map has no room there, or under it on
+// a narrow screen; in its own scale, so the words stay readable however small the map is drawn.
+function openCard(step) {
+  opened = step;
+  renderCard();
+  markToggles();
+  document.querySelector("#hook-card .close")?.focus({preventScroll: true});
+}
+function renderCard() {
+  const card = document.getElementById("hook-card"), chain = LAYOUT.chains[opened], node = byId[opened];
+  card.replaceChildren();
+  const head = document.createElement("header"), title = document.createElement("h3"), close = document.createElement("button");
+  title.textContent = (lang() === "ru" ? "Проверки хуков: " : "Hook checks: ") + node[lang()];
+  close.type = "button"; close.className = "close"; close.textContent = "×";
+  close.setAttribute("aria-label", lang() === "ru" ? "Закрыть" : "Close");
+  close.addEventListener("click", () => closeCard(true));
+  head.append(title, close);
+  card.append(head);
+  card.setAttribute("aria-label", title.textContent);
+  const svg = el("svg", {width:chain.width, height:chain.height, viewBox:`0 0 ${chain.width} ${chain.height}`}, card);
+  drawGraph(el("g", {}, svg), chain, laidOut());
+  card.hidden = false;
+  placeCard();
+}
+function placeCard() {
+  const card = document.getElementById("hook-card"), step = document.querySelector(`#map .node[data-id="${opened}"]`);
+  if (!step) { closeCard(false); return; }
+  const area = card.parentElement.getBoundingClientRect(), box = step.getBoundingClientRect();
+  const width = Math.min(LAYOUT.chains[opened].width + 2, area.width - 16);
+  const viewTop = 16 - area.top, viewBottom = window.innerHeight - 16 - area.top;
+  let left = box.right - area.left + 12, top = box.top - area.top;
+  if (left + width > area.width - 8) left = box.left - area.left - 12 - width;
+  if (left < 8) {  // no room beside the step: under it, across the map, as high as the window leaves room
+    left = Math.max(8, Math.min(box.left - area.left, area.width - 8 - width));
+    top = box.bottom - area.top + 8;
+    Object.assign(card.style, {left:`${left}px`, top:`${top}px`, width:`${width}px`, maxHeight:`${Math.max(240, viewBottom - top)}px`});
+    return;
+  }
+  Object.assign(card.style, {left:`${left}px`, top:`${top}px`, width:`${width}px`, maxHeight:`${Math.max(240, window.innerHeight - 32)}px`});
+  // beside the step, a card taller than the room below it moves up, as far as the top of the window
+  card.style.top = `${Math.min(top, Math.max(viewBottom - card.offsetHeight, viewTop))}px`;
+}
+function closeCard(focusBack) {
+  const step = opened, card = document.getElementById("hook-card");
+  opened = "";
+  card.hidden = true;
+  card.replaceChildren();
+  markToggles();
+  if (focusBack && step) document.querySelector(`.hook-toggle[data-step="${step}"]`)?.focus({preventScroll: true});
+}
+function markToggles() {
+  document.querySelectorAll(".hook-toggle").forEach(toggle => {
+    const shown = toggle.dataset.step === opened;
+    toggle.setAttribute("aria-expanded", String(shown));
+    toggle.querySelector("text").textContent = shown ? "H ‹" : "H ›";
+  });
 }
 
 function show(node) {
@@ -458,6 +572,10 @@ function show(node) {
     return element;
   };
   info.replaceChildren();
+  const close = make("button", "×", info);
+  close.type = "button"; close.className = "close";
+  close.setAttribute("aria-label", lang() === "ru" ? "Закрыть" : "Close");
+  close.addEventListener("click", closeDetails);
   make("h3", node[lang()], info);
   make("p", text(node.info), info);
   if (node.hooks) {
@@ -476,6 +594,15 @@ function show(node) {
     values.forEach(value => { line.append(" "); make("code", value, line); });
   }
   info.dataset.node = node.id;
+}
+
+function closeDetails() {
+  const info = document.getElementById("info"), step = info.dataset.node;
+  if (!step) return;
+  document.querySelectorAll(".node.sel").forEach(item => item.classList.remove("sel"));
+  info.innerHTML = HINT;
+  delete info.dataset.node;
+  document.querySelector(`.node[data-id="${step}"]`)?.focus({preventScroll: true});
 }
 
 function listTiles() {
@@ -518,6 +645,7 @@ function listIssues() {
 }
 
 function select(stageId, remember, focus) {
+  const before = whole ? "all" : current;
   if (stageId === "all") {
     whole = true;
   } else {
@@ -525,10 +653,18 @@ function select(stageId, remember, focus) {
     current = stageById[stageId] ? stageId : STAGES[0].id;
   }
   if (remember) history.replaceState(null, "", whole ? "#all" : `#stage-${stageById[current].n}`);
+  if (opened && (whole ? "all" : current) !== before) closeCard(false);
   listTiles(); describe(); draw();
-  document.querySelector(".canvas").scrollLeft = 0;  // a new map starts at its left edge, also on a phone
+  if (opened) renderCard();
+  // a new map starts at its left edge; a phone, at its first step, past the empty lanes
+  const canvas = document.querySelector(".canvas");
+  canvas.scrollLeft = 0;
+  if (matchMedia("(max-width: 960px)").matches) {
+    const first = Math.min(...[...document.querySelectorAll("#map .node")].map(node => node.getBoundingClientRect().left));
+    canvas.scrollLeft = Math.max(0, first - canvas.getBoundingClientRect().left - 16);
+  }
   const info = document.getElementById("info"), selected = info.dataset.node;
-  if (selected && (whole || byId[selected].stage === current)) {
+  if (selected && byId[selected] && (whole || byId[selected].stage === current)) {
     show(byId[selected]);
   } else {
     info.innerHTML = HINT;
@@ -558,6 +694,11 @@ select(fromHash(), false);
 apply(saved || ((navigator.language || "en").toLowerCase().startsWith("ru") ? "ru" : "en"));
 document.querySelectorAll("[data-lang-choice]").forEach(button => button.addEventListener("click", () => apply(button.dataset.langChoice)));
 window.addEventListener("hashchange", () => select(fromHash(), false));
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  if (opened) closeCard(true); else closeDetails();
+});
+window.addEventListener("resize", () => { if (opened) placeCard(); });
 document.querySelectorAll("[data-view]").forEach(button => button.addEventListener("click",
   () => select(button.dataset.view === "all" ? "all" : current, true)));
 </script>

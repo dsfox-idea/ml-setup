@@ -153,6 +153,9 @@ first time it sees them: that is Codex's own protection and is expected.
 ## Development
 
 The path of a change through the setup (hooks, gates, costs) is drawn in `docs/pipeline.html`: open it in a browser.
+Its layout is computed by ELK (`docs/tools/build_layout.mjs`) and stored in the page; after a change of the page's
+model run `cd docs/tools && npm ci && node build_layout.mjs` (the build refuses a layout where an arrow crosses a step,
+a step leaves its lane or labels overlap; the page test fails while the layout is stale).
 
 ```sh
 uv run --no-project --python 3.12 python -m unittest discover -s tests

@@ -1,0 +1,9 @@
+{
+  "name": "ml-setup-pipeline-layout",
+  "private": true,
+  "description": "Lays out docs/pipeline.html with ELK; run build_layout.mjs after changing the page's model.",
+  "type": "module",
+  "dependencies": {
+    "elkjs": "0.10.2"
+  }
+}

@@ -5,6 +5,7 @@ path that leaves the page behind fails here."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import re
@@ -21,6 +22,7 @@ from test_support import HermeticTest  # noqa: E402
 
 import review_common  # noqa: E402
 import review_evidence  # noqa: E402
+import review_gate  # noqa: E402
 
 PAGE = REPOSITORY / "docs" / "pipeline.html"
 CYRILLIC = re.compile("[Ѐ-ӿ]")
@@ -36,6 +38,7 @@ class PipelinePageTest(HermeticTest):
     def setUpClass(cls):
         cls.text = PAGE.read_text(encoding="utf-8")
         cls.model = page_model(cls.text)
+        cls.layout = json.loads(re.search(r'<script type="application/json" id="layout">(.*?)</script>', cls.text, re.DOTALL).group(1))
 
     def test_every_hook_of_the_core_layer_is_on_the_page(self):
         layer = json.loads((REPOSITORY / "layers" / "core" / "layer.json").read_text(encoding="utf-8"))
@@ -66,34 +69,48 @@ class PipelinePageTest(HermeticTest):
         shown = {name: value for node in self.model["nodes"] for name, value in node.get("consts", {}).items()}
         self.assertEqual(shown, expected)
 
-    def test_every_node_and_link_has_a_cell_of_its_own_in_one_stage(self):
-        """Each stage draws its own map: a node stands in one stage; an edge across stages names the cell of its link
-        in both maps. Two things in one cell would overlap, except links to the same stage, which share a box."""
-        stages = {stage["id"]: stage for stage in self.model["stages"]}
+    def test_every_node_stands_in_one_stage_and_one_lane(self):
+        stages = {stage["id"] for stage in self.model["stages"]}
         self.assertEqual([stage["n"] for stage in self.model["stages"]], list(range(1, len(stages) + 1)))
-        nodes = {node["id"]: node for node in self.model["nodes"]}
-        cells: dict[tuple, str] = {}
-        for node in nodes.values():
+        for node in self.model["nodes"]:
             with self.subTest(node=node["id"]):
                 self.assertIn(node["stage"], stages)
-                self.assertIn(node["col"], range(5))
-                self.assertGreaterEqual(node["row"], 0)
-                key = (node["stage"], node["col"], node["row"])
-                self.assertNotIn(key, cells, f"{node['id']} stands on {cells.get(key)}")
-                cells[key] = node["id"]
-        for edge in self.model["edges"]:
-            source, target = nodes[edge[0]], nodes[edge[1]]
-            with self.subTest(edge=edge[:2]):
-                if source["stage"] == target["stage"]:
-                    self.assertLessEqual(len(edge), 4, "an edge inside a stage needs no link cells")
-                    continue
-                place = edge[4]
-                for side, stage, other in (("out", source["stage"], target["stage"]), ("in", target["stage"], source["stage"])):
-                    col, row = place[side]
-                    self.assertIn(col, range(5))
-                    key = (stage, col, row)
-                    self.assertIn(cells.setdefault(key, f"link to {other}"), (f"link to {other}",),
-                                  f"the {side} link of {edge[:2]} stands on {cells[key]}")
+                self.assertIn(node["lane"], ("human", "agent", "tools"))
+
+    def test_the_layout_belongs_to_the_current_model(self):
+        """docs/tools/build_layout.mjs lays the page out with ELK; a change of the model needs a new layout."""
+        model_text = re.search(r'<script type="application/json" id="model">(.*?)</script>', self.text, re.DOTALL).group(1)
+        self.assertEqual(self.layout["model_sha256"], hashlib.sha256(model_text.replace("\r\n", "\n").encode()).hexdigest(),
+                         "the layout is stale: cd docs/tools && npm ci && node build_layout.mjs")
+
+    def test_each_view_lays_out_exactly_its_steps_in_lanes_left_to_right(self):
+        stages = [stage["id"] for stage in self.model["stages"]]
+        self.assertEqual([entry["view"] for entry in self.layout["views"]], [*stages, "all"], "one layout per view")
+        for entry in self.layout["views"]:
+            view = entry["view"]
+            steps = {node["id"] for node in self.model["nodes"] if view == "all" or node["stage"] == view}
+            with self.subTest(view=view):
+                self.assertTrue(steps <= set(entry["nodes"]), steps - set(entry["nodes"]))
+                self.assertEqual([lane[0] for lane in entry["lanes"]], ["human", "agent", "tools"], "the three lanes of the path in every view")
+                for left, right in zip(entry["lanes"], entry["lanes"][1:]):
+                    self.assertLessEqual(left[1] + left[2], right[1], f"lanes {left[0]} and {right[0]} overlap")
+
+    def test_each_hook_card_lays_out_the_checks_of_its_step(self):
+        """H opens a card with the step's hook chains, laid out apart from the map so the map never moves."""
+        flows = defaultdict(list)
+        for flow in self.model["hookflows"]:
+            flows[flow["node"]].append(flow)
+        self.assertEqual(set(self.layout["chains"]), set(flows))
+        for step, chain in self.layout["chains"].items():
+            with self.subTest(step=step):
+                shapes = defaultdict(list)
+                for item in chain["extra"]:
+                    shapes[item["shape"]].append(item)
+                self.assertEqual([item["ru"] for item in shapes["pill"]], [flow["hook"] for flow in flows[step]])
+                self.assertEqual([item["ru"] for item in shapes["check"]], [check["ru"] for flow in flows[step] for check in flow["checks"]])
+                self.assertEqual([item["ru"] for item in shapes["outcome"]],
+                                 [text["ru"] for flow in flows[step] for text in [*(check["yes"] for check in flow["checks"]), flow["pass"]]])
+                self.assertEqual(set(chain["nodes"]), {item["id"] for item in chain["extra"]})
 
     def test_edges_join_existing_nodes(self):
         names = {node["id"] for node in self.model["nodes"]}
@@ -123,6 +140,43 @@ class PipelinePageTest(HermeticTest):
                 self.assertIsNotNone(button, f"no view button {view}")
                 self.assertRegex(button.group(1), r'<span lang="ru">[^<]+</span><span lang="en">[^<]+</span>')
 
+    def test_each_step_shows_the_checks_of_every_hook_it_has(self):
+        nodes = {node["id"]: node for node in self.model["nodes"]}
+        shown = defaultdict(set)
+        for flow in self.model["hookflows"]:
+            shown[flow["node"]].add(flow["hook"])
+            for outcome in [check["yes"] for check in flow["checks"]] + [flow["pass"]]:
+                with self.subTest(node=flow["node"], hook=flow["hook"], outcome=outcome["en"]):
+                    self.assertIn(outcome.get("to", flow["node"]), nodes, "a check leads to a step that is not on the page")
+                    self.assertIn(outcome.get("kind", "deny"), ("deny", "stop", "note"))
+            for text in [*flow["checks"], *[check["yes"] for check in flow["checks"]], flow["pass"]]:
+                with self.subTest(text=text["ru"][:40]):
+                    self.assertTrue(text["ru"].strip() and text["en"].strip())
+                    self.assertFalse(CYRILLIC.search(text["en"]), text["en"])
+        registered = {node_id: {hook["script"] for hook in node.get("hooks", [])} for node_id, node in nodes.items()}
+        self.assertEqual(dict(shown), {node_id: scripts for node_id, scripts in registered.items() if scripts})
+
+    def test_the_words_of_a_hook_chain_fit_its_shapes(self):
+        """Two lines of 12 px text fit a check's fork and its boxes; the long words go to "more" for the details."""
+        for flow in self.model["hookflows"]:
+            for item in [*flow["checks"], *[check["yes"] for check in flow["checks"]], flow["pass"]]:
+                for language in ("ru", "en"):
+                    with self.subTest(hook=flow["hook"], text=item[language]):
+                        self.assertLessEqual(len(item[language]), 40)
+
+    def test_every_refusal_and_stop_says_where_the_agent_goes(self):
+        for flow in self.model["hookflows"]:
+            for check in flow["checks"]:
+                if check["yes"]["kind"] in ("deny", "stop"):
+                    with self.subTest(hook=flow["hook"], check=check["en"]):
+                        self.assertTrue(bool(check["yes"].get("to")) != bool(check["yes"].get("again")),
+                                        "a refusal leads to a step (to) or back to the same one (again), one of the two")
+
+    def test_the_gate_time_limit_on_the_page_is_the_codes(self):
+        gate = next(flow for flow in self.model["hookflows"] if flow["hook"] == "review_gate.py")
+        self.assertIn(f"{review_gate.DEADLINE} с", gate["checks"][-1]["ru"])
+        self.assertIn(f"{review_gate.DEADLINE} s", gate["checks"][-1]["en"])
+
     def test_the_page_needs_no_network(self):
         self.assertNotRegex(self.text, r"<script[^>]+src=|<link[^>]+stylesheet|(?:src|href)=\"https?:|url\(\s*['\"]?https?:")
 
@@ -130,7 +184,7 @@ class PipelinePageTest(HermeticTest):
         """A json.dumps(indent=...) rewrite turns a small edit into a diff of the whole model: a stage, an edge and an
         issue stay on one line each, and a node starts its own line."""
         lines = [line.strip().rstrip(",") for line in self.text.splitlines()]
-        for kind in ("stages", "edges", "issues"):
+        for kind in ("stages", "edges", "issues", "hookflows"):
             for entry in self.model[kind]:
                 with self.subTest(kind=kind, entry=str(entry)[:40]):
                     self.assertIn(json.dumps(entry, ensure_ascii=False), lines)
