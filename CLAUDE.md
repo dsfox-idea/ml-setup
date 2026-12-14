@@ -23,6 +23,7 @@ stronger wording.
 | Every Russian text of the hooks has an English one with the same fields; marks the hooks search for are found in either language | `layers/core/hooks/test_hook_text.py` |
 | `docs/pipeline.html` draws the path of a task: every hook of the core layer, every node of the dev-task runbook, every `review_evidence.py` command and the flow's constants, in Russian and English | `tests/test_pipeline_page.py` |
 | A push does not run a suite again when a clean HEAD already has a passing receipt of the same command | `tests/test_publication_checks.py` |
+| A push does not wait for the Windows VM: a change of hooks, the wizard or the setup scripts starts the suites there in the background (`.githooks/windows-check`), other pushes pass at once; the commit status `windows` carries the result and main requires it | `tests/test_publication_checks.py` |
 
 Verification runs locally: `.claude/skills/verify-ml-setup` (both suites, a dry run on macOS, a Linux VM, a Windows VM).
 There is no CI on GitHub: in a fresh clone run `git config core.hooksPath .githooks` first, so every push runs both suites (`.githooks/publication-checks`).
