@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# The Windows check of a pushed commit, in the background: the push does not wait for the VM. The run puts the suites
+# through the Windows VM (windows.sh unit) and sets the commit status "windows" on GitHub, which main requires before
+# a merge.
+#
+#   .githooks/windows-check <commit>                               check it in the background and return
+#   .githooks/windows-check --skip <commit>                        in the background: success, nothing to check
+#   .githooks/windows-check --status <commit> <state> <description>  set the status now
+#
+# The pre-push hook calls it before the commit reaches GitHub, which takes no status for a commit it does not have:
+# the background part waits for the commit there first. Runs share one VM and wait their turn; each commit gets its
+# own result. A VM that does not answer is started (UTM) and waited for up to 3 minutes. The VM is VERIFY_WINDOWS or
+# `git config verify.windows` (<user>@<host>), its UTM name `git config verify.windowsVm` (win-verify). The log is
+# /tmp/verify-ml-setup/background-<commit>.log, appended on every attempt.
+set -uo pipefail
+
+repository=$(git rev-parse --show-toplevel)
+state_dir=${WINDOWS_CHECK_STATE:-$HOME/.cache/ml-setup/windows}
+logs=${WINDOWS_CHECK_LOGS:-/tmp/verify-ml-setup}
+script=${VERIFY_WINDOWS_SCRIPT:-$repository/.claude/skills/verify-ml-setup/scripts/windows.sh}
+key=${VERIFY_WINDOWS_KEY:-$HOME/.ssh/winvm}
+wait_seconds=${WINDOWS_CHECK_WAIT:-180}
+arrival_seconds=${WINDOWS_CHECK_ARRIVAL:-120}
+step_seconds=${WINDOWS_CHECK_STEP:-5}
+
+say() { printf '%s\n' "windows-check: $*" >&2; }
+
+repository_slug() {  # owner/repo as gh sees it
+  [[ -n "${SLUG:-}" ]] && { printf '%s\n' "$SLUG"; return; }
+  gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null
+}
+
+status() {  # status <commit> <state> <description>: three attempts; the exit code says whether GitHub took it
+  local slug attempt
+  slug=$(repository_slug) || { say "gh does not see the GitHub repository: status $2 not set on ${1:0:10}"; return 1; }
+  for attempt in 1 2 3; do
+    gh api -X POST "repos/$slug/statuses/$1" -f state="$2" -f context=windows -f description="$3" >/dev/null 2>&1 && return 0
+    (( attempt < 3 )) && { sleep "$step_seconds" & wait $!; }
+  done
+  say "GitHub refused the status $2 on ${1:0:10}"
+  return 1
+}
+
+arrived() {  # arrived <commit>: waits until GitHub has the commit the push is sending
+  local deadline=$(( $(date +%s) + arrival_seconds ))
+  until gh api "repos/$(repository_slug)/commits/$1" --silent >/dev/null 2>&1; do
+    (( $(date +%s) >= deadline )) && { say "GitHub has no ${1:0:10} after ${arrival_seconds} s: no status set"; return 1; }
+    sleep 3 & wait $!
+  done
+}
+
+notify() {  # a macOS notification when there is one to show
+  command -v osascript >/dev/null 2>&1 || return 0
+  osascript -e "display notification \"$1\" with title \"ml-setup: Windows\"" >/dev/null 2>&1 || true
+}
+
+settle() {  # settle <commit> <state> <description>: the result, and a notification of what GitHub shows
+  settled=true
+  if status "$1" "$2" "$3"; then
+    notify "${1:0:10}: $3"
+  else
+    notify "${1:0:10}: $3 — the status did not reach GitHub: .githooks/windows-check --status $1 $2 '…'"
+  fi
+}
+
+take_vm() {  # one run at a time on the VM: a lock folder holding its owner's pid; a dead owner's lock is taken over
+  local lock="$state_dir/vm.lock" owner
+  mkdir -p "$state_dir"
+  until mkdir "$lock" 2>/dev/null; do
+    owner=$(cat "$lock/pid" 2>/dev/null || true)
+    if [[ -n "$owner" ]] && ! kill -0 "$owner" 2>/dev/null; then
+      rm -rf "$lock"
+      continue
+    fi
+    sleep "$step_seconds" & wait $!
+  done
+  printf '%s\n' "$$" > "$lock/pid"
+  held_lock=$lock
+}
+
+run() {  # run <commit>: the background part
+  local commit=$1 vm deadline output code failed
+  settled=false held_lock=""
+  trap '[[ -n "$held_lock" && "$(cat "$held_lock/pid" 2>/dev/null)" == "$$" ]] && rm -rf "$held_lock"' EXIT
+  trap '[[ "$settled" == false ]] && settle "$commit" error "The Windows run was stopped: .githooks/windows-check $commit"; exit 1' TERM INT
+  printf '%s\n' "--- $(date '+%F %T') ${commit:0:10}"
+  arrived "$commit" || { settled=true; return; }
+  status "$commit" pending "Waiting for the Windows VM" || true
+  take_vm
+  vm=${VERIFY_WINDOWS:-$(git -C "$repository" config --get verify.windows || true)}
+  answers() { ssh -i "$key" -o BatchMode=yes -o ConnectTimeout=5 "$vm" ver >/dev/null 2>&1; }
+  if ! answers; then
+    open "utm://start?name=$(git -C "$repository" config --get verify.windowsVm || echo win-verify)" >/dev/null 2>&1
+    deadline=$(( $(date +%s) + wait_seconds ))  # by the clock: SSH attempts count too
+    until answers; do
+      if (( $(date +%s) >= deadline )); then
+        settle "$commit" error "The Windows VM did not answer in $(( wait_seconds / 60 )) min: .githooks/windows-check $commit"
+        return
+      fi
+      sleep "$step_seconds" & wait $!
+    done
+  fi
+  status "$commit" pending "Running the suites in the Windows VM" || true
+  output=$(VERIFY_WINDOWS=$vm VERIFY_COMMIT=$commit "$script" unit 2>&1)
+  code=$?
+  printf '%s\n' "$output"
+  failed=$(grep -E '^unit [a-z]+ [1-9][0-9]*$' <<<"$output" | awk '{print $2}' | paste -sd, -)
+  if (( code == 0 )); then
+    settle "$commit" success "The suites pass on Windows"
+  elif [[ -n "$failed" ]]; then
+    settle "$commit" failure "The suites fail on Windows: $failed"
+  else
+    settle "$commit" error "The suites did not start in the VM: .githooks/windows-check $commit"
+  fi
+}
+
+background() {  # background <mode> <commit>: GitHub must be in reach now, so the person hears of it at the push
+  local slug
+  slug=$(repository_slug) || {
+    say "gh does not see the GitHub repository: no status for ${2:0:10}, main will wait; rerun .githooks/windows-check $2"
+    return 1
+  }
+  mkdir -p "$logs"
+  SLUG=$slug nohup bash "${BASH_SOURCE[0]}" "$1" "$2" </dev/null >>"$logs/background-${2:0:10}.log" 2>&1 &
+}
+
+case "${1:-}" in
+  --status) status "${2:?commit}" "${3:?state}" "${4:?description}" ;;
+  --skip) background --skip-run "${2:?commit}" || true ;;
+  --skip-run) arrived "${2:?commit}" && status "$2" success "Does not touch what differs on Windows" ;;
+  --run) run "${2:?commit}" ;;
+  ""|-*) printf '%s\n' "usage: windows-check <commit> | --skip <commit> | --status <commit> <state> <description>" >&2; exit 2 ;;
+  *)
+    commit=$(git rev-parse --verify "$1^{commit}") || exit 2
+    background --run "$commit" || exit 0
+    say "${commit:0:10} is checked in the background; the status \"windows\" on GitHub shows the result; log $logs/background-${commit:0:10}.log"
+    ;;
+esac
