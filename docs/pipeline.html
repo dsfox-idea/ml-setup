@@ -55,6 +55,10 @@
   .legend { display:flex; flex-wrap:wrap; gap:4px 16px; color:var(--label-2); font-size:13px; }
   .legend i { display:inline-block; width:16px; height:11px; border:2px solid; border-radius:3px; margin-right:6px; vertical-align:-1px; }
   .canvas { overflow:auto; } .canvas svg { display:block; margin:0 auto; }
+  /* Hook checks widen the map: the details go below it, and on a desktop the map fits the width instead of scrolling. */
+  .panel.wide { grid-template-columns:minmax(0,1fr); }
+  .panel.wide aside { position:static; width:auto; max-height:none; box-shadow:none; background:var(--bg); }
+  @media (min-width: 961px) { .canvas svg { max-width:100%; height:auto; } }
   aside { position:sticky; top:16px; background:var(--bg); border-radius:12px; padding:16px; font-size:13px; line-height:18px; max-height:calc(100vh - 32px); overflow:auto; }
   aside h3 { margin:0 0 8px; font-size:15px; line-height:20px; font-weight:600; }
   aside p { margin:8px 0; } aside ul { margin:4px 0; padding-left:18px; } aside .hint { color:var(--label-2); }
@@ -250,6 +254,16 @@
     ["mergeask", "report", {"ru": "нет", "en": "no"}, false, {"out": [2, 3], "in": [2, 0]}],
     ["merge", "report", null, false, {"out": [4, 3], "in": [2, 0]}]
   ],
+  "hookflows": [
+    {"node": "msg", "hook": "phase_context.py", "checks": [{"ru": "Режим плана?", "en": "Plan mode?", "yes": {"kind": "note", "ru": "В контекст: правила plan.md", "en": "Into context: the plan.md rules"}}, {"ru": "Начало сессии или сжатие контекста?", "en": "A session start or a compaction?", "yes": {"kind": "note", "ru": "В контекст: правила начатых фаз заново", "en": "Into context: the rules of the phases begun, again"}}], "pass": {"ru": "Ничего не добавлено", "en": "Nothing added"}},
+    {"node": "run", "hook": "statem_stop.py", "checks": [{"ru": "Запуск этой сессии не в report или cancel?", "en": "This session's run is not at report or cancel?", "yes": {"kind": "stop", "ru": "Не дает закончить ход: продолжай по узлу запуска", "en": "Keeps the turn going: go on with the run's node"}}], "pass": {"ru": "Ход заканчивается", "en": "The turn ends"}},
+    {"node": "approveplan", "hook": "task_gate.py", "checks": [{"ru": "Не форма «План» с вариантом «Утверждаю» и не сообщение «утверждаю план»?", "en": "Not a \"Plan\" form answered \"Approve\", nor the message \"approve plan\"?", "yes": {"kind": "note", "ru": "Ничего не записано", "en": "Nothing recorded"}}, {"ru": "Запуск по пути runs/<id> не найден, или spec.md или plan.md пуст?", "en": "No run at the path runs/<id>, or spec.md or plan.md empty?", "yes": {"kind": "note", "ru": "Не записано: агенту сказано почему", "en": "Not recorded: the agent is told why"}}], "pass": {"ru": "Записаны отпечатки обоих файлов: гейт правок открыт", "en": "Both files' sha256 recorded: the edit gate is open", "to": "edit"}},
+    {"node": "approveplan", "hook": "phase_context.py", "checks": [{"ru": "План утвержден (ExitPlanMode)?", "en": "The plan approved (ExitPlanMode)?", "yes": {"kind": "note", "ru": "В контекст: правила build.md и подсказка StateM", "en": "Into context: the build.md rules and the StateM hint"}}], "pass": {"ru": "Ничего не добавлено", "en": "Nothing added"}},
+    {"node": "edit", "hook": "task_gate.py", "checks": [{"ru": "Правится квитанция или утверждение?", "en": "A receipt or an approval is edited?", "yes": {"kind": "deny", "ru": "Отказ: их пишут только хуки и review_evidence", "en": "Refused: only the hooks and review_evidence write them"}}, {"ru": "Рабочая копия без утвержденного плана и без no-spec?", "en": "A working copy without an approved plan or no-spec?", "yes": {"kind": "deny", "ru": "Отказ: утверди план", "en": "Refused: get the plan approved", "to": "approveplan"}}], "pass": {"ru": "Правка разрешена", "en": "The edit goes on", "to": "tests"}},
+    {"node": "edit", "hook": "shell_quoting.py", "checks": [{"ru": "Обратная кавычка в python -c \"…\"?", "en": "A backtick inside python -c \"…\"?", "yes": {"kind": "deny", "ru": "Отказ: скрипт — в файл", "en": "Refused: put the script in a file"}}], "pass": {"ru": "Команда идет", "en": "The command runs"}},
+    {"node": "edit", "hook": "phase_context.py", "checks": [{"ru": "Первая правка в сессии?", "en": "The first edit of the session?", "yes": {"kind": "note", "ru": "В контекст: правила build.md", "en": "Into context: the build.md rules"}}], "pass": {"ru": "Ничего не добавлено", "en": "Nothing added"}},
+    {"node": "pr", "hook": "review_gate.py", "checks": [{"ru": "Push в основную ветку, или ветку не определить?", "en": "A push to the main branch, or a branch that cannot be told?", "yes": {"kind": "deny", "ru": "Отказ: рабочая ветка и publish", "en": "Refused: a working branch and publish", "to": "publish"}}, {"ru": "Команда трогает квитанции или утверждения?", "en": "Does the command touch receipts or approvals?", "yes": {"kind": "deny", "ru": "Отказ: их можно только читать", "en": "Refused: they can only be read"}}, {"ru": "PUB-2: amend, reset --hard, checkout --, push --force?", "en": "PUB-2: amend, reset --hard, checkout --, push --force?", "yes": {"kind": "deny", "ru": "Отказ: откат через git revert", "en": "Refused: undo with git revert"}}, {"ru": "Push ветки, у которой уже есть PR?", "en": "A push of a branch that has a PR?", "yes": {"kind": "deny", "ru": "Отказ: ее коммиты — через publish", "en": "Refused: its commits go through publish", "to": "publish"}}, {"ru": "Тема репозитория через gh?", "en": "A repository topic through gh?", "yes": {"kind": "deny", "ru": "Отказ: темы добавляет человек", "en": "Refused: the person adds topics"}}, {"ru": "gh api с путем из переменной, файла или stdin?", "en": "gh api with a path from a variable, file or stdin?", "yes": {"kind": "deny", "ru": "Отказ: путь прямо в команде", "en": "Refused: spell the path in the command"}}, {"ru": "Запись кода или веток через gh api?", "en": "Writing code or branches through gh api?", "yes": {"kind": "deny", "ru": "Отказ: push рабочей ветки и PR", "en": "Refused: push a working branch and a PR"}}, {"ru": "Прямой gh pr create или gh pr ready?", "en": "A direct gh pr create or gh pr ready?", "yes": {"kind": "deny", "ru": "Отказ: PR открывает publish", "en": "Refused: publish opens the PR", "to": "publish"}}, {"ru": "Прямой gh pr merge?", "en": "A direct gh pr merge?", "yes": {"kind": "deny", "ru": "Отказ: мерж через merge N", "en": "Refused: merge through merge N", "to": "merge"}}, {"ru": "Проверка не уложилась в 50 с?", "en": "The check took over 50 s?", "yes": {"kind": "deny", "ru": "Отказ: повтори команду", "en": "Refused: run the command again"}}], "pass": {"ru": "Команда идет", "en": "The command runs"}}
+  ],
   "issues": [
     {"ru": "Квитанции и утверждения — локальные файлы пользователя, под которым работает и агент. Хуки не дают править их инструментами и командами, но от агента с теми же правами, который нарочно прячет запись, на той же машине защиты нет: это защита от промаха, не от злого умысла.", "en": "Receipts and approvals are local files of the same user the agent runs as. The hooks keep tools and commands from editing them, but an agent with the same rights that hides a write on purpose cannot be stopped on the same machine: a guard against a slip, not against intent."}
   ]
@@ -257,7 +271,8 @@
 </script>
 <script>
 const MODEL = JSON.parse(document.getElementById("model").textContent);
-const {nodes: NODES, edges: EDGES, stages: STAGES, issues: ISSUES} = MODEL;
+const {nodes: NODES, edges: EDGES, stages: STAGES, issues: ISSUES, hookflows: HOOKFLOWS} = MODEL;
+const expanded = new Set();  // steps whose hook checks are shown
 const W = 212, H = 96, X0 = 16, Y0 = 16, BW = 180, BH = 60, PW = 184, PH = 36;
 const NS = "http://www.w3.org/2000/svg";
 const byId = Object.fromEntries(NODES.map(node => [node.id, node]));
@@ -275,6 +290,8 @@ function el(name, attributes, parent) {
 }
 function center(item) { return {x: X0 + item.col * W + W / 2, y: Y0 + item.row * H + H / 2}; }
 function half(item) {
+  if (item.shape === "pill") return {x: PW / 2, y: PH / 2};
+  if (item.kind === "check") return {x: BW / 2 + 4, y: 42};  // a hook's question is long: a taller fork
   if (item.shape === "fork") return {x: BW / 2 + 4, y: 34};
   if (item.shape === "portal") return {x: PW / 2, y: PH / 2};
   return {x: BW / 2, y: BH / 2};
@@ -293,6 +310,7 @@ function wrap(value, width) {
   return lines;
 }
 function colour(node) {
+  if (node.kind === "check") return "var(--gate)";
   if (node.shape === "fork") return node.kind === "human" ? "var(--person)" : "var(--label-2)";
   return {human:"var(--person)", tool:"var(--tool)", gate:"var(--gate)"}[node.kind] || "var(--agent)";
 }
@@ -316,7 +334,20 @@ function layout(stageId) {
   return {items, portals:[...portals.values()], links};
 }
 
-function route(a, b, back, lanes) {
+function route(a, b, back, lanes, link = {}) {
+  // The corridor between the map (column 4) and the checks (column 5) carries the chains' links up and down.
+  const corridor = lane => X0 + CHECK_COL * W - 14 + (lane % 9) * 3;  // 28 px between column 4 and the checks
+  if (link.dotted) {  // step -> its first hook: up into the gap above the step's row, the corridor, the chain's own gap
+    const start = {x:X0 + a.col * W + W / 2 + half(a).x - 8, y:center(a).y - half(a).y}, end = anchor(b, "top");
+    const lane = lanes.down++, x = corridor(lane), y1 = center(a).y - H / 2 + 6, y2 = end.y - 8;
+    return {d:`M${start.x},${start.y} L${start.x},${y1} L${x},${y1} L${x},${y2} L${end.x},${y2} L${end.x},${end.y}`, label:{x, y:y1}};
+  }
+  if (link.toStep) {  // a consequence -> the step it leads to: right of the chains, over the top, down the corridor
+    const lane = lanes.out++, right = X0 + (OUTCOME_COL + 1) * W + 12 + lane * 10, top = 4 + lane * 2, x = corridor(lane + 1);
+    const start = anchor(a, "right"), end = anchor(b, "top"), y = center(b).y - H / 2 + 6;  // the gap above the step
+    return {d:`M${start.x},${start.y} L${right},${start.y} L${right},${top} L${x},${top} L${x},${y} L${end.x},${y} L${end.x},${end.y}`,
+            label:{x:right, y:start.y}};
+  }
   if (back && a.shape !== "portal" && b.shape !== "portal") {  // back up inside a stage, along an empty column
     const right = a.col > b.col, lane = lanes[right ? "right" : "left"]++;
     const gx = X0 + (right ? 3 : 1) * W + W / 2 + (right ? 1 : -1) * (lane * 14 - 28);
@@ -342,6 +373,58 @@ function route(a, b, back, lanes) {
   }
   const start = anchor(a, a.col < b.col ? "right" : "left"), end = anchor(b, "top");
   return {d:`M${start.x},${start.y} L${end.x},${start.y} L${end.x},${end.y}`, label:{x:(start.x + end.x) / 2, y:start.y - 8}};
+}
+
+// The hook checks of the expanded steps: column 5 holds the forks, column 6 what a "yes" leads to. A chain starts at
+// its step's row and goes down; the next chain starts below the last one.
+const CHECK_COL = 5, OUTCOME_COL = 6;
+function hookChains(items) {
+  const placed = Object.fromEntries(items.map(item => [item.id, item]));
+  const steps = items.filter(item => expanded.has(item.id)).sort((a, b) => a.row - b.row);
+  const nodes = [], links = [], outward = [];
+  let next = 0, count = 0;
+  for (const step of steps) {
+    let row = Math.max(step.row, next), previous = step, first = true;
+    for (const flow of HOOKFLOWS.filter(flow => flow.node === step.id)) {
+      const name = {id:`hook-${count++}`, shape:"pill", kind:"hookname", col:CHECK_COL, row, ru:flow.hook, en:flow.hook,
+                    info:{ru:flow.hook, en:flow.hook}};
+      nodes.push(name);
+      links.push({a:previous, b:name, label:null, back:false, dotted:first});
+      first = false;
+      row += 0.7;
+      let above = name;
+      for (const check of flow.checks) {
+        const fork = {id:`hook-${count++}`, shape:"fork", kind:"check", col:CHECK_COL, row, ru:check.ru, en:check.en,
+                      info:{ru:`${flow.hook}: ${check.ru}`, en:`${flow.hook}: ${check.en}`}};
+        const outcome = {id:`hook-${count++}`, kind:{deny:"gate", stop:"gate", note:"agent"}[check.yes.kind], col:OUTCOME_COL, row,
+                         ru:check.yes.ru, en:check.yes.en, info:{ru:check.yes.ru, en:check.yes.en}};
+        nodes.push(fork, outcome);
+        links.push({a:above, b:fork, label:above === name ? null : {ru:"нет", en:"no"}, back:false},
+                   {a:fork, b:outcome, label:{ru:"да", en:"yes"}, back:false});
+        if (check.yes.to) outward.push({from:outcome, to:check.yes.to});
+        above = fork;
+        row += 1;
+      }
+      const pass = {id:`hook-${count++}`, kind:"tool", col:CHECK_COL, row, ru:flow.pass.ru, en:flow.pass.en, info:{ru:flow.pass.ru, en:flow.pass.en}};
+      nodes.push(pass);
+      links.push({a:above, b:pass, label:{ru:"нет", en:"no"}, back:false});
+      if (flow.pass.to) outward.push({from:pass, to:flow.pass.to});
+      previous = pass;
+      row += 1;
+    }
+    next = row;
+  }
+  // What leads to a step: an arrow when the step is on this map, a link to its stage when it is not.
+  for (const {from, to} of outward) {
+    if (placed[to]) {
+      links.push({a:from, b:placed[to], label:null, back:false, toStep:true});
+    } else {
+      const stage = stageById[byId[to].stage];
+      from.ru += ` → ${stage.n}. ${stage.ru}`; from.en += ` → ${stage.n}. ${stage.en}`;
+      from.go = () => select(stage.id, true, "#stage-title");
+    }
+  }
+  return {nodes, links, rows: next};
 }
 
 // The whole path on one map: each stage a band in its colour, its rows one after another, every edge a real arrow.
@@ -382,22 +465,36 @@ function drawNode(layer, item) {
   const stroke = colour(item);
   const fill = {human:"var(--person)", gate:"var(--gate)", tool:"var(--tool)"}[item.kind];
   const background = fill ? `color-mix(in srgb, ${fill} 8%, var(--cell))` : item.kind === "end" ? "var(--fill)" : "var(--cell)";
+  if (item.shape === "pill") {
+    el("rect", {class:"shape", x:c.x - h.x, y:c.y - h.y, width:2 * h.x, height:2 * h.y, rx:h.y, fill:"var(--cell)", stroke:"var(--gate)", "stroke-width":1.4}, group);
+    const t = el("text", {x:c.x, y:c.y + 4, "text-anchor":"middle", style:"font-weight:600;fill:var(--gate)"}, group);
+    t.textContent = item[lang()];
+    group.setAttribute("aria-label", item[lang()]);
+    return;
+  }
   if (item.shape === "fork") {
     el("polygon", {class:"shape", points:`${c.x},${c.y - h.y} ${c.x + h.x},${c.y} ${c.x},${c.y + h.y} ${c.x - h.x},${c.y}`, fill:background, stroke, "stroke-width":1.6}, group);
   } else {
     el("rect", {class:"shape", x:c.x - h.x, y:c.y - h.y, width:BW, height:BH, rx:item.kind === "end" ? BH / 2 : 10, fill:background, stroke, "stroke-width":item.kind === "gate" ? 2.2 : 1.4}, group);
   }
-  const lines = wrap(item[lang()], item.shape === "fork" ? 17 : 22);
-  const t = el("text", {x:c.x, y:c.y - (lines.length - 1) * 8 + 4.5, "text-anchor":"middle"}, group);
-  lines.forEach((line, index) => { el("tspan", {x:c.x, dy:index ? 16 : 0}, t).textContent = line; });
-  if (item.hooks) {  // a hook stands at this step
-    const bx = c.x + h.x - 8, by = c.y - (item.shape === "fork" ? h.y - 6 : h.y);
-    el("circle", {cx:bx, cy:by, r:9, fill:"var(--gate)"}, group);
-    el("text", {x:bx, y:by + 4, "text-anchor":"middle", style:"fill:var(--on-badge);font-weight:700;font-size:11px"}, group).textContent = "H";
-  }
+  const check = item.kind === "check", step = check ? 14 : 16;
+  const lines = wrap(item[lang()], check ? 21 : item.shape === "fork" ? 17 : 22);
+  const t = el("text", {x:c.x, y:c.y - (lines.length - 1) * step / 2 + 4.5, "text-anchor":"middle", style:check ? "font-size:12px" : ""}, group);
+  lines.forEach((line, index) => { el("tspan", {x:c.x, dy:index ? step : 0}, t).textContent = line; });
   group.setAttribute("aria-label", item[lang()]);
-  group.addEventListener("click", () => show(item));
-  group.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); show(item); } });
+  const open = item.go || (() => show(item));
+  group.addEventListener("click", open);
+  group.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(); } });
+  if (item.hooks && HOOKFLOWS.some(flow => flow.node === item.id)) {  // a hook stands at this step: H opens its checks
+    const bx = c.x + h.x - 8, by = c.y - (item.shape === "fork" ? h.y - 6 : h.y), shown = expanded.has(item.id);
+    const toggle = el("g", {class:"hook-toggle", tabindex:0, role:"button", "data-step":item.id, "aria-expanded":String(shown),
+                            "aria-label":(lang() === "ru" ? "Проверки хуков: " : "Hook checks: ") + item[lang()]}, layer);
+    el("circle", {cx:bx, cy:by, r:shown ? 11 : 9, fill:"var(--gate)"}, toggle);
+    el("text", {x:bx, y:by + 4, "text-anchor":"middle", style:"fill:var(--on-badge);font-weight:700;font-size:11px"}, toggle).textContent = shown ? "−" : "H";
+    const flip = event => { event.stopPropagation(); shown ? expanded.delete(item.id) : expanded.add(item.id); draw(); };
+    toggle.addEventListener("click", flip);
+    toggle.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); flip(event); } });
+  }
 }
 
 function draw() {
@@ -422,7 +519,14 @@ function draw() {
     width = X0 * 2 + (last - first + 1) * W; height = Y0 * 2 + rows * H;
     svg.setAttribute("aria-label", `${stageById[current].n}. ${text(stageById[current])}`);
   }
+  const chains = hookChains(all);
+  if (chains.nodes.length) {  // the chains need their columns and maybe more rows: the map grows to hold them
+    const outward = chains.links.filter(link => link.toStep).length;
+    width = Math.max(width, X0 * 2 + (OUTCOME_COL + 1) * W + 12 + outward * 10 + 16 - first * W);
+    height = Math.max(height, Y0 * 2 + chains.rows * H);
+  }
   svg.setAttribute("width", width); svg.setAttribute("height", height); svg.setAttribute("viewBox", `${first * W} 0 ${width} ${height}`);
+  document.getElementById("panel").classList.toggle("wide", chains.nodes.length > 0);
   const bandLayer = el("g", {}, svg);
   for (const {stage, top, height: tall} of bands) {
     const tint = `var(--s${stage.n})`;
@@ -432,9 +536,11 @@ function draw() {
   }
   const marker = el("marker", {id:"arrow", viewBox:"0 0 10 10", refX:"9", refY:"5", markerWidth:"7", markerHeight:"7", orient:"auto-start-reverse"}, el("defs", {}, svg));
   el("path", {d:"M0,0 L10,5 L0,10 z", fill:"var(--label-2)"}, marker);
-  const edgeLayer = el("g", {}, svg), nodeLayer = el("g", {}, svg), lanes = {left:0, right:0};
-  for (const {a, b, label, back} of links) {
-    const path = route(a, b, back, lanes), group = el("g", {class:"edge" + (back ? " back" : ""), "data-from":a.id, "data-to":b.id}, edgeLayer);
+  const edgeLayer = el("g", {}, svg), nodeLayer = el("g", {}, svg), lanes = {left:0, right:0, out:0, down:0};
+  for (const link of [...links, ...chains.links]) {
+    const {a, b, label, back} = link;
+    const path = route(a, b, back, lanes, link);
+    const group = el("g", {class:"edge" + (back || link.dotted || link.toStep ? " back" : ""), "data-from":a.id, "data-to":b.id}, edgeLayer);
     el("path", {d:path.d, "marker-end":"url(#arrow)"}, group);
     if (label) {
       const backing = el("rect", {rx:4, fill:"var(--cell)"}, group);
@@ -444,7 +550,7 @@ function draw() {
       for (const [key, value] of Object.entries({x:box.x - 4, y:box.y - 1, width:box.width + 8, height:box.height + 2})) backing.setAttribute(key, value);
     }
   }
-  all.forEach(item => drawNode(nodeLayer, item));
+  [...all, ...chains.nodes].forEach(item => drawNode(nodeLayer, item));
 }
 
 function show(node) {

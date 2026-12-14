@@ -21,6 +21,7 @@ from test_support import HermeticTest  # noqa: E402
 
 import review_common  # noqa: E402
 import review_evidence  # noqa: E402
+import review_gate  # noqa: E402
 
 PAGE = REPOSITORY / "docs" / "pipeline.html"
 CYRILLIC = re.compile("[Ѐ-ӿ]")
@@ -123,6 +124,27 @@ class PipelinePageTest(HermeticTest):
                 self.assertIsNotNone(button, f"no view button {view}")
                 self.assertRegex(button.group(1), r'<span lang="ru">[^<]+</span><span lang="en">[^<]+</span>')
 
+    def test_each_step_shows_the_checks_of_every_hook_it_has(self):
+        nodes = {node["id"]: node for node in self.model["nodes"]}
+        shown = defaultdict(set)
+        for flow in self.model["hookflows"]:
+            shown[flow["node"]].add(flow["hook"])
+            for outcome in [check["yes"] for check in flow["checks"]] + [flow["pass"]]:
+                with self.subTest(node=flow["node"], hook=flow["hook"], outcome=outcome["en"]):
+                    self.assertIn(outcome.get("to", flow["node"]), nodes, "a check leads to a step that is not on the page")
+                    self.assertIn(outcome.get("kind", "deny"), ("deny", "stop", "note"))
+            for text in [*flow["checks"], *[check["yes"] for check in flow["checks"]], flow["pass"]]:
+                with self.subTest(text=text["ru"][:40]):
+                    self.assertTrue(text["ru"].strip() and text["en"].strip())
+                    self.assertFalse(CYRILLIC.search(text["en"]), text["en"])
+        registered = {node_id: {hook["script"] for hook in node.get("hooks", [])} for node_id, node in nodes.items()}
+        self.assertEqual(dict(shown), {node_id: scripts for node_id, scripts in registered.items() if scripts})
+
+    def test_the_gate_time_limit_on_the_page_is_the_codes(self):
+        gate = next(flow for flow in self.model["hookflows"] if flow["hook"] == "review_gate.py")
+        self.assertIn(f"{review_gate.DEADLINE} с", gate["checks"][-1]["ru"])
+        self.assertIn(f"{review_gate.DEADLINE} s", gate["checks"][-1]["en"])
+
     def test_the_page_needs_no_network(self):
         self.assertNotRegex(self.text, r"<script[^>]+src=|<link[^>]+stylesheet|(?:src|href)=\"https?:|url\(\s*['\"]?https?:")
 
@@ -130,7 +152,7 @@ class PipelinePageTest(HermeticTest):
         """A json.dumps(indent=...) rewrite turns a small edit into a diff of the whole model: a stage, an edge and an
         issue stay on one line each, and a node starts its own line."""
         lines = [line.strip().rstrip(",") for line in self.text.splitlines()]
-        for kind in ("stages", "edges", "issues"):
+        for kind in ("stages", "edges", "issues", "hookflows"):
             for entry in self.model[kind]:
                 with self.subTest(kind=kind, entry=str(entry)[:40]):
                     self.assertIn(json.dumps(entry, ensure_ascii=False), lines)
