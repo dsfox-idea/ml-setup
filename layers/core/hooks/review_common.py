@@ -786,6 +786,10 @@ class VcsAdapter:
         """(the head commit the PR has, the command that merges it)."""
         raise NotImplementedError(f"{self.names[0] if self.names else 'this system'}: merge is not supported")
 
+    def backlog(self, root: Path, title: str, body: Path) -> str:
+        """Files a review finding as a task of the project's backlog and returns its address."""
+        raise NotImplementedError(f"{self.names[0] if self.names else 'this system'}: no backlog")
+
 
 class GitAdapter(VcsAdapter):
     names = ("git", "gh")
@@ -862,6 +866,16 @@ class GitAdapter(VcsAdapter):
         created = self._checked(run(["gh", "pr", "create", "--head", branch, "--base", default, "--title", title,
                                      "--body-file", str(body)], root, 120), "gh pr create")
         self.mark_published(root, branch)
+        return created.splitlines()[-1] if created else ""
+
+    BACKLOG_LABEL = "follow-up"
+
+    def backlog(self, root: Path, title: str, body: Path) -> str:
+        """A GitHub issue labelled follow-up; the label is made when the repository has none yet."""
+        run(["gh", "label", "create", self.BACKLOG_LABEL, "--color", "C5DEF5", "--description",
+             "A review finding moved to the backlog"], root, 60)  # fails harmlessly when it exists
+        created = self._checked(run(["gh", "issue", "create", "--title", title, "--label", self.BACKLOG_LABEL,
+                                     "--body-file", str(body)], root, 120), "gh issue create")
         return created.splitlines()[-1] if created else ""
 
     PUBLISHED_MARK = "ml-setup-published"

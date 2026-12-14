@@ -505,8 +505,8 @@ class TestsFailOnBaseTest(HermeticTest):
 
 
 class ReviewRoundsTest(HermeticTest):
-    """Two rounds: a full review, then one of the changes since it with the earlier findings to check. A third one
-    only on the person's decision (--extra-round), also when the second left a P0-P1 open; the rest goes to follow-ups."""
+    """Rounds: a full review, then each one reads the changes since the last with its findings to check. From the second
+    round on what stays open goes to the backlog (see PublishTest); a later commit gets its round without asking."""
 
     real_programs = ("git",)
 
@@ -546,10 +546,10 @@ class ReviewRoundsTest(HermeticTest):
         git("add", "-A", cwd=self.work)
         git("commit", "-qm", name, cwd=self.work)
 
-    def review(self, extra_round: str | None = None, large_diff: str | None = None) -> int:
+    def review(self, large_diff: str | None = None) -> int:
         cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
         with contextlib.redirect_stdout(io.StringIO()) as out:
-            code = cli.review(self.requirements, extra_round=extra_round, large_diff=large_diff)
+            code = cli.review(self.requirements, large_diff=large_diff)
         self.output = out.getvalue()
         return code
 
@@ -643,7 +643,7 @@ class ReviewRoundsTest(HermeticTest):
         # A reviewer that reports nothing about the files it opened (Claude): no claim either way.
         del reviewer.skills_read
         self.commit("d.py", "third = 3\n")
-        self.review(extra_round="a reviewer that reports no reads")
+        self.review()
         self.assertNotIn("skills_read", self.receipt())
         summary = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).verdict().summary
         self.assertFalse(any("скилл" in line for line in summary))
@@ -659,30 +659,19 @@ class ReviewRoundsTest(HermeticTest):
         self.assertEqual(self.review(), 0)
         self.assertEqual(self.receipt()["round"], 2)
 
-    def test_a_third_round_is_refused_when_the_second_left_nothing_blocking(self):
-        self.commit("b.py", "first = 1\n")
-        self.review()
-        self.commit("c.py", "second = 2\n")
-        self.answers.append({"summary": "s", "findings": [finding("P3", title="a nit")]})
-        self.review()
-        self.assertIn("a nit", self.output, "the second round lists what goes to follow-ups")
-        self.commit("d.py", "third = 3\n")
-        with self.assertRaisesRegex(review_evidence.EvidenceError, "третий круг"):
-            self.review()
-
-    def test_a_blocker_left_by_the_second_round_goes_to_the_person_before_a_third(self):
+    def test_a_commit_after_the_second_round_gets_a_third_without_asking(self):
         self.commit("b.py", "first = 1\n")
         self.review()
         self.commit("c.py", "second = 2\n")
         self.answers.append({"summary": "s", "findings": [finding("P1", title="a blocker", confirmed=True)]})
         self.review()
-        self.assertIn("до новых коммитов", self.output, "the person decides while dispute still works on this HEAD")
+        self.assertIn("в бэклог", self.output, "the second round says publish files what it leaves")
+        self.assertNotIn("пользовател", self.output)
         self.commit("c.py", "second = 3\n")
-        with self.assertRaisesRegex(review_evidence.EvidenceError, "#1 P1") as refused:
-            self.review()
-        self.assertIn("пользовател", str(refused.exception))
-        self.review(extra_round="the user agreed to check the fix")
-        self.assertIn("a blocker", self.calls[2][0])
+        self.review()
+        self.assertEqual(self.receipt()["round"], 3)
+        self.assertIn("a blocker", self.calls[2][0], "the third round checks the fix of the second's blocker")
+        self.assertNotIn("extra-round", review_evidence.EvidenceCommands.PUBLISH_RULES)
 
     def test_an_open_blocker_of_the_first_round_is_run_again_in_the_second(self):
         self.commit("b.py", "first = 1\n")
@@ -771,18 +760,17 @@ class ReviewRoundsTest(HermeticTest):
         # A long reason for a large diff takes the description's room, not the findings'.
         self.commit("d.py", "third = 3\n")
         self.answers.append({"completed": True, "summary": "s", "findings": [finding(priority="P1", title="open", confirmed=True)]})
-        self.review(extra_round="one more")
+        self.review()
         self.commit("e.py", "".join(f"value_{index} = {index}\n" for index in range(900)))
-        self.review(extra_round="fix", large_diff="why " * 5000)
+        self.review(large_diff="why " * 5000)
         self.assertIn("1. P1 a.py:1 open", review_common.ReviewPrompt("c").render(self.calls[-1][0], "diff", runs=False))
 
     def test_a_module_moved_to_a_test_file_is_not_a_change_of_tests_alone(self):
         self.two_clean_rounds()
         git("mv", "c.py", "test_c.py", cwd=self.work)
         git("commit", "-qm", "move", cwd=self.work)
-        with self.assertRaisesRegex(review_evidence.EvidenceError, "--extra-round"):
-            self.review()
-        self.assertEqual(len(self.calls), 2)
+        self.review()
+        self.assertEqual(len(self.calls), 3, "the moved module got a round of its own")
 
     def test_tests_alone_that_take_a_pr_over_the_limit_need_the_reason_too(self):
         self.two_clean_rounds()
@@ -793,15 +781,6 @@ class ReviewRoundsTest(HermeticTest):
         self.assertEqual(self.review(large_diff="a generated test table"), 0)
         self.assertEqual(len(self.calls), 2, "the receipt of the last round is reused")
         self.assertEqual(self.receipt()["large_diff"], "a generated test table")
-
-    def test_an_extra_round_runs_with_its_reason_on_record(self):
-        self.two_clean_rounds()
-        self.commit("d.py", "third = 3\n")
-        self.review(extra_round="required CI failed on Windows")
-        self.assertEqual(len(self.calls), 3)
-        repository = review_evidence.Repository(self.work)
-        verdict = review_evidence.Evidence(repository, self.store).verdict(("review",))
-        self.assertTrue(any("required CI failed on Windows" in warning for warning in verdict.warnings), verdict.warnings)
 
     def test_a_large_change_reviewed_with_a_reason_shows_it(self):
         self.commit("big.py", "".join(f"value_{index} = {index}\n" for index in range(900)))
@@ -1197,6 +1176,10 @@ class PublishTest(HermeticTest):
         self.published = []
         self.enterContext(mock.patch.object(review_common.GitAdapter, "publish",
                                             lambda adapter, root, title, body: self.published.append((title, body.read_text())) or "https://x/pull/1"))
+        self.issues = []
+        self.enterContext(mock.patch.object(review_common.GitAdapter, "backlog",
+                                            lambda adapter, root, title, body: self.issues.append((title, body.read_text()))
+                                            or f"https://x/issues/{len(self.issues)}"))
 
     @staticmethod
     def unit_test(value: int) -> str:
@@ -1212,7 +1195,7 @@ class PublishTest(HermeticTest):
         cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = cli.publish([[sys.executable, "-m", "unittest"]], description or self.description,
-                               options.get("title"), None, None, None)
+                               options.get("title"), None, None)
         self.output = out.getvalue()
         return code
 
@@ -1225,6 +1208,40 @@ class PublishTest(HermeticTest):
         self.assertIn("f returns 2.", body)
         self.assertIn("## Follow-ups", body)
         self.assertIn("P2 a.py:1 a nicety", body)
+
+    def test_findings_left_after_two_rounds_go_to_the_backlog_and_the_pr_is_published(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="breaks callers", confirmed=True)]})
+        self.assertEqual(self.publish(), 1, "the first round's blocker stops it")
+        self.assertEqual(self.issues, [])
+        self.commit({"m.py": "def f():\n    return 2  # fixed\n"})
+        self.answers.append({"completed": True, "summary": "still", "findings": [finding("P1", title="still breaks", confirmed=True)]})
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual([title for title, _ in self.issues], ["[P1] still breaks"])
+        self.assertIn("review round 2", self.issues[0][1])
+        title, body = self.published[-1]
+        self.assertIn("still breaks: https://x/issues/1", body)
+        verdict = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).verdict(("test", "review"))
+        self.assertTrue(verdict.passed, verdict.problems)
+
+    def test_follow_ups_go_to_the_backlog_once(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "ok", "findings": [finding("P2", title="a nicety"), finding("P3", title="a nit")]})
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual([title for title, _ in self.issues], ["[P2] a nicety", "[P3] a nit"])
+        self.assertIn("a nicety: https://x/issues/1", self.published[-1][1])
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(len(self.issues), 2, "a second publish filed the same findings again")
+
+    def test_without_a_backlog_the_findings_stay_in_the_description(self):
+        self.enterContext(mock.patch.object(review_common.GitAdapter, "backlog", side_effect=RuntimeError("gh: offline")))
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="breaks callers", confirmed=True)]})
+        self.publish()
+        self.commit({"m.py": "def f():\n    return 2  # fixed\n"})
+        self.answers.append({"completed": True, "summary": "still", "findings": [finding("P1", title="still breaks", confirmed=True)]})
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertIn("- P1 a.py:1 still breaks\n", self.published[-1][1] + "\n")
 
     def test_a_second_publish_reuses_the_passing_test_run(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
@@ -1327,7 +1344,7 @@ class PublishTest(HermeticTest):
         self.task.declare_exception("rename only")
         cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
         with self.assertRaises(review_evidence.EvidenceError), contextlib.redirect_stdout(io.StringIO()):
-            cli.publish([[sys.executable, "-m", "unittest"]], None, None, None, None, None)
+            cli.publish([[sys.executable, "-m", "unittest"]], None, None, None, None)
 
     def test_merge_checks_the_head_the_pr_has(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
