@@ -118,11 +118,13 @@ class Repository:
         return run(["git", "merge-base", "--is-ancestor", old, "HEAD"], self.root, 30).returncode == 0
 
     def rounds_key(self, base: str) -> str | None:
-        """Which review rounds a review belongs to: those of this repository from the same merge base (git only)."""
+        """Which review rounds a review belongs to: those of this repository's branch from the same merge base (git
+        only). The branch counts: a branch started from a reviewed one is a PR of its own, its first round is 1."""
         if not isinstance(self.adapter, GitAdapter):
             return None
         merge = run(["git", "merge-base", base, "HEAD"], self.root, 60).stdout.strip()
-        return hashlib.sha256(f"{self.root}\n{merge}".encode()).hexdigest() if merge else None
+        branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], self.root, 30).stdout.strip()
+        return hashlib.sha256(f"{self.root}\n{merge}\n{branch}".encode()).hexdigest() if merge else None
 
 
 MAX_ROUNDS = 2  # from this round on, P0-P1 do not stop publish: it files them in the backlog (see publish)
@@ -335,6 +337,13 @@ class ReceiptStore:
 
     def add_round(self, key: str, entry: dict) -> None:
         self._write(self.root / "rounds" / f"{key}.json", {"rounds": [*self.rounds(key), entry]})
+
+    def backlog(self, key: str) -> list[dict]:
+        """The findings a PR's rounds filed in the backlog: priority, file, line, title and the task's address."""
+        return (self._read(self.root / "backlog" / f"{key}.json") or {}).get("backlog", [])
+
+    def add_backlog(self, key: str, entry: dict) -> None:
+        self._write(self.root / "backlog" / f"{key}.json", {"backlog": [*self.backlog(key), entry]})
 
 
 @dataclass
@@ -678,32 +687,52 @@ class EvidenceCommands:
             text += tr("\n\nАгент начал правки без утвержденных ТЗ и плана, заявив, что изменение не меняет поведение: {reason}. Проверь это утверждение: изменение поведения без ТЗ — находка.", reason=exception)
         return text
 
+    @staticmethod
+    def _follow_ups(receipt: dict) -> list[int]:
+        """The findings that do not block and that nobody disputed as false: they go to the backlog."""
+        return [index for index, item in enumerate(receipt.get("findings", []), 1)
+                if not blocks(item) and str(index) not in receipt.get("disputes", {})]
+
+    def _filed(self, receipt: dict) -> list[dict]:
+        """What this PR has in the backlog so far: kept per PR (its rounds), so a later round does not drop it."""
+        key = self.repository.rounds_key(receipt.get("base", "")) if receipt.get("base") else None
+        return self.store.backlog(key) if key else list(receipt.get("backlog_entries", []))
+
     def _backlog(self, receipt: dict, indexes: list[int]) -> None:
-        """Files these findings of the review as backlog tasks, once each (a second publish finds them in the
-        receipt). A P0-P1 among them is marked as moved there, so it no longer holds the merge. Without a backlog the
-        finding stays a line of the PR description."""
+        """Files these findings of the review as backlog tasks, once each per PR: each is written down as soon as it is
+        filed. A P0-P1 among them is marked as moved there, so it no longer holds the merge. Without a backlog (no
+        issues for this system, gh failing or out of reach) the finding stays a line of the PR description."""
         if not indexes:
             return
-        filed = receipt.setdefault("backlog", {})
+        key = self.repository.rounds_key(receipt.get("base", "")) if receipt.get("base") else None
+        filed = {(entry["priority"], entry["file"], entry["title"]): entry for entry in self._filed(receipt)}
+        links = []
         for index in indexes:
             item = receipt["findings"][index - 1]
-            if str(index) not in filed:
+            entry = filed.get((item["priority"], item["file"], item["title"]))
+            if entry is None:
                 text = (f"{item['body']}\n\n- Priority: {item['priority']}\n- Where: `{item['file']}:{item['line']}`\n"
                         f"- From: review round {receipt.get('round', 1)} of {receipt['head'][:10]}, filed by publish.\n")
+                url = ""
                 with tempfile.TemporaryDirectory() as folder:
                     body = Path(folder) / "issue.md"
                     body.write_text(text, encoding="utf-8")
                     try:
-                        filed[str(index)] = self.repository.adapter.backlog(
-                            self.repository.root, f"[{item['priority']}] {item['title']}", body)
-                    except (RuntimeError, NotImplementedError) as error:
-                        log(f"backlog #{index}: {error}")
-                        filed[str(index)] = ""
+                        url = self.repository.adapter.backlog(self.repository.root, f"[{item['priority']}] {item['title']}", body)
+                    except Exception as error:  # noqa: BLE001 - a backlog out of reach leaves the line in the PR description
+                        log(f"backlog #{index}: {type(error).__name__}: {error}")
+                entry = {"priority": item["priority"], "file": item["file"], "line": item["line"], "title": item["title"], "url": url}
+                filed[(item["priority"], item["file"], item["title"])] = entry
+                if key:
+                    self.store.add_backlog(key, entry)
+                else:
+                    receipt.setdefault("backlog_entries", []).append(entry)
+                    self.store.put_review(receipt)
             if blocks(item):
-                receipt.setdefault("disputes", {})[str(index)] = tr("в бэклог: {where}", where=filed[str(index)] or tr("описание PR"))
-        self.store.put_review(receipt)
-        links = [url for url in (filed.get(str(index)) for index in indexes) if url]
-        print(tr("в бэклог: {links}", links=", ".join(links) or tr("описание PR")))
+                receipt.setdefault("disputes", {})[str(index)] = tr("в бэклог: {where}", where=entry["url"] or tr("описание PR"))
+                self.store.put_review(receipt)
+            links.append(entry["url"])
+        print(tr("в бэклог: {links}", links=", ".join(url for url in links if url) or tr("описание PR")))
 
     def dispute(self, number: int, reason: str) -> int:
         if not reason.strip():
@@ -769,6 +798,8 @@ class EvidenceCommands:
         elif self.review(requirements, None, large_diff) != 0:
             receipt = self.store.review_by_digest(self.store.review_pointer(self.repository.head())["digest"]) or {}
             if receipt.get("round", 1) < MAX_ROUNDS:
+                # The round's P2-P3 are filed now: the next round reads only the fix and would not list them again.
+                self._backlog(receipt, self._follow_ups(receipt))
                 print(tr("publish остановлен: в ревью есть P0–P1 (список выше)"))
                 return 1
             # Two rounds are the limit: what they leave goes to the backlog, nobody is asked.
@@ -780,14 +811,12 @@ class EvidenceCommands:
             return 1
         head = self.repository.head()
         receipt = self.store.review_by_digest(self.store.review_pointer(head)["digest"]) or {}
-        self._backlog(receipt, [index for index, item in enumerate(receipt.get("findings", []), 1) if not blocks(item)])
+        self._backlog(receipt, self._follow_ups(receipt))
         text = (description or requirements).read_text(encoding="utf-8", errors="replace").strip()
         heading = next((line.lstrip("#").strip() for line in text.splitlines() if line.strip()), "")
-        backlog = receipt.get("backlog", {})
-        follow_ups = [f"- {item['priority']} {item['file']}:{item['line']} {item['title']}"
-                      + (f": {backlog[str(index)]}" if backlog.get(str(index)) else "")
-                      for index, item in enumerate(receipt.get("findings", []), 1)
-                      if not blocks(item) or str(index) in backlog]
+        # Every round's backlog of this PR, not only the last one's: an update keeps the earlier links.
+        follow_ups = [f"- {entry['priority']} {entry['file']}:{entry['line']} {entry['title']}"
+                      + (f": {entry['url']}" if entry.get("url") else "") for entry in self._filed(receipt)]
         body = text + ("\n\n## Follow-ups\n\n" + "\n".join(follow_ups) if follow_ups else "") + "\n"
         with tempfile.TemporaryDirectory() as folder:
             body_file = Path(folder) / "body.md"

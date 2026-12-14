@@ -1234,7 +1234,8 @@ class PublishTest(HermeticTest):
         self.assertEqual(len(self.issues), 2, "a second publish filed the same findings again")
 
     def test_without_a_backlog_the_findings_stay_in_the_description(self):
-        self.enterContext(mock.patch.object(review_common.GitAdapter, "backlog", side_effect=RuntimeError("gh: offline")))
+        self.enterContext(mock.patch.object(review_common.GitAdapter, "backlog",
+                                            side_effect=subprocess.TimeoutExpired(["gh", "issue", "create"], 120)))
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="breaks callers", confirmed=True)]})
         self.publish()
@@ -1242,6 +1243,41 @@ class PublishTest(HermeticTest):
         self.answers.append({"completed": True, "summary": "still", "findings": [finding("P1", title="still breaks", confirmed=True)]})
         self.assertEqual(self.publish(), 0, self.output)
         self.assertIn("- P1 a.py:1 still breaks\n", self.published[-1][1] + "\n")
+
+    def test_a_branch_started_from_a_reviewed_one_begins_at_round_one(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.assertEqual(self.publish(), 0, self.output)
+        git("checkout", "-q", "-b", "next", cwd=self.work)
+        self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(3)})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="breaks callers", confirmed=True)]})
+        self.assertEqual(self.publish(), 1, "the new branch's first round went to the backlog")
+        self.assertEqual(self.issues, [])
+
+    def test_follow_ups_of_a_stopped_first_round_are_filed_and_kept(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [
+            finding("P1", title="breaks callers", confirmed=True), finding("P2", title="a nicety")]})
+        self.assertEqual(self.publish(), 1)
+        self.assertEqual([title for title, _ in self.issues], ["[P2] a nicety"])
+        self.commit({"m.py": "def f():\n    return 2  # fixed\n"})
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertIn("a nicety: https://x/issues/1", self.published[-1][1], "the second round does not list it again")
+        self.commit({"m.py": "def f():\n    return 2  # fixed twice\n"})
+        self.publish()
+        self.assertIn("a nicety: https://x/issues/1", self.published[-1][1], "an update of the PR dropped the earlier link")
+
+    def test_a_disputed_finding_is_not_filed(self):
+        # An unconfirmed P1 does not block, so it would go to the backlog; the agent disputes it as false first.
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="not a bug", confirmed=False)]})
+        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.test([sys.executable, "-m", "unittest"], None, 600, None)
+            cli.review(self.task.path("spec"))
+            cli.dispute(1, "the reviewer misread the contract")
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.issues, [])
+        self.assertNotIn("not a bug", self.published[-1][1])
 
     def test_a_second_publish_reuses_the_passing_test_run(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
