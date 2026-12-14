@@ -118,14 +118,16 @@ class Repository:
         return run(["git", "merge-base", "--is-ancestor", old, "HEAD"], self.root, 30).returncode == 0
 
     def rounds_key(self, base: str) -> str | None:
-        """Which review rounds a review belongs to: those of this repository from the same merge base (git only)."""
+        """Which review rounds a review belongs to: those of this repository's branch from the same merge base (git
+        only). The branch counts: a branch started from a reviewed one is a PR of its own, its first round is 1."""
         if not isinstance(self.adapter, GitAdapter):
             return None
         merge = run(["git", "merge-base", base, "HEAD"], self.root, 60).stdout.strip()
-        return hashlib.sha256(f"{self.root}\n{merge}".encode()).hexdigest() if merge else None
+        branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], self.root, 30).stdout.strip()
+        return hashlib.sha256(f"{self.root}\n{merge}\n{branch}".encode()).hexdigest() if merge else None
 
 
-MAX_ROUNDS = 2  # a full review and one of the changes made after it; more only with --extra-round (see review)
+MAX_ROUNDS = 2  # from this round on, P0-P1 do not stop publish: it files them in the backlog (see publish)
 SPLIT_LINES = 800  # a diff above this many changed lines of code is not reviewed without --large-diff REASON
 REVIEW_SECONDS = 1800  # a review run from the command line: no hook limit, and Codex reviews with high effort
 TEST_FILE = re.compile(r"(^|/)(tests?/|__tests__/|spec/|test_[^/]*$|[^/]*_(test|spec)\.[A-Za-z]+$|[^/]*\.(test|spec)\.[A-Za-z]+$)")
@@ -336,6 +338,13 @@ class ReceiptStore:
     def add_round(self, key: str, entry: dict) -> None:
         self._write(self.root / "rounds" / f"{key}.json", {"rounds": [*self.rounds(key), entry]})
 
+    def backlog(self, key: str) -> list[dict]:
+        """The findings a PR's rounds filed in the backlog: priority, file, line, title and the task's address."""
+        return (self._read(self.root / "backlog" / f"{key}.json") or {}).get("backlog", [])
+
+    def add_backlog(self, key: str, entry: dict) -> None:
+        self._write(self.root / "backlog" / f"{key}.json", {"backlog": [*self.backlog(key), entry]})
+
 
 @dataclass
 class Verdict:
@@ -410,9 +419,6 @@ class Evidence:
         if receipt.get("large_diff"):
             verdict.warnings.append(tr("дифф больше {split_lines} строк кода не разделен: {reason}", split_lines=SPLIT_LINES,
                                        reason=receipt["large_diff"]))
-        if receipt.get("extra_round"):
-            verdict.warnings.append(tr("дополнительный круг ревью {round}: {reason}", round=receipt.get("round"),
-                                       reason=receipt["extra_round"]))
         stated = stated_reason(self.store, head)
         if stated and receipt.get("behavior_reason") != stated:
             verdict.problems.append(tr("ревьюер не проверял довод «{stated}» (--no-behavior-change): запусти review еще раз", stated=stated))
@@ -506,8 +512,7 @@ class EvidenceCommands:
                                     default=self.repository.default_base()))
         return self.repository.adapter.resolve(self.repository.root, base)
 
-    def review(self, requirements: Path, base: str | None = None, extra_round: str | None = None,
-               large_diff: str | None = None) -> int:
+    def review(self, requirements: Path, base: str | None = None, large_diff: str | None = None) -> int:
         """Reviews the whole diff from the publication base. An earlier base (after a push the diff from the
         publication base is empty) must hold every commit not yet in the publication base: a base chosen by the agent
         could hide commits."""
@@ -552,8 +557,6 @@ class EvidenceCommands:
             # example the first one after receipts began to record `completed`) restarts the count.
             previous = {**previous, "round": earlier.get("round", previous["round"])}
         if previous and earlier is not None and previous["round"] >= MAX_ROUNDS:
-            open_blocking = [(index, item) for index, item in enumerate(earlier["findings"], 1)
-                             if blocks(item) and str(index) not in earlier.get("disputes", {})]
             delta = self.repository.patch_between(previous["head"])
             # A rename names only its new path: a module moved to a test file is not a change of tests alone.
             if delta.parts and all(TEST_FILE.search(name) for name in delta.files) and \
@@ -561,18 +564,6 @@ class EvidenceCommands:
                 # Tests alone changed since: the round that reviewed the code stands for this HEAD too.
                 return self._reuse(earlier, head, base, tr("после круга {round} менялись только тесты и документы", round=previous['round']),
                                    large, patches.digest())
-            if open_blocking and not (extra_round and extra_round.strip()):
-                # Two rounds are the limit: what they leave open is the person's call, not another automatic round.
-                raise EvidenceError(
-                    tr("круги ревью исчерпаны: круг {round} (HEAD {head}) оставил P0–P1. Исправление проверит только еще один "
-                       "круг по решению пользователя: review --extra-round '<решение пользователя>':\n", round=previous["round"],
-                       head=previous["head"][:10])
-                    + "\n".join(f"- #{index} {item['priority']} {item['file']}:{item['line']} {item['title']}" for index, item in open_blocking))
-            if not open_blocking and not (extra_round and extra_round.strip()):
-                raise EvidenceError(
-                    tr("третий круг ревью не нужен: круг {round} (HEAD {head}) не оставил блокирующих находок. Публикуй его HEAD, а новые изменения вынеси в отдельный PR, или, если без них нельзя, запусти review --extra-round '<почему>'; P2/P3 — в доработки:\n", round=previous["round"],
-                       head=previous["head"][:10])
-                    + "\n".join(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}" for item in earlier["findings"]))
         reviewed, requirements_text = patches, self._requirements(requirements, head)
         if large:
             # First: the reviewer sees only the start of a long description.
@@ -624,7 +615,6 @@ class EvidenceCommands:
             **observed,
             "large_diff": large,
             "round": number,
-            "extra_round": (extra_round or "").strip() if number > MAX_ROUNDS else "",
             # A rerun that failed proved nothing: the next `review` of the same diff runs again.
             "proof_problem": not settled(reviewer.warnings),
             "behavior_reason": stated_reason(self.store, head),
@@ -645,11 +635,9 @@ class EvidenceCommands:
             print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']}{f' [{mark}]' if mark else ''}\n   {item['body']}")
         follow_ups = [item for item in receipt["findings"] if not blocks(item)]
         if number >= MAX_ROUNDS and any(blocks(item) for item in receipt["findings"]):
-            # dispute works on this HEAD's receipt: the person decides before a new commit moves HEAD.
-            print(tr("Круги ревью исчерпаны, а P0–P1 остались. Покажи их пользователю до новых коммитов: по его решению "
-                     "оспорь (dispute N --reason) или исправь и запусти review --extra-round '<решение пользователя>'."))
+            print(tr("Это круг {round}: оставшиеся P0–P1 publish заведет задачами в бэклог и опубликует PR, без вопроса человеку.", round=number))
         if follow_ups:
-            print(tr("Доработки (в описание PR; в этом PR их не исправляй, новый круг ради них не нужен):"))
+            print(tr("Доработки (publish заведет их задачами в бэклог; в этом PR их не исправляй, новый круг ради них не нужен):"))
             for item in follow_ups:
                 print(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}")
         print(f"round {number}; receipt {path}")
@@ -699,6 +687,53 @@ class EvidenceCommands:
             text += tr("\n\nАгент начал правки без утвержденных ТЗ и плана, заявив, что изменение не меняет поведение: {reason}. Проверь это утверждение: изменение поведения без ТЗ — находка.", reason=exception)
         return text
 
+    @staticmethod
+    def _follow_ups(receipt: dict) -> list[int]:
+        """The findings that do not block and that nobody disputed as false: they go to the backlog."""
+        return [index for index, item in enumerate(receipt.get("findings", []), 1)
+                if not blocks(item) and str(index) not in receipt.get("disputes", {})]
+
+    def _filed(self, receipt: dict) -> list[dict]:
+        """What this PR has in the backlog so far: kept per PR (its rounds), so a later round does not drop it."""
+        key = self.repository.rounds_key(receipt.get("base", "")) if receipt.get("base") else None
+        return self.store.backlog(key) if key else list(receipt.get("backlog_entries", []))
+
+    def _backlog(self, receipt: dict, indexes: list[int]) -> None:
+        """Files these findings of the review as backlog tasks, once each per PR: each is written down as soon as it is
+        filed. A P0-P1 among them is marked as moved there, so it no longer holds the merge. Without a backlog (no
+        issues for this system, gh failing or out of reach) the finding stays a line of the PR description."""
+        if not indexes:
+            return
+        key = self.repository.rounds_key(receipt.get("base", "")) if receipt.get("base") else None
+        filed = {(entry["priority"], entry["file"], entry["title"]): entry for entry in self._filed(receipt)}
+        links = []
+        for index in indexes:
+            item = receipt["findings"][index - 1]
+            entry = filed.get((item["priority"], item["file"], item["title"]))
+            if entry is None:
+                text = (f"{item['body']}\n\n- Priority: {item['priority']}\n- Where: `{item['file']}:{item['line']}`\n"
+                        f"- From: review round {receipt.get('round', 1)} of {receipt['head'][:10]}, filed by publish.\n")
+                url = ""
+                with tempfile.TemporaryDirectory() as folder:
+                    body = Path(folder) / "issue.md"
+                    body.write_text(text, encoding="utf-8")
+                    try:
+                        url = self.repository.adapter.backlog(self.repository.root, f"[{item['priority']}] {item['title']}", body)
+                    except Exception as error:  # noqa: BLE001 - a backlog out of reach leaves the line in the PR description
+                        log(f"backlog #{index}: {type(error).__name__}: {error}")
+                entry = {"priority": item["priority"], "file": item["file"], "line": item["line"], "title": item["title"], "url": url}
+                filed[(item["priority"], item["file"], item["title"])] = entry
+                if key:
+                    self.store.add_backlog(key, entry)
+                else:
+                    receipt.setdefault("backlog_entries", []).append(entry)
+                    self.store.put_review(receipt)
+            if blocks(item):
+                receipt.setdefault("disputes", {})[str(index)] = tr("в бэклог: {where}", where=entry["url"] or tr("описание PR"))
+                self.store.put_review(receipt)
+            links.append(entry["url"])
+        print(tr("в бэклог: {links}", links=", ".join(url for url in links if url) or tr("описание PR")))
+
     def dispute(self, number: int, reason: str) -> int:
         if not reason.strip():
             raise EvidenceError("a dispute needs a reason the user can read")
@@ -715,13 +750,13 @@ class EvidenceCommands:
 
     PUBLISH_RULES = (
         "publish: тесты на HEAD и на базе → ревью диффа (требования — ТЗ запуска или --description) → при "
-        "подтвержденных P0–P1 остановка со списком: исправь и запусти publish снова (второй круг смотрит только "
-        "изменения) или, по решению человека, dispute N --reason → иначе push ветки и готовый PR (открытый PR "
-        "обновляется). P2 и P3 уходят в доработки описания PR. Мерж — только по просьбе человека: review_evidence.py "
-        "merge <номер>."
+        "подтвержденных P0–P1 в первом круге остановка со списком: исправь и запусти publish снова (второй круг "
+        "смотрит только изменения) → P0–P1, оставшиеся после второго круга, и все P2–P3 заводятся задачами в бэклог "
+        "(GitHub issue на находку) → push ветки и готовый PR (открытый PR обновляется). Мерж — только по просьбе "
+        "человека: review_evidence.py merge <номер>."
     )
 
-    def publish(self, runners: list[list[str]], description: Path | None, title: str | None, extra_round: str | None,
+    def publish(self, runners: list[list[str]], description: Path | None, title: str | None,
                 large_diff: str | None, no_behavior_change: str | None) -> int:
         """Tests, review and the PR in one command; stops at the first step that is not through."""
         print(tr(self.PUBLISH_RULES) + "\n")
@@ -760,19 +795,28 @@ class EvidenceCommands:
         reviewed = self.store.review_by_digest(pointer["digest"]) if pointer else None
         if earlier.passed and reviewed and reviewed.get("requirements_sha") == hashlib.sha256(requirements.read_bytes()).hexdigest():
             print(tr("ревью этого HEAD по этим требованиям уже есть: публикую без нового круга"))
-        elif self.review(requirements, None, extra_round, large_diff) != 0:
-            print(tr("publish остановлен: в ревью есть P0–P1 (список выше)"))
-            return 1
+        elif self.review(requirements, None, large_diff) != 0:
+            receipt = self.store.review_by_digest(self.store.review_pointer(self.repository.head())["digest"]) or {}
+            if receipt.get("round", 1) < MAX_ROUNDS:
+                # The round's P2-P3 are filed now: the next round reads only the fix and would not list them again.
+                self._backlog(receipt, self._follow_ups(receipt))
+                print(tr("publish остановлен: в ревью есть P0–P1 (список выше)"))
+                return 1
+            # Two rounds are the limit: what they leave goes to the backlog, nobody is asked.
+            self._backlog(receipt, [index for index, item in enumerate(receipt["findings"], 1)
+                                    if blocks(item) and str(index) not in receipt.get("disputes", {})])
         verdict = Evidence(self.repository, self.store).verdict(("test", "review"))
         if not verdict.passed:
             print(tr("publish остановлен:") + "\n- " + "\n- ".join(verdict.problems))
             return 1
         head = self.repository.head()
         receipt = self.store.review_by_digest(self.store.review_pointer(head)["digest"]) or {}
+        self._backlog(receipt, self._follow_ups(receipt))
         text = (description or requirements).read_text(encoding="utf-8", errors="replace").strip()
         heading = next((line.lstrip("#").strip() for line in text.splitlines() if line.strip()), "")
-        follow_ups = [f"- {item['priority']} {item['file']}:{item['line']} {item['title']}"
-                      for item in receipt.get("findings", []) if not blocks(item)]
+        # Every round's backlog of this PR, not only the last one's: an update keeps the earlier links.
+        follow_ups = [f"- {entry['priority']} {entry['file']}:{entry['line']} {entry['title']}"
+                      + (f": {entry['url']}" if entry.get("url") else "") for entry in self._filed(receipt)]
         body = text + ("\n\n## Follow-ups\n\n" + "\n".join(follow_ups) if follow_ups else "") + "\n"
         with tempfile.TemporaryDirectory() as folder:
             body_file = Path(folder) / "body.md"
@@ -847,7 +891,6 @@ def main(arguments: list[str]) -> int:
                                                           "StateM run); the reviewer's requirements are that spec.md, "
                                                           "this file only for a no-spec change")
     publish.add_argument("--title")
-    publish.add_argument("--extra-round", metavar="REASON")
     publish.add_argument("--large-diff", metavar="REASON")
     publish.add_argument("--no-behavior-change", metavar="REASON")
     merge = commands.add_parser("merge", help="merge a PR whose head has tests and a review on record")
@@ -867,9 +910,6 @@ def main(arguments: list[str]) -> int:
             sub.add_argument("--requirements", required=True, type=Path)
             sub.add_argument("--base", help="an earlier commit to review from, e.g. after a push; it must hold every "
                                             "commit not yet in the publication base")
-            sub.add_argument("--extra-round", metavar="REASON",
-                             help="one more round after the last allowed one, on the person's decision: when it left "
-                                  "P0-P1, or when the change cannot wait; the reason is shown at the gate")
             sub.add_argument("--large-diff", metavar="REASON",
                              help=f"review a diff over {SPLIT_LINES} lines of code that cannot be split into PRs; the "
                                   "reason goes to the reviewer and is shown at the gate; give it in every round")
@@ -887,8 +927,7 @@ def main(arguments: list[str]) -> int:
             argv = options.argv[1:] if options.argv[:1] == ["--"] else options.argv
             return cli.test(argv, options.cwd, options.timeout, options.no_behavior_change, options.base)
         if options.action == "review":
-            return cli.review(options.requirements.expanduser().resolve(), options.base, options.extra_round,
-                              options.large_diff)
+            return cli.review(options.requirements.expanduser().resolve(), options.base, options.large_diff)
         if options.action == "dispute":
             return cli.dispute(options.number, options.reason)
         if options.action == "publish":
@@ -898,7 +937,7 @@ def main(arguments: list[str]) -> int:
                 raise EvidenceError("--tests takes one command; give --tests once per command")
             return cli.publish([commands[0] for commands in runners],
                                options.description.expanduser().resolve() if options.description else None,
-                               options.title, options.extra_round, options.large_diff, options.no_behavior_change)
+                               options.title, options.large_diff, options.no_behavior_change)
         if options.action == "merge":
             return cli.merge(options.number)
         return cli.check("all" if options.action == "status" else options.kind)

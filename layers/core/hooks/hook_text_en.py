@@ -49,8 +49,16 @@ ENGLISH = {
         'publish stopped: the review has P0–P1 (listed above)',
     'publish остановлен: тесты не прошли':
         'publish stopped: the tests failed',
-    'publish: тесты на HEAD и на базе → ревью диффа (требования — ТЗ запуска или --description) → при подтвержденных P0–P1 остановка со списком: исправь и запусти publish снова (второй круг смотрит только изменения) или, по решению человека, dispute N --reason → иначе push ветки и готовый PR (открытый PR обновляется). P2 и P3 уходят в доработки описания PR. Мерж — только по просьбе человека: review_evidence.py merge <номер>.':
-        "publish: tests on HEAD and on the base → a review of the diff (requirements: the run's spec or --description) → on confirmed P0–P1 it stops with the list: fix them and run publish again (the second round reads only the changes) or, on the person's decision, dispute N --reason → otherwise it pushes the branch and creates a ready PR (an open PR is updated). P2 and P3 go to the PR's follow-ups. Merge only at the person's request: review_evidence.py merge <number>.",
+    "publish: тесты на HEAD и на базе → ревью диффа (требования — ТЗ запуска или --description) → при "
+    "подтвержденных P0–P1 в первом круге остановка со списком: исправь и запусти publish снова (второй круг "
+    "смотрит только изменения) → P0–P1, оставшиеся после второго круга, и все P2–P3 заводятся задачами в бэклог "
+    "(GitHub issue на находку) → push ветки и готовый PR (открытый PR обновляется). Мерж — только по просьбе "
+    "человека: review_evidence.py merge <номер>.":
+        "publish: tests on HEAD and on the base → a review of the diff (requirements: the run's spec or --description) "
+        "→ confirmed P0–P1 in the first round stop it with the list: fix them and run publish again (the second round "
+        "reads only the changes) → P0–P1 left after the second round and every P2–P3 are filed as backlog tasks (a "
+        "GitHub issue per finding) → a push of the branch and a ready PR (an open PR is updated). Merge only at the "
+        "person's request: review_evidence.py merge <number>.",
     'Мерж PR — только по просьбе человека и только через review_evidence.py merge <номер>: он проверяет тесты и ревью head этого PR.':
         "Merge a PR only at the person's request and only with review_evidence.py merge <number>: it checks the tests and the review of that PR's head.",
     'мерж PR {number} остановлен, у его head {head} нет доказательств:':
@@ -76,8 +84,6 @@ ENGLISH = {
         "skip nothing. Return JSON: for each command its index (the number in the list), exit_code and output: its "
         "stdout and stderr word for word: the whole output if it is shorter than 12000 characters, otherwise the "
         "first 4000 and the last 8000 characters.\n\n{commands}\n",
-    'круги ревью исчерпаны: круг {round} (HEAD {head}) оставил P0–P1. Исправление проверит только еще один круг по решению пользователя: review --extra-round \'<решение пользователя>\':\n': "review rounds are used up: round {round} (HEAD {head}) left P0–P1. Only one more round, on the user's decision, checks a fix: review --extra-round '<the user\'s decision>':\n",
-    'Круги ревью исчерпаны, а P0–P1 остались. Покажи их пользователю до новых коммитов: по его решению оспорь (dispute N --reason) или исправь и запусти review --extra-round \'<решение пользователя>\'.': "Review rounds are used up and P0–P1 remain. Show them to the user before any new commit: on their decision dispute them (dispute N --reason), or fix them and run review --extra-round '<the user\'s decision>'.",
     "перепроверка не прошла": "the rerun failed",
     "Ты независимый ревьюер кода. Ниже дифф pull request перед публикацией ревьюерам и его описание — это источник "
     "требований. Найди реальные дефекты.\n\nНаходка — реальный дефект: дискретный и исправимый, внесенный этим "
@@ -202,7 +208,6 @@ ENGLISH = {
     "--requirements <тикет/описание PR>":
         "no independent review of the diff of HEAD {head}: python3 ~/.claude/hooks/review_evidence.py review --repo "
         "{root} --requirements <ticket/PR description>",
-    "дополнительный круг ревью {round}: {reason}": "extra review round {round}: {reason}",
     "ревьюер не проверял довод «{stated}» (--no-behavior-change): запусти review еще раз":
         "the reviewer did not check the claim \"{stated}\" (--no-behavior-change): run review again",
     "дифф длиннее {limit} символов: ревьюер видел только его начало ({files} файлов в диффе)":
@@ -217,8 +222,13 @@ ENGLISH = {
     "--base {base} не покрывает коммиты HEAD, которых нет в {default}":
         "--base {base} does not cover the commits of HEAD that are not in {default}",
     "✔ подтверждена: {command}": "✔ confirmed: {command}",
-    "Доработки (в описание PR; в этом PR их не исправляй, новый круг ради них не нужен):":
-        "Follow-ups (into the PR description; do not fix them in this PR, they need no new review round):",
+    "Доработки (publish заведет их задачами в бэклог; в этом PR их не исправляй, новый круг ради них не нужен):":
+        "Follow-ups (publish files them as backlog tasks; do not fix them in this PR, they need no new review round):",
+    "Это круг {round}: оставшиеся P0–P1 publish заведет задачами в бэклог и опубликует PR, без вопроса человеку.":
+        "This is round {round}: publish files the P0–P1 left as backlog tasks and publishes the PR, without asking the person.",
+    "в бэклог: {where}": "to the backlog: {where}",
+    "в бэклог: {links}": "to the backlog: {links}",
+    "описание PR": "the PR description",
     "на базе {base} тесты падают и без новых тестов (копии не хватает файлов вне git?): проверка на старом коде "
     "невозможна":
         "on the base {base} the tests fail without the new tests too (the copy lacks files outside git?): the check "
@@ -229,12 +239,6 @@ ENGLISH = {
     "--base {base} не покрывает коммиты HEAD, которых нет в {default}: дифф от нее скрыл бы их":
         "--base {base} does not cover the commits of HEAD that are not in {default}: a diff from it would hide them",
     "после круга {round} менялись только тесты и документы": "only tests and documents changed after round {round}",
-    "третий круг ревью не нужен: круг {round} (HEAD {head}) не оставил блокирующих находок. Публикуй его HEAD, а новые "
-    "изменения вынеси в отдельный PR, или, если без них нельзя, запусти review "
-    "--extra-round '<почему>'; P2/P3 — в доработки:\n":
-        "a third review round is not needed: round {round} (HEAD {head}) left no blocking findings. Publish its HEAD "
-        "and move new changes into a separate PR, or, if they cannot wait, run "
-        "review --extra-round '<why>'; P2/P3 go to the follow-ups:\n",
     "дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа сходится за 1-2 круга; "
     "если разделить нельзя, запусти publish --large-diff '<почему>'":
         "the diff has {size} lines of code (more than {split_lines}): split the PR by topic, a smaller diff's review "
