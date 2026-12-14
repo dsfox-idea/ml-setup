@@ -733,9 +733,9 @@ class EvidenceCommands:
             raise EvidenceError(tr("нет активного запуска StateM: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>"))
         if not task_run.ready_to_edit():
             raise EvidenceError(tr("publish остановлен: в запуске {run} не утвержден план вместе с ТЗ (и нет no-spec)", run=str(task_run.directory)))
-        requirements = description
-        if requirements is None:
-            requirements = task_run.path("spec") if task_run.digest("spec") else None
+        # The reviewer checks against the spec the person approved, its user path included; --description is the
+        # PR's text, and the requirements only for a no-spec change.
+        requirements = task_run.path("spec") if task_run.digest("spec") else description
         if requirements is None:
             raise EvidenceError(tr("нет ТЗ для ревьюера: ни spec.md активного запуска, ни --description FILE"))
         head = self.repository.head()
@@ -769,7 +769,7 @@ class EvidenceCommands:
             return 1
         head = self.repository.head()
         receipt = self.store.review_by_digest(self.store.review_pointer(head)["digest"]) or {}
-        text = requirements.read_text(encoding="utf-8", errors="replace").strip()
+        text = (description or requirements).read_text(encoding="utf-8", errors="replace").strip()
         heading = next((line.lstrip("#").strip() for line in text.splitlines() if line.strip()), "")
         follow_ups = [f"- {item['priority']} {item['file']}:{item['line']} {item['title']}"
                       for item in receipt.get("findings", []) if not blocks(item)]
@@ -843,8 +843,9 @@ def main(arguments: list[str]) -> int:
     publish.add_argument("--repo", default=os.getcwd())
     publish.add_argument("--tests", action="append", default=[], metavar="RUNNER",
                          help="a test command, as one string; repeat it for every suite")
-    publish.add_argument("--description", type=Path, help="the PR description and the reviewer's requirements "
-                                                          "(default: spec.md of the active StateM run)")
+    publish.add_argument("--description", type=Path, help="the PR description (default: spec.md of the active "
+                                                          "StateM run); the reviewer's requirements are that spec.md, "
+                                                          "this file only for a no-spec change")
     publish.add_argument("--title")
     publish.add_argument("--extra-round", metavar="REASON")
     publish.add_argument("--large-diff", metavar="REASON")
