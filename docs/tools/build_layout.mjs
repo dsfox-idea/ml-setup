@@ -21,7 +21,7 @@ const LAYOUT_BLOCK = /(<script type="application\/json" id="layout">)([\s\S]*?)(
 const LANES = ["human", "agent", "tools", "checks"];  // checks: the one lane of a hook chain, laid out on its own
 const LANE_WIDTH = 700;  // room for ELK to route; compact() narrows what stays empty
 const SIZE = {
-  box: [180, 60], fork: [200, 76], portal: [184, 36], pill: [184, 36], check: [212, 84], outcome: [196, 64],
+  box: [200, 72], fork: [236, 90], portal: [200, 40], pill: [200, 40], check: [236, 96], outcome: [220, 72],
 };
 // Interactive placement keeps each node at its lane's preset position as far as the layout allows.
 const PLACEMENT = {"elk.layered.crossingMinimization.semiInteractive": "true", "elk.layered.nodePlacement.strategy": "INTERACTIVE"};
@@ -415,7 +415,7 @@ function finish(view, laid) {
   const problems = [];
   const where = id => placed[id];
   // the three lanes of the path in every view: one without steps here is a narrow empty column at its place
-  const EMPTY = 76;
+  const EMPTY = 128;  // room for the lane's name in two lines of 20 px
   for (const name of ["human", "agent", "tools"]) {
     if (graph.nodes.some(node => node.lane === name)) continue;
     const before = graph.nodes.filter(node => LANES.indexOf(node.lane) < LANES.indexOf(name)).map(node => where(node.id));
