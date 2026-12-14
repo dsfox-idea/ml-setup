@@ -92,20 +92,27 @@ class TaskGateTest(HermeticTest):
         self.assertTrue(run.approved("plan"))
         self.assertIsNone(self.patch())
 
-    def test_a_question_that_names_the_run_approves_that_run(self):
-        self.start_run()  # the session's project has a run of its own
-        other_state = self.state.parent / "other-project"
-        other = other_state / "runs" / "elsewhere"
-        other.mkdir(parents=True)
-        (other_state / "active_run").write_text("elsewhere", encoding="utf-8")
-        (other / "spec.md").write_text("goal\n", encoding="utf-8")
-        question = "ТЗ (runs/elsewhere/spec.md): утверждаешь?"
-        with mock.patch.object(task_gate.TaskRun, "named", side_effect=lambda run_id: TaskRun(other) if run_id == "elsewhere" else None):
-            self.decide({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion",
-                         "tool_input": {"questions": [{"question": question, "header": "ТЗ", "options": []}]},
-                         "tool_response": {"answers": {question: "Утверждаю"}}})
-        self.assertTrue(TaskRun(other).approved("spec"))
-        self.assertFalse(TaskRun(self.state / "runs" / "task").approved("spec"))
+    def answer_spec(self, question: str) -> dict | None:
+        return self.decide({"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion",
+                            "tool_input": {"questions": [{"question": question, "header": "ТЗ", "options": []}]},
+                            "tool_response": {"answers": {question: "Утверждаю"}}})
+
+    def test_a_question_that_names_the_run_approves_that_run_only(self):
+        session_run = self.start_run()  # the session's project has a run of its own
+        root = self.state.parent / "statem"
+        first = root / "other-project" / "runs" / "first"
+        for run_id in ("first", "second"):  # a second task of that project moved its active marker
+            folder = root / "other-project" / "runs" / run_id
+            folder.mkdir(parents=True)
+            (folder / "state.json").write_text(json.dumps({"current": "spec"}), encoding="utf-8")
+            (folder / "spec.md").write_text(f"{run_id}\n", encoding="utf-8")
+        (root / "other-project" / "active_run").write_text("second", encoding="utf-8")
+        with mock.patch("task_run.STATE_ROOT", root):
+            self.answer_spec("ТЗ (runs/first/spec.md): утверждаешь?")
+            self.assertTrue(TaskRun(first).approved("spec"))
+            message = self.answer_spec("ТЗ (runs/missing/spec.md): утверждаешь?")["systemMessage"]
+        self.assertIn("missing", message)
+        self.assertFalse(session_run.approved("spec"), "a named run that is not found approves nothing else")
 
     def test_other_answers_and_other_tools_approve_nothing(self):
         run = self.start_run()

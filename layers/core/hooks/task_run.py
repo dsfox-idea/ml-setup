@@ -54,10 +54,17 @@ class TaskRun:
 
     @classmethod
     def named(cls, run_id: str) -> "TaskRun | None":
-        """The unfinished run with this id in any project: the run a question names by its path runs/<id>/spec.md."""
-        found = [cls.active_in(marker.parent) for marker in STATE_ROOT.glob("*/active_run")]
-        matches = [run for run in found if run is not None and run.directory.name == run_id]
-        return matches[0] if len(matches) == 1 else None
+        """The unfinished run with this id in any project, when exactly one has it: the run a question names by its path
+        runs/<id>/spec.md. Not only the active one: a second task of a project moves the marker, the first stays open."""
+        found = []
+        for directory in STATE_ROOT.glob(f"*/runs/{run_id}"):
+            try:
+                current = json.loads((directory / "state.json").read_text(encoding="utf-8")).get("current")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if current and current not in cls.FINAL:
+                found.append(cls(directory))
+        return found[0] if len(found) == 1 else None
 
     @classmethod
     def active_in(cls, state: Path) -> "TaskRun | None":

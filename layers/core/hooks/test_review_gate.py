@@ -99,7 +99,9 @@ class ReviewGateTest(HermeticTest):
                         "git push --force origin feature", "git push -f", "git push origin +feature",
                         "git push --force-with-lease", "cd x && git checkout -- ."):
             with self.subTest(command=command):
-                self.assertIn("PUB-2", self.decide(command)["hookSpecificOutput"]["permissionDecisionReason"])
+                reason = self.decide(command)["hookSpecificOutput"]["permissionDecisionReason"]
+                self.assertIn("PUB-2", reason)
+                self.assertNotIn("a.py", reason, "no command to copy: it would lose -C and the quoting")
         for command in ("git commit -m 'amend the docs'", "git reset HEAD a.py", "git checkout main", "git checkout -b x",
                         "git checkout main -- a.txt",
                         "git push origin feature", "git revert HEAD"):

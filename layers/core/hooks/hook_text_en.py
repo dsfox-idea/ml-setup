@@ -24,8 +24,10 @@ ENGLISH = {
     'записано: правки без ТЗ и плана, поведение не меняется ({reason}); довод проверит ревьюер':
         'recorded: edits without a spec and a plan, the behaviour stays ({reason}); the reviewer checks the reason',
     # publish and merge (review_evidence), review_gate
-    'PUB-2: `{command}` переписывает историю или выбрасывает правки — только по явной просьбе человека, и выполняет ее он сам (`! {command}`). Откатывай через git revert.':
-        'PUB-2: `{command}` rewrites history or drops work: only at the person\'s explicit request, and the person runs it (`! {command}`). Undo with git revert.',
+    'PUB-2: git {operation} переписывает историю или выбрасывает правки — только по явной просьбе человека, и выполняет ее он сам. Откатывай через git revert.':
+        'PUB-2: git {operation} rewrites history or drops work: only at the person\'s explicit request, and the person runs it. Undo with git revert.',
+    'утверждение не записано: незавершенный запуск {run} не найден или их несколько':
+        'the approval was not recorded: no single unfinished run {run} was found',
     'тесты `{command}` уже прошли на этом HEAD: квитанция переиспользована':
         'the tests `{command}` already passed on this HEAD: the receipt is reused',
     "PR публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и создает готовый PR (открытый обновляет). Прямые gh pr create и gh pr ready не используются.":

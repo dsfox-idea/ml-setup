@@ -85,10 +85,14 @@ def answers_of(payload: dict) -> list[tuple[str, list[str]]]:
 RUN_PATH = re.compile(r"runs/([A-Za-z0-9_.-]+)/(?:spec|plan)\.md")
 
 
-def run_named(question: str) -> TaskRun | None:
-    """The run a question names by the path of its file (runs/<id>/spec.md): the session may sit in another project."""
+def run_for(question: str, cwd: Path) -> tuple[TaskRun | None, str]:
+    """(the run an answer approves, why none). A question that names runs/<id>/spec.md approves that run only (the
+    session may sit in another project); without a path, the session folder's active run."""
     match = RUN_PATH.search(question)
-    return TaskRun.named(match.group(1)) if match else None
+    if not match:
+        return TaskRun.active(cwd), ""
+    run = TaskRun.named(match.group(1))
+    return run, "" if run else tr("утверждение не записано: незавершенный запуск {run} не найден или их несколько", run=match.group(1))
 
 
 def record(run: TaskRun | None, kind: str, source: str) -> str:
@@ -152,9 +156,11 @@ def decide(payload: dict) -> dict | None:
             return None
         return {"systemMessage": record(TaskRun.active(cwd), KINDS[match.group(1).casefold()], "message")}
     if event == "PostToolUse" and tool in QUESTION_TOOLS:
-        notes = [record(run_named(question) or TaskRun.active(cwd), kind_of(header), tool)
-                 for header, question, answers in answers_of(payload)
-                 if kind_of(header) and any(approves(answer) for answer in answers)]
+        notes = []
+        for header, question, answers in answers_of(payload):
+            if kind_of(header) and any(approves(answer) for answer in answers):
+                run, why = run_for(question, cwd)
+                notes.append(why or record(run, kind_of(header), tool))
         return {"systemMessage": "; ".join(notes)} if notes else None
     if event == "PreToolUse" and tool in EDIT_TOOLS:
         for name in edited_files(payload):

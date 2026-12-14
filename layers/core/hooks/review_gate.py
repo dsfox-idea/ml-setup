@@ -49,7 +49,7 @@ def history_rewrite(command: str, cwd: Path) -> str | None:
                 or (subcommand == "checkout" and rest[:1] == ["--"]) \
                 or (subcommand == "push" and any(word in ("-f", "--force") or word.startswith("--force-with-lease")
                                                  or word.startswith("+") for word in rest)):
-            return " ".join(["git", subcommand, *rest])
+            return {"commit": "commit --amend", "reset": "reset --hard", "checkout": "checkout --"}.get(subcommand, "push --force")
     return None
 
 
@@ -755,7 +755,7 @@ def decide(payload: dict, protected=None) -> dict | None:
         return deny(tr("Push в {branch} заблокирован: код попадает в основную ветку только через PR. Закоммить в рабочую ветку, запушь ее и открой PR (`gh pr create`).", branch=branch))
     rewrite = history_rewrite(command, cwd)
     if rewrite:
-        return deny(tr("PUB-2: `{command}` переписывает историю или выбрасывает правки — только по явной просьбе человека, и выполняет ее он сам (`! {command}`). Откатывай через git revert.", command=rewrite))
+        return deny(tr("PUB-2: git {operation} переписывает историю или выбрасывает правки — только по явной просьбе человека, и выполняет ее он сам. Откатывай через git revert.", operation=rewrite))
     actions = gh_actions(command, cwd)
     if any(action == "topic" for action, _slug, _host, _directory in actions):
         return deny(tr("Темы репозитория добавляет только человек: тема {direct_push_topic} разрешает агентам пушить прямо в main, и ее нельзя отличить по тексту команды. Попроси человека добавить тему самому.", direct_push_topic=DIRECT_PUSH_TOPIC))
