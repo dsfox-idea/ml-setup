@@ -1,4 +1,4 @@
-import type { StatemRun, Step, StepStatus, Tracker } from '../types'
+import type { Clock, StatemRun, Step, StepStatus, Tracker } from '../types'
 
 export const STATUSES: readonly StepStatus[] = ['pending', 'in_progress', 'done', 'blocked', 'skipped']
 // Tool calls without a change of the list before Claude is reminded of it.
@@ -6,6 +6,20 @@ export const REMIND_AFTER = 15
 const MAX_TITLE = 120
 
 type Loose = Record<string, unknown>
+
+/** How long a step has run: m:ss, or h:mm:ss from an hour on. */
+export const elapsed = (ms: number): string => {
+  const seconds = Math.max(0, Math.floor(ms / 1000))
+  const two = (value: number) => String(value).padStart(2, '0')
+  const hours = Math.floor(seconds / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  return hours ? `${hours}:${two(minutes)}:${two(seconds % 60)}` : `${minutes}:${two(seconds % 60)}`
+}
+
+/** The clock after a new list: the same step under way keeps its start, another one starts now, none stops it. */
+export const restart = (clock: Clock, step: string | null, now: number): Clock =>
+  step === null ? { step: null, startedAt: null, tick: clock.tick }
+    : step === clock.step && clock.startedAt !== null ? clock : { step, startedAt: now, tick: clock.tick }
 
 /** The steps of the current task, as Claude last sent them through task_plan. */
 export class TaskPlan {
@@ -57,11 +71,12 @@ export class TaskPlan {
     return `${this.finished}/${this.steps.length}`
   }
 
-  /** One line for the status bar: the step under way and the count, or nothing without steps. */
-  statusLine(): string | undefined {
+  /** One line for the status bar: the step under way, how long it runs, and the count; nothing without steps. */
+  statusLine(time?: string): string | undefined {
     if (this.isEmpty) return undefined
     const current = this.current ?? this.open[0]
-    return current ? `▶ ${current.title} · ${this.progress}` : `✓ ${this.progress}`
+    const running = this.current && time ? ` · ${time}` : ''
+    return current ? `▶ ${current.title}${running} · ${this.progress}` : `✓ ${this.progress}`
   }
 
   /** What task_plan answers: the list as stored. */

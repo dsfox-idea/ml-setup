@@ -1,6 +1,6 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
-import { Nudge, REMIND_AFTER, ShellWords, StatemProbe, TaskPlan } from '../hooks/logic'
+import { Nudge, REMIND_AFTER, ShellWords, StatemProbe, TaskPlan, elapsed, restart } from '../hooks/logic'
 
 const TOOL = 'mcp__task-pane__task_plan'
 const PANE = {
@@ -34,6 +34,7 @@ const engine = (on: Parameters<Parameters<typeof test>[1]>[1], opened?: () => vo
   on('ui.status', () => ({ value: undefined }))
   on('ui.log', () => ({ value: undefined }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  return mock.clock(on, { now: 0 })
 }
 
 test('task_plan input: titles, statuses and one step in progress', async () => {
@@ -130,6 +131,7 @@ test('the pane shows the steps left, the run, and a reminder reaches Claude', as
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: /statem/ }))?.text).toBe('◆ statem task-pane: review')
   expect((await ui.find({ type: 'Text', text: /Test it/ }))?.text).toBe('▶ Test it')
+  expect((await ui.find({ type: 'Text', text: /0:00/ }))?.text).toBe('  0:00')
   expect((await ui.find({ type: 'Text', text: /Ask for access/ }))?.text).toBe('⏸ Ask for access')
   expect((await ui.find({ type: 'Text', text: /owner/ }))?.text).toBe('  waiting for the owner')
   expect((await ui.find({ type: 'Text', text: /✓/ }))?.text).toBe('✓ 1/4')
@@ -196,5 +198,60 @@ test('an empty session shows the placeholder', async ($, on) => {
   engine(on)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Text' }))?.text).toBe('No steps yet.')
+  await ui.unmount()
+})
+
+test('time of a step: its format, its start kept while the same step runs, a new step from zero', async () => {
+  expect(elapsed(0)).toBe('0:00')
+  expect(elapsed(42_900)).toBe('0:42')
+  expect(elapsed(725_000)).toBe('12:05')
+  expect(elapsed(3_800_000)).toBe('1:03:20')
+  const started = restart({ step: null, startedAt: null, tick: 7 }, 'Test it', 1000)
+  expect(started).toEqual({ step: 'Test it', startedAt: 1000, tick: 7 })
+  expect(restart(started, 'Test it', 9000)).toBe(started)
+  expect(restart(started, 'Publish', 9000)).toEqual({ step: 'Publish', startedAt: 9000, tick: 7 })
+  expect(restart(started, null, 9000)).toEqual({ step: null, startedAt: null, tick: 7 })
+  const plan = (TaskPlan.parse({ steps: STEPS }) as { plan: TaskPlan }).plan
+  expect(plan.statusLine('12:05')).toBe('▶ Test it · 12:05 · 1/4')
+})
+
+test('the step under way blinks and shows how long it runs, by itself each second', async ($, on) => {
+  const clock = engine(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: TOOL, steps: STEPS } as never)
+  const current = async () => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const title = (await ui.find({ type: 'Text', text: /Test it|Publish/ }))?.text
+    const time = (await ui.find({ type: 'Text', text: /^ {2}\d+:\d\d/ }))?.text
+    await ui.unmount()
+    return `${title}${time ?? ''}`
+  }
+  await clock.advance(62_000)
+  const first = await current()
+  expect(first).toMatch(/^[▶▷] Test it {2}1:02$/)
+  await clock.advance(1000)
+  const second = await current()
+  expect(second).toMatch(/^[▶▷] Test it {2}1:03$/)
+  expect(second![0]).not.toBe(first![0])
+  // The same list again keeps the start; the next step starts from zero.
+  await $.tool.call({ tool: TOOL, steps: STEPS } as never)
+  expect(await current()).toMatch(/1:03$/)
+  const next = [STEPS[0], { title: 'Test it', status: 'done' }, { title: 'Publish', status: 'in_progress' }]
+  await $.tool.call({ tool: TOOL, steps: next } as never)
+  expect(await current()).toMatch(/^[▶▷] Publish {2}0:00$/)
+  // Nothing under way: no time, and the tick stops.
+  await $.tool.call({ tool: TOOL, steps: [{ title: 'Publish', status: 'pending' }] } as never)
+  await clock.advance(5000)
+  expect(await current()).toBe('○ Publish')
+})
+
+test('in a narrow pane a long title is cut and the time stays', async ($, on) => {
+  const clock = engine(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const long = 'Wait for the Windows verification suite to finish'
+  await $.tool.call({ tool: TOOL, steps: [{ title: long, status: 'in_progress' }] } as never)
+  await clock.advance(3000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 20 } })
+  expect((await ui.find({ type: 'Text', text: /^ {2}\d+:\d\d/ }))?.text).toBe('  0:03')
   await ui.unmount()
 })

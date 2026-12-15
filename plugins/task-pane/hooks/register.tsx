@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { Nudge, STATUSES, StatemProbe, TaskPlan } from './logic'
+import { Nudge, STATUSES, StatemProbe, TaskPlan, elapsed, restart } from './logic'
 
 const PANE = 'task-pane'
 const TITLE = 'Plan'
@@ -12,6 +12,9 @@ const TOOL_NAME = `mcp__task-pane__${TOOL}`
 const stepsAtom = atom({ plugin: 'task-pane', key: 'steps' } as const, [], { shape: 'steps-1' })
 const statemAtom = atom({ plugin: 'task-pane', key: 'statem' } as const, null, { shape: 'statem-1' })
 const trackerAtom = atom({ plugin: 'task-pane', key: 'tracker' } as const, Nudge.initial(), { shape: 'tracker-1' })
+const clockAtom = atom({ plugin: 'task-pane', key: 'clock' } as const, { step: null, startedAt: null, tick: 0 }, { shape: 'clock-1' })
+// The step under way blinks between these each second.
+const BLINK = ['▶', '▷'] as const
 
 const DESCRIPTION =
   "Keeps the step list of the current task in the user's side pane, which shows what is left and the step under way. " +
@@ -41,18 +44,35 @@ const SCHEMA = {
 
 const ICONS = { in_progress: '▶', pending: '○', blocked: '⏸' } as const
 
+const since = async ($: EngineInterface) => {
+  const clock = await read($, clockAtom)
+  return clock.startedAt === null ? undefined : elapsed((await $.clock.now()) - clock.startedAt)
+}
+
 const showStatus = async ($: EngineInterface) => {
-  $.ui.status(new TaskPlan(await read($, stepsAtom)).statusLine())
+  $.ui.status(new TaskPlan(await read($, stepsAtom)).statusLine(await since($)))
 }
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: PANE, description: 'Show the steps of the current task in a side pane' })
     await $.tool.register({ name: TOOL, description: DESCRIPTION, inputSchema: SCHEMA, isDeferred: false })
-    if (!new TaskPlan(await read($, stepsAtom)).isEmpty) {
+    const restored = new TaskPlan(await read($, stepsAtom))
+    // A step stored before the clock existed (or by a session that ended): its time counts from now.
+    const now = await $.clock.now()
+    await update($, clockAtom, clock => restart(clock, restored.current?.title ?? null, now))
+    if (!restored.isEmpty) {
       await showStatus($)
       void $.ui.open({ id: PANE, title: TITLE })
     }
+    // Each second while a step is under way: a tick the pane reads redraws it, the status line shows the time.
+    $.clock.every(1000, () => {
+      void (async () => {
+        if ((await read($, clockAtom)).startedAt === null) return
+        await update($, clockAtom, clock => ({ ...clock, tick: clock.tick + 1 }))
+        await showStatus($)
+      })().catch(error => $.ui.log(`task-pane: tick failed: ${String(error)}`, { to: 'debug' }))
+    })
     return next(e)
   })
 
@@ -67,6 +87,8 @@ export const register: Register = on => {
     const plan = parsed.plan
     const before = new TaskPlan(await read($, stepsAtom))
     await update($, stepsAtom, () => plan.steps.slice())
+    const now = await $.clock.now()
+    await update($, clockAtom, clock => restart(clock, plan.current?.title ?? null, now))
     // The same list sent again changes nothing, so the count of calls without a change goes on.
     if (!plan.sameAs(before)) await update($, trackerAtom, () => Nudge.initial())
     // A cleared list ends the task: the next one may run without StateM.
@@ -110,6 +132,8 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const plan = new TaskPlan(await read($, stepsAtom))
     const run = await read($, statemAtom)
+    const clock = await read($, clockAtom)
+    const time = await since($)
     const open = [...plan.open].sort((a, b) => Number(b.status === 'in_progress') - Number(a.status === 'in_progress'))
 
     return (
@@ -118,13 +142,22 @@ export const register: Register = on => {
         {plan.isEmpty && <Text dimColor>No steps yet.</Text>}
         {open.map(step => (
           <Box flexDirection="column">
+            <Box flexDirection="row">
+            <Box flexShrink={1}>
             <Text
               bold={step.status === 'in_progress'}
-              color={step.status === 'in_progress' ? 'success' : step.status === 'blocked' ? 'warning' : undefined}
+              // the step under way blinks: its colour on and off with the icon, once a second
+              color={step.status === 'in_progress' ? (clock.tick % 2 ? undefined : 'success') : step.status === 'blocked' ? 'warning' : undefined}
               wrap="truncate-end"
             >
-              {`${ICONS[step.status as keyof typeof ICONS]} ${step.title}`}
+              {step.status === 'in_progress'
+                ? `${BLINK[clock.tick % 2]} ${step.title}`
+                : `${ICONS[step.status as keyof typeof ICONS]} ${step.title}`}
             </Text>
+            </Box>
+            {/* the time keeps its own place: a long title is cut, never the time */}
+            {step.status === 'in_progress' && time && <Box flexShrink={0}><Text color="success" bold>{`  ${time}`}</Text></Box>}
+            </Box>
             {step.note && <Text dimColor wrap="truncate-end">{`  ${step.note}`}</Text>}
           </Box>
         ))}
