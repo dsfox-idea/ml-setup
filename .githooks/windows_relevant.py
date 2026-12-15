@@ -1,4 +1,4 @@
-"""Whether a pushed commit needs the Windows VM: exit 0 when it does, 1 when it does not.
+"""Whether a pushed commit needs the Windows VM: exit 10 when it does not, anything else (0, an error) when it does.
 
     python3 -I .githooks/windows_relevant.py <base> <commit>
 
@@ -18,6 +18,7 @@ import sys
 WINDOWS_PATHS = ("layers/core/hooks/", "ml_setup/", ".githooks/")
 WINDOWS_FILES = ("setup.sh", "setup.ps1")
 TEXT_FILES = ("layers/core/hooks/hook_text_en.py", "layers/core/hooks/review_checklist.md")
+NO_VM = 10  # its own code: a Python that fails before main() exits 1, which must not read as "no VM"
 
 
 class Unworded(ast.NodeTransformer):
@@ -50,10 +51,17 @@ def git(*argv: str) -> str:
     return subprocess.run(["git", *argv], capture_output=True, text=True, encoding="utf-8", check=True).stdout
 
 
+def exists(revision: str, name: str) -> bool:
+    return subprocess.run(["git", "cat-file", "-e", f"{revision}:{name}"], capture_output=True).returncode == 0
+
+
 def needs_windows(name: str, base: str, commit: str) -> bool:
     if not (name.startswith(WINDOWS_PATHS) or name in WINDOWS_FILES):
         return False
-    if name.endswith(".md") or name in TEXT_FILES:
+    if name in TEXT_FILES:
+        # the catalog and the checklist are read by the hooks: a change of their text needs no VM, their loss does
+        return not (exists(base, name) and exists(commit, name))
+    if name.endswith(".md"):
         return False
     if not name.endswith(".py"):
         return True
@@ -65,8 +73,9 @@ def needs_windows(name: str, base: str, commit: str) -> bool:
 
 def main(argv: list[str]) -> int:
     base, commit = argv
-    names = [name for name in git("diff", "--name-only", base, commit).splitlines() if name]
-    return 0 if any(needs_windows(name, base, commit) for name in names) else 1
+    # without renames: a module renamed to a document is a deleted module
+    names = [name for name in git("diff", "--name-only", "--no-renames", base, commit).splitlines() if name]
+    return 0 if any(needs_windows(name, base, commit) for name in names) else NO_VM
 
 
 if __name__ == "__main__":

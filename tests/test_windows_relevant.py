@@ -56,8 +56,8 @@ class WindowsRelevanceTest(HermeticTest):
     def needs_windows(self, files: dict[str, str | None]) -> bool:
         commit = self.commit(files)
         result = subprocess.run([sys.executable, "-I", str(SCRIPT), self.base, commit], cwd=self.work, capture_output=True, text=True)
-        self.assertIn(result.returncode, (0, 1), result.stderr)
-        return result.returncode == 0
+        self.assertIn(result.returncode, (0, 10), result.stderr)
+        return result.returncode != 10
 
     def test_a_change_of_text_alone_needs_no_vm(self):
         cases = {
@@ -81,9 +81,16 @@ class WindowsRelevanceTest(HermeticTest):
             "a deleted file": {"layers/core/hooks/hook.py": None},
             "a setup script": {"setup.sh": "echo setup again\n"},
             "a file that does not parse": {"layers/core/hooks/hook.py": HOOK + "def broken(:\n"},
+            "the catalog deleted": {"layers/core/hooks/hook_text_en.py": None},
+            "a module renamed to a document": {"layers/core/hooks/hook.py": None, "layers/core/hooks/hook.md": HOOK},
         }
         for case, files in cases.items():
             with self.subTest(case=case):
                 self.base = self.git("rev-parse", "HEAD")
                 self.assertTrue(self.needs_windows(files))
                 self.git("revert", "--no-edit", "HEAD")  # back to the base for the next case
+
+
+    def test_a_python_that_fails_before_deciding_means_the_vm(self):
+        result = subprocess.run([sys.executable, "-I", str(SCRIPT)], cwd=self.work, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 10, "no arguments: an error, never 'no VM'")
