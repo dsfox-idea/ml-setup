@@ -57,6 +57,24 @@ class PluginInstaller:
         """Installed plugins, enabled or disabled by the person."""
         return set(self._plugin_map())
 
+    @staticmethod
+    def _repo_version(name: str) -> str | None:
+        try:
+            return json.loads((MARKETPLACE_DIR / name / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")).get("version")
+        except (OSError, ValueError):
+            return None
+
+    def _installed_version(self, plugin: str) -> str | None:
+        """The version Claude Code installed, as its own record says; None when it cannot be told."""
+        path = self.environment.layout.claude_dir / "plugins" / "installed_plugins.json"
+        try:
+            entries = json.loads(path.read_text(encoding="utf-8"))["plugins"][plugin]
+            # the person's own install: a project's copy of the plugin is the project's business
+            versions = {entry.get("version") for entry in entries if entry.get("scope") == "user"}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+        return versions.pop() if len(versions) == 1 else None
+
     def _known_marketplaces(self) -> str:
         result = self.runner.probe([self._claude(), "plugin", "marketplace", "list"])
         return result.stdout if result else ""
@@ -96,6 +114,21 @@ class PluginInstaller:
             if plugin in installed:
                 if plugin not in self.ledger.plugins and plugin not in self.ledger.plugins_adopted:
                     self.ledger.plugins_adopted.append(plugin)
+                # A newer version in this repository reaches the installed copy; when either version cannot be told,
+                # the update runs (it says so itself when there is nothing to do).
+                version = self._repo_version(name) if plugin.endswith(f"@{MARKETPLACE}") else None
+                if plugin.endswith(f"@{MARKETPLACE}") and (version is None or version != self._installed_version(plugin)):
+                    if self._try([self._claude(), "plugin", "update", plugin, "--scope", "user"],
+                                 tr("обновить плагин {plugin}", plugin=plugin)):
+                        now = self._installed_version(plugin)
+                        if version is not None and now == version:
+                            self.changes.append(Change(ChangeKind.UPDATED, tr("плагин {name} обновлен до {version}", name=name,
+                                                                              version=version)))
+                        elif version is not None and not self.runner.dry_run:
+                            # the marketplace reads another copy of this repository: its version is what Claude has
+                            self.warnings.append(tr("плагин {name} остался в версии {installed}, а в этом репозитории {version}: "
+                                                    "маркетплейс {marketplace} подключен из другой копии",
+                                                    name=name, installed=now or "?", version=version, marketplace=MARKETPLACE))
             else:
                 ours = plugin in self.ledger.plugins
                 if not ours:

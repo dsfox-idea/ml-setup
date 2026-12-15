@@ -84,8 +84,12 @@ class FakeRunner(CommandRunner):
             self.marketplaces.discard(argv[-1])
         elif argv[1:3] == ["plugin", "install"]:
             self._plugin(argv[3], True)
+            self._installed_version(argv[3])
+        elif argv[1:3] == ["plugin", "update"]:
+            self._installed_version(argv[3])
         elif argv[1:3] == ["plugin", "uninstall"]:
             self._plugin(argv[3], False)
+            self._installed_version(argv[3], remove=True)
         if argv[1:3] == ["mcp", "add"]:
             self._mcp_add(agent, argv)
         elif argv[1:3] == ["mcp", "remove"]:
@@ -95,6 +99,25 @@ class FakeRunner(CommandRunner):
             python.parent.mkdir(parents=True, exist_ok=True)
             python.write_text("")
         return ""
+
+    def _installed_version(self, plugin: str, remove: bool = False) -> None:
+        """What Claude Code records for an installed plugin: this repository's version of it; nothing once removed."""
+        name, _, marketplace = plugin.partition("@")
+        source = REPOSITORY / "plugins" / name / ".claude-plugin" / "plugin.json"
+        version = json.loads(source.read_text())["version"] if marketplace == "ml-setup" and source.is_file() else "1.0.0"
+        path = self.home / ".claude" / "plugins" / "installed_plugins.json"
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):  # missing or broken: written afresh, as Claude Code does
+            data = {"version": 2, "plugins": {}}
+        if remove:
+            if plugin not in data["plugins"]:
+                return
+            data["plugins"].pop(plugin)
+        else:
+            data["plugins"][plugin] = [{"scope": "user", "version": version}]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data))
 
     def _plugin(self, plugin: str, enabled: bool) -> None:
         path = self.home / ".claude" / "settings.json"
@@ -721,6 +744,66 @@ class PartialRunTest(InstallerBase):
         self.install(profile)
         self.assertNotIn("plan-pane@ml-setup", self.ledger.plugins)
         self.assertNotIn("plan-pane@ml-setup", self.settings().get("enabledPlugins", {}))
+
+    def installed_plugins(self) -> Path:
+        return self.home / ".claude/plugins/installed_plugins.json"
+
+    def set_installed_version(self, plugin: str, version: str) -> None:
+        data = json.loads(self.installed_plugins().read_text())
+        data["plugins"][plugin] = [{"scope": "user", "version": version}]
+        self.installed_plugins().write_text(json.dumps(data))
+
+    def updates(self) -> list[str]:
+        return [command[3] for command in self.runner.commands if command[1:3] == ["plugin", "update"]]
+
+    def test_a_newer_plugin_in_this_repository_reaches_the_installed_copy(self):
+        profile = self.profile(["claude"], workplace=False)
+        self.install(profile)
+        self.assertEqual(self.updates(), [], "a fresh install needs no update")
+        self.set_installed_version("task-pane@ml-setup", "0.0.1")
+        result = self.install(profile)
+        self.assertEqual(self.updates(), ["task-pane@ml-setup"])
+        version = json.loads((REPOSITORY / "plugins/task-pane/.claude-plugin/plugin.json").read_text())["version"]
+        self.assertIn(f"плагин task-pane обновлен до {version}", result.changes)
+        before = len(self.updates())
+        self.install(profile)
+        self.assertEqual(len(self.updates()), before, "the same version again: nothing to update")
+
+    def test_a_plugin_version_that_cannot_be_told_is_updated_and_a_failed_update_is_a_warning(self):
+        profile = self.profile(["claude"], workplace=False)
+        self.install(profile)
+        self.installed_plugins().write_text("not json")
+        self.runner.fail_on = ("plugin", "update", "task-pane@ml-setup")
+        result = self.install(profile)
+        self.assertIn("bg-watch@ml-setup", self.updates(), "an unreadable record: the update runs")
+        self.assertTrue(any("task-pane@ml-setup" in warning for warning in result.warnings), result.warnings)
+
+    def test_an_update_that_left_the_old_version_is_a_warning_not_an_update(self):
+        profile = self.profile(["claude"], workplace=False)
+        self.install(profile)
+        self.set_installed_version("task-pane@ml-setup", "0.0.1")
+        original = self.runner._installed_version
+        self.runner._installed_version = lambda plugin, remove=False: None if "task-pane" in plugin else original(plugin, remove)
+        result = self.install(profile)
+        self.assertFalse(any("обновлен" in change and "task-pane" in change for change in result.changes), result.changes)
+        self.assertTrue(any("другой копии" in warning for warning in result.warnings), result.warnings)
+
+    def test_only_the_persons_install_decides_an_update(self):
+        profile = self.profile(["claude"], workplace=False)
+        self.install(profile)
+        data = json.loads(self.installed_plugins().read_text())
+        data["plugins"]["task-pane@ml-setup"].append({"scope": "project", "version": "0.0.1"})
+        self.installed_plugins().write_text(json.dumps(data))
+        before = len(self.updates())
+        self.install(profile)
+        self.assertEqual(len(self.updates()), before, "a project's older copy does not make the person's update again")
+
+    def test_a_plugin_of_another_source_is_not_updated(self):
+        profile = self.profile(["claude"], workplace=False)
+        self.runner._plugin("task-pane@elsewhere", True)
+        self.install(profile)
+        self.assertNotIn("task-pane@ml-setup", self.updates())
+        self.assertNotIn("task-pane@elsewhere", self.updates())
 
     def test_statem_that_does_not_import_is_installed_again(self):
         from ml_setup.statem import PINNED_COMMIT

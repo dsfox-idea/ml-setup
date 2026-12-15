@@ -154,6 +154,10 @@ ENGLISH = {
         "plugin {name} is installed from another source already ({source}), that one is kept",
     "установить плагин {plugin}": "install plugin {plugin}",
     "плагин {plugin} установлен": "plugin {plugin} installed",
+    "обновить плагин {plugin}": "update the plugin {plugin}",
+    "плагин {name} обновлен до {version}": "plugin {name} updated to {version}",
+    "плагин {name} остался в версии {installed}, а в этом репозитории {version}: маркетплейс {marketplace} подключен из другой копии":
+        "plugin {name} stayed at version {installed} while this repository has {version}: the {marketplace} marketplace is added from another copy",
     "плагин {plugin} удален": "plugin {plugin} removed",
     # prompter
     " (по умолчанию)": " (default)",
