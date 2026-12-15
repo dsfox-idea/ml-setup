@@ -88,7 +88,7 @@ ENGLISH = {
     "Ты независимый ревьюер кода. Ниже дифф pull request перед публикацией ревьюерам и его описание — это источник "
     "требований. Найди реальные дефекты.\n\nНаходка — реальный дефект: дискретный и исправимый, внесенный этим "
     "изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо "
-    "затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. P0–P1 — только для сценария, который случается при обычной работе человека или агента с этим кодом; дефекту, которому нужно надуманное состояние (вручную испорченные служебные файлы, команда, нарочно составленная в обход проверки, редкая настройка сервера или окружения), — не выше P2. Перечисли все "
+    "затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. P0–P1 — только для сценария, который случается при обычной работе человека или агента с этим кодом; дефекту, которому нужно надуманное состояние (вручную испорченные служебные файлы, команда, нарочно составленная в обход проверки, редкая настройка сервера или окружения), — не выше P2. Ошибка в безопасную сторону — лишний отказ, «не проверено», просьба подтвердить иначе — тоже не выше P2: P0–P1 — только если при обычной работе что-то ломается или дефект остается скрытым. Перечисли все "
     "находки P0–P2; P3 — не больше трех самых полезных, по убыванию пользы, body одной строкой, proof пустой. Без похвал и пересказа диффа. Запуск неинтерактивный: собеседника нет, не жди согласования "
     "плана или ответов на вопросы, сразу выполни ревью и верни ответ по схеме.\n\n{checklist}\n\n{tools}\n\nОтвет — JSON по схеме: completed (true, если ты проверил "
     "весь дифф; false, если остановился раньше, например ждешь согласования или ответа), summary "
@@ -99,7 +99,7 @@ ENGLISH = {
         "reviewers, and its description: the source of the requirements. Find real defects.\n\nA finding is a real "
         "defect: discrete and fixable, introduced by this change, affecting correctness, performance, security or "
         "maintainability, with provably affected code rather than a guess. Levels: P0 blocks, P1 urgent, P2 normal, "
-        "P3 nice to have. P0–P1 only for a scenario that happens when a person or an agent uses this code in an ordinary way; a defect that needs a contrived state (hand-corrupted service files, a command spelled on purpose to slip past a check, a rare server or environment setting) is P2 at most. List every P0–P2 finding; P3: at most the three most useful, most useful first, body on one line, proof empty. "
+        "P3 nice to have. P0–P1 only for a scenario that happens when a person or an agent uses this code in an ordinary way; a defect that needs a contrived state (hand-corrupted service files, a command spelled on purpose to slip past a check, a rare server or environment setting) is P2 at most. An error on the safe side (an extra refusal, \"not checked\", a request to show it another way) is P2 at most too: P0–P1 only when ordinary work breaks or a defect stays hidden. List every P0–P2 finding; P3: at most the three most useful, most useful first, body on one line, proof empty. "
         "No praise and no retelling of the diff. The run is non-interactive: nobody will answer, so do not wait for a "
         "plan approval or answers to questions; review right away and return the answer by the schema.\n\n{checklist}"
         "\n\n{tools}\n\nThe answer is JSON by the schema: completed (true if you checked the whole diff; false if you "
@@ -107,6 +107,16 @@ ENGLISH = {
         "file, line, title, body in English; body is one paragraph with the condition under which the defect shows; "
         "proof) and fixed (the numbers of the previous round's findings whose fix you checked in the diff; an empty "
         "list in the first round).\n\nPR description:\n{description}\n\nDiff (without documentation):\n{patch}\n",
+    "Круг {number}: P0–P1 было {before}, стало {now}; код исправлений +{added}/−{removed} строк":
+        "Round {number}: P0–P1 were {before}, now {now}; the fixes' code +{added}/−{removed} lines",
+    "publish остановлен: исправления добавили {added} строк кода и убрали {removed}, а P0–P1 не стало меньше (было {before}, стало {now}). "
+    "Упрости решение — убери код или замени эвристику простым отказом — и запусти publish снова; если упростить нельзя, "
+    "publish --accept-growth '<почему>'":
+        "publish stopped: the fixes added {added} lines of code and removed {removed}, and P0–P1 did not get fewer (were {before}, now {now}). "
+        "Simplify the solution (remove code, or replace a heuristic with a plain refusal) and run publish again; if it cannot be simpler, "
+        "publish --accept-growth '<why>'",
+    "код исправлений растет без убывания P0–P1, автор принял это: {reason}":
+        "the fixes' code grows while P0–P1 do not get fewer, and the author accepted it: {reason}",
     "Затем посмотри на готовый результат глазами тестировщика. Пройди путь пользователя из требований (раздел «Путь пользователя» ТЗ, если он есть) по каждой развилке и ошибке на коде после изменения. Перебери граничные входы: пусто, очень много, повтор, отмена посередине, сбой внешнего вызова, второй запуск. Ищи слабые места: что сломается первым при обычной работе. Незакрытый случай обычной работы — P1, надуманный — не выше P2.":
         "Then look at the finished result as a tester. Walk the user's path from the requirements (the spec's \"User path\" section, when there is one) through every branch and error on the code after the change. Try the edge inputs: empty, very many, a repeat, a cancel halfway, a failing external call, a second run. Look for weak spots: what breaks first in ordinary use. An uncovered case of ordinary use is P1, a contrived one P2 at most.",
     "Проверь классы ошибок: полный внешний контракт; что на самом деле принимает библиотека; равные значения времени; "
