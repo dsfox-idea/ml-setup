@@ -4,8 +4,7 @@
   "required": [
     "completed",
     "summary",
-    "findings",
-    "fixed"
+    "findings"
   ],
   "properties": {
     "completed": {
@@ -72,13 +71,6 @@
           }
         }
       }
-    },
-    "fixed": {
-      "type": "array",
-      "items": {
-        "type": "integer"
-      },
-      "description": "numbers of the earlier round's findings checked as fixed; empty in a first round"
     }
   }
 }
