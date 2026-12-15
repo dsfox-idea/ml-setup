@@ -138,7 +138,7 @@ function ports(graph, loops = {}) {
     const chosen = loops[`${edge.from}->${edge.to}`];
     edge.out = take(edge.from, ["E", "W", "S"].includes(chosen) ? chosen : edge.side || (forky(edge.from) ? facing : "S"));
     // a flowchart enters a step from above; an arrow back to a lane on the left (to the person) by its facing side
-    edge.into = to < from ? "E" : "N";
+    edge.into = to < from && !forky(edge.to) ? "E" : "N";  // a fork's side corners are its exits
   }
 }
 
@@ -258,7 +258,7 @@ async function layOut(graph, name, loops = {}) {
     let points = [section.startPoint, ...(section.bendPoints || []), section.endPoint].map(point => [point.x, point.y]);
     if (edge.back) points = points.reverse();
     points = tidy(points.map(([x, y]) => [Math.round(x), Math.round(y)]));
-    return {from: edge.from, to: edge.to, label: edge.label, back: edge.back, dashed: Boolean(edge.dashed),
+    return {from: edge.from, to: edge.to, label: edge.label, back: edge.back, dashed: Boolean(edge.dashed), into: edge.into,
             hidden: Boolean(edge.hidden), points,
             places: edge.label ? labelPlaces(points, Math.max(labelWidth(edge.label.ru), labelWidth(edge.label.en))) : null, box: null};
   });
@@ -273,6 +273,7 @@ async function layOut(graph, name, loops = {}) {
     if (clash) continue;  // the space is taken: ELK's own place stays
     Object.assign(outcome, box);
     edge.points = [[fx + fw, line[1] + 1], [box[0], line[1] + 1]];
+    edge.into = "W";
     if (edge.label) edge.places = labelPlaces(edge.points, Math.max(labelWidth(edge.label.ru), labelWidth(edge.label.en)));
   }
   const meets = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
@@ -347,8 +348,12 @@ function shortcut(laid, graph) {
     const [s, e] = [edge.points[0], edge.points.at(-1)];
     const direct = Math.abs(e[0] - s[0]) + Math.abs(e[1] - s[1]);
     if (length(edge.points) <= 2 * direct + 160 || e[1] <= s[1]) continue;
-    const candidates = [Math.abs(e[0] - s[0]) <= 2 ? [s, [s[0], e[1]]] : null,
-                        [s, [s[0], e[1] - 18], [e[0], e[1] - 18], e], [s, [s[0], s[1] + 16], [e[0], s[1] + 16], e]].filter(Boolean);
+    const middle = Math.round((s[0] + e[0]) / 2);
+    // into a side the last leg runs across, at the height of the port; from above it runs down
+    const candidates = (edge.into === "E" || edge.into === "W"
+      ? [[s, [middle, s[1]], [middle, e[1]], e], [s, [s[0], e[1]], e]]
+      : [Math.abs(e[0] - s[0]) <= 2 ? [s, [s[0], e[1]]] : null,
+         [s, [s[0], e[1] - 18], [e[0], e[1] - 18], e], [s, [s[0], s[1] + 16], [e[0], s[1] + 16], e]]).filter(Boolean);
     const others = laid.edges.filter(other => other !== edge && !other.hidden && other.from !== edge.from && other.to !== edge.to);
     const fit = candidates.find(points => !hitsNode(points, edge)
       && !others.some(other => segs(points).some(a => segs(other.points).some(b => cross(a, b)))));
@@ -389,6 +394,11 @@ function routeProblems(graph, placed, edges) {
     if (edge.box) {
       for (const node of graph.nodes) if (meets(edge.box, inset(where(node.id), 1))) problems.push(`label of ${edge.from}->${edge.to} covers ${node.id}`);
     }
+    // the arrowhead meets its step square: the last leg runs across into a side, down into the top, long enough to show
+    const [[px, py], [qx, qy]] = edge.points.slice(-2);
+    const across = edge.into === "E" || edge.into === "W";
+    if (edge.into && (across ? py !== qy : px !== qx)) problems.push(`${edge.from}->${edge.to} does not meet its step square`);
+    else if (edge.into && Math.abs(qx - px) + Math.abs(qy - py) < 16) problems.push(`${edge.from}->${edge.to} ends in a leg too short`);
     const main = !edge.back && (!edge.label || MAIN_LABELS.has(edge.label.ru)) && !/^(link|jump):/.test(edge.to);
     if (main && edge.points.at(-1)[1] < edge.points[0][1]) problems.push(`${edge.from}->${edge.to} goes up on the main path`);
   }
