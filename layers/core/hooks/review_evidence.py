@@ -572,17 +572,23 @@ class EvidenceCommands:
                                    reason=large) + requirements_text
         # Cut here, before the earlier round's findings follow: they must reach the reviewer whole.
         requirements_text = requirements_text[:DESCRIPTION_CHARS]
-        number, carried = 1, []
+        number, carried, convergence = 1, [], None
         if previous and earlier is not None:
             delta = self.repository.patch_between(previous["head"])
             if delta.parts:
                 # Only what changed since the last round, and whether its findings are fixed.
                 reviewed, number = delta, previous["round"] + 1
+                # Whether the rounds converge: the fixes' code (tests and documents left out) against the blockers.
+                added, removed = delta.growth(lambda name: bool(TEST_FILE.search(name)))
+                convergence = {"before": sum(1 for index, item in enumerate(earlier["findings"], 1)
+                                             if blocks(item) and str(index) not in earlier.get("disputes", {})),
+                               "added": added, "removed": removed}
                 requirements_text += self._earlier_findings(earlier, previous)
                 carried = [{**item, "_number": index} for index, item in enumerate(earlier["findings"], 1)
                            if blocks(item) and str(index) not in earlier.get("disputes", {})]
         workdir = reviewed.workdir(self.repository.root)
         reviewer = ReviewerChoice.make(workdir, self.repository, previous["head"] if number > 1 else base)
+        convergence = convergence if number > 1 else None
         started = time.time()
         try:
             # A copy to run reproductions in: a git worktree at HEAD, or the working copy checked for changes after.
@@ -615,6 +621,8 @@ class EvidenceCommands:
             **observed,
             "large_diff": large,
             "round": number,
+            # From round 2 on: blockers before and now, and the lines of code the fixes added and removed.
+            **({"convergence": {**convergence, "now": sum(1 for item in answer["findings"] if blocks(item))}} if convergence else {}),
             # A rerun that failed proved nothing: the next `review` of the same diff runs again.
             "proof_problem": not settled(reviewer.warnings),
             "behavior_reason": stated_reason(self.store, head),
@@ -625,6 +633,9 @@ class EvidenceCommands:
             self.store.add_round(key, {"head": head, "digest": receipt["digest"], "round": number})
         log(f"review {head[:10]} round={number} digest={receipt['digest'][:12]} findings={len(receipt['findings'])} cost={reviewer.cost_usd}")
         print(f"{reviewer.label}: {receipt['summary']}")
+        if receipt.get("convergence"):
+            print(tr("Круг {number}: P0–P1 было {before}, стало {now}; код исправлений +{added}/−{removed} строк",
+                     number=number, **receipt["convergence"]))
         if large:
             print("! " + tr("дифф больше {split_lines} строк кода не разделен: {reason}", split_lines=SPLIT_LINES, reason=large))
         for warning in receipt["warnings"]:
@@ -757,7 +768,7 @@ class EvidenceCommands:
     )
 
     def publish(self, runners: list[list[str]], description: Path | None, title: str | None,
-                large_diff: str | None, no_behavior_change: str | None) -> int:
+                large_diff: str | None, no_behavior_change: str | None, accept_growth: str | None = None) -> int:
         """Tests, review and the PR in one command; stops at the first step that is not through."""
         print(tr(self.PUBLISH_RULES) + "\n")
         if not runners:
@@ -797,6 +808,11 @@ class EvidenceCommands:
             print(tr("ревью этого HEAD по этим требованиям уже есть: публикую без нового круга"))
         elif self.review(requirements, None, large_diff) != 0:
             receipt = self.store.review_by_digest(self.store.review_pointer(self.repository.head())["digest"]) or {}
+            if self._grows(receipt, accept_growth):
+                self._backlog(receipt, self._follow_ups(receipt))  # the P2-P3 do not wait for the simpler solution
+                return 1
+            if (receipt.get("convergence") or {}).get("accepted"):
+                self.store.put_review(receipt)
             if receipt.get("round", 1) < MAX_ROUNDS:
                 # The round's P2-P3 are filed now: the next round reads only the fix and would not list them again.
                 self._backlog(receipt, self._follow_ups(receipt))
@@ -813,6 +829,9 @@ class EvidenceCommands:
         receipt = self.store.review_by_digest(self.store.review_pointer(head)["digest"]) or {}
         self._backlog(receipt, self._follow_ups(receipt))
         text = (description or requirements).read_text(encoding="utf-8", errors="replace").strip()
+        if (receipt.get("convergence") or {}).get("accepted"):
+            text += "\n\n## Convergence\n\n" + tr("код исправлений растет без убывания P0–P1, автор принял это: {reason}",
+                                                      reason=receipt["convergence"]["accepted"])
         heading = next((line.lstrip("#").strip() for line in text.splitlines() if line.strip()), "")
         # Every round's backlog of this PR, not only the last one's: an update keeps the earlier links.
         follow_ups = [f"- {entry['priority']} {entry['file']}:{entry['line']} {entry['title']}"
@@ -828,6 +847,23 @@ class EvidenceCommands:
         log(f"publish {head[:10]} -> {url}")
         print(tr("опубликовано: {url} (HEAD {head})", url=url, head=head[:10]))
         return 0
+
+    @staticmethod
+    def _grows(receipt: dict, accept_growth: str | None) -> bool:
+        """True (publish stops) when a later round's fixes added more code than they removed and the blockers did not
+        get fewer: another patch would grow it again; the solution has to get simpler."""
+        convergence = receipt.get("convergence")
+        if not convergence or convergence["now"] == 0 or convergence["now"] < convergence["before"] \
+                or convergence["added"] <= convergence["removed"]:
+            return False
+        if accept_growth and accept_growth.strip():
+            print("! " + tr("код исправлений растет без убывания P0–P1, автор принял это: {reason}", reason=accept_growth.strip()))
+            convergence["accepted"] = accept_growth.strip()  # kept with the receipt: a later publish keeps it in the PR
+            return False
+        print(tr("publish остановлен: исправления добавили {added} строк кода и убрали {removed}, а P0–P1 не стало меньше "
+                 "(было {before}, стало {now}). Упрости решение — убери код или замени эвристику простым отказом — и "
+                 "запусти publish снова; если упростить нельзя, publish --accept-growth '<почему>'", **convergence))
+        return True
 
     def merge(self, number: str) -> int:
         """Merges the PR when its head, as the PR tool has it, has a passing test run and a review without open P0-P1."""
@@ -893,6 +929,8 @@ def main(arguments: list[str]) -> int:
     publish.add_argument("--title")
     publish.add_argument("--large-diff", metavar="REASON")
     publish.add_argument("--no-behavior-change", metavar="REASON")
+    publish.add_argument("--accept-growth", metavar="REASON",
+                         help="publish although a later round's fixes grew the code and the P0-P1 did not get fewer")
     merge = commands.add_parser("merge", help="merge a PR whose head has tests and a review on record")
     merge.add_argument("number")
     merge.add_argument("--repo", default=os.getcwd())
@@ -937,7 +975,7 @@ def main(arguments: list[str]) -> int:
                 raise EvidenceError("--tests takes one command; give --tests once per command")
             return cli.publish([commands[0] for commands in runners],
                                options.description.expanduser().resolve() if options.description else None,
-                               options.title, options.large_diff, options.no_behavior_change)
+                               options.title, options.large_diff, options.no_behavior_change, options.accept_growth)
         if options.action == "merge":
             return cli.merge(options.number)
         return cli.check("all" if options.action == "status" else options.kind)

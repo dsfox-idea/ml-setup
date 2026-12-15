@@ -1195,7 +1195,7 @@ class PublishTest(HermeticTest):
         cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = cli.publish([[sys.executable, "-m", "unittest"]], description or self.description,
-                               options.get("title"), None, None)
+                               options.get("title"), None, None, options.get("accept_growth"))
         self.output = out.getvalue()
         return code
 
@@ -1208,6 +1208,52 @@ class PublishTest(HermeticTest):
         self.assertIn("f returns 2.", body)
         self.assertIn("## Follow-ups", body)
         self.assertIn("P2 a.py:1 a nicety", body)
+
+    def round_two(self, fix: dict, blockers: int, **options) -> int:
+        """Round 1 with two confirmed P1 stops; a fix commit; round 2 answers with `blockers` P1."""
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [
+            finding("P1", title="one", confirmed=True), finding("P1", title="two", confirmed=True)]})
+        self.assertEqual(self.publish(), 1)
+        self.commit(fix)
+        self.answers.append({"completed": True, "summary": "s", "findings": [
+            finding("P1", title=f"new {index}", confirmed=True) for index in range(blockers)]})
+        return self.publish(**options)
+
+    GROWN = {"m.py": "def f():\n    return 2\n" + "".join(f"def g{index}():\n    return {index}\n" for index in range(10))}
+
+    def test_a_fix_that_grows_the_code_without_fewer_blockers_stops_publish(self):
+        self.assertEqual(self.round_two(self.GROWN, blockers=2), 1)
+        self.assertIn(review_evidence.tr("Круг {number}: P0–P1 было {before}, стало {now}; код исправлений +{added}/−{removed} строк",
+                                         number=2, before=2, now=2, added=20, removed=0), self.output)
+        self.assertIn("--accept-growth", self.output)
+        self.assertEqual(self.published, [], "nothing is pushed while the solution has to get simpler")
+        self.assertEqual(self.issues, [], "nor filed to the backlog")
+
+    def test_a_fix_that_grows_the_code_with_fewer_blockers_goes_on(self):
+        self.assertEqual(self.round_two(self.GROWN, blockers=1), 0, self.output)
+        self.assertNotIn("--accept-growth", self.output)
+
+    def test_a_fix_that_removes_more_than_it_adds_or_touches_only_tests_goes_on(self):
+        for fix in ({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2) + "\n# more\n" * 30},):
+            with self.subTest(fix=list(fix)):
+                self.assertEqual(self.round_two(fix, blockers=2), 0, self.output)
+
+    def test_the_author_may_accept_the_growth_with_a_reason_shown_in_the_pr(self):
+        self.assertEqual(self.round_two(self.GROWN, blockers=2, accept_growth="the parser is the feature"), 0, self.output)
+        self.assertIn("the parser is the feature", self.published[-1][1])
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertIn("the parser is the feature", self.published[-1][1], "a later publish keeps the accepted reason")
+
+    def test_the_p2_of_a_round_stopped_for_growth_reach_the_backlog(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="one", confirmed=True)]})
+        self.assertEqual(self.publish(), 1)
+        self.commit(self.GROWN)
+        self.answers.append({"completed": True, "summary": "s", "findings": [
+            finding("P1", title="again", confirmed=True), finding("P2", title="a nicety")]})
+        self.assertEqual(self.publish(), 1)
+        self.assertTrue(any("a nicety" in title for title, _ in self.issues), self.issues)
 
     def test_findings_left_after_two_rounds_go_to_the_backlog_and_the_pr_is_published(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
@@ -1399,3 +1445,9 @@ class PublishTest(HermeticTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LevelTest(HermeticTest):
+    def test_an_error_on_the_safe_side_is_p2_at_most_for_the_reviewer(self):
+        prompt = review_common.ReviewPrompt("c").render("the description", "the diff")
+        self.assertIn("Ошибка в безопасную сторону — лишний отказ, «не проверено», просьба подтвердить иначе — тоже не выше P2", prompt)
