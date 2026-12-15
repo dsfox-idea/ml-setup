@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { Nudge, STATUSES, StatemProbe, TaskPlan, blink, elapsed, restart, timerColor } from './logic'
+import { Nudge, STATUSES, StatemProbe, TaskPlan, blink, elapsed, questionRefusal, restart, timerColor } from './logic'
 
 const PANE = 'task-pane'
 const TITLE = 'Plan'
@@ -21,8 +21,10 @@ const DESCRIPTION =
   'Call it at the start of any task with three or more steps (after a plan is approved: with that plan\'s steps), ' +
   'and again whenever a step starts, finishes, gets blocked, or the plan changes. Always send the whole list. ' +
   'At most one step is in_progress. Titles are short (under 80 characters), in the language you speak with the user. ' +
-  'An empty list clears the pane. Size a step so it closes within one turn of yours (the work before you answer); ' +
-  'a wait (a check, a background job) is a step of its own, in progress while you wait: its timer restarts at each turn.'
+  'An empty list clears the pane. The list is the table of contents of your work: every move is a step, added as ' +
+  'soon as it is known; a wait (a check, a background job) is a step of its own, in progress while you wait. ' +
+  'The timer shows how long the step under way has run. Before asking the person (AskUserQuestion), mark the step ' +
+  'under way done, or blocked with a note: a question with a step in progress is refused.'
 
 const SCHEMA = {
   type: 'object',
@@ -43,7 +45,7 @@ const SCHEMA = {
   required: ['steps'],
 }
 
-const ICONS = { in_progress: '▶', pending: '○', blocked: '⏸' } as const
+const ICONS = { in_progress: '▶', pending: '○', blocked: '⏸', done: '✓', skipped: '–' } as const
 
 const runningMs = async ($: EngineInterface) => {
   const clock = await read($, clockAtom)
@@ -59,22 +61,16 @@ const showStatus = async ($: EngineInterface) => {
   $.ui.status(new TaskPlan(await read($, stepsAtom)).statusLine(await since($)))
 }
 
-// The timer restarts as a turn of the main loop starts and as it ends: it shows how long this turn works, then how long
-// the wait after it lasts.
-const restartTimer = async ($: EngineInterface) => {
-  const now = await $.clock.now()
-  await update($, clockAtom, clock => (clock.step === null ? clock : { ...clock, startedAt: now }))
-  await showStatus($)
-}
-
 export const register: Register = on => {
+  // Questions open right now: the call of AskUserQuestion lasts until the person answers.
+  let asking = 0
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: PANE, description: 'Show the steps of the current task in a side pane' })
     await $.tool.register({ name: TOOL, description: DESCRIPTION, inputSchema: SCHEMA, isDeferred: false })
     const restored = new TaskPlan(await read($, stepsAtom))
     // A step stored before the clock existed (or by a session that ended): its time counts from now.
     const now = await $.clock.now()
-    await update($, clockAtom, clock => restart(clock, restored.current?.title ?? null, now))
+    await update($, clockAtom, clock => restart(clock, restored.currentKey, now))
     if (!restored.isEmpty) {
       await showStatus($)
       void $.ui.open({ id: PANE, title: TITLE })
@@ -90,17 +86,6 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // A subagent's turns leave the timer alone.
-  on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) await restartTimer($)
-    return next(e)
-  }).catch(($, e, next) => next(e))
-  on('turn.complete', async ($, e, next) => {
-    const ended = await next(e)
-    if (e.agentId === undefined) await restartTimer($)
-    return ended
-  }).catch(($, e, next) => next(e))
-
   on('command.run', { command: PANE }, async $ => {
     await $.ui.open({ id: PANE, title: TITLE })
     return { text: 'Task pane opened.' }
@@ -110,10 +95,14 @@ export const register: Register = on => {
     const parsed = TaskPlan.parse(e)
     if ('error' in parsed) return { deny: `task_plan: ${parsed.error}` }
     const plan = parsed.plan
+    // While the person answers no step goes under way, even from a background agent: no timer runs meanwhile.
+    if (asking > 0 && plan.current !== undefined) {
+      return { deny: `task_plan: the person is answering a question; put "${plan.current.title}" in progress after the answer` }
+    }
     const before = new TaskPlan(await read($, stepsAtom))
     await update($, stepsAtom, () => plan.steps.slice())
     const now = await $.clock.now()
-    await update($, clockAtom, clock => restart(clock, plan.current?.title ?? null, now))
+    await update($, clockAtom, clock => restart(clock, plan.currentKey, now))
     // The same list sent again changes nothing, so the count of calls without a change goes on.
     if (!plan.sameAs(before)) await update($, trackerAtom, () => Nudge.initial())
     // A cleared list ends the task: the next one may run without StateM.
@@ -125,7 +114,19 @@ export const register: Register = on => {
   })
 
   on('tool.call', async ($, e, next) => {
-    const ran = await next(e)
+    // While the person answers no row is under way and no timer runs: the agent closes the row before asking.
+    if (e.tool === 'AskUserQuestion') {
+      const refusal = questionRefusal(new TaskPlan(await read($, stepsAtom)))
+      if (refusal !== undefined) return { deny: refusal }
+    }
+    const question = e.tool === 'AskUserQuestion'
+    if (question) asking++
+    let ran: Awaited<ReturnType<typeof next>>
+    try {
+      ran = await next(e)
+    } finally {
+      if (question) asking--
+    }
     if (e.tool === TOOL_NAME) return ran
     try {
       const command = e.tool === 'Bash' ? String((e as unknown as { command?: unknown }).command ?? '') : undefined
@@ -160,18 +161,20 @@ export const register: Register = on => {
     const clock = await read($, clockAtom)
     const ms = await runningMs($)
     const time = ms === undefined ? undefined : blink(elapsed(ms), clock.tick)
-    const open = [...plan.open].sort((a, b) => Number(b.status === 'in_progress') - Number(a.status === 'in_progress'))
 
     return (
       <Box flexDirection="column">
         {run && <Text color="suggestion" wrap="truncate-end">{`◆ statem ${run.runId}: ${run.node}`}</Text>}
         {plan.isEmpty && <Text dimColor>No steps yet.</Text>}
-        {open.map(step => (
+        {/* the list as the agent sent it, a table of contents: finished rows stay, dimmed and struck through */}
+        {plan.steps.map(step => (
           <Box flexDirection="column">
             <Box flexDirection="row">
             <Box flexShrink={1}>
             <Text
               bold={step.status === 'in_progress'}
+              dimColor={step.status === 'done' || step.status === 'skipped'}
+              strikethrough={step.status === 'done' || step.status === 'skipped'}
               color={step.status === 'in_progress' ? 'success' : step.status === 'blocked' ? 'warning' : undefined}
               wrap="truncate-end"
             >
