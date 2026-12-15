@@ -778,6 +778,26 @@ class PartialRunTest(InstallerBase):
         self.assertIn("bg-watch@ml-setup", self.updates(), "an unreadable record: the update runs")
         self.assertTrue(any("task-pane@ml-setup" in warning for warning in result.warnings), result.warnings)
 
+    def test_an_update_that_left_the_old_version_is_a_warning_not_an_update(self):
+        profile = self.profile(["claude"], workplace=False)
+        self.install(profile)
+        self.set_installed_version("task-pane@ml-setup", "0.0.1")
+        original = self.runner._installed_version
+        self.runner._installed_version = lambda plugin, remove=False: None if "task-pane" in plugin else original(plugin, remove)
+        result = self.install(profile)
+        self.assertFalse(any("обновлен" in change and "task-pane" in change for change in result.changes), result.changes)
+        self.assertTrue(any("другой копии" in warning for warning in result.warnings), result.warnings)
+
+    def test_only_the_persons_install_decides_an_update(self):
+        profile = self.profile(["claude"], workplace=False)
+        self.install(profile)
+        data = json.loads(self.installed_plugins().read_text())
+        data["plugins"]["task-pane@ml-setup"].append({"scope": "project", "version": "0.0.1"})
+        self.installed_plugins().write_text(json.dumps(data))
+        before = len(self.updates())
+        self.install(profile)
+        self.assertEqual(len(self.updates()), before, "a project's older copy does not make the person's update again")
+
     def test_a_plugin_of_another_source_is_not_updated(self):
         profile = self.profile(["claude"], workplace=False)
         self.runner._plugin("task-pane@elsewhere", True)

@@ -69,7 +69,8 @@ class PluginInstaller:
         path = self.environment.layout.claude_dir / "plugins" / "installed_plugins.json"
         try:
             entries = json.loads(path.read_text(encoding="utf-8"))["plugins"][plugin]
-            versions = {entry.get("version") for entry in entries}
+            # the person's own install: a project's copy of the plugin is the project's business
+            versions = {entry.get("version") for entry in entries if entry.get("scope") == "user"}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
         return versions.pop() if len(versions) == 1 else None
@@ -119,8 +120,15 @@ class PluginInstaller:
                 if plugin.endswith(f"@{MARKETPLACE}") and (version is None or version != self._installed_version(plugin)):
                     if self._try([self._claude(), "plugin", "update", plugin, "--scope", "user"],
                                  tr("обновить плагин {plugin}", plugin=plugin)):
-                        self.changes.append(Change(ChangeKind.UPDATED, tr("плагин {name} обновлен до {version}", name=name,
-                                                                          version=version or "?")))
+                        now = self._installed_version(plugin)
+                        if version is not None and now == version:
+                            self.changes.append(Change(ChangeKind.UPDATED, tr("плагин {name} обновлен до {version}", name=name,
+                                                                              version=version)))
+                        elif version is not None and not self.runner.dry_run:
+                            # the marketplace reads another copy of this repository: its version is what Claude has
+                            self.warnings.append(tr("плагин {name} остался в версии {installed}, а в этом репозитории {version}: "
+                                                    "маркетплейс {marketplace} подключен из другой копии",
+                                                    name=name, installed=now or "?", version=version, marketplace=MARKETPLACE))
             else:
                 ours = plugin in self.ledger.plugins
                 if not ours:
