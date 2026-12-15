@@ -16,6 +16,13 @@ export const elapsed = (ms: number): string => {
   return hours ? `${hours}:${two(minutes)}:${two(seconds % 60)}` : `${minutes}:${two(seconds % 60)}`
 }
 
+/** The timer's colour by how long the step runs: green, then yellow from 2 minutes, orange from 5, red from 15. */
+export const timerColor = (ms: number): string =>
+  ms < 120_000 ? 'success' : ms < 300_000 ? 'warning' : ms < 900_000 ? 'claude' : 'error'
+
+/** The timer as a clock blinks it: on every other tick its colons go out (the width stays). */
+export const blink = (time: string, tick: number): string => (tick % 2 ? time.replaceAll(':', ' ') : time)
+
 /** The clock after a new list: the same step under way keeps its start, another one starts now, none stops it. */
 export const restart = (clock: Clock, step: string | null, now: number): Clock =>
   step === null ? { step: null, startedAt: null, tick: clock.tick }

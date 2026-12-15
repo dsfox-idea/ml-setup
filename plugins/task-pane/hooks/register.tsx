@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { Nudge, STATUSES, StatemProbe, TaskPlan, elapsed, restart } from './logic'
+import { Nudge, STATUSES, StatemProbe, TaskPlan, blink, elapsed, restart, timerColor } from './logic'
 
 const PANE = 'task-pane'
 const TITLE = 'Plan'
@@ -13,15 +13,16 @@ const stepsAtom = atom({ plugin: 'task-pane', key: 'steps' } as const, [], { sha
 const statemAtom = atom({ plugin: 'task-pane', key: 'statem' } as const, null, { shape: 'statem-1' })
 const trackerAtom = atom({ plugin: 'task-pane', key: 'tracker' } as const, Nudge.initial(), { shape: 'tracker-1' })
 const clockAtom = atom({ plugin: 'task-pane', key: 'clock' } as const, { step: null, startedAt: null, tick: 0 }, { shape: 'clock-1' })
-// The step under way blinks between these each second.
-const BLINK = ['▶', '▷'] as const
+// The arrow of the step under way blinks each second, as the timer's colons do; the title stays lit.
+const BLINK = ['▶', ' '] as const
 
 const DESCRIPTION =
   "Keeps the step list of the current task in the user's side pane, which shows what is left and the step under way. " +
   'Call it at the start of any task with three or more steps (after a plan is approved: with that plan\'s steps), ' +
   'and again whenever a step starts, finishes, gets blocked, or the plan changes. Always send the whole list. ' +
   'At most one step is in_progress. Titles are short (under 80 characters), in the language you speak with the user. ' +
-  'An empty list clears the pane.'
+  'An empty list clears the pane. Size a step so it closes within one turn of yours (the work before you answer); ' +
+  'a wait (a check, a background job) is a step of its own, in progress while you wait: its timer restarts at each turn.'
 
 const SCHEMA = {
   type: 'object',
@@ -44,13 +45,26 @@ const SCHEMA = {
 
 const ICONS = { in_progress: '▶', pending: '○', blocked: '⏸' } as const
 
-const since = async ($: EngineInterface) => {
+const runningMs = async ($: EngineInterface) => {
   const clock = await read($, clockAtom)
-  return clock.startedAt === null ? undefined : elapsed((await $.clock.now()) - clock.startedAt)
+  return clock.startedAt === null ? undefined : (await $.clock.now()) - clock.startedAt
+}
+
+const since = async ($: EngineInterface) => {
+  const ms = await runningMs($)
+  return ms === undefined ? undefined : elapsed(ms)
 }
 
 const showStatus = async ($: EngineInterface) => {
   $.ui.status(new TaskPlan(await read($, stepsAtom)).statusLine(await since($)))
+}
+
+// The timer restarts as a turn of the main loop starts and as it ends: it shows how long this turn works, then how long
+// the wait after it lasts.
+const restartTimer = async ($: EngineInterface) => {
+  const now = await $.clock.now()
+  await update($, clockAtom, clock => (clock.step === null ? clock : { ...clock, startedAt: now }))
+  await showStatus($)
 }
 
 export const register: Register = on => {
@@ -75,6 +89,17 @@ export const register: Register = on => {
     })
     return next(e)
   })
+
+  // A subagent's turns leave the timer alone.
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) await restartTimer($)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+  on('turn.complete', async ($, e, next) => {
+    const ended = await next(e)
+    if (e.agentId === undefined) await restartTimer($)
+    return ended
+  }).catch(($, e, next) => next(e))
 
   on('command.run', { command: PANE }, async $ => {
     await $.ui.open({ id: PANE, title: TITLE })
@@ -133,7 +158,8 @@ export const register: Register = on => {
     const plan = new TaskPlan(await read($, stepsAtom))
     const run = await read($, statemAtom)
     const clock = await read($, clockAtom)
-    const time = await since($)
+    const ms = await runningMs($)
+    const time = ms === undefined ? undefined : blink(elapsed(ms), clock.tick)
     const open = [...plan.open].sort((a, b) => Number(b.status === 'in_progress') - Number(a.status === 'in_progress'))
 
     return (
@@ -146,8 +172,7 @@ export const register: Register = on => {
             <Box flexShrink={1}>
             <Text
               bold={step.status === 'in_progress'}
-              // the step under way blinks: its colour on and off with the icon, once a second
-              color={step.status === 'in_progress' ? (clock.tick % 2 ? undefined : 'success') : step.status === 'blocked' ? 'warning' : undefined}
+              color={step.status === 'in_progress' ? 'success' : step.status === 'blocked' ? 'warning' : undefined}
               wrap="truncate-end"
             >
               {step.status === 'in_progress'
@@ -156,7 +181,8 @@ export const register: Register = on => {
             </Text>
             </Box>
             {/* the time keeps its own place: a long title is cut, never the time */}
-            {step.status === 'in_progress' && time && <Box flexShrink={0}><Text color="success" bold>{`  ${time}`}</Text></Box>}
+            {step.status === 'in_progress' && time && ms !== undefined
+              && <Box flexShrink={0}><Text color={timerColor(ms)} bold>{`  ${time}`}</Text></Box>}
             </Box>
             {step.note && <Text dimColor wrap="truncate-end">{`  ${step.note}`}</Text>}
           </Box>
