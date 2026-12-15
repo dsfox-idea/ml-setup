@@ -89,6 +89,7 @@ class FakeRunner(CommandRunner):
             self._installed_version(argv[3])
         elif argv[1:3] == ["plugin", "uninstall"]:
             self._plugin(argv[3], False)
+            self._installed_version(argv[3], remove=True)
         if argv[1:3] == ["mcp", "add"]:
             self._mcp_add(agent, argv)
         elif argv[1:3] == ["mcp", "remove"]:
@@ -99,8 +100,8 @@ class FakeRunner(CommandRunner):
             python.write_text("")
         return ""
 
-    def _installed_version(self, plugin: str) -> None:
-        """What Claude Code records for an installed plugin: this repository's version of it."""
+    def _installed_version(self, plugin: str, remove: bool = False) -> None:
+        """What Claude Code records for an installed plugin: this repository's version of it; nothing once removed."""
         name, _, marketplace = plugin.partition("@")
         source = REPOSITORY / "plugins" / name / ".claude-plugin" / "plugin.json"
         version = json.loads(source.read_text())["version"] if marketplace == "ml-setup" and source.is_file() else "1.0.0"
@@ -109,7 +110,12 @@ class FakeRunner(CommandRunner):
             data = json.loads(path.read_text())
         except (OSError, ValueError):  # missing or broken: written afresh, as Claude Code does
             data = {"version": 2, "plugins": {}}
-        data["plugins"][plugin] = [{"scope": "user", "version": version}]
+        if remove:
+            if plugin not in data["plugins"]:
+                return
+            data["plugins"].pop(plugin)
+        else:
+            data["plugins"][plugin] = [{"scope": "user", "version": version}]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data))
 
