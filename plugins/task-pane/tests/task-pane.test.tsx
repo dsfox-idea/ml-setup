@@ -272,6 +272,43 @@ test('the timer shows the time of the step under way: turns do not restart it, a
   expect(await time()).toMatch(/0.00$/)
 })
 
+test('a later row with the same title starts its own time', async ($, on) => {
+  const clock = engine(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: TOOL, steps: [{ title: 'Wait', status: 'in_progress' }, { title: 'Work', status: 'pending' }] } as never)
+  await clock.advance(70_000)
+  await $.tool.call({ tool: TOOL, steps: [{ title: 'Add above', status: 'done' }, { title: 'Wait', status: 'in_progress' },
+    { title: 'Work', status: 'pending' }] } as never)
+  const time = async () => {
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    const text = (await ui.find({ type: 'Text', text: /^ {2}\d+[: ]\d\d/ }))?.text
+    await ui.unmount()
+    return text?.replace(' ', ':').replace(/^:/, ' ')
+  }
+  expect(await time()).toMatch(/1.10$/)
+  await $.tool.call({ tool: TOOL, steps: [{ title: 'Wait', status: 'done' }, { title: 'Work', status: 'done' },
+    { title: 'Wait', status: 'in_progress' }] } as never)
+  expect(await time()).toMatch(/0.00$/)
+})
+
+test('while a question is open no step goes under way', async ($, on) => {
+  engine(on)
+  let during: { deny?: string } | undefined
+  on('tool.call', async (_, e) => {
+    if ((e as { tool: string }).tool === 'AskUserQuestion') {
+      during = (await $.tool.call({ tool: TOOL, steps: [{ title: 'Background', status: 'in_progress' }] } as never)) as never
+    }
+    return { result: { answers: {} }, text: 'answered' }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: TOOL, steps: [{ title: 'Asked', status: 'done' }] } as never)
+  const asked = await $.tool.call({ tool: 'AskUserQuestion', questions: [] } as never)
+  expect((asked as { deny?: string }).deny).toBe(undefined)
+  expect(String(during?.deny)).toMatch(/the person is answering a question/)
+  const after = await $.tool.call({ tool: TOOL, steps: [{ title: 'Background', status: 'in_progress' }] } as never)
+  expect((after as { deny?: string }).deny).toBe(undefined)
+})
+
 test('a question waits until no step is under way', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: { answers: {} }, text: 'answered' }))

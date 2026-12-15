@@ -62,13 +62,15 @@ const showStatus = async ($: EngineInterface) => {
 }
 
 export const register: Register = on => {
+  // Questions open right now: the call of AskUserQuestion lasts until the person answers.
+  let asking = 0
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: PANE, description: 'Show the steps of the current task in a side pane' })
     await $.tool.register({ name: TOOL, description: DESCRIPTION, inputSchema: SCHEMA, isDeferred: false })
     const restored = new TaskPlan(await read($, stepsAtom))
     // A step stored before the clock existed (or by a session that ended): its time counts from now.
     const now = await $.clock.now()
-    await update($, clockAtom, clock => restart(clock, restored.current?.title ?? null, now))
+    await update($, clockAtom, clock => restart(clock, restored.currentKey, now))
     if (!restored.isEmpty) {
       await showStatus($)
       void $.ui.open({ id: PANE, title: TITLE })
@@ -93,10 +95,14 @@ export const register: Register = on => {
     const parsed = TaskPlan.parse(e)
     if ('error' in parsed) return { deny: `task_plan: ${parsed.error}` }
     const plan = parsed.plan
+    // While the person answers no step goes under way, even from a background agent: no timer runs meanwhile.
+    if (asking > 0 && plan.current !== undefined) {
+      return { deny: `task_plan: the person is answering a question; put "${plan.current.title}" in progress after the answer` }
+    }
     const before = new TaskPlan(await read($, stepsAtom))
     await update($, stepsAtom, () => plan.steps.slice())
     const now = await $.clock.now()
-    await update($, clockAtom, clock => restart(clock, plan.current?.title ?? null, now))
+    await update($, clockAtom, clock => restart(clock, plan.currentKey, now))
     // The same list sent again changes nothing, so the count of calls without a change goes on.
     if (!plan.sameAs(before)) await update($, trackerAtom, () => Nudge.initial())
     // A cleared list ends the task: the next one may run without StateM.
@@ -113,7 +119,14 @@ export const register: Register = on => {
       const refusal = questionRefusal(new TaskPlan(await read($, stepsAtom)))
       if (refusal !== undefined) return { deny: refusal }
     }
-    const ran = await next(e)
+    const question = e.tool === 'AskUserQuestion'
+    if (question) asking++
+    let ran: Awaited<ReturnType<typeof next>>
+    try {
+      ran = await next(e)
+    } finally {
+      if (question) asking--
+    }
     if (e.tool === TOOL_NAME) return ran
     try {
       const command = e.tool === 'Bash' ? String((e as unknown as { command?: unknown }).command ?? '') : undefined

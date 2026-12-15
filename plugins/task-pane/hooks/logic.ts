@@ -74,6 +74,16 @@ export class TaskPlan {
     return this.steps.find(step => step.status === 'in_progress')
   }
 
+  /** The step under way as the clock knows it: its title and which row of that title it is, so a later row with the
+   * same title starts its own time, while rows added above it leave the time alone. */
+  get currentKey(): string | null {
+    const index = this.steps.findIndex(step => step.status === 'in_progress')
+    if (index < 0) return null
+    const title = this.steps[index].title
+    const occurrence = this.steps.slice(0, index).filter(step => step.title === title).length
+    return occurrence ? `${title} #${occurrence + 1}` : title
+  }
+
   get open(): Step[] {
     return this.steps.filter(step => step.status === 'pending' || step.status === 'in_progress' || step.status === 'blocked')
   }
