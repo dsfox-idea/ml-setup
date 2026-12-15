@@ -52,14 +52,14 @@ ENGLISH = {
     "publish: тесты на HEAD и на базе → ревью диффа (требования — ТЗ запуска или --description) → при "
     "подтвержденных P0–P1 в первом круге остановка со списком: исправь и запусти publish снова (второй круг "
     "смотрит только изменения; доказательства прошлых находок перед ним повторяются на новом коде, и исправленное "
-    "ревьюер не видит; без доказательства исправление показывает review_evidence.py fixed <номер> --commit <коммит> -- <раннер>) "
+    "ревьюер не видит; без доказательства исправление показывает review_evidence.py fixed <номер> -- <раннер>) "
     "→ P0–P1, оставшиеся после второго круга, и все P2–P3 заводятся задачами в бэклог "
     "(GitHub issue на находку) → push ветки и готовый PR (открытый PR обновляется). Мерж — только по просьбе "
     "человека: review_evidence.py merge <номер>.":
         "publish: tests on HEAD and on the base → a review of the diff (requirements: the run's spec or --description) "
         "→ confirmed P0–P1 in the first round stop it with the list: fix them and run publish again (the second round "
         "reads only the changes; before it the proofs of earlier findings run again on the new code, and the reviewer "
-        "does not see what is fixed; without a proof, review_evidence.py fixed <number> --commit <commit> -- <runner> "
+        "does not see what is fixed; without a proof, review_evidence.py fixed <number> -- <runner> "
         "shows the fix) → P0–P1 left after the second round and every P2–P3 are filed as backlog tasks (a "
         "GitHub issue per finding) → a push of the branch and a ready PR (an open PR is updated). Merge only at the "
         "person's request: review_evidence.py merge <number>.",
@@ -142,8 +142,8 @@ ENGLISH = {
         "them. In proof, leave command, observed and expected as empty strings for every finding.",
     "не подтверждена": "unconfirmed",
     "воспроизводится с круга {round}": "still shows since round {round}",
-    "с круга {round}, доказательство не запустилось: исправил — покажи тестом, review_evidence.py fixed <номер> --commit <коммит> -- <раннер>":
-        "since round {round}, its proof did not run: if you fixed it, show it with a test, review_evidence.py fixed <number> --commit <commit> -- <runner>",
+    "с круга {round}, доказательство не запустилось: исправил — покажи тестом, review_evidence.py fixed <номер> -- <раннер>":
+        "since round {round}, its proof did not run: if you fixed it, show it with a test, review_evidence.py fixed <number> -- <runner>",
     "подтверждена запуском": "confirmed by a run",
     "на Windows у Claude Code нет песочницы для команд": "Claude Code has no command sandbox on Windows",
     "для песочницы Claude Code на Linux нужны bubblewrap и socat: sudo apt-get install bubblewrap socat":
@@ -177,23 +177,24 @@ ENGLISH = {
     "\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}): ищи дефекты в них.":
         "\n\nThis is review round {number}. The diff below holds only the changes after round {round} (HEAD {head}): "
         "look for defects in them.",
-    "\nУже известно и не исправлено — не сообщай это снова:\n{listed}":
-        "\nAlready known and not fixed: do not report these again:\n{listed}",
+    "\nУже известно — не сообщай это снова:\n{listed}":
+        "\nAlready known: do not report these again:\n{listed}",
     "исправлены после прошлых кругов, ревьюер их не видел:": "fixed after earlier rounds, not shown to the reviewer:",
     "доказательство больше не срабатывает": "the proof no longer shows the defect",
-    "тест `{test}` падает до {commit} и проходит после": "the test `{test}` fails before {commit} and passes after",
+    "тест `{test}` падает на коде круга и проходит на HEAD": "the test `{test}` fails on the round's code and passes on HEAD",
     "- {priority} {file} — {title} (с круга {round}): {how}": "- {priority} {file} — {title} (since round {round}): {how}",
-    "fixed работает только в git: код до исправления запускается в копии репозитория":
-        "fixed works in git only: the code before the fix runs in a copy of the repository",
+    "fixed работает только в git: код круга запускается в копии репозитория":
+        "fixed works in git only: the round's code runs in a copy of the repository",
     "нет прошлого круга ревью этой ветки: отмечать нечего": "no earlier review round of this branch: nothing to mark",
-    "в круге {round} нет находки #{number}": "round {round} has no finding #{number}",
-    "коммит {commit} не из этой ветки после круга {round}": "the commit {commit} is not on this branch after round {round}",
-    "тест не запустился на коде до {commit}: {why}": "the test did not run on the code before {commit}: {why}",
-    "тест проходит и до исправления ({commit}^): он не ловит дефект":
-        "the test passes before the fix too ({commit}^): it does not catch the defect",
-    "тест падает и с исправлением (HEAD {head}, exit {code}):\n{tail}": "the test fails with the fix too (HEAD {head}, exit {code}):\n{tail}",
-    "находка #{number} {title} отмечена исправленной в {commit}: следующий круг ее не покажет":
-        "finding #{number} {title} is marked fixed in {commit}: the next round will not show it",
+    "в круге {round} нет P0–P1 #{number}": "round {round} has no P0–P1 #{number}",
+    "тест не запустился на коде круга {round}: {why}": "the test did not run on the code of round {round}: {why}",
+    "тест проходит и на коде круга {round} ({head}): он не ловит дефект":
+        "the test passes on the code of round {round} ({head}) too: it does not catch the defect",
+    "тест падает на HEAD {head} (exit {code}):\n{tail}": "the test fails on HEAD {head} (exit {code}):\n{tail}",
+    "находка #{number} {title} отмечена исправленной на HEAD {head}: следующий круг на этом HEAD ее не покажет, "
+    "после нового коммита отметь снова":
+        "finding #{number} {title} is marked fixed on HEAD {head}: the next round on this HEAD will not show it; "
+        "after a new commit mark it again",
     "тесты не прогонялись на коде базы (квитанция старше этой проверки): запусти test снова":
         "the tests did not run on the base's code (the receipt is older than this check): run test again",
     "на ревью Claude не осталось времени ({left} с до срока)": "no time left for the Claude review ({left} s to the deadline)",

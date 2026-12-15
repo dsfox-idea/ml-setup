@@ -723,7 +723,8 @@ class ReviewRoundsTest(HermeticTest):
     def test_the_proof_script_of_a_round_comes_back_for_the_rerun_and_leaves_before_the_review(self):
         self.blocker_of_round_one("open")
         [(title, command, in_copy)] = self.rechecked[0]
-        self.assertEqual((title, command), ("a blocker", "python3 repro.py"))
+        self.assertEqual(title, "a blocker")
+        self.assertRegex(command, r"^cd .+ && python3 repro\.py$", "it runs from the folder it ran in")
         self.assertIn("repro.py", in_copy, "the script was kept after round 1 and put back for the rerun")
         self.assertNotIn("repro.py", self.seen_in_copy[1], "the reviewer of round 2 does not get it")
 
@@ -735,6 +736,13 @@ class ReviewRoundsTest(HermeticTest):
         self.assertIn(review_evidence.tr("воспроизводится с круга {round}", round=1), self.output)
         self.assertIn("- P1 a.py a blocker", self.calls[1][0], "known and open: named by its title")
         self.assertNotIn("print('boom')", self.calls[1][0])
+
+    def test_what_is_known_open_is_not_forgotten_by_a_third_round(self):
+        self.blocker_of_round_one("fixed")
+        self.commit("d.py", "third = 3\n")
+        self.review()
+        self.assertIn("- P2 a.py a nicety", self.calls[2][0], "the first round's P2 is still known in the third")
+        self.assertNotIn("a blocker", self.calls[2][0])
 
     def test_a_blocker_whose_proof_does_not_run_stays_blocking_and_asks_for_a_test(self):
         self.blocker_of_round_one("unknown")
@@ -945,6 +953,14 @@ class ProofRecheckTest(HermeticTest):
         ])
         self.assertEqual(statuses, ["open", "fixed", "fixed", "unknown", "unknown"])
 
+    def test_a_timeout_or_a_cut_output_does_not_show_a_fix(self):
+        statuses, _ = self.statuses([
+            {"index": 1, "exit_code": 124, "output": "timed out"},
+            {"index": 2, "exit_code": 0, "output": "x" * review_common.ProofCheck.CUT},
+            {"index": 3, "exit_code": 1, "output": "boom" + "x" * review_common.ProofCheck.CUT},
+        ])
+        self.assertEqual(statuses, ["unknown", "unknown", "open"])
+
     def test_a_failed_rerun_proves_nothing(self):
         statuses, check = self.statuses([], items=[finding("P1", command="python3 r.py", observed="boom")], error=RuntimeError("down"))
         self.assertEqual(statuses, ["unknown"])
@@ -957,7 +973,8 @@ class ProofRecheckTest(HermeticTest):
 
 
 class ProofScriptsTest(HermeticTest):
-    """A proof's scripts outlive the review copy: kept with the receipts, put back for the next round, then removed."""
+    """What a reviewer made for its proofs outlives the review copy: kept with the receipts, put back for the next round
+    with its modes and paths, then removed."""
 
     real_programs = ("git",)
 
@@ -971,37 +988,41 @@ class ProofScriptsTest(HermeticTest):
         path = self.top / name
         path.mkdir()
         git("init", "-q", str(path), cwd=self.top)
-        (path / "tracked.py").write_text("x = 1\n")
+        (path / "pkg").mkdir()
+        (path / "pkg" / "code.py").write_text("x = 1\n")
+        (path / ".gitignore").write_text(".venv/\n")
         git("add", "-A", cwd=path)
         return path
 
-    def test_a_script_of_the_copy_comes_back_at_its_place_and_goes_again(self):
+    def test_what_the_reviewer_made_comes_back_with_its_mode_and_folder(self):
         first = self.copy("first")
-        (first / "repro.py").write_text("print('boom')\n")
-        found = [finding("P1", command="python3 repro.py && python3 tracked.py", observed="boom"), finding("P2", command="python3 repro.py")]
-        review_common.ProofScripts(self.store).keep(found, first, None, first, "scripts/d1")
-        self.assertEqual([entry["name"] for entry in found[0]["proof"]["kept"]["files"]], ["repro.py"], "a tracked file is the code's own")
-        self.assertNotIn("kept", found[1]["proof"], "a P2 is not run again")
+        (first / "checks").mkdir()
+        (first / "checks" / "repro.sh").write_text("#!/bin/sh\necho boom\n")
+        (first / "checks" / "repro.sh").chmod(0o755)
+        (first / ".venv").mkdir()
+        (first / ".venv" / "big.bin").write_text("ignored")
+        item = finding("P1", command="cd checks && ./repro.sh", observed="boom")
+        review_common.ProofScripts(self.store).keep([item, finding("P2", command="./x")], first / "pkg", first, None, "scripts/d1")
+        kept = item["proof"]["kept"]
+        self.assertEqual([entry["name"] for entry in kept["files"]], ["checks/repro.sh"], "tracked and ignored files are not the reviewer's")
+        self.assertEqual(kept["cwd"], "pkg")
         second = self.copy("second")
         scripts = review_common.ProofScripts(self.store)
-        restored = scripts.restore(found[0], second, None)
-        self.assertEqual(restored["proof"]["command"], found[0]["proof"]["command"])
-        self.assertEqual((second / "repro.py").read_text(), "print('boom')\n")
+        restored = scripts.restore(item, second, None)
+        self.assertEqual(restored["proof"]["command"], f"cd {second / 'pkg'} && cd checks && ./repro.sh")
+        script = second / "checks" / "repro.sh"
+        self.assertTrue(os.access(script, os.X_OK), "the mode comes back")
         scripts.remove()
-        self.assertFalse((second / "repro.py").exists())
+        self.assertFalse((second / "checks").exists(), "the folder it made goes too")
 
-    def test_a_full_path_into_the_old_copy_points_into_the_new_one(self):
-        first = self.copy("first-full")
-        (first / "repro.py").write_text("print('boom')\n")
-        item = finding("P1", command=f"python3 {first}/repro.py && python3 {first}/tracked.py", observed="boom")
-        review_common.ProofScripts(self.store).keep([item], first, None, first, "scripts/d4")
-        self.assertEqual([entry["name"] for entry in item["proof"]["kept"]["files"]], ["repro.py"], "the tracked file comes from the new code")
-        second = self.copy("second-full")
-        scripts = review_common.ProofScripts(self.store)
-        command = scripts.restore(item, second, None)["proof"]["command"]
-        self.assertEqual(command, f"python3 {second}/repro.py && python3 {second}/tracked.py")
-        self.assertTrue((second / "repro.py").is_file())
-        scripts.remove()
+    def test_paths_into_the_old_copy_point_into_the_new_one_in_the_command_and_the_quote(self):
+        first = self.copy("first")
+        item = finding("P1", command=f"python3 {first}/pkg/code.py", observed=f"File \"{first}/pkg/code.py\", line 1")
+        review_common.ProofScripts(self.store).keep([item], first, first, None, "scripts/d2")
+        second = self.copy("second")
+        restored = review_common.ProofScripts(self.store).restore(item, second, None)
+        self.assertIn(f"python3 {second}/pkg/code.py", restored["proof"]["command"])
+        self.assertEqual(restored["proof"]["observed"], f"File \"{second}/pkg/code.py\", line 1")
 
     def test_a_script_of_the_scratch_folder_comes_back_under_the_new_one(self):
         old, new = self.top / "scratch-old", self.top / "scratch-new"
@@ -1009,23 +1030,30 @@ class ProofScriptsTest(HermeticTest):
         new.mkdir()
         (old / "r.sh").write_text("echo boom\n")
         item = finding("P1", command=f"sh {old}/r.sh", observed="boom")
-        review_common.ProofScripts(self.store).keep([item], self.top, old, None, "scripts/d2")
+        review_common.ProofScripts(self.store).keep([item], self.top, None, old, "scripts/d3")
         scripts = review_common.ProofScripts(self.store)
-        restored = scripts.restore(item, self.top, new)
-        command = restored["proof"]["command"]
-        self.assertNotIn(str(old), command)
-        restored_file = Path(command.split()[1])
-        self.assertTrue(restored_file.is_relative_to(new))
-        self.assertEqual(restored_file.read_text(), "echo boom\n")
+        restored = scripts.restore(item, None, new)
+        self.assertEqual(restored["proof"]["command"], f"sh {new}/r.sh")
+        self.assertEqual((new / "r.sh").read_text(), "echo boom\n")
         scripts.remove()
-        self.assertFalse(restored_file.exists())
+        self.assertFalse((new / "r.sh").exists())
 
-    def test_scripts_over_the_limit_are_not_kept_and_the_proof_cannot_run_again(self):
+    def test_files_over_the_limit_or_out_of_place_leave_the_proof_unrun(self):
         first = self.copy("big")
         (first / "repro.py").write_text("x" * (review_common.ProofScripts.LIMIT + 1))
         item = finding("P1", command="python3 repro.py", observed="boom")
-        review_common.ProofScripts(self.store).keep([item], first, None, first, "scripts/d3")
+        review_common.ProofScripts(self.store).keep([item], first, first, None, "scripts/d4")
         self.assertIsNone(review_common.ProofScripts(self.store).restore(item, first, None))
+        small = self.copy("small")
+        (small / "checks").mkdir()
+        (small / "checks" / "r.py").write_text("print('boom')\n")
+        item = finding("P1", command="python3 checks/r.py", observed="boom")
+        review_common.ProofScripts(self.store).keep([item], small, small, None, "scripts/d5")
+        blocked = self.copy("blocked")
+        (blocked / "checks").write_text("a file where the folder was")
+        scripts = review_common.ProofScripts(self.store)
+        self.assertIsNone(scripts.restore(item, blocked, None))
+        self.assertTrue(scripts.failed)
 
 
 class ReviewFindingsOfProofTest(HermeticTest):
@@ -1303,6 +1331,20 @@ class CarryTest(HermeticTest):
         review_common.carry(findings, [blocker, {**blocker, "line": 80, "_number": 4}])
         self.assertEqual(sorted(item["line"] for item in findings if item.get("proof_unchecked")), [1, 80])
 
+    def test_a_blocker_its_proof_still_shows_outranks_the_reviewers_unproven_report(self):
+        shown = {**finding(priority="P1", title="t"), "_number": 3, "_status": "open", "since": 1}
+        findings = [finding(priority="P1", title="t", confirmed=False)]
+        review_common.carry(findings, [shown])
+        self.assertEqual(len(findings), 1)
+        self.assertTrue(findings[0]["confirmed"])
+        self.assertEqual(findings[0]["since"], 1)
+
+    def test_two_blockers_of_one_name_both_stay(self):
+        blocker = {**finding(priority="P1", title="t"), "_number": 3, "_status": "unknown", "since": 1}
+        findings = [{**finding(priority="P1", title="t"), "line": 80}]
+        review_common.carry(findings, [blocker, {**blocker, "line": 80, "_number": 4}])
+        self.assertEqual(sorted(item["line"] for item in findings if item.get("proof_unchecked")), [1, 80])
+
 
 REAL_PUBLISH = review_common.GitAdapter.publish  # PublishTest replaces it for the publish runs
 
@@ -1386,71 +1428,70 @@ class PublishTest(HermeticTest):
     def head(self) -> str:
         return git("rev-parse", "HEAD", cwd=self.work).strip()
 
-    def fixed(self, number: int, commit: str) -> int:
-        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            code = cli.fixed(number, commit, [sys.executable, "-m", "unittest"])
-        self.output = out.getvalue()
+    def fixed(self, number: int, *runner: str) -> int:
+        """Through the command line, as an agent calls it."""
+        with mock.patch.object(review_evidence, "ReceiptStore", return_value=self.store), \
+                contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = review_evidence.main(["fixed", "--repo", str(self.work), str(number), "--", *(runner or (sys.executable, "-m", "unittest"))])
+        self.output = out.getvalue() + err.getvalue()
         return code
 
     def first_round_with_a_blocker(self) -> None:
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
-        self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="f returns one", confirmed=True)]})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [
+            finding("P1", title="f returns one", confirmed=True), finding("P2", title="a nicety")]})
         self.assertEqual(self.publish(), 1)
 
     def test_a_fix_shown_by_a_test_leaves_the_next_round(self):
         self.first_round_with_a_blocker()
         self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(3)})
-        self.assertEqual(self.fixed(1, self.head()), 0, self.output)
+        self.assertEqual(self.fixed(1), 0, self.output)
         self.assertEqual(self.publish(), 0, self.output)
         description = self.reviewer.review_and_prove.call_args_list[-1].args[0]
         self.assertNotIn("f returns one", description)
         self.assertEqual(self.reviewer.review_and_prove.call_args_list[-1].kwargs["carried"], [])
-        self.assertIn(review_evidence.tr("тест `{test}` падает до {commit} и проходит после", test=f"{sys.executable} -m unittest",
-                                         commit=self.head()[:10]), self.output)
+        self.assertIn(review_evidence.tr("тест `{test}` падает на коде круга и проходит на HEAD", test=f"{sys.executable} -m unittest"),
+                      self.output)
 
-    def test_a_test_that_passes_before_the_fix_does_not_show_it(self):
+    def test_a_new_regression_test_run_by_its_name_shows_the_fix(self):
+        self.first_round_with_a_blocker()
+        self.commit({"m.py": "def f():\n    return 3\n",
+                     "test_regression.py": "import unittest\nfrom m import f\n\n\nclass R(unittest.TestCase):\n    def test_three(self):\n        self.assertEqual(f(), 3)\n"})
+        self.assertEqual(self.fixed(1, sys.executable, "-m", "unittest", "test_regression.R.test_three"), 0, self.output)
+
+    def test_a_commit_after_the_mark_voids_it(self):
+        self.first_round_with_a_blocker()
+        self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(3)})
+        self.assertEqual(self.fixed(1), 0, self.output)
+        self.commit({"other.py": "y = 1\n"})
+        self.publish()
+        carried = self.reviewer.review_and_prove.call_args_list[-1].kwargs["carried"]
+        self.assertEqual([item["title"] for item in carried], ["f returns one"], "the mark held for the HEAD it was shown on")
+
+    def test_a_test_that_passes_on_the_rounds_code_does_not_show_a_fix(self):
         self.first_round_with_a_blocker()
         self.commit({"other.py": "y = 1\n"})
-        with self.assertRaisesRegex(review_evidence.EvidenceError, review_evidence.tr("тест проходит и до исправления ({commit}^): он не ловит дефект", commit=self.head()[:10]).replace("(", r"\(").replace(")", r"\)").replace("^", r"\^")):
-            self.fixed(1, self.head())
+        self.assertEqual(self.fixed(1), 2)
+        self.assertIn(review_evidence.tr("тест проходит и на коде круга {round} ({head}): он не ловит дефект", round=1, head="")[:30], self.output)
 
     def test_a_test_that_fails_on_head_does_not_show_the_fix(self):
         self.first_round_with_a_blocker()
         self.commit({"m.py": "def f():\n    return 4\n", "test_m.py": self.unit_test(3)})
-        with self.assertRaisesRegex(review_evidence.EvidenceError, "HEAD"):
-            self.fixed(1, self.head())
+        self.assertEqual(self.fixed(1), 2)
+        self.assertIn("HEAD", self.output)
 
-    def test_a_commit_of_the_round_itself_or_unknown_is_refused(self):
-        self.first_round_with_a_blocker()
-        round_head = self.head()
-        self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(3)})
-        for commit in (round_head, "no-such-commit"):
-            with self.subTest(commit=commit), self.assertRaises(review_evidence.EvidenceError):
-                self.fixed(1, commit)
-        with self.assertRaises(review_evidence.EvidenceError):
-            self.fixed(5, self.head())
-
-    def test_the_first_commit_has_no_code_before_it_to_fail_on(self):
+    def test_only_a_p0_p1_of_the_last_round_can_be_marked(self):
         self.first_round_with_a_blocker()
         self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(3)})
-        root = git("rev-list", "--max-parents=0", "HEAD", cwd=self.work).strip()
-        with mock.patch.object(review_evidence.Repository, "is_ancestor", return_value=True), \
-                mock.patch.object(review_evidence, "run", side_effect=lambda argv, cwd, timeout: subprocess.run(
-                    argv, cwd=cwd, capture_output=True, text=True, timeout=timeout) if argv[:3] != ["git", "merge-base", "--is-ancestor"]
-                    else subprocess.CompletedProcess(argv, 1, "", "")):
-            with self.assertRaisesRegex(review_evidence.EvidenceError, review_evidence.tr("тест не запустился на коде до {commit}: {why}",
-                                                                                          commit=root[:10], why="")[:20]):
-                self.fixed(1, root)
+        for number in (2, 5):
+            with self.subTest(number=number):
+                self.assertEqual(self.fixed(number), 2)
+                self.assertIn(review_evidence.tr("в круге {round} нет P0–P1 #{number}", round=1, number=number), self.output)
 
     def test_fixed_needs_git(self):
         repository = mock.Mock(adapter=object())
         with self.assertRaisesRegex(review_evidence.EvidenceError, "git"):
-            review_evidence.EvidenceCommands(repository, self.store).fixed(1, "abc", [sys.executable, "-m", "unittest"])
-
-    def test_a_follow_up_marked_fixed_is_not_filed(self):
-        receipt = {"findings": [finding("P2", title="nicety"), finding("P2", title="other")], "fixes": {"1": {"commit": "c"}}}
-        self.assertEqual(review_evidence.EvidenceCommands._follow_ups(receipt), [2])
+            review_evidence.EvidenceCommands(repository, self.store).fixed(1, [sys.executable, "-m", "unittest"])
 
     def test_findings_left_after_two_rounds_go_to_the_backlog_and_the_pr_is_published(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
