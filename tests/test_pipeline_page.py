@@ -114,6 +114,11 @@ class PipelinePageTest(HermeticTest):
                     else:
                         self.assertTrue(px == qx or py == qy, "the last leg runs straight into the step")
 
+    def test_the_page_draws_the_straight_leg_before_an_arrowhead_the_build_checks(self):
+        builder = (Path(__file__).resolve().parents[1] / "docs" / "tools" / "build_layout.mjs").read_text(encoding="utf-8")
+        leg = int(re.search(r"const ARROW_LEG = (\d+);", builder).group(1))
+        self.assertIn(f"Math.max(0, after - {leg})", self.text, "curve() and the build disagree on the straight leg")
+
     def test_each_hook_card_lays_out_the_checks_of_its_step(self):
         """H opens a card with the step's hook chains, laid out apart from the map so the map never moves."""
         flows = defaultdict(list)

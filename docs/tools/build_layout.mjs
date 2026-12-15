@@ -25,6 +25,7 @@ const SIZE = {
 };
 // Interactive placement keeps each node at its lane's preset position as far as the layout allows.
 const PLACEMENT = {"elk.layered.crossingMinimization.semiInteractive": "true", "elk.layered.nodePlacement.strategy": "INTERACTIVE"};
+const ARROW_LEG = 16;  // px straight before an arrowhead, as the page draws it (pipeline.html curve())
 const MAIN_LABELS = new Set(["да", "yes", "утверждаю", "approve"]);
 
 const page = fs.readFileSync(PAGE, "utf8");
@@ -162,7 +163,9 @@ function drawn(points) {
   const out = [points[0]];
   for (let i = 1; i < points.length - 1; i++) {
     const [px, py] = points[i - 1], [cx, cy] = points[i], [nx, ny] = points[i + 1];
-    const before = Math.hypot(cx - px, cy - py), after = Math.hypot(nx - cx, ny - cy), r = Math.min(40, before / 2, after / 2);
+    const before = Math.hypot(cx - px, cy - py), after = Math.hypot(nx - cx, ny - cy);
+    // the last corner leaves ARROW_LEG straight before the arrowhead
+    const r = Math.min(40, before / 2, i === points.length - 2 ? Math.max(0, after - ARROW_LEG) : after / 2);
     if (r < 1) { out.push([cx, cy]); continue; }
     const a = [cx - (cx - px) / before * r, cy - (cy - py) / before * r], b = [cx + (nx - cx) / after * r, cy + (ny - cy) / after * r];
     for (let k = 0; k <= 6; k++) {
@@ -398,7 +401,13 @@ function routeProblems(graph, placed, edges) {
     const [[px, py], [qx, qy]] = edge.points.slice(-2);
     const across = edge.into === "E" || edge.into === "W";
     if (edge.into && (across ? py !== qy : px !== qx)) problems.push(`${edge.from}->${edge.to} does not meet its step square`);
-    else if (edge.into && Math.abs(qx - px) + Math.abs(qy - py) < 16) problems.push(`${edge.from}->${edge.to} ends in a leg too short`);
+    else if (edge.into) {
+      // what stays straight before the arrowhead once the last corner is drawn as an arc (drawn(): r <= 40 and half a leg)
+      const last = Math.abs(qx - px) + Math.abs(qy - py);
+      const before = edge.points.length > 2 ? Math.hypot(px - edge.points.at(-3)[0], py - edge.points.at(-3)[1]) : 0;
+      const straight = edge.points.length > 2 ? last - Math.min(40, before / 2, Math.max(0, last - ARROW_LEG)) : last;
+      if (straight < ARROW_LEG) problems.push(`${edge.from}->${edge.to} ends in a leg too short (${Math.round(straight)} px straight)`);
+    }
     const main = !edge.back && (!edge.label || MAIN_LABELS.has(edge.label.ru)) && !/^(link|jump):/.test(edge.to);
     if (main && edge.points.at(-1)[1] < edge.points[0][1]) problems.push(`${edge.from}->${edge.to} goes up on the main path`);
   }
