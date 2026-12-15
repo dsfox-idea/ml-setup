@@ -3,7 +3,7 @@
 Events (one script, registered for several hook events):
 - UserPromptSubmit in plan mode -> plan.md
 - PreToolUse Edit/Write/NotebookEdit -> build.md; PostToolUse ExitPlanMode -> build.md and the StateM hint
-- PreToolUse Skill code-review/security-review -> review.md
+- PreToolUse Skill code-review/security-review/review-pr -> review.md
 - Workplace work (skills, directories and programs a layer lists in hook_config) -> corporate.md and publish.md
 - PreToolUse Bash commit/push/PR -> publish.md (+ review.md), as context like every other phase.
 - SessionStart compact -> forget what was shown (compaction may drop it); startup -> drop old session ledgers.
@@ -95,7 +95,7 @@ class PhaseRouter:
             phases.append("build")
         if self.tool == "Skill":
             skill = str(self.tool_input.get("skill", ""))
-            if skill in ("code-review", "security-review"):
+            if skill in ("code-review", "security-review", "review-pr"):
                 phases.append("review")
             if any(skill.startswith(prefix) for prefix in self.config.workplace_skill_prefixes()):
                 phases += WORKPLACE_PHASES

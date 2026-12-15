@@ -224,6 +224,16 @@ class BaseRun:
                    command=" ".join(receipt["command"]), base=base_run["base"][:10]))
 
 
+def show_findings(warnings: list[str], findings: list[dict]) -> None:
+    """The reviewer's warnings and findings as `review` prints them; review_pr.py prints the same lines."""
+    for warning in warnings:
+        print(f"! {warning}")
+    for index, item in enumerate(findings, 1):
+        proof = item.get("proof") or {}
+        mark = tr("✔ подтверждена: {command}", command=proof.get("command", "")) if item.get("confirmed") and not item.get("since") else proof_label(item)
+        print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']}{f' [{mark}]' if mark else ''}\n   {item['body']}")
+
+
 def stated_reason(store: "ReceiptStore", head: str) -> str:
     """The last --no-behavior-change reason of a passing test run of HEAD: the reviewer must have seen it."""
     reasons = [receipt["base_run"]["reason"] for receipt in store.tests(head)
@@ -650,12 +660,7 @@ class EvidenceCommands:
                      number=number, **receipt["convergence"]))
         if large:
             print("! " + tr("дифф больше {split_lines} строк кода не разделен: {reason}", split_lines=SPLIT_LINES, reason=large))
-        for warning in receipt["warnings"]:
-            print(f"! {warning}")
-        for index, item in enumerate(receipt["findings"], 1):
-            proof = item.get("proof") or {}
-            mark = tr("✔ подтверждена: {command}", command=proof.get("command", "")) if item.get("confirmed") and not item.get("since") else proof_label(item)
-            print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']}{f' [{mark}]' if mark else ''}\n   {item['body']}")
+        show_findings(receipt["warnings"], receipt["findings"])
         for entry in receipt["resolved"]:
             print(tr("исправлена после круга {round}, ревьюер ее не видел: {priority} {file} — {title}", round=entry["since"],
                      priority=entry["priority"], file=entry["file"], title=entry["title"]))

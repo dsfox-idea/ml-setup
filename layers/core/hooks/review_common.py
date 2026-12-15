@@ -797,6 +797,38 @@ class VcsAdapter:
         """Files a review finding as a task of the project's backlog and returns its address."""
         raise NotImplementedError(f"{self.names[0] if self.names else 'this system'}: no backlog")
 
+    # A review the person asks for (review_pr.py): an open PR of this working copy's repository, or its branch.
+
+    def pr_number(self, root: Path, target: str) -> str | None:
+        """The PR number `target` (a number or a link) names in this working copy's repository; None when it is not
+        this system's PR reference. A link to another repository is an error naming both."""
+        return None
+
+    def pr_source(self, root: Path, number: str) -> "PrSource":
+        raise NotImplementedError(f"{self.names[0] if self.names else 'this system'}: no PR review")
+
+    def pr_checkout(self, root: Path, number: str) -> str:
+        """Checks the PR out in the working copy itself (systems without throwaway copies) and returns what
+        pr_restore needs to bring the copy back."""
+        raise NotImplementedError(f"{self.names[0] if self.names else 'this system'}: no PR checkout")
+
+    def pr_restore(self, root: Path, saved: str) -> None:
+        raise NotImplementedError(f"{self.names[0] if self.names else 'this system'}: no PR checkout")
+
+    def commit_messages(self, root: Path, base: str) -> str:
+        """The messages of the commits from `base` to HEAD: the requirements of a branch without a PR."""
+        return ""
+
+
+@dataclass
+class PrSource:
+    """A PR to review on request: its text, its diff, and where its code is."""
+
+    title: str
+    description: str
+    patch: str
+    revision: str | None  # a commit to review in a throwaway worktree; None: pr_checkout puts the PR in place
+
 
 class GitAdapter(VcsAdapter):
     names = ("git", "gh")
@@ -921,6 +953,42 @@ class GitAdapter(VcsAdapter):
             return f"{data.get('title', '')}\n\n{data.get('body', '')}"
         except ValueError:
             return ""
+
+    PR_LINK = re.compile(r"^https?://[^/]+/(?P<slug>[^/]+/[^/]+)/pull/(?P<number>\d+)(?:[/?#].*)?$")
+    REMOTE_SLUG = re.compile(r"[:/](?P<slug>[^/:]+/[^/]+?)(?:\.git)?/?$")
+
+    def pr_number(self, root: Path, target: str) -> str | None:
+        plain = re.fullmatch(r"#?(\d+)", target.strip())
+        if plain:
+            return plain.group(1)
+        link = self.PR_LINK.match(target.strip())
+        if not link:
+            return None
+        remote = run(["git", "remote", "get-url", "origin"], root, 30).stdout.strip()
+        found = self.REMOTE_SLUG.search(remote)
+        origin = found.group("slug") if found else remote
+        if link.group("slug").lower() != origin.lower():
+            raise RuntimeError(f"{target} is a PR of {link.group('slug')}, but this working copy's origin is "
+                               f"{origin or 'not set'}: run it from a clone of {link.group('slug')}")
+        return link.group("number")
+
+    def pr_source(self, root: Path, number: str) -> PrSource:
+        """The PR's head is fetched into the object store only: the working copy and its branches stay as they are."""
+        data = json.loads(self._checked(run(["gh", "pr", "view", number, "--json", "title,body,baseRefName,headRefOid"],
+                                            root, 60), "gh pr view"))
+        self._checked(run(["git", "fetch", "--quiet", "origin", f"refs/heads/{data['baseRefName']}"], root, 300), "git fetch")
+        base = self._checked(run(["git", "rev-parse", "FETCH_HEAD"], root, 30), "git rev-parse FETCH_HEAD")
+        self._checked(run(["git", "fetch", "--quiet", "origin", f"pull/{number}/head"], root, 300), "git fetch")
+        head = data["headRefOid"]
+        merge = self._checked(run(["git", "merge-base", base, head], root, 60), "git merge-base")
+        patch = self._checked(run(["git", "diff", "--full-index", merge, head], root, 600), "git diff")
+        return PrSource(data.get("title") or "", data.get("body") or "", patch, head)
+
+    def commit_messages(self, root: Path, base: str) -> str:
+        merge = run(["git", "merge-base", base, "HEAD"], root, 60).stdout.strip()
+        if not merge:
+            return ""
+        return run(["git", "log", "--reverse", "--format=%B", f"{merge}..HEAD"], root, 60).stdout.strip()
 
 
 class VcsRegistry:

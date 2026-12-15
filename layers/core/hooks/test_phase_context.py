@@ -181,7 +181,7 @@ class LedgerScopeTest(PhaseContextTestCase):
 
 class ReviewAndCorporateTest(PhaseContextTestCase):
     def test_review_skills_bring_review_rules(self):
-        for skill in ("code-review", "security-review"):
+        for skill in ("code-review", "security-review", "review-pr"):
             with self.subTest(skill=skill):
                 self.assertPhases(HookSession(session_id=skill).tool("Skill", skill=skill), ["review"])
 
