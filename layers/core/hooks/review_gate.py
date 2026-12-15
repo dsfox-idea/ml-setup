@@ -821,7 +821,7 @@ def decide(payload: dict, protected=None) -> dict | None:
     if any(action in ("create", "ready") for action, _slug, _host, _directory in actions):
         return deny(tr("PR публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и создает готовый PR (открытый обновляет). Прямые gh pr create и gh pr ready не используются."))
     if any(action == "merge" for action, _slug, _host, _directory in actions):
-        return deny(tr("Мерж PR — только по просьбе человека и только через review_evidence.py merge <номер>: он проверяет тесты и ревью head этого PR."))
+        return deny(tr("Мерж PR — только через review_evidence.py merge <номер>: он проверяет тесты и ревью head этого PR. В рабочих проектах — только по просьбе человека."))
     return None
 
 

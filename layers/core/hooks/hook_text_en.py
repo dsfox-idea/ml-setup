@@ -52,15 +52,15 @@ ENGLISH = {
     "publish: тесты на HEAD и на базе → ревью диффа (требования — ТЗ запуска или --description) → при "
     "подтвержденных P0–P1 в первом круге остановка со списком: исправь и запусти publish снова (второй круг "
     "смотрит только изменения) → P0–P1, оставшиеся после второго круга, и все P2–P3 заводятся задачами в бэклог "
-    "(GitHub issue на находку) → push ветки и готовый PR (открытый PR обновляется). Мерж — только по просьбе "
-    "человека: review_evidence.py merge <номер>.":
+    "(GitHub issue на находку) → push ветки и готовый PR (открытый PR обновляется). Мерж: в личных проектах — "
+    "сразу после зеленых проверок, в рабочих — только по просьбе человека: review_evidence.py merge <номер>.":
         "publish: tests on HEAD and on the base → a review of the diff (requirements: the run's spec or --description) "
         "→ confirmed P0–P1 in the first round stop it with the list: fix them and run publish again (the second round "
         "reads only the changes) → P0–P1 left after the second round and every P2–P3 are filed as backlog tasks (a "
-        "GitHub issue per finding) → a push of the branch and a ready PR (an open PR is updated). Merge only at the "
-        "person's request: review_evidence.py merge <number>.",
-    'Мерж PR — только по просьбе человека и только через review_evidence.py merge <номер>: он проверяет тесты и ревью head этого PR.':
-        "Merge a PR only at the person's request and only with review_evidence.py merge <number>: it checks the tests and the review of that PR's head.",
+        "GitHub issue per finding) → a push of the branch and a ready PR (an open PR is updated). Merge: in personal "
+        "projects right after the checks are green, in work ones only at the person's request: review_evidence.py merge <number>.",
+    'Мерж PR — только через review_evidence.py merge <номер>: он проверяет тесты и ревью head этого PR. В рабочих проектах — только по просьбе человека.':
+        "Merge a PR only with review_evidence.py merge <number>: it checks the tests and the review of that PR's head. In work projects, only at the person's request.",
     'мерж PR {number} остановлен, у его head {head} нет доказательств:':
         'merging PR {number} stopped, its head {head} has no evidence:',
     'нет ТЗ для ревьюера: ни spec.md активного запуска, ни --description FILE':
