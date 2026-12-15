@@ -15,6 +15,8 @@
     {"from": "statem/statem_cli.py", "to": "claude:statem/statem_cli.py"},
     {"from": "skills/use-statem", "to": "claude:skills/use-statem"},
     {"from": "skills/use-statem", "to": "codex:skills/use-statem", "requires_agents": ["codex"]},
+    {"from": "skills/review-pr", "to": "claude:skills/review-pr"},
+    {"from": "skills/review-pr", "to": "codex:skills/review-pr", "requires_agents": ["codex"]},
     {"from": "agents", "to": "claude:agents"}
   ],
   "hooks": [
