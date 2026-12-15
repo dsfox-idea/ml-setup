@@ -28,9 +28,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   [[ "$local_sha" =~ ^0+$ ]] && continue
   [[ " $windows_revisions $other_revisions " == *" $local_sha "* ]] && continue  # one decision per commit
   # Against main, not the branch's previous tip: a docs commit after a Windows change on the branch still carries
-  # that change. When the difference cannot be told, the commit is checked.
-  if base=$(git merge-base origin/HEAD "$local_sha" 2>/dev/null) && paths=$(git diff --name-only "$base" "$local_sha" 2>/dev/null) \
-      && ! grep -Eq '^(layers/core/hooks/|ml_setup/|setup\.sh$|setup\.ps1$|\.githooks/)' <<<"$paths"; then
+  # that change. A change of text alone (documents, docstrings, comments, tr() strings) needs no VM
+  # (windows_relevant.py). When the difference cannot be told, the commit is checked.
+  if base=$(git merge-base origin/HEAD "$local_sha" 2>/dev/null) \
+      && { python3 -I "$repository/.githooks/windows_relevant.py" "$base" "$local_sha"; [[ $? -eq 1 ]]; }; then
     other_revisions+=" $local_sha"
   else
     windows_revisions+=" $local_sha"
