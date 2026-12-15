@@ -130,7 +130,8 @@ test('the pane shows the steps left, the run, and a reminder reaches Claude', as
   await $.tool.call({ tool: 'Bash', command: 'statem goto review --run-id task-pane --yes --json' } as never)
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Text', text: /statem/ }))?.text).toBe('◆ statem task-pane: review')
-  expect((await ui.find({ type: 'Text', text: /Test it/ }))?.text).toBe('▶ Test it  0:00')
+  expect((await ui.find({ type: 'Text', text: /Test it/ }))?.text).toBe('▶ Test it')
+  expect((await ui.find({ type: 'Text', text: /0:00/ }))?.text).toBe('  0:00')
   expect((await ui.find({ type: 'Text', text: /Ask for access/ }))?.text).toBe('⏸ Ask for access')
   expect((await ui.find({ type: 'Text', text: /owner/ }))?.text).toBe('  waiting for the owner')
   expect((await ui.find({ type: 'Text', text: /✓/ }))?.text).toBe('✓ 1/4')
@@ -220,9 +221,10 @@ test('the step under way blinks and shows how long it runs, by itself each secon
   await $.tool.call({ tool: TOOL, steps: STEPS } as never)
   const current = async () => {
     const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-    const text = (await ui.find({ type: 'Text', text: /Test it|Publish/ }))?.text
+    const title = (await ui.find({ type: 'Text', text: /Test it|Publish/ }))?.text
+    const time = (await ui.find({ type: 'Text', text: /^ {2}\d+:\d\d/ }))?.text
     await ui.unmount()
-    return text
+    return `${title}${time ?? ''}`
   }
   await clock.advance(62_000)
   const first = await current()
@@ -241,4 +243,15 @@ test('the step under way blinks and shows how long it runs, by itself each secon
   await $.tool.call({ tool: TOOL, steps: [{ title: 'Publish', status: 'pending' }] } as never)
   await clock.advance(5000)
   expect(await current()).toBe('○ Publish')
+})
+
+test('in a narrow pane a long title is cut and the time stays', async ($, on) => {
+  const clock = engine(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const long = 'Wait for the Windows verification suite to finish'
+  await $.tool.call({ tool: TOOL, steps: [{ title: long, status: 'in_progress' }] } as never)
+  await clock.advance(3000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal', props: { ...PANE.props, bodyColumns: 20 } })
+  expect((await ui.find({ type: 'Text', text: /^ {2}\d+:\d\d/ }))?.text).toBe('  0:03')
+  await ui.unmount()
 })

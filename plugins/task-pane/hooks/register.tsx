@@ -57,7 +57,11 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: PANE, description: 'Show the steps of the current task in a side pane' })
     await $.tool.register({ name: TOOL, description: DESCRIPTION, inputSchema: SCHEMA, isDeferred: false })
-    if (!new TaskPlan(await read($, stepsAtom)).isEmpty) {
+    const restored = new TaskPlan(await read($, stepsAtom))
+    // A step stored before the clock existed (or by a session that ended): its time counts from now.
+    const now = await $.clock.now()
+    await update($, clockAtom, clock => restart(clock, restored.current?.title ?? null, now))
+    if (!restored.isEmpty) {
       await showStatus($)
       void $.ui.open({ id: PANE, title: TITLE })
     }
@@ -138,6 +142,8 @@ export const register: Register = on => {
         {plan.isEmpty && <Text dimColor>No steps yet.</Text>}
         {open.map(step => (
           <Box flexDirection="column">
+            <Box flexDirection="row">
+            <Box flexShrink={1}>
             <Text
               bold={step.status === 'in_progress'}
               // the step under way blinks: its colour on and off with the icon, once a second
@@ -145,9 +151,13 @@ export const register: Register = on => {
               wrap="truncate-end"
             >
               {step.status === 'in_progress'
-                ? `${BLINK[clock.tick % 2]} ${step.title}${time ? `  ${time}` : ''}`
+                ? `${BLINK[clock.tick % 2]} ${step.title}`
                 : `${ICONS[step.status as keyof typeof ICONS]} ${step.title}`}
             </Text>
+            </Box>
+            {/* the time keeps its own place: a long title is cut, never the time */}
+            {step.status === 'in_progress' && time && <Box flexShrink={0}><Text color="success" bold>{`  ${time}`}</Text></Box>}
+            </Box>
             {step.note && <Text dimColor wrap="truncate-end">{`  ${step.note}`}</Text>}
           </Box>
         ))}
