@@ -726,6 +726,42 @@ class ReviewRoundsTest(HermeticTest):
         self.assertEqual(carried["title"], "a blocker", "the title stays: the backlog names it the same")
         self.assertIn("dispute", self.output)
 
+    def test_a_proof_of_another_folder_is_not_run_and_stays_unchecked(self):
+        (self.work / "pkg").mkdir()
+        (self.work / "other").mkdir()
+        self.commit("pkg/b.py", "first = 1\n")
+        self.answers.append({"summary": "s", "findings": [
+            finding("P1", title="a blocker", confirmed=True, command="python3 -m unittest discover", observed="boom")]})
+        self.review()
+        self.commit("other/c.py", "second = 2\n")
+        self.review()
+        self.assertEqual(self.rechecked, [], "run from other/ it would test other code")
+        [carried] = self.receipt()["findings"]
+        self.assertTrue(carried["proof_unchecked"] and blocks(carried))
+
+    def test_the_reviewer_reads_the_commit_not_what_the_proofs_changed(self):
+        seen = []
+        original = review_evidence.ReviewerChoice.make.return_value.review_and_prove.side_effect
+
+        def review_and_prove(description, patch, cwd, scratch=None, carried=(), deadline=None):
+            seen.append(((Path(cwd) / "b.py").read_text(), (Path(cwd) / "left.txt").exists()))
+            return original(description, patch, cwd, scratch, carried, deadline)
+
+        def recheck(items, cwd, deadline=None):
+            (Path(cwd) / "b.py").write_text("changed by a proof\n")
+            (Path(cwd) / "left.txt").write_text("a proof's output\n")
+            return ["open"] * len(items)
+        reviewer = review_evidence.ReviewerChoice.make.return_value
+        reviewer.review_and_prove.side_effect = review_and_prove
+        reviewer.recheck.side_effect = recheck
+        self.commit("b.py", "first = 1\n")
+        self.answers.append({"summary": "s", "findings": [
+            finding("P1", title="a blocker", confirmed=True, command="python3 -m unittest", observed="boom")]})
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.review()
+        self.assertEqual(seen[-1], ("first = 1\n", False))
+
     def test_what_is_known_open_is_not_forgotten_by_a_third_round(self):
         self.blocker_of_round_one("fixed")
         self.commit("d.py", "third = 3\n")
@@ -936,8 +972,12 @@ class ProofRecheckTest(HermeticTest):
             {"index": 5, "exit_code": 2, "output": "python3: can't open file 'r.py': [Errno 2] No such file or directory"},
             {"index": 6, "exit_code": 124, "output": "timed out"},
             {"index": 7, "exit_code": 0, "output": "x" * review_common.ProofCheck.CUT},
+            {"index": 8, "exit_code": 5, "output": "Ran 0 tests\n\nNO TESTS RAN"},
+            {"index": 9, "exit_code": 130, "output": "^C"},
+            {"index": 10, "exit_code": 1, "output": "/usr/bin/python3: No module named probe"},
         ])
-        self.assertEqual(statuses, ["open", "fixed", "fixed", "unknown", "unknown", "unknown", "unknown"])
+        self.assertEqual(statuses, ["open", "fixed", "unknown", "unknown", "unknown", "unknown", "unknown", "unknown", "unknown", "unknown"],
+                         "fixed only on a clean run: exit 0 without the quote")
 
     def test_a_proof_naming_an_absolute_path_is_not_run(self):
         items = [finding("P1", command="python3 /tmp/review-worktree-x/repro.py", observed="boom"),

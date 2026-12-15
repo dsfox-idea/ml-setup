@@ -592,7 +592,13 @@ class EvidenceCommands:
             sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter,
                                     status=ReviewSandbox.STATUS)
             with sandbox as cwd:
-                carried, resolved = self._recheck(reviewer, earlier_open, cwd, deadline)
+                # The folder the proofs ran in, from the copy's top: a proof of another folder cannot run as written.
+                folder = Path(os.path.relpath(cwd, sandbox.worktree)).as_posix() if sandbox.worktree else "."
+                carried, resolved = self._recheck(reviewer, [item if item.get("cwd", folder) == folder else {**item, "_skip": True}
+                                                             for item in earlier_open], cwd, deadline)
+                if earlier_open and sandbox.worktree:  # the reviewer reads the commit, not what the proofs changed
+                    run(["git", "checkout", "--quiet", "--", "."], sandbox.worktree, 120)
+                    run(["git", "clean", "-fdq"], sandbox.worktree, 120)
                 if number > 1:
                     text, known = self._known(earlier, previous, {entry["number"] for entry in resolved}, key)
                     requirements_text += text
@@ -604,6 +610,8 @@ class EvidenceCommands:
             log(f"review {head[:10]} failed: {reviewer.label}: {type(error).__name__}: {error}")
             raise EvidenceError(tr("ревью {reviewer} не выполнено ({kind}: {error}); повтори review",
                                    reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
+        for item in answer["findings"]:
+            item.setdefault("cwd", folder)  # where its proof ran: a later round reruns it only from there
         # Only Codex reports the files it opened; for another reviewer nothing is known, which is not "none".
         read = getattr(reviewer, "skills_read", None)
         observed = {"skills_read": [item for item in read if isinstance(item, str)]} if isinstance(read, list) else {}
@@ -691,10 +699,11 @@ class EvidenceCommands:
         open, to carry (`_status` "open" or "unknown"), and the fixed ones."""
         if not items:
             return [], []
-        statuses = iter(reviewer.recheck(items, cwd, deadline))
+        runnable = [item for item in items if not item.get("_skip")]
+        statuses = iter(reviewer.recheck(runnable, cwd, deadline) if runnable else [])
         carried, fixed = [], []
         for item in items:
-            status = next(statuses, "unknown")
+            status = "unknown" if item.get("_skip") else next(statuses, "unknown")
             if status == "fixed":
                 fixed.append({"number": item["_number"], "priority": item["priority"], "file": item["file"],
                               "title": item["title"], "since": item["since"]})

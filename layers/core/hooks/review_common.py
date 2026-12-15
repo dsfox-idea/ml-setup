@@ -1639,7 +1639,7 @@ class ProofCheck:
 
     def recheck(self, items: list[dict]) -> list[str]:
         """Runs the proofs of earlier findings again, as written, on the new code: "open" when the output still shows
-        what the reviewer quoted, "fixed" when it does not, the command ran and its whole output came back, "unknown"
+        what the reviewer quoted, "fixed" when it does not, the command exited 0 and its whole output came back, "unknown"
         otherwise: it names an absolute path (a file outside the repository, or in the earlier round's copy, which is
         gone), it could not run (exit 124, 126 or 127, a missing script or program, a failed rerun), its output came
         back cut, or it proved nothing (no proof, or it prints the quote itself)."""
@@ -1665,9 +1665,9 @@ class ProofCheck:
             item["_check"] = {"exit_code": result.get("exit_code"), "output_tail": output[-1500:]}
             if self._flat(item["proof"]["observed"]) in self._flat(output):
                 statuses[index] = "open"
-            elif len(output) < self.CUT and result.get("exit_code") not in (124, 126, 127) \
+            elif len(output) < self.CUT and result.get("exit_code") == 0 \
                     and not any(marker in output.lower() for marker in self.MISSING):
-                statuses[index] = "fixed"
+                statuses[index] = "fixed"  # only a clean run: no tests found, a signal, a missing module exit non-zero
         return statuses
 
 
