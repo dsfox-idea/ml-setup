@@ -6,6 +6,7 @@ import contextlib
 import inspect
 import io
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -530,13 +531,23 @@ class ReviewRoundsTest(HermeticTest):
         self.answers = []
         self.deadlines = []
 
+        self.rechecks = []  # what each rerun of earlier proofs answers; "open" for every finding without one
+        self.rechecked = []
+
         def review_and_prove(description, patch, cwd, scratch=None, carried=(), deadline=None):
             self.deadlines.append(deadline)
             self.calls.append((description, patch))
             self.carried.append(list(carried))
-            return self.answers.pop(0) if self.answers else {"completed": True, "summary": "ok", "findings": []}
+            answer = self.answers.pop(0) if self.answers else {"completed": True, "summary": "ok", "findings": []}
+            review_common.carry(answer["findings"], carried)  # as the reviewers do after their own findings
+            return answer
+
+        def recheck(items, cwd, deadline=None):
+            self.rechecked.append([(item["title"], item["proof"]["command"]) for item in items])
+            return self.rechecks.pop(0) if self.rechecks else ["open"] * len(items)
         reviewer = mock.Mock(label="R", cost_usd=0, warnings=[])
         reviewer.review_and_prove.side_effect = review_and_prove
+        reviewer.recheck.side_effect = recheck
         patcher = mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=reviewer)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -680,6 +691,47 @@ class ReviewRoundsTest(HermeticTest):
         self.commit("c.py", "second = 2\n")
         self.review()
         self.assertEqual([item["title"] for item in self.carried[1]], ["a blocker"])
+        self.assertEqual([title for title, _ in self.rechecked[0]], ["a blocker"])
+
+    def blocker_of_round_one(self, status: str) -> None:
+        self.commit("b.py", "first = 1\n")
+        self.answers.append({"summary": "s", "findings": [
+            finding("P1", title="a blocker", confirmed=True, command="python3 -m unittest test_b", observed="boom"),
+            finding("P2", title="a nicety")]})
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.rechecks.append([status])
+        self.review()
+
+    def test_a_fixed_blocker_is_not_shown_to_the_next_reviewer(self):
+        self.blocker_of_round_one("fixed")
+        self.assertNotIn("a blocker", self.calls[1][0])
+        self.assertIn("- P2 a.py a nicety", self.calls[1][0], "what is open is named, once, by its title")
+        self.assertEqual(self.receipt()["findings"], [])
+        self.assertEqual([(entry["title"], entry["since"]) for entry in self.receipt()["resolved"]], [("a blocker", 1)])
+        self.assertIn(review_evidence.tr("исправлена после круга {round}, ревьюер ее не видел: {priority} {file} — {title}",
+                                         round=1, priority="P1", file="a.py", title="a blocker"), self.output)
+
+    def test_a_blocker_still_shown_by_its_proof_stays_confirmed_with_its_round(self):
+        self.blocker_of_round_one("open")
+        [carried] = self.receipt()["findings"]
+        self.assertEqual((carried["title"], carried["since"], carried["confirmed"]), ("a blocker", 1, True))
+        self.assertIn(review_evidence.tr("воспроизводится с круга {round}", round=1), self.output)
+        self.assertIn("- P1 a.py a blocker", self.calls[1][0])
+
+    def test_a_blocker_whose_proof_does_not_run_stays_blocking_and_says_how_to_clear_it(self):
+        self.blocker_of_round_one("unknown")
+        [carried] = self.receipt()["findings"]
+        self.assertTrue(carried["proof_unchecked"] and blocks(carried))
+        self.assertEqual(carried["title"], "a blocker", "the title stays: the backlog names it the same")
+        self.assertIn("dispute", self.output)
+
+    def test_what_is_known_open_is_not_forgotten_by_a_third_round(self):
+        self.blocker_of_round_one("fixed")
+        self.commit("d.py", "third = 3\n")
+        self.review()
+        self.assertIn("- P2 a.py a nicety", self.calls[2][0])
+        self.assertNotIn("a blocker", self.calls[2][0])
 
     def test_the_reviewer_reads_the_documents_of_a_change_with_code(self):
         self.commit("b.py", "first = 1\n")
@@ -756,14 +808,14 @@ class ReviewRoundsTest(HermeticTest):
         self.review()
         self.commit("c.py", "second = 2\n")
         self.review()
-        self.assertIn("30. P2 a.py:1 finding 30", review_common.ReviewPrompt("c").render(self.calls[-1][0], "diff", runs=False))
+        self.assertIn("- P2 a.py finding 30", review_common.ReviewPrompt("c").render(self.calls[-1][0], "diff", runs=False))
         # A long reason for a large diff takes the description's room, not the findings'.
         self.commit("d.py", "third = 3\n")
         self.answers.append({"completed": True, "summary": "s", "findings": [finding(priority="P1", title="open", confirmed=True)]})
         self.review()
         self.commit("e.py", "".join(f"value_{index} = {index}\n" for index in range(900)))
         self.review(large_diff="why " * 5000)
-        self.assertIn("1. P1 a.py:1 open", review_common.ReviewPrompt("c").render(self.calls[-1][0], "diff", runs=False))
+        self.assertIn("- P1 a.py open", review_common.ReviewPrompt("c").render(self.calls[-1][0], "diff", runs=False))
 
     def test_a_module_moved_to_a_test_file_is_not_a_change_of_tests_alone(self):
         self.two_clean_rounds()
@@ -823,33 +875,89 @@ class SandboxSupportTest(HermeticTest):
 
 
 class CarriedBlockerTest(HermeticTest):
-    """An open P0-P1 of the earlier round stays blocking unless the next round's reviewer checked it as fixed."""
+    """An open P0-P1 of the earlier round joins the next round's findings, still blocking, as its rerun found it."""
 
-    def answer_with(self, answer: dict) -> dict:
+    def answer_with(self, answer: dict, status: str = "open") -> dict:
         def ask(self, prompt, schema):
             if "Выполни по очереди" in prompt:
                 return {"results": []}, None
             return answer, None
 
         carried = [{**finding("P1", command="python3 r.py", observed="boom", title="still there?", confirmed=True),
-                    "_number": 3}]
+                    "_number": 3, "_status": status, "since": 1}]
         with mock.patch.object(review_common.SandboxSupport, "claude", return_value=None), \
                 mock.patch.object(review_common.HeadlessClaude, "ask", ask):
             return review_common.ClaudeReviewer(Path("/tmp")).review_and_prove("req", "diff", Path("/tmp"), carried=carried)
 
-    def test_a_blocker_not_checked_as_fixed_keeps_blocking(self):
-        answer = self.answer_with({"completed": True, "summary": "s", "findings": [], "fixed": []})
-        self.assertEqual(len(answer["findings"]), 1)
-        self.assertIn("still there?", answer["findings"][0]["title"])
-        self.assertTrue(blocks(answer["findings"][0]))
+    def test_a_blocker_its_rerun_still_shows_keeps_blocking_as_confirmed(self):
+        [item] = self.answer_with({"completed": True, "summary": "s", "findings": []})["findings"]
+        self.assertEqual((item["title"], item["confirmed"], item["since"]), ("still there?", True, 1))
+        self.assertTrue(blocks(item))
+        self.assertFalse(any(key.startswith("_") for key in item))
 
-    def test_a_blocker_checked_as_fixed_goes(self):
-        self.assertEqual(self.answer_with({"completed": True, "summary": "s", "findings": [], "fixed": [3]})["findings"], [])
+    def test_a_blocker_whose_rerun_did_not_run_keeps_blocking_unchecked(self):
+        [item] = self.answer_with({"completed": True, "summary": "s", "findings": []}, status="unknown")["findings"]
+        self.assertTrue(item["proof_unchecked"] and blocks(item))
 
-    def test_a_blocker_reported_again_is_not_doubled(self):
-        again = finding("P1", title="still there?")
-        answer = self.answer_with({"completed": True, "summary": "s", "findings": [again], "fixed": []})
-        self.assertEqual(len(answer["findings"]), 1)
+    def test_a_carried_blocker_outranks_the_reviewers_unproven_report_of_it(self):
+        for status in ("open", "unknown"):
+            with self.subTest(status=status):
+                answer = self.answer_with({"completed": True, "summary": "s", "findings": [finding("P1", title="still there?")]}, status)
+                self.assertEqual(len(answer["findings"]), 1)
+                self.assertTrue(blocks(answer["findings"][0]))
+
+    def test_the_answer_has_no_fixed_field(self):
+        schema = json.loads(review_common.SCHEMA.read_text(encoding="utf-8"))
+        self.assertNotIn("fixed", schema["properties"])
+        self.assertNotIn("fixed", schema["required"])
+
+
+class ProofRecheckTest(HermeticTest):
+    """The proof of an earlier finding, run again as written on the new code."""
+
+    def statuses(self, results, items=None, error=None):
+        sent = []
+
+        def rerun(prompt, schema):
+            sent.append(prompt)
+            if error:
+                raise error
+            return {"results": results}
+        items = items or [finding("P1", command=f"python3 -m unittest t{index}", observed="boom") for index in range(len(results) or 1)]
+        check = review_common.ProofCheck(rerun)
+        return check.recheck(items), check, sent
+
+    def test_the_outcomes(self):
+        statuses, _, _ = self.statuses([
+            {"index": 1, "exit_code": 1, "output": "Traceback ... boom"},
+            {"index": 2, "exit_code": 0, "output": "all good"},
+            {"index": 3, "exit_code": 1, "output": "AssertionError: 2 != 3"},
+            {"index": 4, "exit_code": 127, "output": "sh: x: command not found"},
+            {"index": 5, "exit_code": 2, "output": "python3: can't open file 'r.py': [Errno 2] No such file or directory"},
+            {"index": 6, "exit_code": 124, "output": "timed out"},
+            {"index": 7, "exit_code": 0, "output": "x" * review_common.ProofCheck.CUT},
+        ])
+        self.assertEqual(statuses, ["open", "fixed", "fixed", "unknown", "unknown", "unknown", "unknown"])
+
+    def test_a_proof_naming_an_absolute_path_is_not_run(self):
+        items = [finding("P1", command="python3 /tmp/review-worktree-x/repro.py", observed="boom"),
+                 finding("P1", command="python3 -m unittest test_a", observed="boom")]
+        statuses, _, sent = self.statuses([{"index": 1, "exit_code": 0, "output": "fine"}], items=items)
+        self.assertEqual(statuses, ["unknown", "fixed"])
+        self.assertNotIn("/tmp/review-worktree-x", sent[0])
+
+    def test_a_failed_rerun_or_a_proof_that_proves_nothing_is_unknown(self):
+        statuses, check, _ = self.statuses([], items=[finding("P1", command="python3 r.py", observed="boom")], error=RuntimeError("down"))
+        self.assertEqual(statuses, ["unknown"])
+        self.assertTrue(check.problem)
+        statuses, _, _ = self.statuses([{"index": 1, "exit_code": 0, "output": "x"}],
+                                       items=[finding("P1", command="echo boom", observed="boom"), finding("P1")])
+        self.assertEqual(statuses, ["unknown", "unknown"])
+
+    def test_fixed_is_no_command(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit):
+            review_evidence.main(["--help"])
+        self.assertNotIn("fixed", re.search(r"\{([a-z,-]+)\}", out.getvalue()).group(1).split(","))
 
 
 class ReviewFindingsOfProofTest(HermeticTest):
@@ -1116,18 +1224,16 @@ class CodexHookFailureTest(HermeticTest):
 
 class CarryTest(HermeticTest):
     def test_a_carried_blocker_stands_unless_reported_again_as_one(self):
-        blocker = {**finding(priority="P1", title="t"), "_number": 3}
-        for again, kept in (([], True), ([finding(priority="P2", title="t")], True), ([finding(priority="P1", title="t")], False)):
+        blocker = {**finding(priority="P1", title="t"), "_number": 3, "_status": "unknown", "since": 1}
+        for again in ([], [finding(priority="P2", title="t")], [finding(priority="P1", title="t")]):
             with self.subTest(again=again):
                 findings = list(again)
-                review_common.carry(findings, [blocker], [])
-                self.assertEqual(any(item.get("proof_unchecked") for item in findings), kept)
-        findings = []
-        review_common.carry(findings, [blocker], [3])
-        self.assertEqual(findings, [], "listed as fixed")
+                review_common.carry(findings, [blocker])
+                self.assertEqual(sum(1 for item in findings if item.get("proof_unchecked")), 1)
+                self.assertEqual(sum(1 for item in findings if item.get("priority") == "P1"), 1, "no double")
         # Two blockers of one name: which one was reported again is a guess, so both stay.
         findings = [{**finding(priority="P1", title="t"), "line": 80}]
-        review_common.carry(findings, [blocker, {**blocker, "line": 80, "_number": 4}], [])
+        review_common.carry(findings, [blocker, {**blocker, "line": 80, "_number": 4}])
         self.assertEqual(sorted(item["line"] for item in findings if item.get("proof_unchecked")), [1, 80])
 
 
@@ -1171,6 +1277,7 @@ class PublishTest(HermeticTest):
             return self.answers.pop(0) if self.answers else {"completed": True, "summary": "ok", "findings": []}
         reviewer = mock.Mock(label="R", cost_usd=0, warnings=[])
         reviewer.review_and_prove.side_effect = review_and_prove
+        reviewer.recheck.side_effect = lambda items, cwd, deadline=None: ["open"] * len(items)
         self.reviewer = reviewer
         self.enterContext(mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=reviewer))
         self.published = []

@@ -30,7 +30,7 @@ HOOKS = Path(__file__).resolve().parent
 SCHEMA = HOOKS / "codex_review_schema.json"
 CHECKLIST = HOOKS / "review_checklist.md"
 MAX_PATCH_CHARS = 400_000
-# The author's description, and room after it for the findings of the earlier round that a later round must check.
+# The author's description, and room after it for the open findings of earlier rounds a later round must not repeat.
 DESCRIPTION_CHARS = 8000
 EARLIER_CHARS = 32_000
 DOC_SUFFIXES = {".md", ".markdown", ".rst", ".adoc"}
@@ -73,28 +73,35 @@ def cap_minor(findings: list[dict]) -> None:
     findings[:] = kept
 
 
-def carry(findings: list[dict], carried, fixed) -> None:
-    """The open P0-P1 of an earlier round (each with its number there, `_number`) join this round's findings, still
-    blocking, unless the reviewer listed the number as fixed or reported the finding again itself. Old proofs are not
-    run again: their scripts lived in the earlier round's copy, and their exit codes say nothing about a fix."""
-    # Reported again: the same file and title at P0-P1. A P2 of the same name may be another defect of the file; when
-    # two earlier blockers share a name, which one was reported again is a guess, so both stay.
-    seen = {(item.get("file"), item.get("title")) for item in findings if item.get("priority") in ("P0", "P1")}
+def carry(findings: list[dict], carried) -> None:
+    """The P0-P1 of earlier rounds that are not fixed join this round's findings, still blocking: `_status` "open" (its
+    proof, run again on the new code, still shows the defect) as confirmed, "unknown" (the proof could not run again)
+    as unchecked. A fixed one never gets here. `since` keeps the round that found it; the title stays as it was, so the
+    backlog names it the same."""
+    # Reported again: the same file and title at P0-P1. When two earlier blockers share a name, which one was reported
+    # again is a guess, so both stay. A carried one outranks the reviewer's report of it, which may be unproven.
     names = Counter((item.get("file"), item.get("title")) for item in carried)  # _shared: counted over a whole round
-    checked = {number for number in fixed or [] if isinstance(number, int)}
+    shown = {(item.get("file"), item.get("title")) for item in carried
+             if names[(item.get("file"), item.get("title"))] == 1 and not item.get("_shared")}
+    findings[:] = [item for item in findings
+                   if not (item.get("priority") in ("P0", "P1") and (item.get("file"), item.get("title")) in shown)]
     for item in carried:
-        key = (item.get("file"), item.get("title"))
-        if item.get("_number") in checked or (key in seen and names[key] == 1 and not item.get("_shared")):
-            continue
-        kept = {key: value for key, value in item.items() if key not in ("_number", "_shared", "confirmed", "proof_check")}
-        kept["title"] = tr("(круг ранее, не подтверждено исправление) {title}", title=item.get("title", ""))
-        findings.append({**kept, "confirmed": False, "proof_unchecked": True})
+        kept = {key: value for key, value in item.items()
+                if not key.startswith("_") and key not in ("confirmed", "proof_check", "proof_unchecked")}
+        if item.get("_status") == "open":
+            findings.append({**kept, "confirmed": True, "proof_check": item.get("_check") or item.get("proof_check")})
+        else:
+            findings.append({**kept, "confirmed": False, "proof_unchecked": True})
 
 
 def proof_label(item: dict) -> str:
     """How a finding was checked; empty for P2-P3, which no run checks."""
     if item.get("priority") not in BLOCKING:
         return ""
+    if item.get("since") and item.get("confirmed"):
+        return tr("воспроизводится с круга {round}", round=item["since"])
+    if item.get("since"):
+        return tr("с круга {round}, доказательство не запустилось: исправил — оспорь с причиной, review_evidence.py dispute <номер> --reason", round=item["since"])
     if item.get("confirmed"):
         return tr("подтверждена запуском")
     if item.get("proof_unchecked"):
@@ -1075,7 +1082,7 @@ class ReviewPrompt:
 
 {tools}
 
-Ответ — JSON по схеме: completed (true, если ты проверил весь дифф; false, если остановился раньше, например ждешь согласования или ответа), summary (1–3 предложения по-русски), findings (priority, file, line, title, body по-русски; body — один абзац с условием, при котором дефект проявляется; proof) и fixed (номера находок прошлого круга, исправление которых ты проверил по диффу; в первом круге — пустой список).
+Ответ — JSON по схеме: completed (true, если ты проверил весь дифф; false, если остановился раньше, например ждешь согласования или ответа), summary (1–3 предложения по-русски) и findings (priority, file, line, title, body по-русски; body — один абзац с условием, при котором дефект проявляется; proof).
 
 Описание PR:
 {description}
@@ -1251,7 +1258,7 @@ class CodexReviewer:
                                               timeout=self._left(deadline, 0)))
             cap_minor(answer["findings"])
             ProofCheck.unconfirmed(answer["findings"])
-            carry(answer["findings"], carried, answer.get("fixed"))
+            carry(answer["findings"], carried)
             return answer
         self.writable = scratch
         answer = self._checked(self._exec(self.prompt.render(description, patch, runs=True, scratch=scratch), SCHEMA,
@@ -1261,10 +1268,26 @@ class CodexReviewer:
                                                                     timeout=remaining, effort="low"))
         cap_minor(answer["findings"])
         check.confirm(answer["findings"])
-        carry(answer["findings"], carried, answer.get("fixed"))
+        carry(answer["findings"], carried)
         if check.problem:
             self.warnings.append(check.problem)
         return answer
+
+    def recheck(self, items: list[dict], cwd: Path, deadline: float | None = None) -> list[str]:
+        """The proofs of earlier findings, run again in `cwd` on the new code before the review (ProofCheck.recheck)."""
+        if not items:
+            return []
+        if SandboxSupport.codex():
+            return ["unknown"] * len(items)
+        remaining = min(self.PROOF_TIME, (deadline or time.monotonic() + self.TIMEOUT) - time.monotonic() - self.PROOF_TIME - 60)
+        if remaining < 30:
+            return ["unknown"] * len(items)
+        check = ProofCheck(lambda prompt, schema: self._exec_schema(prompt, schema, "workspace-write", cwd,
+                                                                    timeout=remaining, effort="low"))
+        statuses = check.recheck(items)
+        if check.problem:
+            self.warnings.append(check.problem)
+        return statuses
 
     @staticmethod
     def _checked(answer: dict) -> dict:
@@ -1460,7 +1483,7 @@ class ClaudeReviewer:
                 self.prompt.render(description, patch), schema)
             structured = self._checked(structured)
             ProofCheck.unconfirmed(structured["findings"])
-            carry(structured["findings"], carried, structured.get("fixed"))
+            carry(structured["findings"], carried)
             return structured
         claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob,Bash", cwd, timeout=left(1800, CodexReviewer.PROOF_TIME),
                                 settings=CLAUDE_SANDBOX, writable=scratch)
@@ -1469,10 +1492,28 @@ class ClaudeReviewer:
         verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=left(900), settings=CLAUDE_SANDBOX, writable=scratch)
         check = ProofCheck(lambda prompt, answer_schema: verifier.ask(prompt, json.dumps(answer_schema))[0])
         check.confirm(structured["findings"])
-        carry(structured["findings"], carried, structured.get("fixed"))
+        carry(structured["findings"], carried)
         if check.problem:
             self.warnings.append(check.problem)
         return structured
+
+    def recheck(self, items: list[dict], cwd: Path, deadline: float | None = None) -> list[str]:
+        """The proofs of earlier findings, run again in `cwd` on the new code before the review (ProofCheck.recheck)."""
+        if not items:
+            return []
+        if SandboxSupport.claude():
+            return ["unknown"] * len(items)
+        seconds = CodexReviewer.PROOF_TIME
+        if deadline is not None:
+            seconds = int(min(seconds, deadline - time.monotonic() - CodexReviewer.PROOF_TIME - 60))
+        if seconds < 30:
+            return ["unknown"] * len(items)
+        verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=seconds, settings=CLAUDE_SANDBOX)
+        check = ProofCheck(lambda prompt, answer_schema: verifier.ask(prompt, json.dumps(answer_schema))[0])
+        statuses = check.recheck(items)
+        if check.problem:
+            self.warnings.append(check.problem)
+        return statuses
 
     @staticmethod
     def _checked(structured: dict) -> dict:
@@ -1589,6 +1630,45 @@ class ProofCheck:
             prints_itself = observed in self._flat(self._echoed(item["proof"]["command"]))
             item["confirmed"] = bool(result) and not prints_itself and observed in self._flat(output)
             item["proof_check"] = {"exit_code": result.get("exit_code"), "output_tail": output[-1500:]}
+
+
+    CUT = 12000  # PROOF_PROMPT: an output this long comes back cut
+    # What a shell prints when the proof itself cannot start: its script or program is missing.
+    MISSING = ("no such file or directory", "can't open file", "cannot find module", "command not found",
+               "modulenotfounderror")
+
+    def recheck(self, items: list[dict]) -> list[str]:
+        """Runs the proofs of earlier findings again, as written, on the new code: "open" when the output still shows
+        what the reviewer quoted, "fixed" when it does not, the command ran and its whole output came back, "unknown"
+        otherwise: it names an absolute path (a file outside the repository, or in the earlier round's copy, which is
+        gone), it could not run (exit 124, 126 or 127, a missing script or program, a failed rerun), its output came
+        back cut, or it proved nothing (no proof, or it prints the quote itself)."""
+        statuses = ["unknown"] * len(items)
+        pending = [(index, item) for index, item in enumerate(items)
+                   if (item.get("proof") or {}).get("command", "").strip() and (item.get("proof") or {}).get("observed", "").strip()
+                   and not re.search(r"(?<![\w.~-])/[\w.~-]", item["proof"]["command"])
+                   and self._flat(item["proof"]["observed"]) not in self._flat(self._echoed(item["proof"]["command"]))]
+        if not pending:
+            return statuses
+        commands = "\n".join(f"{number}. {item['proof']['command'].strip()}" for number, (_, item) in enumerate(pending, 1))
+        try:
+            answer = self.rerun(tr(PROOF_PROMPT).format(commands=commands), PROOF_SCHEMA)
+        except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
+            self.problem = tr("перепроверка не прошла ({name}), находки с доказательством P0–P1 блокируют", name=type(error).__name__)
+            return statuses
+        results = {result.get("index"): result for result in answer.get("results", []) if isinstance(result, dict)}
+        for number, (index, item) in enumerate(pending, 1):
+            result = results.get(number)
+            if not result:
+                continue
+            output = str(result.get("output", ""))
+            item["_check"] = {"exit_code": result.get("exit_code"), "output_tail": output[-1500:]}
+            if self._flat(item["proof"]["observed"]) in self._flat(output):
+                statuses[index] = "open"
+            elif len(output) < self.CUT and result.get("exit_code") not in (124, 126, 127) \
+                    and not any(marker in output.lower() for marker in self.MISSING):
+                statuses[index] = "fixed"
+        return statuses
 
 
 class WorkingCopyChanged(RuntimeError):

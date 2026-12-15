@@ -51,12 +51,15 @@ ENGLISH = {
         'publish stopped: the tests failed',
     "publish: тесты на HEAD и на базе → ревью диффа (требования — ТЗ запуска или --description) → при "
     "подтвержденных P0–P1 в первом круге остановка со списком: исправь и запусти publish снова (второй круг "
-    "смотрит только изменения) → P0–P1, оставшиеся после второго круга, и все P2–P3 заводятся задачами в бэклог "
+    "смотрит только изменения; доказательства прошлых P0–P1 перед ним повторяются на новом коде, исправленное "
+    "ревьюер не видит, а неисправленное видит только заголовками) → P0–P1, оставшиеся после второго круга, и все "
+    "P2–P3 заводятся задачами в бэклог "
     "(GitHub issue на находку) → push ветки и готовый PR (открытый PR обновляется). Мерж: в личных проектах — "
     "сразу после зеленых проверок, в рабочих — только по просьбе человека: review_evidence.py merge <номер>.":
         "publish: tests on HEAD and on the base → a review of the diff (requirements: the run's spec or --description) "
         "→ confirmed P0–P1 in the first round stop it with the list: fix them and run publish again (the second round "
-        "reads only the changes) → P0–P1 left after the second round and every P2–P3 are filed as backlog tasks (a "
+        "reads only the changes; before it the proofs of earlier P0–P1 run again on the new code, the reviewer does not see "
+        "what is fixed and sees what is not by its title only) → P0–P1 left after the second round and every P2–P3 are filed as backlog tasks (a "
         "GitHub issue per finding) → a push of the branch and a ready PR (an open PR is updated). Merge: in personal "
         "projects right after the checks are green, in work ones only at the person's request: review_evidence.py merge <number>.",
     'Мерж PR — только через review_evidence.py merge <номер>: он проверяет тесты и ревью head этого PR. В рабочих проектах — только по просьбе человека.':
@@ -92,9 +95,8 @@ ENGLISH = {
     "находки P0–P2; P3 — не больше трех самых полезных, по убыванию пользы, body одной строкой, proof пустой. Без похвал и пересказа диффа. Запуск неинтерактивный: собеседника нет, не жди согласования "
     "плана или ответов на вопросы, сразу выполни ревью и верни ответ по схеме.\n\n{checklist}\n\n{tools}\n\nОтвет — JSON по схеме: completed (true, если ты проверил "
     "весь дифф; false, если остановился раньше, например ждешь согласования или ответа), summary "
-    "(1–3 предложения по-русски), findings (priority, file, line, title, body по-русски; body — один абзац с условием, "
-    "при котором дефект проявляется; proof) и fixed (номера находок прошлого круга, исправление которых ты проверил по "
-    "диффу; в первом круге — пустой список).\n\nОписание PR:\n{description}\n\nДифф (без документации):\n{patch}\n":
+    "(1–3 предложения по-русски) и findings (priority, file, line, title, body по-русски; body — один абзац с условием, "
+    "при котором дефект проявляется; proof).\n\nОписание PR:\n{description}\n\nДифф (без документации):\n{patch}\n":
         "You are an independent code reviewer. Below is the diff of a pull request before it is published to "
         "reviewers, and its description: the source of the requirements. Find real defects.\n\nA finding is a real "
         "defect: discrete and fixable, introduced by this change, affecting correctness, performance, security or "
@@ -103,10 +105,9 @@ ENGLISH = {
         "No praise and no retelling of the diff. The run is non-interactive: nobody will answer, so do not wait for a "
         "plan approval or answers to questions; review right away and return the answer by the schema.\n\n{checklist}"
         "\n\n{tools}\n\nThe answer is JSON by the schema: completed (true if you checked the whole diff; false if you "
-        "stopped earlier, for example waiting for an approval or an answer), summary (1–3 sentences in English), findings (priority, "
+        "stopped earlier, for example waiting for an approval or an answer), summary (1–3 sentences in English) and findings (priority, "
         "file, line, title, body in English; body is one paragraph with the condition under which the defect shows; "
-        "proof) and fixed (the numbers of the previous round's findings whose fix you checked in the diff; an empty "
-        "list in the first round).\n\nPR description:\n{description}\n\nDiff (without documentation):\n{patch}\n",
+        "proof).\n\nPR description:\n{description}\n\nDiff (without documentation):\n{patch}\n",
     "Круг {number}: P0–P1 было {before}, стало {now}; код исправлений +{added}/−{removed} строк":
         "Round {number}: P0–P1 were {before}, now {now}; the fixes' code +{added}/−{removed} lines",
     "publish остановлен: исправления добавили {added} строк кода и убрали {removed}, а P0–P1 не стало меньше (было {before}, стало {now}). "
@@ -149,7 +150,9 @@ ENGLISH = {
         "recursive search from the root of a large monorepo: read the files of the diff and the directories next to "
         "them. In proof, leave command, observed and expected as empty strings for every finding.",
     "не подтверждена": "unconfirmed",
-    "(круг ранее, не подтверждено исправление) {title}": "(earlier round, fix not confirmed) {title}",
+    "воспроизводится с круга {round}": "still shows since round {round}",
+    "с круга {round}, доказательство не запустилось: исправил — оспорь с причиной, review_evidence.py dispute <номер> --reason":
+        "since round {round}, its proof did not run: if you fixed it, dispute it with the reason, review_evidence.py dispute <number> --reason",
     "подтверждена запуском": "confirmed by a run",
     "на Windows у Claude Code нет песочницы для команд": "Claude Code has no command sandbox on Windows",
     "для песочницы Claude Code на Linux нужны bubblewrap и socat: sudo apt-get install bubblewrap socat":
@@ -180,14 +183,12 @@ ENGLISH = {
     "коде, или, если поведение не меняется, запусти test --no-behavior-change '<почему>' -- <раннер>":
         "the tests `{command}` pass on the base {base} too: they do not check the change. Add a test that fails on "
         "the old code, or, if the behaviour does not change, run test --no-behavior-change '<why>' -- <runner>",
-    "\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}). Проверь, исправлены "
-    "ли его находки, и нет ли дефектов в этих изменениях. Номера находок, исправление которых ты проверил по этому "
-    "диффу, перечисли в fixed; неисправленные P0–P1 останутся блокирующими сами, повторять их не нужно. Находки круга "
-    "{round}:\n{listed}":
-        "\n\nThis is review round {number}. The diff below holds only the changes after round {round} (HEAD {head}). "
-        "Check whether its findings are fixed and whether these changes have defects. List in fixed the numbers of "
-        "the findings whose fix you checked in this diff; unfixed P0–P1 stay blocking by themselves, no need to "
-        "repeat them. Findings of round {round}:\n{listed}",
+    "\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}): ищи дефекты в них.":
+        "\n\nThis is review round {number}. The diff below holds only the changes after round {round} (HEAD {head}): "
+        "look for defects in them.",
+    "\nУже известно — не сообщай это снова:\n{listed}": "\nAlready known: do not report these again:\n{listed}",
+    "исправлена после круга {round}, ревьюер ее не видел: {priority} {file} — {title}":
+        "fixed after round {round}, not shown to the reviewer: {priority} {file} — {title}",
     "тесты не прогонялись на коде базы (квитанция старше этой проверки): запусти test снова":
         "the tests did not run on the base's code (the receipt is older than this check): run test again",
     "на ревью Claude не осталось времени ({left} с до срока)": "no time left for the Claude review ({left} s to the deadline)",
@@ -197,7 +198,6 @@ ENGLISH = {
     "{disputes}":
         "review {reviewer}: {findings} findings, P0–P1 blocking: {blocking}, unconfirmed: {unconfirmed}, disputed: "
         "{disputes}",
-    "(находок не было)": "(there were no findings)",
     "\n\nАвтор заявил, что изменение не меняет поведение, поэтому ни один тест не падает на старом коде: {reason}. "
     "Проверь это утверждение: изменение поведения без теста — находка.":
         "\n\nThe author states that the change keeps the behaviour, so no test fails on the old code: {reason}. "

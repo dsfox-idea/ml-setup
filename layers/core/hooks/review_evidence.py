@@ -549,13 +549,7 @@ class EvidenceCommands:
             return 1 if any(blocks(item) and str(index) not in known.get("disputes", {})
                             for index, item in enumerate(known["findings"], 1)) else 0
         key = self.repository.rounds_key(base)
-        previous = next((entry for entry in reversed(self.store.rounds(key)) if entry["head"] != head
-                         and self.repository.is_ancestor(entry["head"])), None) if key else None
-        earlier = self.store.review_by_digest(previous["digest"]) if previous else None
-        if previous and earlier is not None:
-            # The receipt is shared by every working copy and the local history is not: a full review elsewhere (for
-            # example the first one after receipts began to record `completed`) restarts the count.
-            previous = {**previous, "round": earlier.get("round", previous["round"])}
+        previous, earlier = self._previous_round(key, head)
         if previous and earlier is not None and previous["round"] >= MAX_ROUNDS:
             delta = self.repository.patch_between(previous["head"])
             # A rename names only its new path: a module moved to a test file is not a change of tests alone.
@@ -572,7 +566,7 @@ class EvidenceCommands:
                                    reason=large) + requirements_text
         # Cut here, before the earlier round's findings follow: they must reach the reviewer whole.
         requirements_text = requirements_text[:DESCRIPTION_CHARS]
-        number, carried, convergence = 1, [], None
+        number, convergence, earlier_open, known = 1, None, [], []
         if previous and earlier is not None:
             delta = self.repository.patch_between(previous["head"])
             if delta.parts:
@@ -583,20 +577,27 @@ class EvidenceCommands:
                 convergence = {"before": sum(1 for index, item in enumerate(earlier["findings"], 1)
                                              if blocks(item) and str(index) not in earlier.get("disputes", {})),
                                "added": added, "removed": removed}
-                requirements_text += self._earlier_findings(earlier, previous)
-                carried = [{**item, "_number": index} for index, item in enumerate(earlier["findings"], 1)
-                           if blocks(item) and str(index) not in earlier.get("disputes", {})]
+                # Its open P0-P1 have their proofs run again on the new code first (_recheck): what is fixed
+                # never reaches the reviewer.
+                earlier_open = [{**item, "_number": index, "since": item.get("since") or previous["round"]}
+                                for index, item in enumerate(earlier["findings"], 1)
+                                if blocks(item) and str(index) not in earlier.get("disputes", {})]
         workdir = reviewed.workdir(self.repository.root)
         reviewer = ReviewerChoice.make(workdir, self.repository, previous["head"] if number > 1 else base)
         convergence = convergence if number > 1 else None
         started = time.time()
+        deadline = time.monotonic() + REVIEW_SECONDS
         try:
             # A copy to run reproductions in: a git worktree at HEAD, or the working copy checked for changes after.
             sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter,
                                     status=ReviewSandbox.STATUS)
             with sandbox as cwd:
+                carried, resolved = self._recheck(reviewer, earlier_open, cwd, deadline)
+                if number > 1:
+                    text, known = self._known(earlier, previous, {entry["number"] for entry in resolved}, key)
+                    requirements_text += text
                 answer = reviewer.review_and_prove(requirements_text, reviewed.text(), cwd, sandbox.scratch, carried=carried,
-                                                   deadline=time.monotonic() + REVIEW_SECONDS)
+                                                   deadline=deadline)
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             if isinstance(error, WorkingCopyChanged):
                 raise EvidenceError(str(error)) from error
@@ -627,6 +628,9 @@ class EvidenceCommands:
             "proof_problem": not settled(reviewer.warnings),
             "behavior_reason": stated_reason(self.store, head),
             "disputes": {}, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            # Findings of earlier rounds fixed since (their proofs no longer show the defect): the reviewer did not see
+            # them. And what the reviewer was told is known: the next round starts from it.
+            "resolved": resolved if number > 1 else [], "known": known,
         }
         path = self.store.put_review(receipt)
         if key:
@@ -642,8 +646,11 @@ class EvidenceCommands:
             print(f"! {warning}")
         for index, item in enumerate(receipt["findings"], 1):
             proof = item.get("proof") or {}
-            mark = tr("✔ подтверждена: {command}", command=proof.get("command", "")) if item.get("confirmed") else proof_label(item)
+            mark = tr("✔ подтверждена: {command}", command=proof.get("command", "")) if item.get("confirmed") and not item.get("since") else proof_label(item)
             print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']}{f' [{mark}]' if mark else ''}\n   {item['body']}")
+        for entry in receipt["resolved"]:
+            print(tr("исправлена после круга {round}, ревьюер ее не видел: {priority} {file} — {title}", round=entry["since"],
+                     priority=entry["priority"], file=entry["file"], title=entry["title"]))
         follow_ups = [item for item in receipt["findings"] if not blocks(item)]
         if number >= MAX_ROUNDS and any(blocks(item) for item in receipt["findings"]):
             print(tr("Это круг {round}: оставшиеся P0–P1 publish заведет задачами в бэклог и опубликует PR, без вопроса человеку.", round=number))
@@ -667,12 +674,55 @@ class EvidenceCommands:
         return 1 if any(blocks(item) and str(index) not in receipt.get("disputes", {})
                         for index, item in enumerate(receipt["findings"], 1)) else 0
 
+    def _previous_round(self, key: str | None, head: str) -> tuple[dict | None, dict | None]:
+        """The last round of this branch before HEAD and its receipt, or (None, None)."""
+        previous = next((entry for entry in reversed(self.store.rounds(key)) if entry["head"] != head
+                         and self.repository.is_ancestor(entry["head"])), None) if key else None
+        earlier = self.store.review_by_digest(previous["digest"]) if previous else None
+        if previous is None or earlier is None:
+            return None, None
+        # The receipt is shared by every working copy and the local history is not: a full review elsewhere (for
+        # example the first one after receipts began to record `completed`) restarts the count.
+        return {**previous, "round": earlier.get("round", previous["round"])}, earlier
+
     @staticmethod
-    def _earlier_findings(earlier: dict, previous: dict) -> str:
-        listed = "\n".join(f"{index}. {item['priority']} {item['file']}:{item['line']} {item['title']}: {item['body'][:400]}"
-                            for index, item in enumerate(earlier["findings"], 1)) or tr("(находок не было)")
-        return (tr("\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}). Проверь, исправлены ли его находки, и нет ли дефектов в этих изменениях. Номера находок, исправление которых ты проверил по этому диффу, перечисли в fixed; неисправленные P0–P1 останутся блокирующими сами, повторять их не нужно. Находки круга {round}:\n{listed}", number=previous["round"] + 1, round=previous["round"], head=previous["head"][:10],
-                   listed=listed))
+    def _recheck(reviewer, items: list[dict], cwd: Path, deadline: float) -> tuple[list[dict], list[dict]]:
+        """Runs the proofs of the earlier round's open P0-P1 again, as written, on the new code. Returns those still
+        open, to carry (`_status` "open" or "unknown"), and the fixed ones."""
+        if not items:
+            return [], []
+        statuses = iter(reviewer.recheck(items, cwd, deadline))
+        carried, fixed = [], []
+        for item in items:
+            status = next(statuses, "unknown")
+            if status == "fixed":
+                fixed.append({"number": item["_number"], "priority": item["priority"], "file": item["file"],
+                              "title": item["title"], "since": item["since"]})
+            else:
+                carried.append({**item, "_status": status})
+        log(f"recheck: {len(fixed)} fixed, {sum(item['_status'] == 'open' for item in carried)} open, "
+            f"{sum(item['_status'] == 'unknown' for item in carried)} unknown")
+        return carried, fixed
+
+    def _known(self, earlier: dict, previous: dict, fixed: set[int], key: str | None) -> tuple[str, list[dict]]:
+        """What a later round's reviewer is told about earlier rounds: what they knew (`known` of the earlier receipt),
+        the earlier round's findings and this PR's backlog, one line each, so it does not report them again; a disputed
+        one too. A fixed one is not named at all. Returns the text and the list, kept for the next round."""
+        gone = {(item["file"], item["title"]) for index, item in enumerate(earlier["findings"], 1) if index in fixed}
+        entries, seen = [], set()
+        for entry in [*earlier.get("known", []), *(item for index, item in enumerate(earlier["findings"], 1) if index not in fixed),
+                      *(self.store.backlog(key) if key else [])]:
+            name = (entry["file"], entry["title"])
+            if name in seen or name in gone:
+                continue
+            seen.add(name)
+            entries.append({"priority": entry["priority"], "file": entry["file"], "title": entry["title"]})
+        text = tr("\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}): ищи дефекты в них.",
+                  number=previous["round"] + 1, round=previous["round"], head=previous["head"][:10])
+        if entries:
+            text += tr("\nУже известно — не сообщай это снова:\n{listed}",
+                       listed="\n".join(f"- {entry['priority']} {entry['file']} {entry['title']}" for entry in entries))
+        return text, entries
 
     @staticmethod
     def _reviewers(receipt: dict) -> list[str]:
@@ -762,7 +812,9 @@ class EvidenceCommands:
     PUBLISH_RULES = (
         "publish: тесты на HEAD и на базе → ревью диффа (требования — ТЗ запуска или --description) → при "
         "подтвержденных P0–P1 в первом круге остановка со списком: исправь и запусти publish снова (второй круг "
-        "смотрит только изменения) → P0–P1, оставшиеся после второго круга, и все P2–P3 заводятся задачами в бэклог "
+        "смотрит только изменения; доказательства прошлых P0–P1 перед ним повторяются на новом коде, исправленное "
+        "ревьюер не видит, а неисправленное видит только заголовками) → P0–P1, оставшиеся после второго круга, и все "
+        "P2–P3 заводятся задачами в бэклог "
         "(GitHub issue на находку) → push ветки и готовый PR (открытый PR обновляется). Мерж: в личных проектах — "
         "сразу после зеленых проверок, в рабочих — только по просьбе человека: review_evidence.py merge <номер>."
     )
