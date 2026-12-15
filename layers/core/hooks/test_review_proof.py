@@ -7,6 +7,7 @@ import inspect
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -996,24 +997,26 @@ class ProofScriptsTest(HermeticTest):
 
     def test_what_the_reviewer_made_comes_back_with_its_mode_and_folder(self):
         first = self.copy("first")
-        (first / "checks").mkdir()
-        (first / "checks" / "repro.sh").write_text("#!/bin/sh\necho boom\n")
-        (first / "checks" / "repro.sh").chmod(0o755)
+        (first / "pkg" / "checks").mkdir()
+        (first / "pkg" / "checks" / "repro.sh").write_text("#!/bin/sh\necho boom\n")
+        (first / "pkg" / "checks" / "repro.sh").chmod(0o755)
         (first / ".venv").mkdir()
         (first / ".venv" / "big.bin").write_text("ignored")
         item = finding("P1", command="cd checks && ./repro.sh", observed="boom")
         review_common.ProofScripts(self.store).keep([item, finding("P2", command="./x")], first / "pkg", first, None, "scripts/d1")
         kept = item["proof"]["kept"]
-        self.assertEqual([entry["name"] for entry in kept["files"]], ["checks/repro.sh"], "tracked and ignored files are not the reviewer's")
+        self.assertEqual([entry["name"] for entry in kept["files"]], ["pkg/checks/repro.sh"], "tracked and ignored files are not the reviewer's")
         self.assertEqual(kept["cwd"], "pkg")
         second = self.copy("second")
         scripts = review_common.ProofScripts(self.store)
         restored = scripts.restore(item, second, None)
-        self.assertEqual(restored["proof"]["command"], f"cd {second / 'pkg'} && cd checks && ./repro.sh")
-        script = second / "checks" / "repro.sh"
-        self.assertTrue(os.access(script, os.X_OK), "the mode comes back")
+        self.assertEqual(restored["proof"]["command"], f"cd {shlex.quote(str(second / 'pkg'))} && cd checks && ./repro.sh")
+        script = second / "pkg" / "checks" / "repro.sh"
+        self.assertTrue(script.is_file(), "the script is where the command runs it")
+        if os.name != "nt":
+            self.assertTrue(os.access(script, os.X_OK), "the mode comes back")
         scripts.remove()
-        self.assertFalse((second / "checks").exists(), "the folder it made goes too")
+        self.assertFalse((second / "pkg" / "checks").exists(), "the folder it made goes too")
 
     def test_paths_into_the_old_copy_point_into_the_new_one_in_the_command_and_the_quote(self):
         first = self.copy("first")
@@ -1037,6 +1040,44 @@ class ProofScriptsTest(HermeticTest):
         self.assertEqual((new / "r.sh").read_text(), "echo boom\n")
         scripts.remove()
         self.assertFalse((new / "r.sh").exists())
+
+    def set_with(self, name: str, folder: str, command: str) -> dict:
+        copy = self.copy(name)
+        (copy / "repro.sh").write_text(f"echo {name}\n")
+        item = finding("P1", command=command, observed=name)
+        review_common.ProofScripts(self.store).keep([item], copy, copy, None, folder)
+        return item
+
+    def test_two_rounds_scripts_of_one_name_leave_the_later_proof_unrun(self):
+        first, second = self.set_with("one", "scripts/r1", "sh repro.sh"), self.set_with("two", "scripts/r2", "sh repro.sh")
+        target = self.copy("target")
+        scripts = review_common.ProofScripts(self.store)
+        self.assertIsNotNone(scripts.restore(first, target, None))
+        self.assertIsNone(scripts.restore(second, target, None), "it would run the other round's script")
+        self.assertEqual((target / "repro.sh").read_text(), "echo one\n")
+
+    def test_a_set_that_could_not_be_put_back_runs_none_of_its_proofs(self):
+        first = self.copy("broken")
+        (first / "checks").mkdir()
+        (first / "checks" / "r.py").write_text("print('boom')\n")
+        items = [finding("P1", command="python3 checks/r.py", observed="boom"), finding("P1", command="echo x", observed="boom")]
+        review_common.ProofScripts(self.store).keep(items, first, first, None, "scripts/d6")
+        blocked = self.copy("blocked-set")
+        (blocked / "checks").write_text("a file where the folder was")
+        scripts = review_common.ProofScripts(self.store)
+        self.assertIsNone(scripts.restore(items[0], blocked, None))
+        self.assertIsNone(scripts.restore(items[1], blocked, None), "the rest of a broken set is not run either")
+
+    @unittest.skipIf(os.name == "nt", "ProofScripts._outside reads POSIX paths; Windows proofs name C:\\ paths")
+    def test_a_proof_reading_a_temp_file_outside_the_copy_is_not_run(self):
+        copy = self.copy("outside")
+        outside = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, outside, True)
+        (outside / "input.txt").write_text("boom\n")
+        item = finding("P1", command=f"test -f {outside}/input.txt && cat {outside}/input.txt", observed="boom")
+        review_common.ProofScripts(self.store).keep([item], copy, copy, None, "scripts/d7")
+        self.assertIsNone(review_common.ProofScripts(self.store).restore(item, self.copy("outside-next"), None),
+                          "its absence next time would look like a fix")
 
     def test_files_over_the_limit_or_out_of_place_leave_the_proof_unrun(self):
         first = self.copy("big")
@@ -1321,7 +1362,7 @@ class CodexHookFailureTest(HermeticTest):
 class CarryTest(HermeticTest):
     def test_a_carried_blocker_stands_unless_reported_again_as_one(self):
         blocker = {**finding(priority="P1", title="t"), "_number": 3, "_status": "unknown", "since": 1}
-        for again, kept in (([], True), ([finding(priority="P2", title="t")], True), ([finding(priority="P1", title="t")], False)):
+        for again, kept in (([], True), ([finding(priority="P2", title="t")], True), ([finding(priority="P1", title="t")], True)):
             with self.subTest(again=again):
                 findings = list(again)
                 review_common.carry(findings, [blocker])
@@ -1338,6 +1379,15 @@ class CarryTest(HermeticTest):
         self.assertEqual(len(findings), 1)
         self.assertTrue(findings[0]["confirmed"])
         self.assertEqual(findings[0]["since"], 1)
+
+    def test_an_unchecked_blocker_outranks_the_reviewers_unproven_report_too(self):
+        unchecked = {**finding(priority="P1", title="t"), "_number": 3, "_status": "unknown", "since": 1}
+        findings = [finding(priority="P1", title="t", confirmed=False)]
+        review_common.carry(findings, [unchecked])
+        self.assertEqual(len(findings), 1)
+        self.assertTrue(findings[0]["proof_unchecked"])
+        self.assertTrue(blocks(findings[0]))
+        self.assertIn("fixed", review_common.proof_label(findings[0]))
 
     def test_two_blockers_of_one_name_both_stay(self):
         blocker = {**finding(priority="P1", title="t"), "_number": 3, "_status": "unknown", "since": 1}
@@ -1487,6 +1537,20 @@ class PublishTest(HermeticTest):
             with self.subTest(number=number):
                 self.assertEqual(self.fixed(number), 2)
                 self.assertIn(review_evidence.tr("в круге {round} нет P0–P1 #{number}", round=1, number=number), self.output)
+
+    def test_a_test_that_fails_while_setting_up_does_not_show_a_fix(self):
+        self.first_round_with_a_blocker()
+        self.commit({"m.py": "def f():\n    return 3\n", "helper.py": "VALUE = 3\n",
+                     "test_m.py": "import unittest\nfrom m import f\nfrom helper import VALUE\n\n\nclass T(unittest.TestCase):\n    def test_f(self):\n        self.assertEqual(f(), VALUE)\n"})
+        self.assertEqual(self.fixed(1), 2, "on the round's code the test fails on its import, not on its check")
+        self.assertIn(review_evidence.tr("тест упал на коде круга не на проверке, а на подготовке (ошибка, а не провал утверждения): "
+                                         "это не доказывает дефект\n{tail}", tail="")[:40], self.output)
+
+    def test_a_carried_finding_is_tested_on_the_code_of_the_round_that_found_it(self):
+        self.first_round_with_a_blocker()
+        self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(3)})
+        self.publish()  # round 2: the proof does not run (the test double says so), the finding is carried
+        self.assertEqual(self.fixed(1), 0, self.output)
 
     def test_fixed_needs_git(self):
         repository = mock.Mock(adapter=object())

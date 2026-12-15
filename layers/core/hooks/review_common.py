@@ -83,8 +83,10 @@ def carry(findings: list[dict], carried) -> None:
     seen = {(item.get("file"), item.get("title")) for item in findings if item.get("priority") in ("P0", "P1")}
     names = Counter((item.get("file"), item.get("title")) for item in carried)  # _shared: counted over a whole round
     # A proof run again that still shows the defect outranks the reviewer's own report of it, which may be unproven.
+    # An unchecked one too: the reviewer's unproven report would drop both its block and the hint to show the fix.
     shown = {(item.get("file"), item.get("title")) for item in carried
-             if item.get("_status") == "open" and names[(item.get("file"), item.get("title"))] == 1 and not item.get("_shared")}
+             if item.get("_status") in ("open", "unknown") and names[(item.get("file"), item.get("title"))] == 1
+             and not item.get("_shared")}
     findings[:] = [item for item in findings
                    if not (item.get("priority") in ("P0", "P1") and (item.get("file"), item.get("title")) in shown)]
     for item in carried:
@@ -1675,6 +1677,8 @@ class ProofScripts:
         self.created: list[tuple[Path, str]] = []  # what restore() made: a file, a folder it made, a temp folder
         self.scratches: dict[str, Path | None] = {}  # each round's set is put back once, its scratch files in one place
         self.failed: list[str] = []  # why a set could not be put back, for the log
+        self.broken: set[str] = set()  # sets that could not be put back whole: none of their proofs runs
+        self.placed: dict[Path, str] = {}  # a file put back, and the set it came from
 
     @staticmethod
     def _spellings(path: Path) -> list[str]:
@@ -1726,7 +1730,8 @@ class ProofScripts:
         kept = proof.get("kept")
         if not kept:
             return item  # a receipt older than kept scripts: its proof runs as written
-        if kept.get("over_limit") or (worktree is None and any(entry["kind"] == "copy" for entry in kept["files"])):
+        if kept.get("over_limit") or kept.get("folder") in self.broken \
+                or (worktree is None and any(entry["kind"] == "copy" for entry in kept["files"])):
             return None
         try:
             if kept["folder"] not in self.scratches:
@@ -1738,12 +1743,16 @@ class ProofScripts:
                 for number, entry in enumerate(kept["files"]):
                     stored = self.root / kept["folder"] / str(number)
                     target = (worktree if entry["kind"] == "copy" else target_scratch) / entry["name"]
+                    if self.placed.get(target, kept["folder"]) != kept["folder"]:
+                        # another round's set put a file of that name there: this proof would run that one
+                        raise OSError(f"{entry['name']} is another round's file")
                     if entry["kind"] == "copy" and (target.exists() or target.is_symlink()):
                         continue  # the change committed a file of that name: the new code's own is the one to run
                     self._write(stored, target)
+                    self.placed[target] = kept["folder"]
         except OSError as error:
             self.failed.append(f"{kept['folder']}: {type(error).__name__}: {error}")
-            self.scratches[kept["folder"]] = None
+            self.broken.add(kept["folder"])
             return None
         target_scratch = self.scratches[kept["folder"]]
         swaps = [(old, str(worktree)) for old in kept["copy"] if worktree is not None]
@@ -1751,10 +1760,22 @@ class ProofScripts:
         command, observed = proof.get("command", ""), proof.get("observed", "")
         for old, new in sorted(swaps, key=lambda pair: len(pair[0]), reverse=True):
             command, observed = command.replace(old, new), observed.replace(old, new)
+        if self._outside(command, [path for path in (worktree, target_scratch) if path is not None]):
+            return None  # a file in the temp folder outside the copy was not kept: its absence would look like a fix
         if kept.get("cwd") is not None and worktree is not None:
             command = f"cd {shlex.quote(str(worktree / kept['cwd']))} && {command}"
         proof.update(command=command, observed=observed)
         return {**item, "proof": proof}
+
+    @staticmethod
+    def _outside(command: str, inside: list[Path]) -> bool:
+        """Whether the command names a path in the temp folder outside the copy and the scratch folder."""
+        temps = {Path(tempfile.gettempdir()).resolve(), *(Path(name).resolve() for name in ("/tmp", "/private/tmp") if Path(name).is_dir())}
+        for spelling in re.findall(r"(?<![\w.])(/[^\s'\"`;|&<>()]+)", command):
+            path = Path(spelling).resolve()
+            if any(path.is_relative_to(root) for root in temps) and not any(path.is_relative_to(folder.resolve()) for folder in inside):
+                return True
+        return False
 
     def remove(self) -> None:
         """Takes the restored files away before the review: the reviewer reads only the change."""

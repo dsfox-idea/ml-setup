@@ -190,6 +190,8 @@ ENGLISH = {
     "тест не запустился на коде круга {round}: {why}": "the test did not run on the code of round {round}: {why}",
     "тест проходит и на коде круга {round} ({head}): он не ловит дефект":
         "the test passes on the code of round {round} ({head}) too: it does not catch the defect",
+    "тест упал на коде круга не на проверке, а на подготовке (ошибка, а не провал утверждения): это не доказывает дефект\n{tail}":
+        "the test failed on the round's code while setting up, not on a check (an error, not a failed assertion): that does not show the defect\n{tail}",
     "тест падает на HEAD {head} (exit {code}):\n{tail}": "the test fails on HEAD {head} (exit {code}):\n{tail}",
     "находка #{number} {title} отмечена исправленной на HEAD {head}: следующий круг на этом HEAD ее не покажет, "
     "после нового коммита отметь снова":

@@ -577,7 +577,8 @@ class EvidenceCommands:
                 reviewed, number = delta, previous["round"] + 1
                 # A fix shown by a test holds for the HEAD it was shown on: a later commit may bring the defect back.
                 fixes = {index: fix for index, fix in earlier.get("fixes", {}).items() if fix.get("head") == head}
-                earlier_open = [{**item, "_number": index, "since": item.get("since") or previous["round"]}
+                earlier_open = [{**item, "_number": index, "since": item.get("since") or previous["round"],
+                                 "found_head": item.get("found_head") or previous["head"]}
                                 for index, item in enumerate(earlier["findings"], 1)
                                 if blocks(item) and str(index) not in earlier.get("disputes", {}) and str(index) not in fixes]
                 resolved = [{"number": int(index), "priority": earlier["findings"][int(index) - 1]["priority"],
@@ -610,6 +611,8 @@ class EvidenceCommands:
             log(f"review {head[:10]} failed: {reviewer.label}: {type(error).__name__}: {error}")
             raise EvidenceError(tr("ревью {reviewer} не выполнено ({kind}: {error}); повтори review",
                                    reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
+        for item in answer["findings"]:
+            item.setdefault("found_head", head)  # fixed runs the test on the code the defect was found in
         # Only Codex reports the files it opened; for another reviewer nothing is known, which is not "none".
         read = getattr(reviewer, "skills_read", None)
         observed = {"skills_read": [item for item in read if isinstance(item, str)]} if isinstance(read, list) else {}
@@ -843,8 +846,10 @@ class EvidenceCommands:
         if self.repository.is_clean(untracked=True) is False:
             raise EvidenceError("uncommitted or untracked files: commit or remove them, the test must run on HEAD")
         directory = (self.repository.root / cwd).resolve() if cwd else self.repository.path
+        item = earlier["findings"][number - 1]
+        found = item.get("found_head") or previous["head"]  # a carried finding: the code of the round that found it
         try:
-            before = BaseRun(self.repository).run(argv, directory, self.FIX_SECONDS, previous["head"], control=False)
+            before = BaseRun(self.repository).run(argv, directory, self.FIX_SECONDS, found, control=False)
         except RuntimeError as error:  # the copy of the round's code could not be made
             raise EvidenceError(tr("тест не запустился на коде круга {round}: {why}", round=previous["round"], why=str(error)[:300])) from error
         if before.get("unsupported") or before.get("skipped"):
@@ -852,7 +857,10 @@ class EvidenceCommands:
                                    why=before.get("unsupported") or before.get("skipped")))
         if not before.get("exit_code"):
             raise EvidenceError(tr("тест проходит и на коде круга {round} ({head}): он не ловит дефект",
-                                   round=previous["round"], head=previous["head"][:10]))
+                                   round=previous["round"], head=found[:10]))
+        if not self._failed_on_check(before.get("output_tail", "")):
+            raise EvidenceError(tr("тест упал на коде круга не на проверке, а на подготовке (ошибка, а не провал утверждения): "
+                                   "это не доказывает дефект\n{tail}", tail=before.get("output_tail", "")[-1500:]))
         after, output = BaseRun._run(argv, directory, self.FIX_SECONDS)
         if after:
             raise EvidenceError(tr("тест падает на HEAD {head} (exit {code}):\n{tail}", head=head[:10], code=after, tail=output[-1500:]))
@@ -862,6 +870,16 @@ class EvidenceCommands:
         print(tr("находка #{number} {title} отмечена исправленной на HEAD {head}: следующий круг на этом HEAD ее не покажет, "
                  "после нового коммита отметь снова", number=number, title=earlier["findings"][number - 1]["title"], head=head[:10]))
         return 0
+
+    @staticmethod
+    def _failed_on_check(output: str) -> bool:
+        """Whether a test run failed on an assertion, not while setting up (an import, a missing file): unittest's
+        `FAILED (failures=N)` without errors, pytest's `N failed` without errors, go's `--- FAIL`."""
+        if re.search(r"FAILED \(failures=\d+\)", output):
+            return True
+        if re.search(r"\b\d+ failed\b", output) and not re.search(r"\b\d+ errors?\b", output):
+            return True
+        return "--- FAIL" in output and "panic:" not in output
 
     PUBLISH_RULES = (
         "publish: тесты на HEAD и на базе → ревью диффа (требования — ТЗ запуска или --description) → при "
