@@ -45,7 +45,7 @@ const SCHEMA = {
   required: ['steps'],
 }
 
-const ICONS = { in_progress: '▶', pending: '○', blocked: '⏸' } as const
+const ICONS = { in_progress: '▶', pending: '○', blocked: '⏸', done: '✓', skipped: '–' } as const
 
 const runningMs = async ($: EngineInterface) => {
   const clock = await read($, clockAtom)
@@ -161,18 +161,20 @@ export const register: Register = on => {
     const clock = await read($, clockAtom)
     const ms = await runningMs($)
     const time = ms === undefined ? undefined : blink(elapsed(ms), clock.tick)
-    const open = [...plan.open].sort((a, b) => Number(b.status === 'in_progress') - Number(a.status === 'in_progress'))
 
     return (
       <Box flexDirection="column">
         {run && <Text color="suggestion" wrap="truncate-end">{`◆ statem ${run.runId}: ${run.node}`}</Text>}
         {plan.isEmpty && <Text dimColor>No steps yet.</Text>}
-        {open.map(step => (
+        {/* the list as the agent sent it, a table of contents: finished rows stay, dimmed and struck through */}
+        {plan.steps.map(step => (
           <Box flexDirection="column">
             <Box flexDirection="row">
             <Box flexShrink={1}>
             <Text
               bold={step.status === 'in_progress'}
+              dimColor={step.status === 'done' || step.status === 'skipped'}
+              strikethrough={step.status === 'done' || step.status === 'skipped'}
               color={step.status === 'in_progress' ? 'success' : step.status === 'blocked' ? 'warning' : undefined}
               wrap="truncate-end"
             >

@@ -134,8 +134,12 @@ test('the pane shows the steps left, the run, and a reminder reaches Claude', as
   expect((await ui.find({ type: 'Text', text: /0:00/ }))?.text).toBe('  0:00')
   expect((await ui.find({ type: 'Text', text: /Ask for access/ }))?.text).toBe('⏸ Ask for access')
   expect((await ui.find({ type: 'Text', text: /owner/ }))?.text).toBe('  waiting for the owner')
-  expect((await ui.find({ type: 'Text', text: /✓/ }))?.text).toBe('✓ 1/4')
-  expect(await ui.find({ type: 'Text', text: /Write the mod/ })).toBe(undefined)
+  expect((await ui.find({ type: 'Text', text: /^✓ \d/ }))?.text).toBe('✓ 1/4')
+  const finished = (await ui.find({ type: 'Text', text: /Write the mod/ })) as { text?: string; props?: Record<string, unknown> }
+  expect(finished.text).toBe('✓ Write the mod')
+  expect(finished.props?.dimColor).toBe(true)
+  expect(finished.props?.strikethrough).toBe(true)
+  expect((await ui.find({ type: 'Text', text: /Test it/ }) as { props?: Record<string, unknown> }).props?.strikethrough).toBe(false)
   await ui.unmount()
 
   for (let index = 0; index < REMIND_AFTER; index++) {
@@ -151,6 +155,19 @@ test('the pane shows the steps left, the run, and a reminder reaches Claude', as
 
   const refused = await $.tool.call({ tool: TOOL, steps: [{ title: '', status: 'done' }] } as never)
   expect(String((refused as { deny?: string }).deny)).toMatch(/no title/)
+})
+
+test('finished rows stay in list order, dimmed and struck through', async ($, on) => {
+  engine(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: TOOL, steps: [{ title: 'Pending first', status: 'pending' }, { title: 'Done second', status: 'done' },
+    { title: 'Skipped third', status: 'skipped' }, { title: 'Running fourth', status: 'in_progress' }] } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const rows = (await ui.findAll({ type: 'Text', text: /first|second|third|fourth/ })) as { text?: string; props?: Record<string, unknown> }[]
+  await ui.unmount()
+  expect(rows.map(row => row.text?.slice(2))).toEqual(['Pending first', 'Done second', 'Skipped third', 'Running fourth'])
+  expect(rows.map(row => row.props?.strikethrough)).toEqual([false, true, true, false])
+  expect(rows[2].text).toBe('– Skipped third')
 })
 
 test('the count: denied calls count, the same list again does not reset it, a cleared list drops the run', async ($, on) => {
