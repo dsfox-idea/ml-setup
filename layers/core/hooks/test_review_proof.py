@@ -1242,6 +1242,18 @@ class PublishTest(HermeticTest):
     def test_the_author_may_accept_the_growth_with_a_reason_shown_in_the_pr(self):
         self.assertEqual(self.round_two(self.GROWN, blockers=2, accept_growth="the parser is the feature"), 0, self.output)
         self.assertIn("the parser is the feature", self.published[-1][1])
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertIn("the parser is the feature", self.published[-1][1], "a later publish keeps the accepted reason")
+
+    def test_the_p2_of_a_round_stopped_for_growth_reach_the_backlog(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="one", confirmed=True)]})
+        self.assertEqual(self.publish(), 1)
+        self.commit(self.GROWN)
+        self.answers.append({"completed": True, "summary": "s", "findings": [
+            finding("P1", title="again", confirmed=True), finding("P2", title="a nicety")]})
+        self.assertEqual(self.publish(), 1)
+        self.assertTrue(any("a nicety" in title for title, _ in self.issues), self.issues)
 
     def test_findings_left_after_two_rounds_go_to_the_backlog_and_the_pr_is_published(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})

@@ -809,7 +809,10 @@ class EvidenceCommands:
         elif self.review(requirements, None, large_diff) != 0:
             receipt = self.store.review_by_digest(self.store.review_pointer(self.repository.head())["digest"]) or {}
             if self._grows(receipt, accept_growth):
+                self._backlog(receipt, self._follow_ups(receipt))  # the P2-P3 do not wait for the simpler solution
                 return 1
+            if (receipt.get("convergence") or {}).get("accepted"):
+                self.store.put_review(receipt)
             if receipt.get("round", 1) < MAX_ROUNDS:
                 # The round's P2-P3 are filed now: the next round reads only the fix and would not list them again.
                 self._backlog(receipt, self._follow_ups(receipt))
@@ -826,9 +829,9 @@ class EvidenceCommands:
         receipt = self.store.review_by_digest(self.store.review_pointer(head)["digest"]) or {}
         self._backlog(receipt, self._follow_ups(receipt))
         text = (description or requirements).read_text(encoding="utf-8", errors="replace").strip()
-        if accept_growth and accept_growth.strip() and receipt.get("convergence"):
+        if (receipt.get("convergence") or {}).get("accepted"):
             text += "\n\n## Convergence\n\n" + tr("код исправлений растет без убывания P0–P1, автор принял это: {reason}",
-                                                      reason=accept_growth.strip())
+                                                      reason=receipt["convergence"]["accepted"])
         heading = next((line.lstrip("#").strip() for line in text.splitlines() if line.strip()), "")
         # Every round's backlog of this PR, not only the last one's: an update keeps the earlier links.
         follow_ups = [f"- {entry['priority']} {entry['file']}:{entry['line']} {entry['title']}"
@@ -855,6 +858,7 @@ class EvidenceCommands:
             return False
         if accept_growth and accept_growth.strip():
             print("! " + tr("код исправлений растет без убывания P0–P1, автор принял это: {reason}", reason=accept_growth.strip()))
+            convergence["accepted"] = accept_growth.strip()  # kept with the receipt: a later publish keeps it in the PR
             return False
         print(tr("publish остановлен: исправления добавили {added} строк кода и убрали {removed}, а P0–P1 не стало меньше "
                  "(было {before}, стало {now}). Упрости решение — убери код или замени эвристику простым отказом — и "
