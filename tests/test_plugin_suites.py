@@ -5,14 +5,20 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "layers" / "core" / "hooks"))
+
+from test_support import HermeticTest  # noqa: E402
 
 
 @unittest.skipUnless(shutil.which("claude"), "claude plugin test needs Claude Code")
-class PluginSuitesTest(unittest.TestCase):
+class PluginSuitesTest(HermeticTest):
+    real_programs = ("claude",)
+
     def test_each_plugin_with_tests_passes_them(self):
         for plugin in sorted(path.parent for path in ROOT.glob("plugins/*/tests")):
             with self.subTest(plugin=plugin.name):

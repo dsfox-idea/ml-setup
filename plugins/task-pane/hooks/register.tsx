@@ -140,7 +140,8 @@ export const register: Register = on => {
           <Box flexDirection="column">
             <Text
               bold={step.status === 'in_progress'}
-              color={step.status === 'in_progress' ? 'success' : step.status === 'blocked' ? 'warning' : undefined}
+              // the step under way blinks: its colour on and off with the icon, once a second
+              color={step.status === 'in_progress' ? (clock.tick % 2 ? undefined : 'success') : step.status === 'blocked' ? 'warning' : undefined}
               wrap="truncate-end"
             >
               {step.status === 'in_progress'
