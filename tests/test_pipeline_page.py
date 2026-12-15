@@ -95,6 +95,30 @@ class PipelinePageTest(HermeticTest):
                 for left, right in zip(entry["lanes"], entry["lanes"][1:]):
                     self.assertLessEqual(left[1] + left[2], right[1], f"lanes {left[0]} and {right[0]} overlap")
 
+    def test_an_arrow_back_to_a_lane_on_the_left_enters_its_step_from_the_side(self):
+        """A flowchart enters a step from above; an arrow back to the person's lane enters the step's facing side, so it
+        does not run past the step and curl back over it. Every arrowhead meets its step square."""
+        lanes = ["human", "agent", "tools"]
+        nodes = {node["id"]: node for node in self.model["nodes"]}
+        for entry in self.layout["views"]:
+            for edge in entry["edges"]:
+                if edge.get("hidden") or edge["to"] not in nodes or edge["from"] not in nodes:
+                    continue
+                (px, py), (qx, qy) = edge["points"][-2:]
+                source, target = nodes[edge["from"]], nodes[edge["to"]]
+                with self.subTest(view=entry["view"], edge=f"{edge['from']}->{edge['to']}"):
+                    if lanes.index(target["lane"]) < lanes.index(source["lane"]) and target.get("shape") != "fork" and not edge.get("back"):
+                        x, y, w, h = entry["nodes"][edge["to"]]
+                        self.assertEqual(py, qy, "the last leg runs across")
+                        self.assertLessEqual(abs(qx - (x + w)) + abs(qy - (y + h // 2)), 2, "into the middle of the step's right side")
+                    else:
+                        self.assertTrue(px == qx or py == qy, "the last leg runs straight into the step")
+
+    def test_the_page_draws_the_straight_leg_before_an_arrowhead_the_build_checks(self):
+        builder = (Path(__file__).resolve().parents[1] / "docs" / "tools" / "build_layout.mjs").read_text(encoding="utf-8")
+        leg = int(re.search(r"const ARROW_LEG = (\d+);", builder).group(1))
+        self.assertIn(f"Math.max(0, after - {leg})", self.text, "curve() and the build disagree on the straight leg")
+
     def test_each_hook_card_lays_out_the_checks_of_its_step(self):
         """H opens a card with the step's hook chains, laid out apart from the map so the map never moves."""
         flows = defaultdict(list)

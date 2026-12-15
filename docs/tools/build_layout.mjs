@@ -25,6 +25,7 @@ const SIZE = {
 };
 // Interactive placement keeps each node at its lane's preset position as far as the layout allows.
 const PLACEMENT = {"elk.layered.crossingMinimization.semiInteractive": "true", "elk.layered.nodePlacement.strategy": "INTERACTIVE"};
+const ARROW_LEG = 16;  // px straight before an arrowhead, as the page draws it (pipeline.html curve())
 const MAIN_LABELS = new Set(["да", "yes", "утверждаю", "approve"]);
 
 const page = fs.readFileSync(PAGE, "utf8");
@@ -50,7 +51,7 @@ function viewGraph(view, loops = {}) {
     // a way back over more than three steps is a connector too, in any view: its loop would cross the path
     const longBack = back && (model.nodes.indexOf(a) - model.nodes.indexOf(b) > 3 || loops[`${from}->${to}`] === "connector");
     const far = longBack || view === "all" && a.stage !== b.stage
-      && (back || Math.abs(stageIndex[b.stage] - stageIndex[a.stage]) > 1 || hint?.whole === "connector");
+      && (back || Math.abs(stageIndex[b.stage] - stageIndex[a.stage]) > 1 || hint?.whole === "connector" || loops[`${from}->${to}`] === "connector");
     if (inside(a) && inside(b) && !far) {
       edges.push({from, to, label: label || null, back: Boolean(back), index, side: hint?.exit});
       return;
@@ -137,7 +138,8 @@ function ports(graph, loops = {}) {
     const facing = to < from ? "W" : to > from ? "E" : "S";
     const chosen = loops[`${edge.from}->${edge.to}`];
     edge.out = take(edge.from, ["E", "W", "S"].includes(chosen) ? chosen : edge.side || (forky(edge.from) ? facing : "S"));
-    edge.into = "N";  // a flowchart enters a step from above
+    // a flowchart enters a step from above; an arrow back to a lane on the left (to the person) by its facing side
+    edge.into = to < from && !forky(edge.to) ? "E" : "N";  // a fork's side corners are its exits
   }
 }
 
@@ -161,7 +163,9 @@ function drawn(points) {
   const out = [points[0]];
   for (let i = 1; i < points.length - 1; i++) {
     const [px, py] = points[i - 1], [cx, cy] = points[i], [nx, ny] = points[i + 1];
-    const before = Math.hypot(cx - px, cy - py), after = Math.hypot(nx - cx, ny - cy), r = Math.min(40, before / 2, after / 2);
+    const before = Math.hypot(cx - px, cy - py), after = Math.hypot(nx - cx, ny - cy);
+    // the last corner leaves ARROW_LEG straight before the arrowhead
+    const r = Math.min(40, before / 2, i === points.length - 2 ? Math.max(0, after - ARROW_LEG) : after / 2);
     if (r < 1) { out.push([cx, cy]); continue; }
     const a = [cx - (cx - px) / before * r, cy - (cy - py) / before * r], b = [cx + (nx - cx) / after * r, cy + (ny - cy) / after * r];
     for (let k = 0; k <= 6; k++) {
@@ -257,7 +261,7 @@ async function layOut(graph, name, loops = {}) {
     let points = [section.startPoint, ...(section.bendPoints || []), section.endPoint].map(point => [point.x, point.y]);
     if (edge.back) points = points.reverse();
     points = tidy(points.map(([x, y]) => [Math.round(x), Math.round(y)]));
-    return {from: edge.from, to: edge.to, label: edge.label, back: edge.back, dashed: Boolean(edge.dashed),
+    return {from: edge.from, to: edge.to, label: edge.label, back: edge.back, dashed: Boolean(edge.dashed), into: edge.into,
             hidden: Boolean(edge.hidden), points,
             places: edge.label ? labelPlaces(points, Math.max(labelWidth(edge.label.ru), labelWidth(edge.label.en))) : null, box: null};
   });
@@ -272,6 +276,7 @@ async function layOut(graph, name, loops = {}) {
     if (clash) continue;  // the space is taken: ELK's own place stays
     Object.assign(outcome, box);
     edge.points = [[fx + fw, line[1] + 1], [box[0], line[1] + 1]];
+    edge.into = "W";
     if (edge.label) edge.places = labelPlaces(edge.points, Math.max(labelWidth(edge.label.ru), labelWidth(edge.label.en)));
   }
   const meets = (a, b) => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
@@ -346,14 +351,22 @@ function shortcut(laid, graph) {
     const [s, e] = [edge.points[0], edge.points.at(-1)];
     const direct = Math.abs(e[0] - s[0]) + Math.abs(e[1] - s[1]);
     if (length(edge.points) <= 2 * direct + 160 || e[1] <= s[1]) continue;
-    const candidates = [Math.abs(e[0] - s[0]) <= 2 ? [s, [s[0], e[1]]] : null,
-                        [s, [s[0], e[1] - 18], [e[0], e[1] - 18], e], [s, [s[0], s[1] + 16], [e[0], s[1] + 16], e]].filter(Boolean);
+    const middle = Math.round((s[0] + e[0]) / 2);
+    // into a side the last leg runs across, at the height of the port; from above it runs down
+    const candidates = (edge.into === "E" || edge.into === "W"
+      ? [[s, [middle, s[1]], [middle, e[1]], e], [s, [s[0], e[1]], e]]
+      : [Math.abs(e[0] - s[0]) <= 2 ? [s, [s[0], e[1]]] : null,
+         [s, [s[0], e[1] - 18], [e[0], e[1] - 18], e], [s, [s[0], s[1] + 16], [e[0], s[1] + 16], e]]).filter(Boolean);
     const others = laid.edges.filter(other => other !== edge && !other.hidden && other.from !== edge.from && other.to !== edge.to);
     const fit = candidates.find(points => !hitsNode(points, edge)
       && !others.some(other => segs(points).some(a => segs(other.points).some(b => cross(a, b)))));
     if (fit) {
       edge.points = tidy(fit.map(([x, y]) => [Math.round(x), Math.round(y)]));
-      if (edge.label) edge.box = labelPlaces(edge.points, Math.max(labelWidth(edge.label.ru), labelWidth(edge.label.en)))[0];
+      if (edge.label) {  // the first place clear of the steps and of the other labels, as layOut places them
+        const taken = [...Object.values(laid.placed), ...laid.edges.filter(other => other !== edge && other.box).map(other => other.box)];
+        const places = labelPlaces(edge.points, Math.max(labelWidth(edge.label.ru), labelWidth(edge.label.en)));
+        edge.box = places.find(box => !taken.some(other => overlaps(box, other))) || places[0];
+      }
     }
   }
 }
@@ -383,6 +396,17 @@ function routeProblems(graph, placed, edges) {
     }
     if (edge.box) {
       for (const node of graph.nodes) if (meets(edge.box, inset(where(node.id), 1))) problems.push(`label of ${edge.from}->${edge.to} covers ${node.id}`);
+    }
+    // the arrowhead meets its step square: the last leg runs across into a side, down into the top, long enough to show
+    const [[px, py], [qx, qy]] = edge.points.slice(-2);
+    const across = edge.into === "E" || edge.into === "W";
+    if (edge.into && (across ? py !== qy : px !== qx)) problems.push(`${edge.from}->${edge.to} does not meet its step square`);
+    else if (edge.into) {
+      // what stays straight before the arrowhead once the last corner is drawn as an arc (drawn(): r <= 40 and half a leg)
+      const last = Math.abs(qx - px) + Math.abs(qy - py);
+      const before = edge.points.length > 2 ? Math.hypot(px - edge.points.at(-3)[0], py - edge.points.at(-3)[1]) : 0;
+      const straight = edge.points.length > 2 ? last - Math.min(40, before / 2, Math.max(0, last - ARROW_LEG)) : last;
+      if (straight < ARROW_LEG) problems.push(`${edge.from}->${edge.to} ends in a leg too short (${Math.round(straight)} px straight)`);
     }
     const main = !edge.back && (!edge.label || MAIN_LABELS.has(edge.label.ru)) && !/^(link|jump):/.test(edge.to);
     if (main && edge.points.at(-1)[1] < edge.points[0][1]) problems.push(`${edge.from}->${edge.to} goes up on the main path`);
@@ -486,7 +510,7 @@ async function search(name, makeGraph, judge) {
   for (let pass = 0; pass < 2 && best.problems.length; pass++) {
     const named = new Set(best.problems.flatMap(problem => problem.match(/[\w:]+->[\w:]+/g) || []));
     for (const edge of graph.edges.filter(edge => named.has(`${edge.from}->${edge.to}`))) {
-      const styles = edge.back ? ["E", "W", "connector"] : ["S", "E", "W"];
+      const styles = edge.back ? ["E", "W", "connector"] : ["S", "E", "W", "connector"];  // connector: between stages, whole path
       for (const style of styles) {
         if (!best.problems.length) break;
         const key = `${edge.from}->${edge.to}`, trial = {...loops, [key]: style};
