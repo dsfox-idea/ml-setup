@@ -249,7 +249,7 @@ test('the timer\'s colour by the time it shows, and its colons as a clock blinks
   expect(blink('1:03:20', 1)).toBe('1 03 20')
 })
 
-test('the timer restarts as a turn of the main loop starts and ends, not for a subagent\'s', async ($, on) => {
+test('the timer shows the time of the step under way: turns do not restart it, a new step does', async ($, on) => {
   const clock = engine(on)
   on('turn.start', (_, e) => ({ turnId: (e as { turnId: string }).turnId }))
   on('turn.complete', (_, e) => ({ text: (e as { answer: string }).answer }))
@@ -262,16 +262,33 @@ test('the timer restarts as a turn of the main loop starts and ends, not for a s
     return text?.replace(' ', ':').replace(/^:/, ' ')
   }
   await clock.advance(70_000)
-  await $.turn.start({ turnId: 'a1', agentId: 'helper' } as never)
-  expect(await time()).toMatch(/1.10$/)
   await $.turn.start({ turnId: 't1' } as never)
-  expect(await time()).toMatch(/0.00$/)
+  expect(await time()).toMatch(/1.10$/)
   await clock.advance(30_000)
   await $.turn.complete({ answer: 'done', durationMs: 30_000, isAborted: false, reason: 'answer' } as never)
+  expect(await time()).toMatch(/1.40$/)
+  await $.tool.call({ tool: TOOL, steps: [{ title: 'Write the mod', status: 'done' }, { title: 'Test it', status: 'done' },
+    { title: 'Publish', status: 'in_progress' }] } as never)
   expect(await time()).toMatch(/0.00$/)
 })
 
-test('the tool asks for one step per turn and a wait as a step of its own', async ($, on) => {
+test('a question waits until no step is under way', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: { answers: {} }, text: 'answered' }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: TOOL, steps: STEPS } as never)
+  const refused = await $.tool.call({ tool: 'AskUserQuestion', questions: [] } as never)
+  expect(String((refused as { deny?: string }).deny)).toMatch(/task_plan first: the step "Test it" is in progress/)
+  await $.tool.call({ tool: TOOL, steps: [{ title: 'Write the mod', status: 'done' }, { title: 'Test it', status: 'done' },
+    { title: 'Publish', status: 'pending' }] } as never)
+  const asked = await $.tool.call({ tool: 'AskUserQuestion', questions: [] } as never)
+  expect((asked as { deny?: string }).deny).toBe(undefined)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^ {2}\d+[: ]\d\d/ })).toBe(undefined)
+  await ui.unmount()
+})
+
+test('the tool asks for a step per move, a wait as a step, and no step under way during a question', async ($, on) => {
   let described = ''
   on('command.register', () => ({ value: { command: 'task-pane' } }))
   on('tool.register', (_, e) => {
@@ -282,8 +299,9 @@ test('the tool asks for one step per turn and a wait as a step of its own', asyn
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   mock.clock(on, { now: 0 })
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  expect(described).toMatch(/one turn/)
+  expect(described).toMatch(/every move is a step/)
   expect(described).toMatch(/a wait .* is a step of its own/)
+  expect(described).toMatch(/Before asking the person .* mark the step\s+under way done/)
 })
 
 test('in a narrow pane a long title is cut and the time stays', async ($, on) => {

@@ -28,6 +28,14 @@ export const restart = (clock: Clock, step: string | null, now: number): Clock =
   step === null ? { step: null, startedAt: null, tick: clock.tick }
     : step === clock.step && clock.startedAt !== null ? clock : { step, startedAt: now, tick: clock.tick }
 
+/** Why a question to the person is refused: a step is still under way, and its timer would run through the answer. */
+export const questionRefusal = (plan: TaskPlan): string | undefined => {
+  const current = plan.current
+  return current === undefined ? undefined
+    : `task_plan first: the step "${current.title}" is in progress. Before asking the person, mark it done, or ` +
+      'blocked with a note, so no timer runs while they answer; then ask again.'
+}
+
 /** The steps of the current task, as Claude last sent them through task_plan. */
 export class TaskPlan {
   constructor(readonly steps: readonly Step[]) {}

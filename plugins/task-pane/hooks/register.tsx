@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { Nudge, STATUSES, StatemProbe, TaskPlan, blink, elapsed, restart, timerColor } from './logic'
+import { Nudge, STATUSES, StatemProbe, TaskPlan, blink, elapsed, questionRefusal, restart, timerColor } from './logic'
 
 const PANE = 'task-pane'
 const TITLE = 'Plan'
@@ -21,8 +21,10 @@ const DESCRIPTION =
   'Call it at the start of any task with three or more steps (after a plan is approved: with that plan\'s steps), ' +
   'and again whenever a step starts, finishes, gets blocked, or the plan changes. Always send the whole list. ' +
   'At most one step is in_progress. Titles are short (under 80 characters), in the language you speak with the user. ' +
-  'An empty list clears the pane. Size a step so it closes within one turn of yours (the work before you answer); ' +
-  'a wait (a check, a background job) is a step of its own, in progress while you wait: its timer restarts at each turn.'
+  'An empty list clears the pane. The list is the table of contents of your work: every move is a step, added as ' +
+  'soon as it is known; a wait (a check, a background job) is a step of its own, in progress while you wait. ' +
+  'The timer shows how long the step under way has run. Before asking the person (AskUserQuestion), mark the step ' +
+  'under way done, or blocked with a note: a question with a step in progress is refused.'
 
 const SCHEMA = {
   type: 'object',
@@ -59,14 +61,6 @@ const showStatus = async ($: EngineInterface) => {
   $.ui.status(new TaskPlan(await read($, stepsAtom)).statusLine(await since($)))
 }
 
-// The timer restarts as a turn of the main loop starts and as it ends: it shows how long this turn works, then how long
-// the wait after it lasts.
-const restartTimer = async ($: EngineInterface) => {
-  const now = await $.clock.now()
-  await update($, clockAtom, clock => (clock.step === null ? clock : { ...clock, startedAt: now }))
-  await showStatus($)
-}
-
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: PANE, description: 'Show the steps of the current task in a side pane' })
@@ -89,17 +83,6 @@ export const register: Register = on => {
     })
     return next(e)
   })
-
-  // A subagent's turns leave the timer alone.
-  on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) await restartTimer($)
-    return next(e)
-  }).catch(($, e, next) => next(e))
-  on('turn.complete', async ($, e, next) => {
-    const ended = await next(e)
-    if (e.agentId === undefined) await restartTimer($)
-    return ended
-  }).catch(($, e, next) => next(e))
 
   on('command.run', { command: PANE }, async $ => {
     await $.ui.open({ id: PANE, title: TITLE })
@@ -125,6 +108,11 @@ export const register: Register = on => {
   })
 
   on('tool.call', async ($, e, next) => {
+    // While the person answers no row is under way and no timer runs: the agent closes the row before asking.
+    if (e.tool === 'AskUserQuestion') {
+      const refusal = questionRefusal(new TaskPlan(await read($, stepsAtom)))
+      if (refusal !== undefined) return { deny: refusal }
+    }
     const ran = await next(e)
     if (e.tool === TOOL_NAME) return ran
     try {
