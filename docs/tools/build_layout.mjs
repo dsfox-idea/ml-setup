@@ -50,7 +50,7 @@ function viewGraph(view, loops = {}) {
     // a way back over more than three steps is a connector too, in any view: its loop would cross the path
     const longBack = back && (model.nodes.indexOf(a) - model.nodes.indexOf(b) > 3 || loops[`${from}->${to}`] === "connector");
     const far = longBack || view === "all" && a.stage !== b.stage
-      && (back || Math.abs(stageIndex[b.stage] - stageIndex[a.stage]) > 1 || hint?.whole === "connector");
+      && (back || Math.abs(stageIndex[b.stage] - stageIndex[a.stage]) > 1 || hint?.whole === "connector" || loops[`${from}->${to}`] === "connector");
     if (inside(a) && inside(b) && !far) {
       edges.push({from, to, label: label || null, back: Boolean(back), index, side: hint?.exit});
       return;
@@ -137,7 +137,8 @@ function ports(graph, loops = {}) {
     const facing = to < from ? "W" : to > from ? "E" : "S";
     const chosen = loops[`${edge.from}->${edge.to}`];
     edge.out = take(edge.from, ["E", "W", "S"].includes(chosen) ? chosen : edge.side || (forky(edge.from) ? facing : "S"));
-    edge.into = "N";  // a flowchart enters a step from above
+    // a flowchart enters a step from above; an arrow back to a lane on the left (to the person) by its facing side
+    edge.into = to < from ? "E" : "N";
   }
 }
 
@@ -353,7 +354,11 @@ function shortcut(laid, graph) {
       && !others.some(other => segs(points).some(a => segs(other.points).some(b => cross(a, b)))));
     if (fit) {
       edge.points = tidy(fit.map(([x, y]) => [Math.round(x), Math.round(y)]));
-      if (edge.label) edge.box = labelPlaces(edge.points, Math.max(labelWidth(edge.label.ru), labelWidth(edge.label.en)))[0];
+      if (edge.label) {  // the first place clear of the steps and of the other labels, as layOut places them
+        const taken = [...Object.values(laid.placed), ...laid.edges.filter(other => other !== edge && other.box).map(other => other.box)];
+        const places = labelPlaces(edge.points, Math.max(labelWidth(edge.label.ru), labelWidth(edge.label.en)));
+        edge.box = places.find(box => !taken.some(other => overlaps(box, other))) || places[0];
+      }
     }
   }
 }
@@ -486,7 +491,7 @@ async function search(name, makeGraph, judge) {
   for (let pass = 0; pass < 2 && best.problems.length; pass++) {
     const named = new Set(best.problems.flatMap(problem => problem.match(/[\w:]+->[\w:]+/g) || []));
     for (const edge of graph.edges.filter(edge => named.has(`${edge.from}->${edge.to}`))) {
-      const styles = edge.back ? ["E", "W", "connector"] : ["S", "E", "W"];
+      const styles = edge.back ? ["E", "W", "connector"] : ["S", "E", "W", "connector"];  // connector: between stages, whole path
       for (const style of styles) {
         if (!best.problems.length) break;
         const key = `${edge.from}->${edge.to}`, trial = {...loops, [key]: style};
