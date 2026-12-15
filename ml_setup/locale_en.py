@@ -154,6 +154,8 @@ ENGLISH = {
         "plugin {name} is installed from another source already ({source}), that one is kept",
     "установить плагин {plugin}": "install plugin {plugin}",
     "плагин {plugin} установлен": "plugin {plugin} installed",
+    "обновить плагин {plugin}": "update the plugin {plugin}",
+    "плагин {name} обновлен до {version}": "plugin {name} updated to {version}",
     "плагин {plugin} удален": "plugin {plugin} removed",
     # prompter
     " (по умолчанию)": " (default)",
