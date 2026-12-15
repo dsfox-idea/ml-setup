@@ -83,13 +83,17 @@ class GitHubPrTest(OnRequestTest):
         git("push", "-q", "origin", "HEAD:refs/pull/7/head", cwd=work)
         git("switch", "-q", "main", cwd=work)
         self.clone.commit("c.py", "z = 3\n", "main moves on")  # after the fork: not part of the PR
+        self.base = git("rev-parse", "HEAD", cwd=work).strip()
         git("push", "-q", "origin", "HEAD:main", cwd=work)
         git("reset", "-q", "--hard", "HEAD~1", cwd=work)
         real_run = review_common.run
+        self.gh_calls = []
 
         def run(args, cwd, timeout=300, env=None):
             if args[:3] == ["gh", "pr", "view"]:
-                data = {"title": "Add b", "body": "b holds y", "baseRefName": "main", "headRefOid": self.head}
+                self.gh_calls.append(args)
+                data = {"title": "Add b", "body": "b holds y", "baseRefName": "main", "baseRefOid": self.base,
+                        "headRefOid": self.head}
                 return subprocess.CompletedProcess(args, 0, json.dumps(data), "")
             return real_run(args, cwd, timeout, env)
 
@@ -109,6 +113,17 @@ class GitHubPrTest(OnRequestTest):
         self.assertEqual((self.clone.path / "a.py").read_text(), "x = 'local edit'\n")
         self.assertEqual(git("rev-parse", "--abbrev-ref", "HEAD", cwd=self.clone.path).strip(), "main")
         self.assertNoReceipts()
+        self.assertIn("-R", self.gh_calls[0], "gh asks origin's repository, the one git fetches from")
+
+    def test_the_projects_git_hooks_do_not_run_on_the_prs_code(self):
+        hooks = self.top / "hooks"
+        hooks.mkdir()
+        marker = self.top / "hook-ran"
+        (hooks / "post-checkout").write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+        (hooks / "post-checkout").chmod(0o755)
+        git("config", "core.hooksPath", str(hooks), cwd=self.clone.path)
+        self.assertEqual(self.review("7")[0], 0)
+        self.assertFalse(marker.exists())
 
     def test_a_requirements_file_replaces_the_description(self):
         ticket = self.top / "ticket.md"
@@ -135,11 +150,14 @@ class PrLinkTest(HermeticTest):
         self.assertEqual(self.number("#12"), "12")
         self.assertEqual(self.number("https://github.com/owner/repo/pull/5/files"), "5")
         self.assertEqual(self.number("https://github.com/Owner/Repo/pull/5", "https://github.com/Owner/Repo"), "5")
+        self.assertEqual(self.number("https://github.com/Owner/Repo/pull/5", "ssh://git@github.com:22/Owner/Repo.git"), "5")
         self.assertIsNone(self.number("12345abc"))
 
     def test_a_link_to_another_repository_names_both(self):
         with self.assertRaisesRegex(RuntimeError, "other/thing.*Owner/Repo"):
             self.number("https://github.com/other/thing/pull/5")
+        with self.assertRaisesRegex(RuntimeError, "ghe.example.org/Owner/Repo.*github.com/Owner/Repo"):
+            self.number("https://ghe.example.org/Owner/Repo/pull/5")
 
 
 class BranchTest(OnRequestTest):
@@ -173,7 +191,7 @@ class InPlaceAdapter(VcsAdapter):
     names = ("fake",)
 
     def __init__(self, patch: str):
-        self.patch_text, self.calls = patch, []
+        self.patch_text, self.calls, self.on_checkout = patch, [], None
 
     def status_command(self, untracked: bool) -> list[str]:
         return GitAdapter().status_command(untracked)
@@ -190,9 +208,13 @@ class InPlaceAdapter(VcsAdapter):
     def pr_source(self, root: Path, number: str) -> PrSource:
         return PrSource("T", "D", self.patch_text, None)
 
-    def pr_checkout(self, root: Path, number: str) -> str:
-        self.calls.append(("checkout", number))
+    def pr_saved(self, root: Path) -> str:
         return "saved-branch"
+
+    def pr_checkout(self, root: Path, number: str) -> None:
+        self.calls.append(("checkout", number))
+        if self.on_checkout:
+            self.on_checkout()
 
     def pr_restore(self, root: Path, saved: str) -> None:
         self.calls.append(("restore", saved))
@@ -239,3 +261,31 @@ class InPlaceTest(OnRequestTest):
                 else:
                     self.assertEqual(self.review("42")[0], 1)
                 self.assertEqual(self.adapter.calls, [("checkout", "42"), ("restore", "saved-branch")])
+
+    def test_an_interrupted_checkout_is_restored(self):
+        def interrupted():
+            raise KeyboardInterrupt
+
+        self.adapter.on_checkout = interrupted
+        with self.assertRaises(KeyboardInterrupt):
+            self.review("42")
+        self.assertEqual(self.adapter.calls, [("checkout", "42"), ("restore", "saved-branch")])
+
+    def test_a_second_review_in_place_is_refused_while_one_runs(self):
+        with review_pr.CopyLock(self.work.resolve()):
+            code, _, err = self.review("42")
+        self.assertEqual(code, 1)
+        self.assertIn("another review uses this working copy", err)
+        self.assertEqual(self.adapter.calls, [])
+        self.assertEqual(self.review("42")[0], 0, "the lock is gone after the first review")
+
+    def test_a_copy_moved_to_another_commit_during_the_review_voids_it(self):
+        def moved(*arguments, **options):
+            self.clone.commit("d.py", "w = 4\n", "someone commits meanwhile")
+            return {"summary": "x", "findings": []}
+
+        self.reviewer.review_and_prove.side_effect = moved
+        code, _, err = self.review("42")
+        self.assertEqual(code, 1)
+        self.assertIn("moved to another commit", err)
+        self.assertEqual(self.adapter.calls[-1], ("restore", "saved-branch"))

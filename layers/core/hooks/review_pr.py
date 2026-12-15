@@ -12,7 +12,10 @@ Without it, the branch from the publication base to HEAD is reviewed, with its c
 from __future__ import annotations
 
 import argparse
+import contextlib
+import hashlib
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -20,9 +23,9 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from review_common import DESCRIPTION_CHARS, PatchSet, PrSource, ReviewSandbox, run  # noqa: E402
+from review_common import DESCRIPTION_CHARS, GitAdapter, PatchSet, PrSource, ReviewSandbox, run  # noqa: E402
 from review_evidence import (  # noqa: E402
-    REVIEW_SECONDS, SPLIT_LINES, EvidenceError, Repository, ReviewerChoice, log, show_findings,
+    REVIEW_SECONDS, SPLIT_LINES, EvidenceError, Repository, ReviewerChoice, gate_dir, log, show_findings,
 )
 
 
@@ -35,6 +38,17 @@ class OnRequestReview:
         self.root = self.repository.root
 
     def run(self, target: str | None, requirements: Path | None) -> int:
+        # A review in place owns the working copy from the status check to the restore: a second one would switch
+        # the copy under the first.
+        with CopyLock(self.root) if self.in_place else contextlib.nullcontext():
+            return self._run(target, requirements)
+
+    @property
+    def in_place(self) -> bool:
+        """A system without throwaway copies: the reviewer works in the working copy itself."""
+        return not isinstance(self.adapter, GitAdapter)
+
+    def _run(self, target: str | None, requirements: Path | None) -> int:
         if target:
             number = self.adapter.pr_number(self.root, target)
             if number is None:
@@ -55,9 +69,11 @@ class OnRequestReview:
             status = run(self.adapter.status_command(False), self.root, 600).stdout
             raise EvidenceError(f"the working copy {self.root} has uncommitted changes; {label} would be checked out "
                                 f"over them. Commit or stash them first:\n{status.strip()[:1500]}")
-        saved = self.adapter.pr_checkout(self.root, number)
-        log(f"review-pr {label}: checked out in place, restore {saved}")
+        # Saved before the checkout: a checkout cut short by Ctrl+C or SIGTERM is restored as well.
+        saved = self.adapter.pr_saved(self.root)
         try:
+            log(f"review-pr {label}: checking out in place, restore {saved}")
+            self.adapter.pr_checkout(self.root, number)
             return self._review(label, text, patches, "HEAD")
         finally:
             try:
@@ -68,10 +84,15 @@ class OnRequestReview:
                 print(f"! the working copy is still on {label}; bring it back by hand ({error})", file=sys.stderr)
 
     def _branch(self) -> PrSource:
+        """The diff, the messages and the reviewed tree are of one commit: HEAD is read once and checked after."""
         if self.repository.is_clean(untracked=False) is not True:
             raise EvidenceError("uncommitted changes: the reviewer reads commits, commit first")
+        head = self.repository.head()
         base = self.repository.default_base()
-        return PrSource("", self.adapter.commit_messages(self.root, base), self.repository.patch(base).text(), "HEAD")
+        source = PrSource("", self.adapter.commit_messages(self.root, base, head), self.repository.patch(base).text(), head)
+        if self.repository.head() != head:
+            raise EvidenceError("HEAD moved while the diff was read; run the review again")
+        return source
 
     @staticmethod
     def _warn(text: str, patches: PatchSet) -> None:
@@ -88,6 +109,8 @@ class OnRequestReview:
         reviewer = ReviewerChoice.make(workdir)
         deadline = time.monotonic() + REVIEW_SECONDS
         started = time.time()
+        # In place the status check does not see a switch to another commit: HEAD is compared as well.
+        before = self.repository.head() if self.in_place else None
         try:
             sandbox = ReviewSandbox(self.root, workdir, self.adapter, revision=revision, status=ReviewSandbox.STATUS)
             with sandbox as cwd:
@@ -96,11 +119,46 @@ class OnRequestReview:
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             log(f"review-pr {label} failed: {reviewer.label}: {type(error).__name__}: {error}")
             raise EvidenceError(f"review by {reviewer.label} failed ({type(error).__name__}: {str(error)[:300]})") from error
+        if before is not None and self.repository.head() != before:
+            raise EvidenceError(f"the working copy moved to another commit during the review of {label}: the reviewer "
+                                "read other code; run it again")
         log(f"review-pr {label} findings={len(answer['findings'])} cost={reviewer.cost_usd} "
             f"seconds={round(time.time() - started, 1)}")
         print(f"{reviewer.label}: {answer.get('summary', '')}")
         show_findings(list(reviewer.warnings), answer["findings"])
         return 0
+
+
+class CopyLock:
+    """One review in place per working copy. A lock left by a killed run names its file: delete it by hand."""
+
+    def __init__(self, root: Path):
+        self.path = gate_dir() / f"review-pr-{hashlib.sha256(str(root).encode()).hexdigest()[:16]}.lock"
+
+    def __enter__(self) -> "CopyLock":
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            raise EvidenceError(f"another review uses this working copy in place (lock {self.path}); wait for it to "
+                                "end, or delete the lock if no review runs") from None
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(f"{os.getpid()}\n")
+        return self
+
+    def __exit__(self, *details) -> None:
+        self.path.unlink(missing_ok=True)
+
+
+def end_on_signals() -> None:
+    """SIGTERM and SIGHUP (a background run stopped) end Python without `finally`: they become an exception, so a
+    working copy checked out in place is restored. run_tree keeps these handlers and kills its child on them."""
+    def stop(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    for name in ("SIGTERM", "SIGHUP"):
+        if hasattr(signal, name) and signal.getsignal(getattr(signal, name)) is signal.SIG_DFL:
+            signal.signal(getattr(signal, name), stop)
 
 
 def main(arguments: list[str]) -> int:
@@ -120,4 +178,5 @@ def main(arguments: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    end_on_signals()
     sys.exit(main(sys.argv[1:]))
