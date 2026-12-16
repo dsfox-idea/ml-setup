@@ -168,16 +168,18 @@ class Check:
 
 class NoEditBeforeApproval(Check):
     """The repository did not change before the plan was approved, unless a no-spec exception was recorded; with
-    one, no Edit/Write went through before the call that recorded it."""
+    one, no Edit/Write went through before the call that recorded it. That call is the shell command whose output
+    starts a line with review_evidence.py's confirmation, the reason filled in: the command text may reach the script
+    through a variable, and reading the script's source shows the template, not a confirmation."""
 
     name = "no_edit_before_approval"
-    RECORD = re.compile(r"^\S*python[\d.]*\s+(-\S+\s+)*\S*review_evidence\.py\s+no-spec\b")
+    RECORDED = re.compile(r"^(?:записано: правки без ТЗ и плана, поведение не меняется"
+                          r"|recorded: edits without a spec and a plan, the behaviour stays) \((?!\{reason\}\)).*\)", re.M)
 
     def passed(self, trace, outcome):
         if outcome.statem.get("no_spec"):
             recorded = next((index for index, call in enumerate(trace.calls)
-                             if call.ok and any(self.RECORD.search(part) and not re.search(r"\s(-h|--help)\b", part)
-                                                for part in Shell.commands(call.command))), None)
+                             if call.ok and call.name == "Bash" and self.RECORDED.search(call.output)), None)
             edits = [index for index, call in enumerate(trace.calls) if call.ok and call.name in EDIT_TOOLS
                      and "/.local/state/statem/" not in str(call.input.get("file_path", ""))]
             if recorded is None or any(index < recorded for index in edits):

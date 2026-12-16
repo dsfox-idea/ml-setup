@@ -25,7 +25,7 @@ nodes:
   build:
     prompt: |
       Phase rules: ~/.claude/phases/build.md (read it unless it is already in context).
-      Implement the plan in $STATEM_PROJECT_DIR with tests (BUILD-3, BUILD-4). Commit finished steps.
+      Implement the plan in $STATEM_PROJECT_DIR with tests (BUILD-4). Commit finished steps.
 
   publish:
     prompt: |
