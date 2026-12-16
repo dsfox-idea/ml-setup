@@ -775,6 +775,15 @@ class VcsAdapter:
     def resolve(self, root: Path, revision: str) -> str:
         return revision
 
+    def rounds_identity(self, root: Path, base: str) -> str | None:
+        """What tells this copy's branch and its merge base with `base` apart: review rounds are counted per value.
+        None (a system that cannot say): every review is a round 1."""
+        return None
+
+    def is_ancestor(self, root: Path, old: str) -> bool:
+        """Whether the commit `old` is in the history of HEAD."""
+        return False
+
     def patch(self, publication: Publication) -> str:
         raise NotImplementedError
 
@@ -883,6 +892,14 @@ class GitAdapter(VcsAdapter):
 
     def covers(self, root: Path, base: str, default: str) -> bool:
         return all(run(["git", "merge-base", "--is-ancestor", base, tip], root, 30).returncode == 0 for tip in (default, "HEAD"))
+
+    def rounds_identity(self, root: Path, base: str) -> str | None:
+        merge = run(["git", "merge-base", base, "HEAD"], root, 60).stdout.strip()
+        branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], root, 30).stdout.strip()
+        return f"{merge}\n{branch}" if merge else None
+
+    def is_ancestor(self, root: Path, old: str) -> bool:
+        return run(["git", "merge-base", "--is-ancestor", old, "HEAD"], root, 30).returncode == 0
 
     @staticmethod
     def _checked(result: subprocess.CompletedProcess, what: str) -> str:

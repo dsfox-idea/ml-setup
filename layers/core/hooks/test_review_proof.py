@@ -659,6 +659,44 @@ class ReviewRoundsTest(HermeticTest):
         summary = review_evidence.Evidence(review_evidence.Repository(self.work), self.store).verdict().summary
         self.assertFalse(any("скилл" in line for line in summary))
 
+    def other_vcs(self, counts_rounds: bool) -> None:
+        """The working copy as a system other than git sees it: git underneath, its own adapter on top."""
+        git_adapter = review_common.GitAdapter()
+
+        class OtherVcs(review_common.VcsAdapter):
+            names = ("other",)
+            root_command = ["git", "rev-parse", "--show-toplevel"]
+
+            def head_command(self):
+                return ["git", "rev-parse", "HEAD"]
+
+            def __getattribute__(self, name):
+                own = name in ("names", "root_command", "head_command", "__class__")
+                if own or (not counts_rounds and name in ("rounds_identity", "is_ancestor")):
+                    return object.__getattribute__(self, name)
+                return getattr(git_adapter, name)
+
+        patcher = mock.patch.object(review_common.VcsRegistry, "adapters", return_value=[OtherVcs()])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_another_system_that_names_its_rounds_gets_a_second_round(self):
+        self.other_vcs(counts_rounds=True)
+        self.commit("b.py", "first = 1\n")
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.review()
+        self.assertEqual(self.receipt()["round"], 2)
+        self.assertNotIn("b.py", self.calls[1][1], "the second round reads only what changed")
+
+    def test_a_system_that_cannot_name_its_rounds_reviews_each_time_as_round_one(self):
+        self.other_vcs(counts_rounds=False)
+        self.commit("b.py", "first = 1\n")
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.review()
+        self.assertEqual(self.receipt()["round"], 1)
+
     def test_the_round_number_comes_from_the_receipt_not_the_local_history(self):
         self.commit("b.py", "first = 1\n")
         self.review()
