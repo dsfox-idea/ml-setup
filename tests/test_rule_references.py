@@ -150,19 +150,22 @@ class RuleReferencesTest(HermeticTest):
         for rendered in self.scenarios():
             self.assertNotIn("{{", rendered.all_text)
 
-    def test_general_rules_are_numbered_one_by_one(self):
+    # A removed rule leaves its number unused, so references to the rules that stay keep their meaning.
+    def test_general_rules_are_numbered_in_order(self):
         for rendered in self.scenarios():
-            numbers = rendered.claude.definitions()
+            numbers = [int(number) for number in rendered.claude.definitions()]
             self.assertTrue(numbers)
-            self.assertEqual(numbers, [str(number) for number in range(1, len(numbers) + 1)])
+            self.assertEqual(numbers, sorted(set(numbers)))
 
-    def test_each_phase_file_numbers_its_own_prefix_one_by_one(self):
+    def test_each_phase_file_numbers_its_own_prefix_in_order(self):
         for rendered in self.scenarios():
             for name, text in rendered.phases.items():
                 prefix = PHASE_PREFIXES[name]
                 ids = text.definitions()
                 self.assertTrue(ids, name)
-                self.assertEqual(ids, [f"{prefix}-{number}" for number in range(1, len(ids) + 1)], name)
+                self.assertTrue(all(rule_id.startswith(f"{prefix}-") for rule_id in ids), name)
+                numbers = [int(rule_id.split("-")[1]) for rule_id in ids]
+                self.assertEqual(numbers, sorted(set(numbers)), name)
 
     def test_references_in_claude_rules_and_phase_files_resolve(self):
         for rendered in self.scenarios():
@@ -178,7 +181,7 @@ class RuleReferencesTest(HermeticTest):
             self.assertEqual(sorted(set(mirrored) - self.known(rendered)), [])
 
     # Rules whose Codex text once drifted from Claude's into the opposite behaviour: they must stay word for word.
-    SAME_TEXT = ("13", "23", "40", "PUB-2", "PUB-3")
+    SAME_TEXT = ("13", "23", "29", "PUB-2", "PUB-3")
 
     @staticmethod
     def rule(texts: list[RuleText], rule_id: str) -> str:
