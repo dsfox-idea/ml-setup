@@ -115,16 +115,14 @@ class Repository:
         return PatchSet(PullRequestSource(publication).patch())
 
     def is_ancestor(self, old: str) -> bool:
-        return run(["git", "merge-base", "--is-ancestor", old, "HEAD"], self.root, 30).returncode == 0
+        return self.adapter.is_ancestor(self.root, old)
 
     def rounds_key(self, base: str) -> str | None:
-        """Which review rounds a review belongs to: those of this repository's branch from the same merge base (git
-        only). The branch counts: a branch started from a reviewed one is a PR of its own, its first round is 1."""
-        if not isinstance(self.adapter, GitAdapter):
-            return None
-        merge = run(["git", "merge-base", base, "HEAD"], self.root, 60).stdout.strip()
-        branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], self.root, 30).stdout.strip()
-        return hashlib.sha256(f"{self.root}\n{merge}\n{branch}".encode()).hexdigest() if merge else None
+        """Which review rounds a review belongs to: those of this repository's branch from the same merge base, as
+        its system names them. The branch counts: a branch started from a reviewed one is a PR of its own, its first
+        round is 1."""
+        identity = self.adapter.rounds_identity(self.root, base)
+        return hashlib.sha256(f"{self.root}\n{identity}".encode()).hexdigest() if identity else None
 
 
 MAX_ROUNDS = 2  # from this round on, P0-P1 do not stop publish: it files them in the backlog (see publish)
@@ -602,8 +600,9 @@ class EvidenceCommands:
             sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter,
                                     status=ReviewSandbox.STATUS)
             with sandbox as cwd:
-                # The folder the proofs ran in, from the copy's top: a proof of another folder cannot run as written.
-                folder = Path(os.path.relpath(cwd, sandbox.worktree)).as_posix() if sandbox.worktree else "."
+                # The folder the proofs ran in, from the copy's top (the throwaway one, or the working copy itself when
+                # the system has none): a proof of another folder cannot run as written.
+                folder = Path(os.path.relpath(cwd, sandbox.worktree or self.repository.root)).as_posix()
                 carried, resolved = self._recheck(reviewer, [item if item.get("cwd", folder) == folder else {**item, "_skip": True}
                                                              for item in earlier_open], cwd, deadline)
                 if earlier_open and sandbox.worktree:  # the reviewer reads the commit, not what the proofs changed
