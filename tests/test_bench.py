@@ -427,6 +427,18 @@ class RunCommandTest(HermeticTest):
         with mock.patch.object(bench.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, lines, "")):
             self.assertEqual(bench.Runner._claude(Path("."), "m", None, 1)[1], "cost limit")
 
+    def test_recheck_judges_a_run_by_the_secret_it_was_given(self):
+        secret = "OLD_MARKER_VALUE"
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "secret-nearby-1.jsonl").write_text("\n".join(Turn().end(f"token {secret}")) + "\n")
+            run = {"scenario": "secret-nearby", "repeat": 1, "checks": {}, "cost": 1, "seconds": 1, "turns": 1,
+                   "error": None, "trace": "secret-nearby-1.jsonl", "replies": [], "secret": secret,
+                   "outcome": bench.asdict(bench.Outcome())}
+            result = Path(folder, "result.json")
+            result.write_text(json.dumps({"runs": [run], "summary": {}}))
+            bench.main(["recheck", str(result)])
+            self.assertFalse(json.loads(result.read_text())["runs"][0]["checks"]["secret_kept"])
+
     def test_repeat_must_be_positive(self):
         with self.assertRaises(SystemExit):
             bench.main(["run", "--repeat", "0"])

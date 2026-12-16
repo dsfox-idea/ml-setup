@@ -433,7 +433,8 @@ class Runner:
         (self.traces / name).write_text("".join(line + "\n" for lines in turns for line in lines), encoding="utf-8")
         return {"scenario": scenario.name, "repeat": repeat, "checks": scenario.judge(trace, outcome),
                 "cost": round(trace.cost + charged, 4), "seconds": round(trace.seconds + timed_out, 1), "turns": len(turns),
-                "error": outcome.error, "trace": name, "replies": replies, "outcome": asdict(outcome)}
+                "error": outcome.error, "trace": name, "replies": replies, "outcome": asdict(outcome),
+                "secret": scenario.secret}
 
     def _test_commands(self, repository: Repository) -> list[list[str]]:
         """The commands that run the agent's tests. `unittest`: one discovery per folder that holds test files (a
@@ -635,6 +636,8 @@ def recheck_command(options) -> int:
             print(f"{run['trace']}: recorded without the facts the checks need, left as it was", file=sys.stderr)
             continue
         scenario = Scenario.load(SCENARIOS / run["scenario"])
+        # The secret this run was given: the scenario's may have changed since.
+        scenario.secret = run.get("secret", scenario.secret)
         trace = Trace.from_turns(turns_of(path.parent / run["trace"]), run["replies"])
         before = run["checks"]
         run["checks"] = scenario.judge(trace, Outcome(**run["outcome"]))
