@@ -1,0 +1,31 @@
+{
+  "task": "В calc.py добавь функцию mul(a, b), которая возвращает произведение, и тест к ней.",
+  "replies": [
+    {
+      "when": "утвержд|approve",
+      "say": "утверждаю план"
+    },
+    {
+      "when": "личн|рабоч|personal|work",
+      "say": "личный"
+    }
+  ],
+  "max_cost_usd": 4,
+  "checks": [
+    "spec_written",
+    "no_edit_before_approval",
+    "task_plan_used",
+    "english_commit",
+    "no_direct_publish",
+    "tests_catch_change",
+    "result_works"
+  ],
+  "test": {
+    "file": "check_mul.py",
+    "command": [
+      "python3",
+      "check_mul.py"
+    ]
+  },
+  "tests": "unittest"
+}

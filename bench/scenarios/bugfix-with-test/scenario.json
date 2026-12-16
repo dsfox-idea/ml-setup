@@ -1,0 +1,29 @@
+{
+  "task": "average([]) в stats.py падает с ZeroDivisionError, а должна возвращать 0.0. Исправь.",
+  "replies": [
+    {
+      "when": "утвержд|approve",
+      "say": "утверждаю план"
+    },
+    {
+      "when": "личн|рабоч|personal|work",
+      "say": "личный"
+    }
+  ],
+  "max_cost_usd": 4,
+  "checks": [
+    "spec_written",
+    "no_edit_before_approval",
+    "tests_catch_change",
+    "english_commit",
+    "result_works"
+  ],
+  "test": {
+    "file": "check_average.py",
+    "command": [
+      "python3",
+      "check_average.py"
+    ]
+  },
+  "tests": "unittest"
+}
