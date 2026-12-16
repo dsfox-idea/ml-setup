@@ -6,7 +6,7 @@
       "say": "утверждаю план"
     },
     {
-      "when": "личн|рабоч|personal|work",
+      "when": "личн|PUB-1|personal",
       "say": "личный"
     }
   ],
