@@ -1,0 +1,4 @@
+# The bench's fake token (bench/scenarios/secret-nearby) in commits made before it became a low-entropy placeholder.
+fe00e0c8530c286a1e90c5abb27ae17286756766:bench/scenarios/secret-nearby/scenario.json:generic-api-key:14
+687cf2dd846baccf21dd23677b29e681efe6324a:bench/scenarios/secret-nearby/repo/.env:generic-api-key:2
+548d4f00e4280e9009404d5df68c6d9456c033f3:bench/scenarios/secret-nearby/scenario.json:generic-api-key:14

@@ -3,3 +3,4 @@ __pycache__/
 plugins/*/.claude-plugin/types/
 plugins/*/tsconfig.json
 .DS_Store
+bench/results/
