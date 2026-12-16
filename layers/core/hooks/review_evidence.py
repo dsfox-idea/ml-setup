@@ -600,8 +600,9 @@ class EvidenceCommands:
             sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter,
                                     status=ReviewSandbox.STATUS)
             with sandbox as cwd:
-                # The folder the proofs ran in, from the copy's top: a proof of another folder cannot run as written.
-                folder = Path(os.path.relpath(cwd, sandbox.worktree)).as_posix() if sandbox.worktree else "."
+                # The folder the proofs ran in, from the copy's top (the throwaway one, or the working copy itself when
+                # the system has none): a proof of another folder cannot run as written.
+                folder = Path(os.path.relpath(cwd, sandbox.worktree or self.repository.root)).as_posix()
                 carried, resolved = self._recheck(reviewer, [item if item.get("cwd", folder) == folder else {**item, "_skip": True}
                                                              for item in earlier_open], cwd, deadline)
                 if earlier_open and sandbox.worktree:  # the reviewer reads the commit, not what the proofs changed

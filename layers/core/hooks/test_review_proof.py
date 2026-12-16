@@ -777,6 +777,10 @@ class ReviewRoundsTest(HermeticTest):
         [carried] = self.receipt()["findings"]
         self.assertTrue(carried["proof_unchecked"] and blocks(carried))
 
+    def test_a_proof_of_another_folder_stays_unchecked_in_a_system_without_throwaway_copies(self):
+        self.other_vcs(counts_rounds=True)
+        self.test_a_proof_of_another_folder_is_not_run_and_stays_unchecked()
+
     def test_the_reviewer_reads_the_commit_not_what_the_proofs_changed(self):
         seen = []
         original = review_evidence.ReviewerChoice.make.return_value.review_and_prove.side_effect
