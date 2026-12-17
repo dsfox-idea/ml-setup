@@ -1579,6 +1579,30 @@ class PublishTest(HermeticTest):
         self.assertIn("m.py", patches[-1])
         self.assertNotIn("other.py", patches[-1], "main's own code is not the branch's fix: the round reads the whole diff")
 
+    def test_a_base_that_moved_under_the_same_tree_still_starts_the_next_round(self):
+        # The branch's other.py reached main on its own: after the merge the tree is the last round's, the base is not.
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2), "other.py": "other = 1\n"})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [
+            finding("P1", title="still broken", confirmed=True, command="python3 -m unittest", observed="FAIL")]})
+        self.assertEqual(self.publish(), 1)
+        self.main_moves_on()
+        self.publish()
+        head = git("rev-parse", "HEAD", cwd=self.work).strip()
+        self.assertEqual(self.store.review_by_digest(self.store.review_pointer(head)["digest"])["round"], 2)
+        self.assertEqual(self.reviewer.recheck.call_count, 1, "the open blocker's proof runs again")
+
+    def test_p2_waiting_for_the_pr_outlive_a_new_review_of_the_same_diff(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.reviewer.warnings = ["перепроверка не прошла"]
+        self.answers.append({"completed": True, "summary": "first", "findings": [
+            finding("P1", confirmed=False, proof_unchecked=True, command="python3 -m unittest", observed="FAIL"),
+            finding("P2", title="first P2")]})
+        self.assertEqual(self.publish(), 1)
+        self.reviewer.warnings = []
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual([title for title, _ in self.issues], ["[P2] first P2"])
+        self.assertIn("first P2", self.published[-1][1])
+
     def test_a_branch_name_used_again_after_its_merge_begins_at_round_one(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         self.assertEqual(self.publish(), 0, self.output)
