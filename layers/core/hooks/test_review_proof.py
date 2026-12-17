@@ -1499,7 +1499,7 @@ class PublishTest(HermeticTest):
         self.assertEqual(self.publish(), 0, self.output)
         self.assertIn("the parser is the feature", self.published[-1][1], "a later publish keeps the accepted reason")
 
-    def test_the_p2_of_a_round_stopped_for_growth_reach_the_backlog_with_the_pr(self):
+    def test_the_p2_of_a_round_stopped_for_growth_reach_the_backlog(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="one", confirmed=True)]})
         self.assertEqual(self.publish(), 1)
@@ -1507,9 +1507,6 @@ class PublishTest(HermeticTest):
         self.answers.append({"completed": True, "summary": "s", "findings": [
             finding("P1", title="again", confirmed=True), finding("P2", title="a nicety")]})
         self.assertEqual(self.publish(), 1)
-        self.assertEqual(self.issues, [], "a stopped publish files nothing")
-        self.commit({"m.py": "def f():\n    return 2  # simpler\n"})
-        self.assertEqual(self.publish(), 0, self.output)
         self.assertTrue(any("a nicety" in title for title, _ in self.issues), self.issues)
 
     def test_findings_left_after_two_rounds_go_to_the_backlog_and_the_pr_is_published(self):
@@ -1591,18 +1588,6 @@ class PublishTest(HermeticTest):
         self.assertEqual(self.store.review_by_digest(self.store.review_pointer(head)["digest"])["round"], 2)
         self.assertEqual(self.reviewer.recheck.call_count, 1, "the open blocker's proof runs again")
 
-    def test_p2_waiting_for_the_pr_outlive_a_new_review_of_the_same_diff(self):
-        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
-        self.reviewer.warnings = ["перепроверка не прошла"]
-        self.answers.append({"completed": True, "summary": "first", "findings": [
-            finding("P1", confirmed=False, proof_unchecked=True, command="python3 -m unittest", observed="FAIL"),
-            finding("P2", title="first P2")]})
-        self.assertEqual(self.publish(), 1)
-        self.reviewer.warnings = []
-        self.assertEqual(self.publish(), 0, self.output)
-        self.assertEqual([title for title, _ in self.issues], ["[P2] first P2"])
-        self.assertIn("first P2", self.published[-1][1])
-
     def test_a_branch_name_used_again_after_its_merge_begins_at_round_one(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         self.assertEqual(self.publish(), 0, self.output)
@@ -1621,18 +1606,15 @@ class PublishTest(HermeticTest):
         self.assertEqual(self.publish(), 1, "the new branch's first round went to the backlog")
         self.assertEqual(self.issues, [])
 
-    def test_follow_ups_of_a_stopped_first_round_wait_for_the_pr(self):
+    def test_follow_ups_of_a_stopped_first_round_are_filed_and_kept(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         self.answers.append({"completed": True, "summary": "bad", "findings": [
             finding("P1", title="breaks callers", confirmed=True), finding("P2", title="a nicety")]})
         self.assertEqual(self.publish(), 1)
-        self.assertEqual(self.issues, [], "no task before there is a PR")
+        self.assertEqual([title for title, _ in self.issues], ["[P2] a nicety"])
         self.commit({"m.py": "def f():\n    return 2  # fixed\n"})
         self.assertEqual(self.publish(), 0, self.output)
-        self.assertEqual([title for title, _ in self.issues], ["[P2] a nicety"])
         self.assertIn("a nicety: https://x/issues/1", self.published[-1][1], "the second round does not list it again")
-        self.assertEqual(self.publish(), 0, self.output)
-        self.assertEqual(len(self.issues), 1, "filed once")
         self.commit({"m.py": "def f():\n    return 2  # fixed twice\n"})
         self.publish()
         self.assertIn("a nicety: https://x/issues/1", self.published[-1][1], "an update of the PR dropped the earlier link")

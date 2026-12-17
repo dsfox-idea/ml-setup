@@ -358,14 +358,6 @@ class ReceiptStore:
     def set_branch_rounds(self, branch: str, key: str) -> None:
         self._write(self.root / "branches" / f"{branch}.json", {"rounds": key})
 
-    def deferred(self, key: str) -> list[dict]:
-        """The P2-P3 of a PR's stopped rounds, waiting for the publish that goes through."""
-        return (self._read(self.root / "deferred" / f"{key}.json") or {}).get("deferred", [])
-
-    def add_deferred(self, key: str, entries: list[dict]) -> None:
-        if entries:
-            self._write(self.root / "deferred" / f"{key}.json", {"deferred": [*self.deferred(key), *entries]})
-
     def backlog(self, key: str) -> list[dict]:
         """The findings a PR's rounds filed in the backlog: priority, file, line, title and the task's address."""
         return (self._read(self.root / "backlog" / f"{key}.json") or {}).get("backlog", [])
@@ -813,27 +805,6 @@ class EvidenceCommands:
         return [index for index, item in enumerate(receipt.get("findings", []), 1)
                 if not blocks(item) and str(index) not in receipt.get("disputes", {})]
 
-    def _defer(self, receipt: dict) -> None:
-        """A stopped publish files nothing: the round's P2-P3 wait for the publish that goes through (the next round
-        reads only the fix and would not list them again). They are kept apart from the receipt, which a new review
-        of the same diff replaces. Without a rounds key there is nowhere to keep them: they are filed now."""
-        key = self._rounds_key(receipt["base"]) if receipt.get("base") else None
-        if key is None:
-            self._backlog(receipt, self._follow_ups(receipt))
-            return
-        self.store.add_deferred(key, [{**receipt["findings"][index - 1], "round": receipt.get("round", 1), "head": receipt["head"]}
-                                      for index in self._follow_ups(receipt)])
-
-    def _file_deferred(self, receipt: dict) -> None:
-        """Files the P2-P3 that stopped rounds of this PR kept (_defer), each under the round that found it."""
-        key = self._rounds_key(receipt["base"]) if receipt.get("base") else None
-        groups: dict[tuple, list[dict]] = {}
-        for item in self.store.deferred(key) if key else []:
-            groups.setdefault((item["round"], item["head"]), []).append(item)
-        for (number, head), findings in groups.items():
-            self._backlog({"base": receipt["base"], "round": number, "head": head, "findings": findings},
-                          list(range(1, len(findings) + 1)))
-
     def _filed(self, receipt: dict) -> list[dict]:
         """What this PR has in the backlog so far: kept per PR (its rounds), so a later round does not drop it."""
         key = self._rounds_key(receipt["base"]) if receipt.get("base") else None
@@ -941,12 +912,13 @@ class EvidenceCommands:
         elif self.review(requirements, None, large_diff) != 0:
             receipt = self.store.review_by_digest(self.store.review_pointer(self.repository.head())["digest"]) or {}
             if self._grows(receipt, accept_growth):
-                self._defer(receipt)
+                self._backlog(receipt, self._follow_ups(receipt))  # the P2-P3 do not wait for the simpler solution
                 return 1
             if (receipt.get("convergence") or {}).get("accepted"):
                 self.store.put_review(receipt)
             if receipt.get("round", 1) < MAX_ROUNDS:
-                self._defer(receipt)
+                # The round's P2-P3 are filed now: the next round reads only the fix and would not list them again.
+                self._backlog(receipt, self._follow_ups(receipt))
                 print(tr("publish остановлен: в ревью есть P0–P1 (список выше)"))
                 return 1
             # Two rounds are the limit: what they leave goes to the backlog, nobody is asked.
@@ -958,7 +930,6 @@ class EvidenceCommands:
             return 1
         head = self.repository.head()
         receipt = self.store.review_by_digest(self.store.review_pointer(head)["digest"]) or {}
-        self._file_deferred(receipt)
         self._backlog(receipt, self._follow_ups(receipt))
         text = (description or requirements).read_text(encoding="utf-8", errors="replace").strip()
         if (receipt.get("convergence") or {}).get("accepted"):
