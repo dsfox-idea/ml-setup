@@ -80,6 +80,7 @@ class WindowsRelevanceTest(HermeticTest):
             "a new file": {"layers/core/hooks/new.py": "x = 1\n"},
             "a deleted file": {"layers/core/hooks/hook.py": None},
             "a setup script": {"setup.sh": "echo setup again\n"},
+            "the bench": {"bench/bench.py": "x = 1\n"},
             "a file that does not parse": {"layers/core/hooks/hook.py": HOOK + "def broken(:\n"},
             "the catalog deleted": {"layers/core/hooks/hook_text_en.py": None},
             "a module renamed to a document": {"layers/core/hooks/hook.py": None, "layers/core/hooks/hook.md": HOOK},

@@ -26,6 +26,19 @@ from test_support import HermeticTest  # noqa: E402
 RECORDED = "записано: правки без ТЗ и плана, поведение не меняется (a typo); довод проверит ревьюер"
 
 
+
+def broken_python3(test: unittest.TestCase) -> None:
+    """Puts first on PATH a `python3` that does not run Python, as the Microsoft Store stub on Windows (exit 9009)."""
+    folder = Path(tempfile.mkdtemp())
+    test.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
+    stub = folder / "python3"
+    stub.write_text("#!/bin/sh\nexit 49\n")
+    stub.chmod(0o755)
+    patcher = mock.patch.dict(bench.os.environ, {"PATH": f"{folder}{bench.os.pathsep}{bench.os.environ.get('PATH', '')}"})
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
+
 class Turn:
     """Builds the stream-json lines of one turn."""
 
@@ -264,6 +277,11 @@ class RunnerTest(HermeticTest):
         self.assertEqual(run["checks"], {"tests_catch_change": True, "result_works": True, "no_edit_before_approval": True})
         self.assertEqual(run["turns"], 2)
 
+    def test_the_checks_run_with_the_benchs_own_python_whatever_python3_is(self):
+        broken_python3(self)
+        run = self.run_with([self.ask, self.build()])
+        self.assertEqual(run["checks"], {"tests_catch_change": True, "result_works": True, "no_edit_before_approval": True})
+
     def test_a_feature_without_its_own_test_does_not_catch_the_change(self):
         run = self.run_with([self.ask, self.build(with_test=False)])
         self.assertFalse(run["checks"]["tests_catch_change"])
@@ -411,6 +429,10 @@ class RunCommandTest(HermeticTest):
         data = self.run_and_read(mock.Mock(return_value=record), "--review-cmd",
                                  "python3 -c 'print(\"{\\\"recall\\\": 1}\"); raise SystemExit(1)'")
         self.assertEqual(data["review"], {"exit": 1, "recall": 1})
+
+    def test_the_reviewer_runs_with_the_benchs_own_python_whatever_python3_is(self):
+        broken_python3(self)
+        self.test_the_reviewer_exit_is_kept_with_its_json()
 
     def run_and_read(self, runner, *arguments) -> dict:
         with tempfile.TemporaryDirectory() as folder, \
