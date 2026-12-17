@@ -183,6 +183,7 @@ class ReviewSandboxTest(HermeticTest):
         git("add", ".gitignore", cwd=self.repo)
         git("commit", "--quiet", "-m", "ignore", cwd=self.repo)
         hook = self.repo / ".git" / "hooks" / "post-checkout"
+        hook.parent.mkdir(exist_ok=True)  # a git without hook templates makes no hooks folder
         hook.write_text("#!/bin/sh\ntouch \"$(git rev-parse --show-toplevel)/pkg/hooked.db\"\n")
         hook.chmod(0o755)
         with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
@@ -436,6 +437,7 @@ class TestsFailOnBaseTest(HermeticTest):
         git("push", "-q", "origin", "HEAD:main", cwd=self.work)
         git("fetch", "-q", cwd=self.work)
         hook = self.work / ".git" / "hooks" / "post-checkout"
+        hook.parent.mkdir(exist_ok=True)  # a git without hook templates makes no hooks folder
         hook.write_text("#!/bin/sh\necho 'VALUE = 1' > \"$(git rev-parse --show-toplevel)/local_settings.py\"\n")
         hook.chmod(0o755)
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": "import local_settings\n" + self.unit_test(2)})
