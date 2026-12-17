@@ -149,3 +149,54 @@ test('an empty session shows the placeholder', async ($, on) => {
   expect((await ui.find({ type: 'Text' }))?.text).toBe('Фоновых задач нет.')
   await ui.unmount()
 })
+
+const events = (on: Parameters<Parameters<typeof test>[1]>[1], clock: { now: number }) => {
+  const seen = { statuses: [] as (string | undefined)[], snapshots: [] as string[] }
+  on('clock.now', () => ({ value: clock.now }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', (_, e) => {
+    seen.statuses.push((e as { text?: string }).text)
+    return { value: undefined }
+  })
+  on('ui.log', () => ({ value: undefined }))
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.notify', () => ({ value: { isSent: true, channel: 'terminal_bell' } }))
+  on('session.id', () => ({ value: 'session-1' }))
+  on('fs.write', (_, e) => {
+    seen.snapshots.push((JSON.parse(e.text).tasks as BgTask[]).map(task => `${task.id}:${task.status}`).join(' '))
+    return { value: undefined }
+  })
+  let id = 0
+  on('tool.call', (_, e) => ({ result: (e as { tool: string }).tool === 'Bash' ? { backgroundTaskId: `b${++id}` } : {} }))
+  return seen
+}
+
+const notice = (id: string, status: string) => ({
+  door: 'delivery',
+  origin: { kind: 'task-notification' },
+  uuid: `${id}-${status}`,
+  message: { type: 'user', content: [{ type: 'text',
+    text: `<task-notification><task-id>${id}</task-id><status>${status}</status></task-notification>` }] },
+}) as never
+
+test('a stop and a notification write the snapshot; old finished tasks go with the next change', async ($, on) => {
+  const clock = { now: 1000 }
+  const seen = events(on, clock)
+  await $.tool.call({ tool: 'Bash', command: 'sleep 1', description: 'one' })
+  await $.tool.call({ tool: 'Bash', command: 'sleep 2', description: 'two' })
+  await $.tool.call({ tool: 'TaskStop', task_id: 'b1' } as never)
+  expect(seen.snapshots.at(-1)).toBe('b1:killed b2:running')
+  clock.now += KEEP_FINISHED_MS + 1
+  await $.session.append(notice('b2', 'completed'))
+  expect(seen.snapshots.at(-1)).toBe('b2:completed')
+  expect(seen.statuses.at(-1)).toBe(undefined)
+})
+
+test('launches at once: the status line counts both and is not written twice', async ($, on) => {
+  const seen = events(on, { now: 1000 })
+  await Promise.all([1, 2].map(() => $.tool.call({ tool: 'Bash', command: 'sleep 5', description: 'job' })))
+  expect(seen.statuses).toEqual(['фон ▶1', 'фон ▶2'])
+  expect(seen.snapshots.at(-1)).toBe('b1:running b2:running')
+  await Promise.all([$.tool.call({ tool: 'TaskStop', task_id: 'b1' } as never), $.session.append(notice('b1', 'killed'))])
+  expect(seen.statuses).toEqual(['фон ▶1', 'фон ▶2', 'фон ▶1'])
+})

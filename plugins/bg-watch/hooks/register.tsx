@@ -7,14 +7,15 @@ import { TaskLaunch, TaskList, TaskNotifications } from './logic'
 const PANE = 'bg-watch'
 const TITLE = 'Фоновые задачи'
 const COMMAND = 'bg-tasks'
-// One snapshot per session, for Claude to read the same liveness the pane shows.
+// One snapshot per session, for Claude to read the same tasks the pane shows.
 const SNAPSHOT_DIR = '/tmp/bg-watch'
 const WATCHED_TOOLS = new Set(['Bash', 'Agent', 'Workflow', 'Monitor', 'TaskStop'])
 
 // Change a tag when the stored value's fields change: it declines what an earlier version stored.
-const tasksAtom = atom({ plugin: 'bg-watch', key: 'tasks' } as const, [], { shape: 'tasks-2' })
-// The status line last written: the same text is not written again (a rewrite moves the line among the others).
-const shownAtom = atom({ plugin: 'bg-watch', key: 'shown' } as const, '', { shape: 'shown-1' })
+// The tasks, the status line last written (the same text is not written again: a rewrite moves the line among the
+// others) and a version that grows with each change, all in one value so that one update decides them together.
+const stateAtom = atom({ plugin: 'bg-watch', key: 'state' } as const, { tasks: [], shown: '', version: 0 }, { shape: 'state-1' })
+const tasksOf = async ($: EngineInterface) => (await read($, stateAtom)).tasks
 
 const ICONS = { running: '▶', completed: '✓', failed: '✗', killed: '■' } as const
 const COLORS = { running: 'success', completed: 'inactive', failed: 'error', killed: 'inactive' } as const
@@ -32,12 +33,30 @@ const contentText = (content: unknown): string => {
     .join('\n')
 }
 
-// Tasks change only on their events (launch, stop, a notification): no timer polls their output.
-const showStatus = async ($: EngineInterface) => {
-  const text = new TaskList(await read($, tasksAtom)).statusLine()
-  if ((text ?? '') === (await read($, shownAtom))) return
-  await update($, shownAtom, () => text ?? '')
-  $.ui.status(text)
+// Tasks change only on their events (launch, stop, a notification): no timer polls their output. Each change prunes
+// the old finished tasks, writes the status line when its text changed, and then the snapshot.
+const change = async ($: EngineInterface, edit: (list: TaskList, now: number) => TaskList, via: string) => {
+  const now = await $.clock.now()
+  let text: string | undefined
+  let isNew = false
+  await update($, stateAtom, state => {
+    const list = edit(new TaskList(state.tasks), now).pruned(now)
+    text = list.statusLine()
+    isNew = (text ?? '') !== state.shown
+    return { tasks: list.tasks.slice(), shown: text ?? '', version: state.version + 1 }
+  })
+  if (isNew) $.ui.status(text)
+  await writeSnapshot($, via)
+}
+
+// A later change may finish its write first: the writer that sees the state moved on writes again.
+const writeSnapshot = async ($: EngineInterface, via: string) => {
+  const path = `${SNAPSHOT_DIR}/${await $.session.id()}.json`
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const state = await read($, stateAtom)
+    await $.fs.write(path, JSON.stringify({ at: await $.clock.now(), via, tasks: state.tasks }, null, 1))
+    if ((await read($, stateAtom)).version === state.version) return
+  }
 }
 
 // Task notifications reach a session by several routes, and a higher-tier plugin may send an
@@ -48,24 +67,20 @@ const onNotice = async ($: EngineInterface, e: unknown, next: (e: unknown) => un
     typeof loose.text === 'string' ? loose.text : contentText((loose.message as Loose | undefined)?.content)
   if (!text.includes(TaskNotifications.MARKER)) return next(e)
   try {
-    const now = await $.clock.now()
     for (const note of TaskNotifications.parse(text)) {
       const status = note.status
       if (status === undefined) {
         $.ui.log(`bg-watch: notification ${note.id} has an unknown status word`, { to: 'debug' })
         continue
       }
-      const known = new TaskList(await read($, tasksAtom)).find(note.id)
-      await update($, tasksAtom, list => new TaskList(list).finish(note.id, status, now, note.summary).tasks.slice())
+      const known = new TaskList(await tasksOf($)).find(note.id)
+      await change($, (list, now) => list.finish(note.id, status, now, note.summary), 'notice')
       $.ui.log(`bg-watch: notification ${note.id} -> ${status}${known ? '' : ' (not tracked)'}`, { to: 'debug' })
       if (status === 'failed' && known?.status === 'running') {
         $.ui.toast(`✗ Фоновая задача упала: ${known.label}`)
         void $.ui.notify(`Упала: ${known.label}`, { title: TITLE })
       }
     }
-    const after = new TaskList(await read($, tasksAtom))
-    await showStatus($)
-    await $.fs.write(`${SNAPSHOT_DIR}/${await $.session.id()}.json`, JSON.stringify({ at: now, via: 'notice', tasks: after.tasks }, null, 1))
   } catch (error) {
     $.ui.log(`bg-watch: notification handling failed: ${String(error)}`, { to: 'debug' })
   }
@@ -74,9 +89,9 @@ const onNotice = async ($: EngineInterface, e: unknown, next: (e: unknown) => un
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    await $.command.register({ name: COMMAND, description: 'Show background tasks with liveness in a side pane' })
+    await $.command.register({ name: COMMAND, description: 'Show background tasks in a side pane' })
 
-    if (new TaskList(await read($, tasksAtom)).hasRunning()) void $.ui.open({ id: PANE, title: TITLE })
+    if (new TaskList(await tasksOf($)).hasRunning()) void $.ui.open({ id: PANE, title: TITLE })
     return next(e)
   })
 
@@ -90,23 +105,18 @@ export const register: Register = on => {
     if (!WATCHED_TOOLS.has(e.tool) || ran.deny !== undefined || ran.isError) return ran
     try {
       const input = e as unknown as Loose
-      const now = await $.clock.now()
       const stoppedId = TaskLaunch.stoppedId(e.tool, input)
       if (stoppedId !== undefined) {
-        await update($, tasksAtom, list => new TaskList(list).finish(stoppedId, 'killed', now).tasks.slice())
-        await showStatus($)
+        await change($, (list, now) => list.finish(stoppedId, 'killed', now), 'stop')
         return ran
       }
       const launch = TaskLaunch.from(e.tool, input, (ran.result ?? {}) as Loose, ran.text ?? '')
       if (launch === undefined) return ran
-      const task = TaskLaunch.start(launch, now)
-      await update($, tasksAtom, list => new TaskList(list).add(task, now).tasks.slice())
-      await $.fs.write(`${SNAPSHOT_DIR}/${await $.session.id()}.json`, JSON.stringify({ at: now, via: 'launch', tasks: (await read($, tasksAtom)) }, null, 1))
-      $.ui.log(`bg-watch: tracking ${task.kind} ${task.id} at ${task.outputPath ?? task.watchDir ?? '(no path)'}`, {
+      void $.ui.open({ id: PANE, title: TITLE })
+      $.ui.log(`bg-watch: tracking ${launch.kind} ${launch.id} at ${launch.outputPath ?? launch.watchDir ?? '(no path)'}`, {
         to: 'debug',
       })
-      await showStatus($)
-      void $.ui.open({ id: PANE, title: TITLE })
+      await change($, (list, now) => list.add(TaskLaunch.start(launch, now), now), 'launch')
     } catch (error) {
       $.ui.log(`bg-watch: tool.call ${e.tool} failed: ${String(error)}`, { to: 'debug' })
     }
@@ -119,7 +129,7 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
-    const tasks = await read($, tasksAtom)
+    const tasks = await tasksOf($)
     const now = await $.clock.now()
     const room = Math.max(1, Math.floor(((e.viewport?.rows ?? 24) - 2) / 2))
     const shown = [...tasks].reverse().slice(0, room)

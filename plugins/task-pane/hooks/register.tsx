@@ -61,9 +61,29 @@ const since = async ($: EngineInterface) => {
 
 const showStatus = async ($: EngineInterface) => {
   const text = new TaskPlan(await read($, stepsAtom)).statusLine(await since($))
-  if ((text ?? '') === (await read($, shownAtom))) return
-  await update($, shownAtom, () => text ?? '')
-  $.ui.status(text)
+  // Decided in one update: two events at once do not both write the same line.
+  let isNew = false
+  await update($, shownAtom, shown => {
+    isNew = (text ?? '') !== shown
+    return text ?? ''
+  })
+  if (isNew) $.ui.status(text)
+}
+
+// Each whole minute of the step under way, counted from its start: a tick the pane reads redraws it, the status line
+// shows the time. A tick of a step no longer under way ends its chain.
+const tickFrom = async ($: EngineInterface) => {
+  const { startedAt } = await read($, clockAtom)
+  if (startedAt === null) return
+  const delay = TICK_MS - (((await $.clock.now()) - startedAt) % TICK_MS)
+  $.clock.after(delay, () => {
+    void (async () => {
+      if ((await read($, clockAtom)).startedAt !== startedAt) return
+      await update($, clockAtom, clock => ({ ...clock, tick: clock.tick + 1 }))
+      await showStatus($)
+      await tickFrom($)
+    })().catch(error => $.ui.log(`task-pane: tick failed: ${String(error)}`, { to: 'debug' }))
+  })
 }
 
 export const register: Register = on => {
@@ -80,14 +100,7 @@ export const register: Register = on => {
       await showStatus($)
       void $.ui.open({ id: PANE, title: TITLE })
     }
-    // Each minute while a step is under way: a tick the pane reads redraws it, the status line shows the time.
-    $.clock.every(TICK_MS, () => {
-      void (async () => {
-        if ((await read($, clockAtom)).startedAt === null) return
-        await update($, clockAtom, clock => ({ ...clock, tick: clock.tick + 1 }))
-        await showStatus($)
-      })().catch(error => $.ui.log(`task-pane: tick failed: ${String(error)}`, { to: 'debug' }))
-    })
+    await tickFrom($)
     return next(e)
   })
 
@@ -107,7 +120,11 @@ export const register: Register = on => {
     const before = new TaskPlan(await read($, stepsAtom))
     await update($, stepsAtom, () => plan.steps.slice())
     const now = await $.clock.now()
+    const started = (await read($, clockAtom)).startedAt
     await update($, clockAtom, clock => restart(clock, plan.currentKey, now))
+    // A step that starts now gets its own minute ticks.
+    const { startedAt } = await read($, clockAtom)
+    if (startedAt !== null && startedAt !== started) await tickFrom($)
     // The same list sent again changes nothing, so the count of calls without a change goes on.
     if (!plan.sameAs(before)) await update($, trackerAtom, () => Nudge.initial())
     // A cleared list ends the task: the next one may run without StateM.

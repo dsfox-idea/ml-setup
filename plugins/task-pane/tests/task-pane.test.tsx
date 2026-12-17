@@ -387,3 +387,25 @@ test('in a narrow pane a long title is cut and the time stays', async ($, on) =>
   expect((await ui.find({ type: 'Text', text: TIME }))?.text).toBe('  <1м')
   await ui.unmount()
 })
+
+test('the minute counts from the start of the step, not of the session', async ($, on) => {
+  const statuses: (string | undefined)[] = []
+  const clock = engine(on, undefined, statuses)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(1000)
+  await $.tool.call({ tool: TOOL, steps: STEPS } as never)
+  await clock.advance(59_000)
+  expect(statuses.at(-1)).toBe('▶ Test it · <1м · 1/4')
+  await clock.advance(1000)
+  expect(statuses.at(-1)).toBe('▶ Test it · 1м · 1/4')
+  await clock.advance(60_000)
+  expect(statuses.at(-1)).toBe('▶ Test it · 2м · 1/4')
+})
+
+test('the same list sent twice at once writes the status line once', async ($, on) => {
+  const statuses: (string | undefined)[] = []
+  engine(on, undefined, statuses)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await Promise.all([1, 2].map(() => $.tool.call({ tool: TOOL, steps: STEPS } as never)))
+  expect(statuses).toEqual(['▶ Test it · <1м · 1/4'])
+})
