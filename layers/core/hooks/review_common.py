@@ -784,6 +784,14 @@ class VcsAdapter:
         """Whether the commit `old` is in the history of HEAD."""
         return False
 
+    def branch(self, root: Path) -> str | None:
+        """The name of this copy's branch, which outlives a move of its merge base; None when it cannot be told."""
+        return None
+
+    def merged(self, root: Path, old: str, base: str) -> bool:
+        """Whether the commit `old` is already in `base` (its PR merged); True when it cannot be told."""
+        return True
+
     def patch(self, publication: Publication) -> str:
         raise NotImplementedError
 
@@ -900,6 +908,13 @@ class GitAdapter(VcsAdapter):
 
     def is_ancestor(self, root: Path, old: str) -> bool:
         return run(["git", "merge-base", "--is-ancestor", old, "HEAD"], root, 30).returncode == 0
+
+    def branch(self, root: Path) -> str | None:
+        name = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], root, 30).stdout.strip()
+        return name if name and name != "HEAD" else None
+
+    def merged(self, root: Path, old: str, base: str) -> bool:
+        return run(["git", "merge-base", "--is-ancestor", old, base], root, 30).returncode == 0
 
     @staticmethod
     def _checked(result: subprocess.CompletedProcess, what: str) -> str:
@@ -1844,6 +1859,21 @@ class ReviewSandbox:
                 shutil.rmtree(folder, ignore_errors=True)
         if gone:
             run(["git", "worktree", "prune"], self.root, 60)
+
+    @staticmethod
+    def reset(worktree: Path, keep: tuple[str, ...] = ()) -> None:
+        """Puts a copy back to its commit: what tests or proofs changed or made goes, ignored files too, except the
+        folders named in `keep`. The project's hooks stay off, as when the copy was made."""
+        with tempfile.TemporaryDirectory(prefix="review-no-hooks-") as no_hooks:
+            run(["git", "-c", f"core.hooksPath={no_hooks}", "checkout", "--quiet", "--", "."], worktree, 120)
+        run(["git", "clean", "-fdxq", *[option for name in keep for option in ("-e", name)]], worktree, 120)
+
+    @staticmethod
+    def changed(worktree: Path) -> list[str]:
+        """The files a copy has added or changed against its commit, ignored ones and caches any run leaves aside."""
+        output = run(["git", "status", "--porcelain", "--untracked-files=all"], worktree, 120).stdout
+        return [line[3:] for line in output.splitlines()
+                if line.strip() and not re.search(r"(^|/)(__pycache__|\.pytest_cache)/", line[3:])]
 
     def _enter_worktree(self) -> Path:
         self._sweep()

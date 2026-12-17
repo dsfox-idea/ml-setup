@@ -769,6 +769,19 @@ class PartialRunTest(InstallerBase):
         self.install(profile)
         self.assertEqual(len(self.updates()), before, "the same version again: nothing to update")
 
+    def test_a_dry_run_shows_the_update_it_plans(self):
+        profile = self.profile(["claude"], workplace=False)
+        self.install(profile)
+        self.set_installed_version("task-pane@ml-setup", "0.0.1")
+        self.runner.dry_run = True
+        self.runner._installed_version = lambda plugin, remove=False: None  # a dry run changes no record
+        result = self.install(profile)
+        self.assertEqual(self.updates()[-1:], ["task-pane@ml-setup"])
+        version = json.loads((REPOSITORY / "plugins/task-pane/.claude-plugin/plugin.json").read_text())["version"]
+        self.assertIn(f"плагин task-pane обновлен до {version}", result.changes)
+        self.assertFalse(any("другой копии" in warning for warning in result.warnings), result.warnings)
+        self.assertEqual(json.loads(self.installed_plugins().read_text())["plugins"]["task-pane@ml-setup"][0]["version"], "0.0.1")
+
     def test_a_plugin_version_that_cannot_be_told_is_updated_and_a_failed_update_is_a_warning(self):
         profile = self.profile(["claude"], workplace=False)
         self.install(profile)

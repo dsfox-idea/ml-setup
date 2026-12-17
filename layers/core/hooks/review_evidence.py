@@ -124,6 +124,14 @@ class Repository:
         identity = self.adapter.rounds_identity(self.root, base)
         return hashlib.sha256(f"{self.root}\n{identity}".encode()).hexdigest() if identity else None
 
+    def branch_key(self) -> str | None:
+        """This copy's branch, whatever its merge base: where the rounds key it last used is kept."""
+        branch = self.adapter.branch(self.root)
+        return hashlib.sha256(f"{self.root}\nbranch {branch}".encode()).hexdigest() if branch else None
+
+    def merged(self, old: str, base: str) -> bool:
+        return self.adapter.merged(self.root, old, base)
+
 
 MAX_ROUNDS = 2  # from this round on, P0-P1 do not stop publish: it files them in the backlog (see publish)
 SPLIT_LINES = 800  # a diff above this many changed lines of code is not reviewed without --large-diff REASON
@@ -184,9 +192,7 @@ class BaseRun:
             if exit_code and existed:
                 # The base's own tests must pass in the copy: otherwise the copy cannot run them at all (a file
                 # git ignores, dependencies outside the repository) and the failure says nothing about the change.
-                run(["git", "checkout", "--quiet", "--", "."], sandbox.worktree, 120)
-                run(["git", "clean", "-fdq", *[option for name in DEPENDENCY_FOLDERS for option in ("-e", name)]],
-                    sandbox.worktree, 120)
+                ReviewSandbox.reset(sandbox.worktree, keep=DEPENDENCY_FOLDERS)
                 outcome["control_exit"], _control_output = self._run(argv, folder, timeout, sandbox.worktree)
                 if outcome["control_exit"]:
                     outcome["unsupported"] = (tr("на базе {base} тесты падают и без новых тестов (копии не хватает файлов вне git?): проверка на "
@@ -345,6 +351,12 @@ class ReceiptStore:
 
     def add_round(self, key: str, entry: dict) -> None:
         self._write(self.root / "rounds" / f"{key}.json", {"rounds": [*self.rounds(key), entry]})
+
+    def branch_rounds(self, branch: str) -> str | None:
+        return (self._read(self.root / "branches" / f"{branch}.json") or {}).get("rounds")
+
+    def set_branch_rounds(self, branch: str, key: str) -> None:
+        self._write(self.root / "branches" / f"{branch}.json", {"rounds": key})
 
     def backlog(self, key: str) -> list[dict]:
         """The findings a PR's rounds filed in the backlog: priority, file, line, title and the task's address."""
@@ -556,7 +568,7 @@ class EvidenceCommands:
             print(f"the same diff was reviewed for {known['finished']}; the receipt now covers HEAD {head[:10]}")
             return 1 if any(blocks(item) and str(index) not in known.get("disputes", {})
                             for index, item in enumerate(known["findings"], 1)) else 0
-        key = self.repository.rounds_key(base)
+        key, identity = self._rounds_key(base), self.repository.rounds_key(base)
         previous, earlier = self._previous_round(key, head)
         if previous and earlier is not None and previous["round"] >= MAX_ROUNDS:
             delta = self.repository.patch_between(previous["head"])
@@ -577,14 +589,20 @@ class EvidenceCommands:
         number, convergence, earlier_open, known = 1, None, [], []
         if previous and earlier is not None:
             delta = self.repository.patch_between(previous["head"])
-            if delta.parts:
-                # Only what changed since the last round, and whether its findings are fixed.
-                reviewed, number = delta, previous["round"] + 1
-                # Whether the rounds converge: the fixes' code (tests and documents left out) against the blockers.
-                added, removed = delta.growth(lambda name: bool(TEST_FILE.search(name)))
-                convergence = {"before": sum(1 for index, item in enumerate(earlier["findings"], 1)
-                                             if blocks(item) and str(index) not in earlier.get("disputes", {})),
-                               "added": added, "removed": removed}
+            moved = previous.get("identity", identity) != identity
+            if delta.parts or moved:
+                number = previous["round"] + 1
+                # Only what changed since the last round, and whether its findings are fixed. After a merge of the
+                # base into the branch that delta holds the base's own code (or nothing, when the branch's change
+                # reached the base on its own): the round reads the whole diff, and the growth of the fixes cannot be
+                # told.
+                if not moved:
+                    reviewed = delta
+                    # Whether the rounds converge: the fixes' code (tests and documents left out) against the blockers.
+                    added, removed = delta.growth(lambda name: bool(TEST_FILE.search(name)))
+                    convergence = {"before": sum(1 for index, item in enumerate(earlier["findings"], 1)
+                                                 if blocks(item) and str(index) not in earlier.get("disputes", {})),
+                                   "added": added, "removed": removed}
                 # Its open P0-P1 have their proofs run again on the new code first (_recheck): what is fixed
                 # never reaches the reviewer.
                 earlier_open = [{**item, "_number": index, "since": item.get("since") or previous["round"]}
@@ -603,16 +621,17 @@ class EvidenceCommands:
                 # The folder the proofs ran in, from the copy's top (the throwaway one, or the working copy itself when
                 # the system has none): a proof of another folder cannot run as written.
                 folder = Path(os.path.relpath(cwd, sandbox.worktree or self.repository.root)).as_posix()
-                carried, resolved = self._recheck(reviewer, [item if item.get("cwd", folder) == folder else {**item, "_skip": True}
-                                                             for item in earlier_open], cwd, deadline)
+                # A proof that used files the reviewer made in the earlier copy (gone now) cannot run as written.
+                carried, resolved = self._recheck(reviewer, [item if item.get("cwd", folder) == folder and not item.get("proof_files")
+                                                             else {**item, "_skip": True} for item in earlier_open], cwd, deadline)
                 if earlier_open and sandbox.worktree:  # the reviewer reads the commit, not what the proofs changed
-                    run(["git", "checkout", "--quiet", "--", "."], sandbox.worktree, 120)
-                    run(["git", "clean", "-fdq"], sandbox.worktree, 120)
+                    ReviewSandbox.reset(sandbox.worktree)
                 if number > 1:
                     text, known = self._known(earlier, previous, {entry["number"] for entry in resolved}, key)
                     requirements_text += text
                 answer = reviewer.review_and_prove(requirements_text, reviewed.text(), cwd, sandbox.scratch, carried=carried,
                                                    deadline=deadline)
+                left = ReviewSandbox.changed(sandbox.worktree) if sandbox.worktree else []
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
             if isinstance(error, WorkingCopyChanged):
                 raise EvidenceError(str(error)) from error
@@ -621,6 +640,8 @@ class EvidenceCommands:
                                    reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
         for item in answer["findings"]:
             item.setdefault("cwd", folder)  # where its proof ran: a later round reruns it only from there
+            if left:
+                item["proof_files"] = left[:20]
         # Only Codex reports the files it opened; for another reviewer nothing is known, which is not "none".
         read = getattr(reviewer, "skills_read", None)
         observed = {"skills_read": [item for item in read if isinstance(item, str)]} if isinstance(read, list) else {}
@@ -651,7 +672,7 @@ class EvidenceCommands:
         }
         path = self.store.put_review(receipt)
         if key:
-            self.store.add_round(key, {"head": head, "digest": receipt["digest"], "round": number})
+            self.store.add_round(key, {"head": head, "digest": receipt["digest"], "round": number, "identity": identity})
         log(f"review {head[:10]} round={number} digest={receipt['digest'][:12]} findings={len(receipt['findings'])} cost={reviewer.cost_usd}")
         print(f"{reviewer.label}: {receipt['summary']}")
         if receipt.get("convergence"):
@@ -679,12 +700,29 @@ class EvidenceCommands:
         receipt = {**earlier, "head": head, "base": base, "warnings": [*earlier.get("warnings", []), note],
                    "large_diff": large, "digest": digest}
         self.store.put_review(receipt)
-        key = self.repository.rounds_key(base)
+        key = self._rounds_key(base)
         if key:
-            self.store.add_round(key, {"head": head, "digest": receipt["digest"], "round": receipt.get("round", 1)})
+            self.store.add_round(key, {"head": head, "digest": receipt["digest"], "round": receipt.get("round", 1),
+                                       "identity": self.repository.rounds_key(base)})
         print(f"{note}; the receipt of that round now covers HEAD {head[:10]}")
         return 1 if any(blocks(item) and str(index) not in receipt.get("disputes", {})
                         for index, item in enumerate(receipt["findings"], 1)) else 0
+
+    def _rounds_key(self, base: str) -> str | None:
+        """The key of this branch's rounds and backlog. A merge of the base into the branch moves its merge base and so
+        its key: the key the branch used before stays while that branch's last round is in HEAD's history and not yet in
+        the base (its PR still open)."""
+        key, branch = self.repository.rounds_key(base), self.repository.branch_key()
+        if key is None or branch is None:
+            return key
+        before = self.store.branch_rounds(branch)
+        if before and before != key:
+            rounds = self.store.rounds(before)
+            if rounds and self.repository.is_ancestor(rounds[-1]["head"]) and not self.repository.merged(rounds[-1]["head"], base):
+                return before
+        if before != key:
+            self.store.set_branch_rounds(branch, key)
+        return key
 
     def _previous_round(self, key: str | None, head: str) -> tuple[dict | None, dict | None]:
         """The last round of this branch before HEAD and its receipt, or (None, None)."""
@@ -769,7 +807,7 @@ class EvidenceCommands:
 
     def _filed(self, receipt: dict) -> list[dict]:
         """What this PR has in the backlog so far: kept per PR (its rounds), so a later round does not drop it."""
-        key = self.repository.rounds_key(receipt.get("base", "")) if receipt.get("base") else None
+        key = self._rounds_key(receipt["base"]) if receipt.get("base") else None
         return self.store.backlog(key) if key else list(receipt.get("backlog_entries", []))
 
     def _backlog(self, receipt: dict, indexes: list[int]) -> None:
@@ -778,7 +816,7 @@ class EvidenceCommands:
         issues for this system, gh failing or out of reach) the finding stays a line of the PR description."""
         if not indexes:
             return
-        key = self.repository.rounds_key(receipt.get("base", "")) if receipt.get("base") else None
+        key = self._rounds_key(receipt["base"]) if receipt.get("base") else None
         filed = {(entry["priority"], entry["file"], entry["title"]): entry for entry in self._filed(receipt)}
         links = []
         for index in indexes:

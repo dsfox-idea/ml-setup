@@ -121,7 +121,8 @@ class PluginInstaller:
                     if self._try([self._claude(), "plugin", "update", plugin, "--scope", "user"],
                                  tr("обновить плагин {plugin}", plugin=plugin)):
                         now = self._installed_version(plugin)
-                        if version is not None and now == version:
+                        # A dry run only plans the update: the record still names the old version.
+                        if version is not None and (self.runner.dry_run or now == version):
                             self.changes.append(Change(ChangeKind.UPDATED, tr("плагин {name} обновлен до {version}", name=name,
                                                                               version=version)))
                         elif version is not None and not self.runner.dry_run:
