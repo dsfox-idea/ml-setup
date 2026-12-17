@@ -363,7 +363,10 @@ def run_status(command: list[str], cwd: Path, seconds: float) -> str:
     try:
         code = process.wait(timeout=seconds)
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
+        if os.name == "nt":  # no process groups or SIGKILL there: taskkill ends the tree
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, timeout=60)
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
         process.wait()
         return "error"
     return "pass" if code == 0 else "fail"
