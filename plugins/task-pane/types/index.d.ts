@@ -16,6 +16,6 @@ export type Tracker = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'task-pane': { steps: Shaped<Step[]>; statem: Shaped<StatemRun | null>; tracker: Shaped<Tracker>; clock: Shaped<Clock> }
+    'task-pane': { steps: Shaped<Step[]>; statem: Shaped<StatemRun | null>; tracker: Shaped<Tracker>; clock: Shaped<Clock>; shown: Shaped<string> }
   }
 }

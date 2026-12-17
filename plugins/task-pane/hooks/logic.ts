@@ -7,21 +7,17 @@ const MAX_TITLE = 120
 
 type Loose = Record<string, unknown>
 
-/** How long a step has run: m:ss, or h:mm:ss from an hour on. */
+/** How long a step has run, in whole minutes: <1м, 12м, or 1ч 05м from an hour on. */
 export const elapsed = (ms: number): string => {
-  const seconds = Math.max(0, Math.floor(ms / 1000))
-  const two = (value: number) => String(value).padStart(2, '0')
-  const hours = Math.floor(seconds / 3600)
-  const minutes = Math.floor((seconds % 3600) / 60)
-  return hours ? `${hours}:${two(minutes)}:${two(seconds % 60)}` : `${minutes}:${two(seconds % 60)}`
+  const minutes = Math.max(0, Math.floor(ms / 60_000))
+  if (minutes < 1) return '<1м'
+  const hours = Math.floor(minutes / 60)
+  return hours ? `${hours}ч ${String(minutes % 60).padStart(2, '0')}м` : `${minutes}м`
 }
 
 /** The timer's colour by how long the step runs: green, then yellow from 2 minutes, orange from 5, red from 15. */
 export const timerColor = (ms: number): string =>
   ms < 120_000 ? 'success' : ms < 300_000 ? 'warning' : ms < 900_000 ? 'claude' : 'error'
-
-/** The timer as a clock blinks it: on every other tick its colons go out (the width stays). */
-export const blink = (time: string, tick: number): string => (tick % 2 ? time.replaceAll(':', ' ') : time)
 
 /** The clock after a new list: the same step under way keeps its start, another one starts now, none stops it. */
 export const restart = (clock: Clock, step: string | null, now: number): Clock =>

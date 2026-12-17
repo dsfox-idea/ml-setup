@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import { Nudge, STATUSES, StatemProbe, TaskPlan, blink, elapsed, questionRefusal, restart, timerColor } from './logic'
+import { Nudge, STATUSES, StatemProbe, TaskPlan, elapsed, questionRefusal, restart, timerColor } from './logic'
 
 const PANE = 'task-pane'
 const TITLE = 'Plan'
@@ -13,8 +13,10 @@ const stepsAtom = atom({ plugin: 'task-pane', key: 'steps' } as const, [], { sha
 const statemAtom = atom({ plugin: 'task-pane', key: 'statem' } as const, null, { shape: 'statem-1' })
 const trackerAtom = atom({ plugin: 'task-pane', key: 'tracker' } as const, Nudge.initial(), { shape: 'tracker-1' })
 const clockAtom = atom({ plugin: 'task-pane', key: 'clock' } as const, { step: null, startedAt: null, tick: 0 }, { shape: 'clock-1' })
-// The arrow of the step under way blinks each second, as the timer's colons do; the title stays lit.
-const BLINK = ['▶', ' '] as const
+// The status line last written: the same text is not written again (a rewrite moves the line among the others).
+const shownAtom = atom({ plugin: 'task-pane', key: 'shown' } as const, '', { shape: 'shown-1' })
+// The time is shown in minutes: the pane and the status line are redrawn once a minute, not every second.
+const TICK_MS = 60_000
 
 const DESCRIPTION =
   "Keeps the step list of the current task in the user's side pane, which shows what is left and the step under way. " +
@@ -58,7 +60,10 @@ const since = async ($: EngineInterface) => {
 }
 
 const showStatus = async ($: EngineInterface) => {
-  $.ui.status(new TaskPlan(await read($, stepsAtom)).statusLine(await since($)))
+  const text = new TaskPlan(await read($, stepsAtom)).statusLine(await since($))
+  if ((text ?? '') === (await read($, shownAtom))) return
+  await update($, shownAtom, () => text ?? '')
+  $.ui.status(text)
 }
 
 export const register: Register = on => {
@@ -75,8 +80,8 @@ export const register: Register = on => {
       await showStatus($)
       void $.ui.open({ id: PANE, title: TITLE })
     }
-    // Each second while a step is under way: a tick the pane reads redraws it, the status line shows the time.
-    $.clock.every(1000, () => {
+    // Each minute while a step is under way: a tick the pane reads redraws it, the status line shows the time.
+    $.clock.every(TICK_MS, () => {
       void (async () => {
         if ((await read($, clockAtom)).startedAt === null) return
         await update($, clockAtom, clock => ({ ...clock, tick: clock.tick + 1 }))
@@ -158,9 +163,9 @@ export const register: Register = on => {
     const { Box, Text } = $.ui.resolve(e)
     const plan = new TaskPlan(await read($, stepsAtom))
     const run = await read($, statemAtom)
-    const clock = await read($, clockAtom)
+    await read($, clockAtom)  // read while drawing: each tick redraws the pane
     const ms = await runningMs($)
-    const time = ms === undefined ? undefined : blink(elapsed(ms), clock.tick)
+    const time = ms === undefined ? undefined : elapsed(ms)
 
     return (
       <Box flexDirection="column">
@@ -178,9 +183,7 @@ export const register: Register = on => {
               color={step.status === 'in_progress' ? 'success' : step.status === 'blocked' ? 'warning' : undefined}
               wrap="truncate-end"
             >
-              {step.status === 'in_progress'
-                ? `${BLINK[clock.tick % 2]} ${step.title}`
-                : `${ICONS[step.status as keyof typeof ICONS]} ${step.title}`}
+              {`${ICONS[step.status as keyof typeof ICONS]} ${step.title}`}
             </Text>
             </Box>
             {/* the time keeps its own place: a long title is cut, never the time */}
