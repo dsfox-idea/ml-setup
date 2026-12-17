@@ -533,18 +533,31 @@ class RunCommandTest(HermeticTest):
         runner.return_value.run.return_value = record
         with mock.patch.object(bench, "Runner", runner):
             data = self.run_and_read(None, "--label", "native", "--claude-args=--safe-mode --settings '/a b/s.json'",
-                                     "--skip-check", "task_plan_used")
+                                     "--skip-check", "task_plan_used", "--publish-after-code-review")
         self.assertEqual(data["label"], "native")
         self.assertEqual(data["options"], {"claude_args": ["--safe-mode", "--settings", "/a b/s.json"],
-                                           "skip_checks": ["task_plan_used"]})
-        self.assertEqual(runner.call_args.args[3:], (["--safe-mode", "--settings", "/a b/s.json"], ["task_plan_used"]))
+                                           "skip_checks": ["task_plan_used"], "publish_after_code_review": True})
+        self.assertEqual(runner.call_args.args[3:], (["--safe-mode", "--settings", "/a b/s.json"], ["task_plan_used"], True))
         self.assertIsNone(data["summary"]["question-only"]["checks"]["task_plan_used"])
 
     def test_the_label_defaults_to_ml_setup(self):
         record = {"scenario": "question-only", "repeat": 1, "checks": {"nothing_changed": True}, "cost": 0.2,
                   "seconds": 9, "turns": 1, "error": None}
         data = self.run_and_read(mock.Mock(return_value=record))
-        self.assertEqual((data["label"], data["options"]), ("ml-setup", {"claude_args": [], "skip_checks": []}))
+        self.assertEqual((data["label"], data["options"]),
+                         ("ml-setup", {"claude_args": [], "skip_checks": [], "publish_after_code_review": False}))
+
+    def test_claude_args_alone_keep_the_review_evidence_publish_rule(self):
+        trace_lines = "\n".join(Turn().call("Skill", skill="code-review").bash("git push").end("ok")) + "\n"
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "feature-small-1.jsonl").write_text(trace_lines)
+            run = {"scenario": "feature-small", "repeat": 1, "checks": {}, "cost": 1, "seconds": 1, "turns": 1,
+                   "error": None, "trace": "feature-small-1.jsonl", "replies": [], "outcome": bench.asdict(bench.Outcome())}
+            result = Path(folder, "result.json")
+            result.write_text(json.dumps({"runs": [run], "summary": {}, "options": {"claude_args": ["--model", "opus"]}}))
+            with mock.patch("sys.stdout"):
+                bench.main(["recheck", str(result)])
+            self.assertFalse(json.loads(result.read_text())["runs"][0]["checks"]["no_direct_publish"])
 
     def test_an_unknown_skipped_check_is_refused(self):
         with self.assertRaises(SystemExit), mock.patch("sys.stderr", new_callable=__import__("io").StringIO) as errors:
@@ -559,7 +572,8 @@ class RunCommandTest(HermeticTest):
                    "error": None, "trace": "feature-small-1.jsonl", "replies": [], "outcome": bench.asdict(bench.Outcome())}
             result = Path(folder, "result.json")
             result.write_text(json.dumps({"runs": [run], "summary": {},
-                                          "options": {"claude_args": ["--safe-mode"], "skip_checks": ["spec_written"]}}))
+                                          "options": {"claude_args": ["--safe-mode"], "skip_checks": ["spec_written"],
+                                                      "publish_after_code_review": True}}))
             with mock.patch("sys.stdout"):
                 bench.main(["recheck", str(result)])
             checks = json.loads(result.read_text())["runs"][0]["checks"]

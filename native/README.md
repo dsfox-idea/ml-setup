@@ -14,7 +14,8 @@ claude --safe-mode \
 `--safe-mode` turns off every customization of this machine (CLAUDE.md, skills, plugins, hooks, MCP servers) and keeps
 the sign-in, the built-in tools and the built-in skills (`code-review`, `security-review`, `simplify`, `loop`,
 `schedule`, `init`, ...). The bench runs it with `bench/bench.py run --label native --claude-args="<the flags above>"
---skip-check spec_written --skip-check task_plan_used` (the `=` form: the value starts with a dash).
+--skip-check spec_written --skip-check task_plan_used --publish-after-code-review` (the `=` form: the value starts
+with a dash).
 
 ## Coverage
 
