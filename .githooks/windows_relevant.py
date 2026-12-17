@@ -15,7 +15,7 @@ import ast
 import subprocess
 import sys
 
-WINDOWS_PATHS = ("layers/core/hooks/", "ml_setup/", ".githooks/")
+WINDOWS_PATHS = ("layers/core/hooks/", "ml_setup/", ".githooks/", "bench/")
 WINDOWS_FILES = ("setup.sh", "setup.ps1")
 TEXT_FILES = ("layers/core/hooks/hook_text_en.py", "layers/core/hooks/review_checklist.md")
 NO_VM = 10  # its own code: a Python that fails before main() exits 1, which must not read as "no VM"
