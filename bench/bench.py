@@ -346,18 +346,27 @@ class Repository:
                 "no_spec": any((run / "no-spec.json").is_file() for run in runs)}
 
 
+def interpreted(argv: list[str]) -> list[str]:
+    """A command that starts `python3` or `python` runs with the Python of the bench itself: on Windows `python3` may be
+    the Microsoft Store stub, which exits 9009 without running anything."""
+    return [sys.executable, *argv[1:]] if argv and argv[0] in ("python3", "python") else argv
+
+
 def run_status(command: list[str], cwd: Path, seconds: float) -> str:
     """"pass" (exit 0), "fail" (another exit), or "error": a hang or a program that did not start says nothing.
     A hang is killed with every process it started."""
     try:
-        process = subprocess.Popen(command, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        process = subprocess.Popen(interpreted(command), cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                    stdin=subprocess.DEVNULL, start_new_session=True)
     except OSError:
         return "error"
     try:
         code = process.wait(timeout=seconds)
     except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
+        if os.name == "nt":  # no process groups or SIGKILL there: taskkill ends the tree
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, timeout=60)
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
         process.wait()
         return "error"
     return "pass" if code == 0 else "fail"
@@ -599,13 +608,13 @@ def run_command(options) -> int:
     for command in options.suite or DEFAULT_SUITES:
         started = time.monotonic()
         try:
-            code = subprocess.run(shlex.split(command), cwd=HERE.parent, capture_output=True, timeout=SUITE_SECONDS).returncode
+            code = subprocess.run(interpreted(shlex.split(command)), cwd=HERE.parent, capture_output=True, timeout=SUITE_SECONDS).returncode
         except (OSError, subprocess.SubprocessError) as error:
             code = f"{type(error).__name__}: {error}"
         result["suites"].append({"command": command, "exit": code, "seconds": round(time.monotonic() - started, 1)})
     if options.review_cmd:
         try:
-            answer = subprocess.run(shlex.split(options.review_cmd), cwd=HERE.parent, capture_output=True, text=True,
+            answer = subprocess.run(interpreted(shlex.split(options.review_cmd)), cwd=HERE.parent, capture_output=True, text=True,
                                     timeout=SUITE_SECONDS)
             last = (answer.stdout.strip().splitlines() or [""])[-1]
             result["review"] = {"exit": answer.returncode, **json.loads(last)}
