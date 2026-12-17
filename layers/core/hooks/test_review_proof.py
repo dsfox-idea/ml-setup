@@ -178,6 +178,30 @@ class ReviewSandboxTest(HermeticTest):
         self.assertEqual(self.worktrees(), 1)
         self.assertEqual((self.repo / "pkg" / "a.py").read_text(), "uncommitted edit\n")
 
+    def test_a_reset_puts_the_copy_back_to_its_commit_without_the_projects_hooks(self):
+        (self.repo / ".gitignore").write_text("*.db\n")
+        git("add", ".gitignore", cwd=self.repo)
+        git("commit", "--quiet", "-m", "ignore", cwd=self.repo)
+        hook = self.repo / ".git" / "hooks" / "post-checkout"
+        hook.write_text("#!/bin/sh\ntouch \"$(git rev-parse --show-toplevel)/pkg/hooked.db\"\n")
+        hook.chmod(0o755)
+        with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
+            (cwd / "a.py").write_text("changed by a proof\n")
+            (cwd / "repro.py").write_text("print('x')\n")
+            (cwd / "state.db").write_text("ignored state\n")
+            (cwd / "__pycache__").mkdir()
+            (cwd / "__pycache__" / "a.cpython-312.pyc").write_bytes(b"")
+            (cwd / "node_modules").mkdir()
+            cwd.parent.joinpath("node_modules").mkdir()
+            self.assertEqual(sorted(ReviewSandbox.changed(cwd.parent)), ["pkg/a.py", "pkg/repro.py"])
+            ReviewSandbox.reset(cwd.parent, keep=("node_modules",))
+            self.assertEqual((cwd / "a.py").read_text(), "committed\n")
+            self.assertFalse((cwd / "repro.py").exists())
+            self.assertFalse((cwd / "state.db").exists(), "an ignored file a proof made goes too")
+            self.assertFalse((cwd / "hooked.db").exists(), "the project's post-checkout hook did not run")
+            self.assertTrue((cwd / "node_modules").is_dir())
+            self.assertEqual(ReviewSandbox.changed(cwd.parent), [])
+
     def test_the_worktree_goes_away_also_when_the_review_fails(self):
         with self.assertRaises(RuntimeError):
             with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
@@ -402,6 +426,23 @@ class TestsFailOnBaseTest(HermeticTest):
         self.assertTrue(any("невозможна" in warning for warning in verdict.warnings), verdict.warnings)
         receipt = self.store.tests(review_evidence.Repository(self.work).head())[-1]
         self.assertNotEqual(receipt["base_run"]["control_exit"], 0)
+
+    def test_the_control_run_does_not_get_the_file_a_project_hook_would_make(self):
+        # The project's post-checkout hook makes the ignored file the tests need: the copy is made without hooks, and
+        # the control run's reset must not run it either, or a failure for want of that file passes for a real one.
+        (self.work / ".gitignore").write_text("local_settings.py\n")
+        (self.work / "local_settings.py").write_text("VALUE = 1\n")
+        self.commit({"test_m.py": "import local_settings\n" + self.unit_test(1)})
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        hook = self.work / ".git" / "hooks" / "post-checkout"
+        hook.write_text("#!/bin/sh\necho 'VALUE = 1' > \"$(git rev-parse --show-toplevel)/local_settings.py\"\n")
+        hook.chmod(0o755)
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": "import local_settings\n" + self.unit_test(2)})
+        verdict = self.run_tests()
+        receipt = self.store.tests(review_evidence.Repository(self.work).head())[-1]
+        self.assertNotEqual(receipt["base_run"]["control_exit"], 0, receipt["base_run"])
+        self.assertTrue(any("невозможна" in warning for warning in verdict.warnings), verdict.warnings)
 
     def test_the_suggested_exception_command_parses(self):
         self.commit({"m.py": "def f():\n    return 2 - 1\n"})
@@ -776,6 +817,30 @@ class ReviewRoundsTest(HermeticTest):
         self.assertEqual(self.rechecked, [], "run from other/ it would test other code")
         [carried] = self.receipt()["findings"]
         self.assertTrue(carried["proof_unchecked"] and blocks(carried))
+
+    def test_a_proof_that_needs_the_reviewers_own_files_is_not_called_fixed_later(self):
+        # The reviewer wrote its regression test into the copy, which goes away; rerun without it, a suite-wide
+        # command would pass and call the blocker fixed.
+        original = review_evidence.ReviewerChoice.make.return_value.review_and_prove.side_effect
+
+        def review_and_prove(description, patch, cwd, scratch=None, carried=(), deadline=None):
+            if not self.calls:
+                (Path(cwd) / "test_repro.py").write_text("raise SystemExit('boom')\n")
+            return original(description, patch, cwd, scratch, carried, deadline)
+
+        review_evidence.ReviewerChoice.make.return_value.review_and_prove.side_effect = review_and_prove
+        self.commit("b.py", "first = 1\n")
+        self.answers.append({"summary": "s", "findings": [
+            finding("P1", title="a blocker", confirmed=True, command="python3 -m unittest discover", observed="boom")]})
+        self.review()
+        self.assertEqual(self.receipt()["findings"][0]["proof_files"], ["test_repro.py"])
+        self.commit("c.py", "second = 2\n")
+        self.rechecks.append(["fixed"])
+        self.review()
+        self.assertEqual(self.rechecked, [], "its proof cannot run as written")
+        [carried] = self.receipt()["findings"]
+        self.assertTrue(carried["proof_unchecked"] and blocks(carried))
+        self.assertEqual(self.receipt()["resolved"], [])
 
     def test_a_proof_of_another_folder_stays_unchecked_in_a_system_without_throwaway_copies(self):
         self.other_vcs(counts_rounds=True)
@@ -1434,7 +1499,7 @@ class PublishTest(HermeticTest):
         self.assertEqual(self.publish(), 0, self.output)
         self.assertIn("the parser is the feature", self.published[-1][1], "a later publish keeps the accepted reason")
 
-    def test_the_p2_of_a_round_stopped_for_growth_reach_the_backlog(self):
+    def test_the_p2_of_a_round_stopped_for_growth_reach_the_backlog_with_the_pr(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="one", confirmed=True)]})
         self.assertEqual(self.publish(), 1)
@@ -1442,6 +1507,9 @@ class PublishTest(HermeticTest):
         self.answers.append({"completed": True, "summary": "s", "findings": [
             finding("P1", title="again", confirmed=True), finding("P2", title="a nicety")]})
         self.assertEqual(self.publish(), 1)
+        self.assertEqual(self.issues, [], "a stopped publish files nothing")
+        self.commit({"m.py": "def f():\n    return 2  # simpler\n"})
+        self.assertEqual(self.publish(), 0, self.output)
         self.assertTrue(any("a nicety" in title for title, _ in self.issues), self.issues)
 
     def test_findings_left_after_two_rounds_go_to_the_backlog_and_the_pr_is_published(self):
@@ -1479,6 +1547,47 @@ class PublishTest(HermeticTest):
         self.assertEqual(self.publish(), 0, self.output)
         self.assertIn("- P1 a.py:1 still breaks\n", self.published[-1][1] + "\n")
 
+    def main_moves_on(self) -> None:
+        """Another commit reaches main; the branch merges it."""
+        head = git("rev-parse", "HEAD", cwd=self.work).strip()
+        git("checkout", "-q", "--detach", "origin/main", cwd=self.work)
+        (self.work / "other.py").write_text("other = 1\n")
+        git("add", "-A", cwd=self.work)
+        git("commit", "-qm", "other", cwd=self.work)
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("checkout", "-q", "feature", cwd=self.work)
+        self.assertEqual(git("rev-parse", "HEAD", cwd=self.work).strip(), head)
+        git("fetch", "-q", cwd=self.work)
+        git("merge", "-q", "--no-edit", "origin/main", cwd=self.work)
+
+    def test_merging_main_into_the_branch_keeps_its_rounds_and_backlog(self):
+        patches = []
+        review = self.reviewer.review_and_prove.side_effect
+        self.reviewer.review_and_prove.side_effect = lambda description, patch, *args, **kwargs: \
+            patches.append(patch) or review(description, patch, *args, **kwargs)
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "ok", "findings": [finding("P2", title="a nicety")]})
+        self.assertEqual(self.publish(), 0, self.output)
+        self.main_moves_on()
+        self.commit({"m.py": "def f():\n    return 2  # fixed\n"})
+        self.answers.append({"completed": True, "summary": "ok", "findings": [finding("P2", title="a nicety")]})
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual([title for title, _ in self.issues], ["[P2] a nicety"], "filed once, not again after the merge")
+        self.assertIn("a nicety: https://x/issues/1", self.published[-1][1])
+        head = git("rev-parse", "HEAD", cwd=self.work).strip()
+        self.assertEqual(self.store.review_by_digest(self.store.review_pointer(head)["digest"])["round"], 2)
+        self.assertIn("m.py", patches[-1])
+        self.assertNotIn("other.py", patches[-1], "main's own code is not the branch's fix: the round reads the whole diff")
+
+    def test_a_branch_name_used_again_after_its_merge_begins_at_round_one(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.assertEqual(self.publish(), 0, self.output)
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)  # the PR is merged
+        git("fetch", "-q", cwd=self.work)
+        self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(3)})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="breaks callers", confirmed=True)]})
+        self.assertEqual(self.publish(), 1, "a new PR's first round stops on its blocker")
+
     def test_a_branch_started_from_a_reviewed_one_begins_at_round_one(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         self.assertEqual(self.publish(), 0, self.output)
@@ -1488,15 +1597,18 @@ class PublishTest(HermeticTest):
         self.assertEqual(self.publish(), 1, "the new branch's first round went to the backlog")
         self.assertEqual(self.issues, [])
 
-    def test_follow_ups_of_a_stopped_first_round_are_filed_and_kept(self):
+    def test_follow_ups_of_a_stopped_first_round_wait_for_the_pr(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         self.answers.append({"completed": True, "summary": "bad", "findings": [
             finding("P1", title="breaks callers", confirmed=True), finding("P2", title="a nicety")]})
         self.assertEqual(self.publish(), 1)
-        self.assertEqual([title for title, _ in self.issues], ["[P2] a nicety"])
+        self.assertEqual(self.issues, [], "no task before there is a PR")
         self.commit({"m.py": "def f():\n    return 2  # fixed\n"})
         self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual([title for title, _ in self.issues], ["[P2] a nicety"])
         self.assertIn("a nicety: https://x/issues/1", self.published[-1][1], "the second round does not list it again")
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(len(self.issues), 1, "filed once")
         self.commit({"m.py": "def f():\n    return 2  # fixed twice\n"})
         self.publish()
         self.assertIn("a nicety: https://x/issues/1", self.published[-1][1], "an update of the PR dropped the earlier link")
