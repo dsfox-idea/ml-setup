@@ -10,15 +10,11 @@ export type BgTask = {
   endedAt?: number
   outputPath?: string
   watchDir?: string
-  lastChangeAt: number
-  lastSize: number
-  lastLine?: string
   summary?: string
-  isAlerted?: boolean
 }
 
 declare module 'claude-code' {
   interface PluginState {
-    'bg-watch': { tasks: Shaped<BgTask[]>; now: Shaped<number> }
+    'bg-watch': { state: Shaped<{ tasks: BgTask[]; shown: string; version: number }> }
   }
 }
