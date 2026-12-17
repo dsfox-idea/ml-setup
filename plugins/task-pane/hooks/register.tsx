@@ -120,11 +120,14 @@ export const register: Register = on => {
     const before = new TaskPlan(await read($, stepsAtom))
     await update($, stepsAtom, () => plan.steps.slice())
     const now = await $.clock.now()
-    const started = (await read($, clockAtom)).startedAt
-    await update($, clockAtom, clock => restart(clock, plan.currentKey, now))
-    // A step that starts now gets its own minute ticks.
-    const { startedAt } = await read($, clockAtom)
-    if (startedAt !== null && startedAt !== started) await tickFrom($)
+    // A step that starts now gets its own minute ticks, from the one call whose update started it.
+    let isStarted = false
+    await update($, clockAtom, clock => {
+      const next = restart(clock, plan.currentKey, now)
+      isStarted = next.startedAt !== null && next.startedAt !== clock.startedAt
+      return next
+    })
+    if (isStarted) await tickFrom($)
     // The same list sent again changes nothing, so the count of calls without a change goes on.
     if (!plan.sameAs(before)) await update($, trackerAtom, () => Nudge.initial())
     // A cleared list ends the task: the next one may run without StateM.
