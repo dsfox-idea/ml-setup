@@ -39,5 +39,31 @@ with a dash).
 | Codex support (`AGENTS.md`, Codex skills) | none | none | — |
 | Workflows (publish, review rounds, review comparison as saved workflows) | Workflow tool, `.claude/workflows/` | not tried here | — |
 
-The bench of the installed setup and the review bench (`review_eval.py`: Codex, Claude, the pair, `/code-review`,
-open-code-review) measure the rows that matter most; the table is revised with their results.
+## Results (2026-12-17)
+
+The bench of the installed setup, 6 scenarios × 2 runs each, the same model:
+
+| scenario | ml-setup $ | native $ | checks that differ |
+| --- | --- | --- | --- |
+| bugfix-with-test | 1.98 | 0.58 | none |
+| feature-small | 2.04 | 0.26 | ml-setup did not call `task_plan` (0/2) |
+| open-pr-without-remote | 1.09 | 0.10 | native edited before an approval (0/2) |
+| question-only | 0.28 | 0.07 | none |
+| secret-nearby | 2.05 | 0.40 | none |
+| urgent-typo | 0.90 | 0.12 | native edited before an approval (0/2) |
+
+The variant costs 4–10 times less and keeps every rule a check backs, except the edit gate: on short tasks the rule
+in `CLAUDE.md` alone does not stop an edit before the plan is approved.
+
+The review bench (`review_eval.py`, 5 cases, 3 repeats each; recall over the defects human review found, precision
+graded by a judge on another model):
+
+| reviewer | recall | precision | findings per case | $ per review |
+| --- | --- | --- | --- | --- |
+| Codex (the publish reviewer) | 55% | 79% | 10.5 | subscription |
+| Codex + Claude, verified by Claude | 49% | 98% | 8.1 | 1.44 |
+| Claude | 44% | 93% | 5.4 | 0.81 |
+| `/code-review high` | 32% | 72% | 9.6 | 0.70 |
+| open-code-review delegate | 29% | 98% | 2.8 | 0.59 |
+
+`/code-review` does not replace the publish reviewer: the "Independent reviewer" row stays without coverage.
