@@ -329,6 +329,21 @@ class ModeCommandTest(InstallerBase):
     def setup_hooks(self) -> list[str]:
         return [command for command in self.hook_commands(self.settings()) if "/.claude/hooks/" in command]
 
+    def test_a_package_updated_since_the_install_is_installed_first(self):
+        self.setup(self.profile(["claude"], workplace=False))
+        rules = self.read(".claude/CLAUDE.md")
+        helper = str(self.home / ".claude/hooks/env_keys.py")
+        self.ledger.files.pop(helper)  # the installed version did not have the file yet
+        self.ledger.save(self.layout.config_dir)
+        self.assertEqual(self.mode("native"), 1)
+        self.assertEqual(Profile.load(self.layout.config_dir).mode, "classic")
+        self.assertEqual(self.read(".claude/CLAUDE.md"), rules)
+
+    def test_a_file_edited_by_hand_does_not_stop_the_switch(self):
+        self.setup(self.profile(["claude"], workplace=False))
+        (self.home / ".claude/hooks/env_keys.py").write_text("# mine\n", encoding="utf-8")
+        self.assertEqual(self.mode("native"), 0)
+
     def test_a_dry_run_changes_nothing(self):
         self.setup(self.profile(["claude"], workplace=False))
         before = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file() and path.name != "setup.log"}

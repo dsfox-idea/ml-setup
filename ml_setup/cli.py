@@ -229,13 +229,20 @@ class SetupCommand:
             self.prompter.show(tr("Режим касается только Claude Code, а в сетапе он не выбран."))
             return 1
         profile, target = self.previous, self.options.target
+        installer = Installer(Environment.detect(self.layout, self.runner), self.runner, AnswersPrompter({}), self.ledger)
+        stack = self.stack(profile)
+        # The mode's rules may need files of this package version (env_keys.py): an older install is updated first.
+        stale = installer.stale_files(profile, stack)
+        if stale:
+            self.prompter.show(tr("Пакет обновлен после последней установки (файлов: {count}, например {path}): сначала "
+                                  "запусти setup.sh, потом mode.", count=len(stale), path=stale[0]))
+            return 1
         profile.mode = target
         if not self.runner.dry_run:
             profile.save(self.layout.config_dir)
         # Only the mode changes: the Claude rules block and Claude's settings, the rest as the last install left it.
-        installer = Installer(Environment.detect(self.layout, self.runner), self.runner, AnswersPrompter({}), self.ledger)
         try:
-            changes = installer.switch(profile, self.stack(profile))
+            changes = installer.switch(profile, stack)
         finally:
             installer.journal.save()
         if self.runner.dry_run:

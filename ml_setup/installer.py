@@ -636,6 +636,14 @@ class Installer:
         record.update(after[2])
         self.journal.save()  # the file is written: the record says so before anything else can stop the run
 
+    def stale_files(self, profile: Profile, stack: LayerStack) -> list[Path]:
+        """Files this package would install that the last install did not write as they are now: the package changed
+        since. Compared with the install's record, not the disk, so a file the person edited is not stale."""
+        renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
+        adopted = set(self.ledger.adopted_files)
+        return sorted(path for path, data in stack.files(self.layout, renderer, profile.agents).items()
+                      if str(path) not in adopted and self.ledger.files.get(str(path)) != digest(data))
+
     def switch(self, profile: Profile, stack: LayerStack) -> list[str]:
         """The mode alone: the Claude rules block and Claude's settings (hooks, permissions, the setup's plugins on or
         off). Files, Codex, MCP, plugins and programs stay as the last install left them."""
