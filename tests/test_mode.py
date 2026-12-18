@@ -270,6 +270,30 @@ class ModeCommandTest(InstallerBase):
         self.assertNotIn("permissions", self.settings())
         self.assertFalse(any(value is False for value in self.settings().get("enabledPlugins", {}).values()))
 
+    def test_uninstall_after_a_switch_killed_right_after_the_write_takes_back_the_new_value(self):
+        layer = self.home / "work-layer"
+        layer.mkdir()
+        key = "typescript-lsp@work"
+
+        def turns(on: bool) -> None:
+            (layer / "layer.json").write_text(json.dumps({"name": "work", "settings": {"claude": {"enabledPlugins": {key: on}}}}))
+
+        turns(False)
+        self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), layers=[str(layer)]))
+        turns(True)
+        real = Journal.write_text
+
+        def written_then_killed(journal, path, text):
+            real(journal, path, text)
+            if path.name == "settings.json":
+                raise KeyboardInterrupt
+
+        with mock.patch.object(Journal, "write_text", written_then_killed):
+            self.mode("native")
+        self.ledger = Ledger.load(self.layout.config_dir)
+        self.uninstall()
+        self.assertNotIn(key, self.settings().get("enabledPlugins", {}))
+
     def test_native_keeps_the_plugins_a_layer_turns_on(self):
         layer = self.home / "work-layer"
         layer.mkdir()

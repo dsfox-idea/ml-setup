@@ -189,7 +189,9 @@ class SettingKeys:
         key in both keeps its `first` entry: the file holds that value until it is written."""
         merged = copy.deepcopy(first)
         for path, entry in second.get("set", {}).items():
-            merged.setdefault("set", {}).setdefault(path, copy.deepcopy(entry))
+            kept = merged.setdefault("set", {}).setdefault(path, copy.deepcopy(entry))
+            if entry.get("value") != kept.get("value"):
+                kept["next"] = entry.get("value")  # written once the file is: the setup's value as well
         for path, items in second.get("added", {}).items():
             added = merged.setdefault("added", {}).setdefault(path, [])
             added.extend(item for item in items if item not in added)
@@ -219,6 +221,7 @@ class SettingKeys:
                 if path not in self.record["set"]:
                     self.record["set"][path] = {"previous": None if current is MISSING else current, "had": current is not MISSING}
                 self.record["set"][path]["value"] = value
+                self.record["set"][path].pop("next", None)
                 self._set(path, value)
 
     @staticmethod
@@ -226,7 +229,12 @@ class SettingKeys:
         """The person's value: not one the setup wrote or is about to write, nor the one before the setup. Those
         three are what a run killed around the write of the file leaves on disk."""
         before = entry.get("previous") if entry.get("had") else MISSING
-        return current not in (entry.get("value"), desired, before)
+        return current not in (*SettingKeys._ours(entry), desired, before)
+
+    @staticmethod
+    def _ours(entry: dict) -> tuple:
+        """The values of a key the setup wrote: one, or two while a run that changes it writes the file."""
+        return (entry.get("value"), entry["next"]) if "next" in entry else (entry.get("value"),)
 
     def drift(self) -> list[str]:
         """Keys the setup set that now hold another value, and lists missing items the setup added."""
@@ -245,7 +253,7 @@ class SettingKeys:
 
     def _restore(self, path: str) -> None:
         entry = self.record["set"].pop(path)
-        if self._get(path) != entry.get("value"):
+        if self._get(path) not in self._ours(entry):
             log.info("setting %s was changed by hand; left as is", path)
             return
         if entry["had"]:
