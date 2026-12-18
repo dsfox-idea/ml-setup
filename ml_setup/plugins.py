@@ -23,8 +23,10 @@ LANGUAGE_SERVERS = {"gopls-lsp": "gopls", "rust-analyzer-lsp": "rust-analyzer"}
 class PluginInstaller:
     """Plugins the person already had are taken over and never removed; removal never stops the setup."""
 
-    def __init__(self, environment: Environment, runner: CommandRunner, ledger: Ledger, journal: Journal | None = None):
+    def __init__(self, environment: Environment, runner: CommandRunner, ledger: Ledger, journal: Journal | None = None,
+                 own: bool = True):
         self.journal = journal or Journal(ledger, None, runner.dry_run)
+        self.own = own  # this repository's plugins (task-pane, bg-watch); the native mode goes without them
         self.environment, self.runner, self.ledger = environment, runner, ledger
         self.changes: list[str] = []
         self.warnings: list[str] = []
@@ -33,7 +35,7 @@ class PluginInstaller:
         return self.environment.tools.get("claude", "claude")
 
     def desired(self) -> list[str]:
-        plugins = [f"{name}@{MARKETPLACE}" for name in self._marketplace_plugins()]
+        plugins = [f"{name}@{MARKETPLACE}" for name in self._marketplace_plugins()] if self.own else []
         plugins += [f"{plugin}@{OFFICIAL}" for plugin, binary in LANGUAGE_SERVERS.items() if self.runner.which(binary)]
         return plugins
 

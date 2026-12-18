@@ -35,6 +35,7 @@ LOGIN_HINTS = {"claude": "claude auth login", "codex": "codex login", "gh": "gh 
 LOGIN_TITLES = {**AGENT_TITLES, "gh": "GitHub CLI"}
 # Run after the report of the main part: the sign-ins, and the GitHub MCP server that needs the GitHub one.
 LATE_STEPS = ("logins", "github_mcp")
+NATIVE = MCP_REPOSITORY / "native"  # the native mode: Claude Code's own tooling instead of the setup's rules and hooks
 
 
 MCP_CHANGE = re.compile(r"^(\w+): MCP (\S+) ")
@@ -245,8 +246,17 @@ class Installer:
                             tr("изменено {changed}, без изменений {unchanged}", changed=sum(map(is_change, changes)),
                                unchanged=max(self._file_count - sum(map(is_change, changes)), 0)))
 
+    def _native_rules(self, profile: Profile) -> str:
+        """native/CLAUDE.md as the bench runs it, and the person's git identity and address form after it."""
+        suffix = ".en.md" if profile.language == "en" else ".md"
+        rules = (NATIVE / f"CLAUDE{suffix}").read_text(encoding="utf-8").strip()
+        tail = MCP_REPOSITORY / "layers" / "core" / "rules" / f"native-tail{suffix}"
+        return rules + "\n\n" + self._renderer.render(tail.read_text(encoding="utf-8"), f"core/{tail.name}").strip() + "\n"
+
     def _step_rules(self, profile: Profile, stack: LayerStack) -> StepResult:
         rules = {agent: stack.rules_text(self._renderer, agent) for agent in ("claude", "codex")}
+        if profile.mode == "native":
+            rules["claude"] = self._native_rules(profile)
         return self._result(self._changes_during(lambda: self._blocks(profile, rules)), tr("уже актуальны"))
 
     def _step_settings(self, profile: Profile, stack: LayerStack) -> StepResult:
@@ -335,7 +345,7 @@ class Installer:
         return self._result(changes, tr("уже подключен"), mcp_summary(changes))
 
     def _step_plugins(self, profile: Profile) -> StepResult:
-        plugins = PluginInstaller(self.environment, self.runner, self.ledger, self.journal)
+        plugins = PluginInstaller(self.environment, self.runner, self.ledger, self.journal, own=profile.mode != "native")
         if not profile.uses("claude") and not ((self.ledger.plugins or self.ledger.marketplaces) and self.environment.has("claude")):
             return StepResult(Status.UNCHANGED, tr("Claude Code не выбран"))
         try:
@@ -561,6 +571,8 @@ class Installer:
 
     def _hook_entries(self, profile: Profile, stack: LayerStack, agent: str) -> list[HookEntry]:
         directory = (self.layout.claude_dir if agent == "claude" else self.layout.codex_dir) / "hooks"
+        if agent == "claude" and profile.mode == "native":
+            return []  # native: Claude Code's own plan mode and permissions instead of the setup's hooks
         python = self.hook_python.as_posix()
         return [HookEntry(hook.event, hook.matcher, f'"{python}" -X utf8 -I -S "{(directory / hook.script).as_posix()}"', hook.timeout)
                 for _layer, hook in stack.hooks(profile.agents) if hook.agent == agent]
@@ -592,6 +604,10 @@ class Installer:
         self._replace_hooks(HookTable(document), "claude", self.ledger.claude_hooks, entries, stack.superseded())
         self.ledger.claude_hooks = [entry.as_dict() for entry in entries]
         desired = stack.settings("claude")
+        if profile.mode == "native":
+            permissions = desired.setdefault("permissions", {})
+            for key, rules in json.loads((NATIVE / "settings.json").read_text(encoding="utf-8"))["permissions"].items():
+                permissions[key] = [*permissions.get(key, []), *[rule for rule in rules if rule not in permissions.get(key, [])]]
         if profile.permission_mode == "auto":
             desired.setdefault("permissions", {})["defaultMode"] = "auto"
         SettingKeys(document, self.ledger.settings.setdefault("claude", {})).apply(desired)

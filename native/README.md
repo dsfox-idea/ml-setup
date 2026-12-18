@@ -2,8 +2,9 @@
 
 The same way of working as ml-setup's core, expressed with what Claude Code ships: plan mode instead of StateM and the
 edit gate, the built-in task list instead of task-pane, `/code-review` and `/security-review` instead of
-`review_evidence.py publish`, built-in permissions instead of the review gate hook. Nothing here is installed: a run
-starts plain Claude Code with these files.
+`review_evidence.py publish`, built-in permissions instead of the review gate hook. `setup.sh mode native` (or
+`/mode native`) installs it in place of the classic setup for Claude Code, with the person's git identity after these
+rules. The bench and a one-off try start plain Claude Code with these files:
 
 ```sh
 claude --safe-mode \

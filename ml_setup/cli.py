@@ -3,6 +3,10 @@
     setup.sh [install] [--layer PATH]... [--answers FILE] [--dry-run] [--yes]
     setup.sh status
     setup.sh uninstall [--yes]
+    setup.sh mode classic|native [--dry-run]
+
+`mode` switches Claude Code between the setup's own rules and hooks (classic) and Claude Code's own tooling
+(native/); it applies the saved answers again without questions.
 
 A second `install` shows the current setup and asks only what to change; it also updates everything from the
 repository. `--answers FILE` answers the questions from JSON (keys as in tests/ci-answers.json).
@@ -27,7 +31,7 @@ from .layers import Layer, LayerError, LayerStack
 from .ledger import Ledger
 from .mcp import McpCatalog
 from .oslayout import OsLayout
-from .profile import Profile
+from .profile import MODES, Profile
 from .report import EXIT_DECLINED, EXIT_DONE, EXIT_INTERRUPTED, EXIT_PARTIAL, EXIT_STOPPED, Report
 from .prompter import AnswersPrompter, ConsolePrompter, Prompter
 from .runner import CommandError, CommandRunner
@@ -217,6 +221,21 @@ class SetupCommand:
         self.report(tr("Сетап убран."), installer.changes, installer.warnings)
         return 0
 
+    def mode(self) -> int:
+        if self.previous is None:
+            self.prompter.show(tr("Сетап на этой машине еще не ставился."))
+            return 1
+        self.previous.mode = self.options.target
+        if not self.runner.dry_run:
+            self.previous.save(self.layout.config_dir)
+        # A second install with every question at its default: the saved answers stay, only the mode changes.
+        self.prompter = AnswersPrompter({})
+        self.options.yes = True
+        code = self.install()
+        if not self.runner.dry_run and code in (EXIT_DONE, EXIT_PARTIAL):
+            self.prompter.show(tr("Режим {mode} вступит в силу в новой сессии Claude Code.", mode=self.options.target))
+        return code
+
     def report(self, title: str, changes: list[str], warnings: list[str]) -> None:
         lines = [title, *[f"  - {change}" for change in changes]]
         if warnings:
@@ -226,7 +245,8 @@ class SetupCommand:
 
 def parse(arguments: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="setup", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", nargs="?", default="install", choices=("install", "status", "uninstall"))
+    parser.add_argument("command", nargs="?", default="install", choices=("install", "status", "uninstall", "mode"))
+    parser.add_argument("target", nargs="?", choices=MODES, help="mode: classic or native")
     parser.add_argument("--layer", action="append", default=[], help="folder of an extra layer (layer.json)")
     parser.add_argument("--answers", help="JSON file with answers instead of questions")
     parser.add_argument("--dry-run", action="store_true", help="show what would change, change nothing")
@@ -237,10 +257,14 @@ def parse(arguments: list[str]) -> argparse.Namespace:
 
 def main(arguments: list[str] | None = None) -> int:
     options = parse(sys.argv[1:] if arguments is None else arguments)
+    if (options.command == "mode") != (options.target is not None):
+        print(tr("Режим указывается только с командой mode: setup.sh mode classic|native"), file=sys.stderr)
+        return EXIT_STOPPED
     Language.use(Language.detect())  # until the saved profile or the question says otherwise
     try:
         command = SetupCommand(options)
-        return {"install": command.install, "status": command.status, "uninstall": command.uninstall}[options.command]()
+        return {"install": command.install, "status": command.status, "uninstall": command.uninstall,
+                "mode": command.mode}[options.command]()
     except (LayerError, ToolchainError, CommandError, ValueError, RuntimeError) as error:
         log.error("setup stopped: %s", error)
         print(tr("Остановлено: {error}", error=error), file=sys.stderr)

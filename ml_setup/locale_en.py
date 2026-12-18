@@ -11,6 +11,9 @@ ENGLISH = {
         "The last run did not finish{where}: what it did is kept, continuing. To change nothing, press Enter.",
     "Ничего не изменено.": "Nothing changed.",
     "Сетап на этой машине еще не ставился.": "The setup has not been installed on this machine yet.",
+    "Режим {mode} вступит в силу в новой сессии Claude Code.": "The {mode} mode takes effect in a new Claude Code session.",
+    "Режим указывается только с командой mode: setup.sh mode classic|native":
+        "A mode goes only with the mode command: setup.sh mode classic|native",
     "Файлов сетапа: {count}; MCP: ": "Setup files: {count}; MCP: ",
     "Сетап вручную не менялся.": "Nobody changed the setup by hand.",
     "План удаления (--dry-run, ничего не изменено):": "Removal plan (--dry-run, nothing changed):",
@@ -294,6 +297,7 @@ ENGLISH = {
     "  агенты: {agents}": "  agents: {agents}",
     "  дополнительные MCP: {servers}; GitHub MCP: {github}": "  extra MCP: {servers}; GitHub MCP: {github}",
     "  режим подтверждений: {mode}": "  confirmation mode: {mode}",
+    "  режим Claude Code: {mode}": "  Claude Code mode: {mode}",
     "  слои: {layers}": "  layers: {layers}",
     "  пропускаются: {steps}": "  skipped: {steps}",
     "Как подтверждать действия агента? auto — классификатор сам пропускает безопасное и спрашивает о рискованном.":

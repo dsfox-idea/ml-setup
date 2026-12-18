@@ -120,6 +120,25 @@ duplicated instructions). `/doctor` can only be started by a person, so without 
 Answers, the record of what was installed, backups and `setup.log` live in `~/.config/ml-setup`
 (`%APPDATA%\ml-setup` on Windows).
 
+## Modes
+
+Claude Code runs in one of two modes; Codex always gets the classic setup. A new install is classic.
+
+| | classic | native |
+| --- | --- | --- |
+| Rules in `~/.claude/CLAUDE.md` | the setup's rules and phase rules | `native/CLAUDE.md`: plan mode, the built-in task list, `/code-review` before a push |
+| Hooks | edit gate, review gate, phase rules, StateM | none of the setup's |
+| Permissions | the setup's | plus `native/settings.json`: no push to main, no force push, a question before `gh pr merge` |
+| task-pane, bg-watch | installed | removed |
+
+Switch with `/mode classic` or `/mode native` in Claude Code, or in a terminal:
+
+```sh
+~/ml-setup/setup.sh mode native   # or classic; applies the saved answers again without questions
+```
+
+The new mode takes effect in a new Claude Code session. `native/README.md` compares the two on the bench.
+
 ## Extra layers
 
 A layer is a folder with `layer.json` that adds rules, phase rules, files, hooks and settings on top of the
