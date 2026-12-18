@@ -37,19 +37,67 @@ GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
 PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--signed"}
 
 
-def history_rewrite(command: str, cwd: Path) -> str | None:
-    """The PUB-2 command a line runs (rewriting history or dropping work): git commit --amend, reset --hard,
-    checkout -- <paths>, push --force. Only the person runs them, after asking for them."""
+def history_rewrite(command: str, cwd: Path, protected=None) -> str | None:
+    """The PUB-2 command a line runs (rewriting history or dropping uncommitted work): git commit --amend,
+    reset --hard, push --force, and the forms of checkout, switch, restore, clean and stash that throw away changes.
+    Only the person runs them, after asking for them."""
+    protected = protected or ProtectedBranches()
     for words, directory in ShellCommand(command).launched(cwd, {"git"}):
-        subcommand, _directory = git_subcommand(words, directory)
+        subcommand, directory = git_subcommand(words, directory)
         if subcommand is None:
             continue
         rest = words[words.index(subcommand) + 1:]
-        if (subcommand == "commit" and "--amend" in rest) or (subcommand == "reset" and "--hard" in rest) \
-                or (subcommand == "checkout" and rest[:1] == ["--"]) \
-                or (subcommand == "push" and any(word in ("-f", "--force") or word.startswith("--force-with-lease")
-                                                 or word.startswith("+") for word in rest)):
-            return {"commit": "commit --amend", "reset": "reset --hard", "checkout": "checkout --"}.get(subcommand, "push --force")
+        if subcommand == "commit" and "--amend" in rest:
+            return "commit --amend"
+        if subcommand == "reset" and "--hard" in rest:
+            return "reset --hard"
+        if subcommand == "push" and any(word in ("-f", "--force") or word.startswith("--force-with-lease")
+                                        or word.startswith("+") for word in rest):
+            return "push --force"
+        dropped = dropped_work(subcommand, rest, directory, protected)
+        if dropped:
+            return dropped
+    return None
+
+
+def short_flags(rest: list[str]) -> str:
+    """The letters of every bundled short option (`-xfd` -> "xfd")."""
+    return "".join(word[1:] for word in rest if word.startswith("-") and not word.startswith("--"))
+
+
+def dropped_work(subcommand: str, rest: list[str], directory: Path, protected) -> str | None:
+    """The git command that throws away uncommitted changes, named; None for its harmless forms (a dry run, the
+    index only, another revision's file, a branch switch that keeps the changes)."""
+    if subcommand == "stash":
+        return f"stash {rest[0]}" if rest[:1] in (["drop"], ["clear"]) else None
+    if subcommand == "clean":
+        return None if "--dry-run" in rest or "n" in short_flags(rest) else "clean"
+    if subcommand == "restore":
+        staged = "--staged" in rest or "S" in short_flags(rest)
+        worktree = "--worktree" in rest or "W" in short_flags(rest)
+        return None if staged and not worktree else "restore"
+    if subcommand not in ("checkout", "switch"):
+        return None
+    if "-f" in rest or "--force" in rest or "--discard-changes" in rest:
+        return f"{subcommand} --force"
+    if subcommand == "switch" or any(word in LineState.CREATES or word.split("=", 1)[0] in LineState.CREATES
+                                     or (word[:2] in LineState.CREATES and not word.startswith("--")) for word in rest):
+        return None
+
+    def current(revision: str) -> bool:
+        # The checked-out revision restores the file as committed: the same as `git checkout -- <paths>`.
+        return revision in ("HEAD", "@") or revision == protected.current(directory)
+
+    if "--" in rest:
+        names = [word for word in rest[:rest.index("--")] if not word.startswith("-")]
+        paths = rest[rest.index("--") + 1:]
+        return "checkout -- <paths>" if paths and (not names or current(names[0])) else None
+    names = [word for word in rest if not word.startswith("-")]
+    if len(names) > 1:
+        return "checkout <paths>" if current(names[0]) else None
+    if names and not protected.branch_exists(directory, names[0]) \
+            and (names[0] == "." or os.path.lexists(directory / names[0])):
+        return "checkout <path>"
     return None
 
 
@@ -795,7 +843,7 @@ def decide(payload: dict, protected=None) -> dict | None:
         return deny(tr("Push в {branch} заблокирован: код попадает в основную ветку только через PR. Закоммить в рабочую ветку, запушь ее и открой PR (`gh pr create`).", branch=branch))
     if touches_evidence(command, cwd):
         return deny(tr("Квитанции тестов и ревью и утверждения человека пишут только review_evidence.py и хуки: команда их не трогает. Читать можно cat, jq, ls; состояние — review_evidence.py status."))
-    rewrite = history_rewrite(command, cwd)
+    rewrite = history_rewrite(command, cwd, protected)
     if rewrite:
         return deny(tr("PUB-2: git {operation} переписывает историю или выбрасывает правки — только по явной просьбе человека, и выполняет ее он сам. Откатывай через git revert.", operation=rewrite))
     published = published_branch_push(command, cwd)
