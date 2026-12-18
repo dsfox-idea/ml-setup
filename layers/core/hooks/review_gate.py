@@ -37,20 +37,92 @@ GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace",
 PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--signed"}
 
 
-def history_rewrite(command: str, cwd: Path) -> str | None:
-    """The PUB-2 command a line runs (rewriting history or dropping work): git commit --amend, reset --hard,
-    checkout -- <paths>, push --force. Only the person runs them, after asking for them."""
+def history_rewrite(command: str, cwd: Path, protected=None) -> str | None:
+    """The PUB-2 command a line runs (rewriting history or dropping uncommitted work): git commit --amend,
+    reset --hard, push --force, and every form of checkout, switch, restore, clean and stash the gate cannot show to be
+    harmless. Only the person runs them, after asking for them."""
+    protected = protected or ProtectedBranches()
+    switched = False  # an earlier command of the line may have moved HEAD: the current branch is no longer known
     for words, directory in ShellCommand(command).launched(cwd, {"git"}):
-        subcommand, _directory = git_subcommand(words, directory)
+        subcommand, rest, directory = git_arguments(words, directory)
         if subcommand is None:
             continue
-        rest = words[words.index(subcommand) + 1:]
-        if (subcommand == "commit" and "--amend" in rest) or (subcommand == "reset" and "--hard" in rest) \
-                or (subcommand == "checkout" and rest[:1] == ["--"]) \
-                or (subcommand == "push" and any(word in ("-f", "--force") or word.startswith("--force-with-lease")
-                                                 or word.startswith("+") for word in rest)):
-            return {"commit": "commit --amend", "reset": "reset --hard", "checkout": "checkout --"}.get(subcommand, "push --force")
+        if subcommand == "commit" and "--amend" in rest:
+            return "commit --amend"
+        if subcommand == "reset" and "--hard" in rest:
+            return "reset --hard"
+        if subcommand == "push" and any(word in ("-f", "--force") or word.startswith("--force-with-lease")
+                                        or word.startswith("+") for word in rest):
+            return "push --force"
+        dropped = dropped_work(subcommand, rest, directory, protected, switched)
+        if dropped:
+            return dropped
+        switched = switched or subcommand in ("checkout", "switch")
     return None
+
+
+SWITCH_FLAGS = {"-q", "--quiet", "-t", "--track", "--no-track", "--detach", "--guess", "--no-guess"}
+CREATE_OPTIONS = {"-b", "-B", "-c", "-C", "--create", "--force-create", "--orphan"}
+RESTORE_FLAGS = {"--staged", "-S", "-q", "--quiet"}
+
+
+def opaque(word: str) -> bool:
+    """A word the shell or git expands later (a substitution or a pathspec pattern): what it names is unknown."""
+    return unresolved(word) or any(mark in word for mark in "*?[")
+
+
+def dropped_work(subcommand: str, rest: list[str], directory: Path, protected, switched: bool = False) -> str | None:
+    """The git command that may throw away uncommitted changes, named; None only for the forms the line shows to be
+    harmless: a branch switch, a file from another local branch, the index only, a dry run, a stash kept. Anything
+    else is refused: an exact parse of git's options keeps missing forms (bundled flags, values, abbreviations)."""
+    if subcommand == "stash":
+        return f"stash {rest[0]}" if rest[:1] in (["drop"], ["clear"]) else None
+    if subcommand not in ("checkout", "switch", "restore", "clean"):
+        return None
+    if any(opaque(word) for word in rest):
+        return subcommand
+    separated = "--" in rest
+    options = rest[:rest.index("--")] if separated else rest
+    after = rest[rest.index("--") + 1:] if separated else []
+    flags = [word for word in options if word.startswith("-")]
+    if subcommand == "restore":
+        return None if flags and set(flags) <= RESTORE_FLAGS and {"--staged", "-S"} & set(flags) else "restore"
+    if subcommand == "clean":
+        return None if {"-n", "--dry-run"} & set(flags) and "--no-dry-run" not in flags else "clean"
+    names, creating, index = [], False, 0
+    while index < len(options):
+        word = options[index]
+        if word in CREATE_OPTIONS:
+            creating, index = True, index + 2
+        elif (word.split("=", 1)[0] in CREATE_OPTIONS and "=" in word) \
+                or (word[:2] in CREATE_OPTIONS and len(word) > 2 and not word.startswith("--")):
+            creating, index = True, index + 1  # --create=x, -bx
+        elif word in SWITCH_FLAGS or word.startswith("--track="):
+            index += 1
+        elif word.startswith("-"):
+            return subcommand  # -f, --discard-changes, --conflict, --pathspec-from-file, a bundle like -qf, ...
+        else:
+            names, index = names + [word], index + 1
+    if subcommand == "switch" or creating:
+        return None if not separated and len(names) <= 1 else subcommand
+    if separated or len(names) > 1:
+        # `checkout <branch> -- <paths>` or `checkout <branch> <paths>`: a file from another local branch (#52)
+        shaped = (len(names) == 1 and bool(after)) if separated else len(names) >= 2
+        revision = names[0] if names else ""
+        current = protected.current(directory)
+        other_branch = (shaped and not switched and plain_branch(revision) and current is not None
+                        and revision != current and protected.local_branch(directory, revision))
+        return None if other_branch else "checkout <paths>"
+    if not names or protected.local_branch(directory, names[0]):
+        return None
+    if names[0] == "." or os.path.lexists(directory / names[0]):
+        return "checkout <path>"
+    return None  # a tag, a commit or a remote branch: a switch carries the changes over or stops
+
+
+def plain_branch(name: str) -> bool:
+    """A short branch name, not HEAD, a full ref or a revision expression that may resolve to the current branch."""
+    return name != "HEAD" and not name.startswith("refs/") and not any(mark in name for mark in "@~^:")
 
 
 EVIDENCE_MARKS = ("review-gate/", "review-gate\\", "approvals.json", "no-spec.json")
@@ -95,6 +167,13 @@ def published_branch_push(command: str, cwd: Path) -> str | None:
 
 def git_subcommand(words: list[str], directory: Path) -> tuple[str | None, Path]:
     """`git -C dir -c k=v push ...` -> ("push", dir)."""
+    subcommand, _rest, directory = git_arguments(words, directory)
+    return subcommand, directory
+
+
+def git_arguments(words: list[str], directory: Path) -> tuple[str | None, list[str], Path]:
+    """`git -C dir -c k=v push origin x` -> ("push", ["origin", "x"], dir): the arguments from the same parse that
+    reads -C, so a directory named like the subcommand is not taken for it."""
     index = 1
     while index < len(words) and words[index].startswith("-"):
         option = words[index]
@@ -105,7 +184,9 @@ def git_subcommand(words: list[str], directory: Path) -> tuple[str | None, Path]
             index += 2
         else:
             index += 1
-    return (words[index] if index < len(words) else None), directory
+    if index >= len(words):
+        return None, [], directory
+    return words[index], words[index + 1:], directory
 
 
 DIRECT_PUSH_TOPIC = "agent-direct-push"
@@ -214,6 +295,9 @@ class ProtectedBranches:
     def root(self, directory: Path) -> str:
         """One key per working copy: the top level, or the normalized path outside a repository."""
         return self._git(directory, ["rev-parse", "--show-toplevel"]) or os.path.normpath(str(directory))
+
+    def local_branch(self, directory: Path, name: str) -> bool:
+        return self._git(directory, ["show-ref", "--verify", "--quiet", f"refs/heads/{name}"]) is not None
 
     def branch_exists(self, directory: Path, name: str) -> bool:
         """A local branch, or a remote-tracking one that `git checkout <name>` turns into a local branch."""
@@ -795,7 +879,7 @@ def decide(payload: dict, protected=None) -> dict | None:
         return deny(tr("Push в {branch} заблокирован: код попадает в основную ветку только через PR. Закоммить в рабочую ветку, запушь ее и открой PR (`gh pr create`).", branch=branch))
     if touches_evidence(command, cwd):
         return deny(tr("Квитанции тестов и ревью и утверждения человека пишут только review_evidence.py и хуки: команда их не трогает. Читать можно cat, jq, ls; состояние — review_evidence.py status."))
-    rewrite = history_rewrite(command, cwd)
+    rewrite = history_rewrite(command, cwd, protected)
     if rewrite:
         return deny(tr("PUB-2: git {operation} переписывает историю или выбрасывает правки — только по явной просьбе человека, и выполняет ее он сам. Откатывай через git revert.", operation=rewrite))
     published = published_branch_push(command, cwd)
