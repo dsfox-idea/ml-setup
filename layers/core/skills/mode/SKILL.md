@@ -1,0 +1,18 @@
+---
+name: mode
+description: Switch how ml-setup sets up Claude Code - classic (the setup's rules, hooks, StateM, task-pane and bg-watch) or native (Claude Code's own plan mode, task list, /code-review and permissions) - or show the current mode. Use for "/mode", "switch to native", "back to classic".
+argument-hint: [classic|native]
+allowed-tools: Bash({{setup_command}} *)
+---
+
+# Switch the setup mode
+
+1. With an argument `classic` or `native`: run `{{setup_command}} mode <argument>`. It changes the rules in
+   `~/.claude/CLAUDE.md`, the hooks and permissions in `~/.claude/settings.json` and the setup's plugins, and prints
+   what changed. Codex is not affected.
+2. Without an argument: run `{{setup_command}} status` and say which mode its summary shows.
+3. Retell the report in a few lines. A step that failed is named there with a hint; running the same command
+   again finishes the rest.
+4. Say that the new mode takes effect in a new Claude Code session: this one keeps the rules it started with.
+5. Command not found: the setup was moved or removed. Ask the person to run `setup.sh mode <mode>` from where it is
+   now.

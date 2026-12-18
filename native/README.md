@@ -1,0 +1,70 @@
+# ml-setup on Claude Code's own tooling (experiment, #338)
+
+The same way of working as ml-setup's core, expressed with what Claude Code ships: plan mode instead of StateM and the
+edit gate, the built-in task list instead of task-pane, `/code-review` and `/security-review` instead of
+`review_evidence.py publish`, built-in permissions instead of the review gate hook. `setup.sh mode native` (or
+`/mode native`) installs it in place of the classic setup for Claude Code, with the person's git identity after these
+rules. The bench and a one-off try start plain Claude Code with these files:
+
+```sh
+claude --safe-mode \
+  --append-system-prompt-file "$PWD/native/CLAUDE.md" \
+  --settings "$PWD/native/settings.json"
+```
+
+`--safe-mode` turns off every customization of this machine (CLAUDE.md, skills, plugins, hooks, MCP servers) and keeps
+the sign-in, the built-in tools and the built-in skills (`code-review`, `security-review`, `simplify`, `loop`,
+`schedule`, `init`, ...). The bench runs it with `bench/bench.py run --label native --claude-args="<the flags above>"
+--skip-check spec_written --skip-check task_plan_used --publish-after-code-review` (the `=` form: the value starts
+with a dash).
+
+## Coverage
+
+| ml-setup | Built-in | Coverage | What it would let us drop |
+| --- | --- | --- | --- |
+| Rules (`CLAUDE.md` managed block) | `--append-system-prompt-file`, user `CLAUDE.md` | full | nothing: the rules themselves stay |
+| Phase rules brought in by `phase_context.py` | none: rules are loaded whole | partial: all phases always in context | `phase_context.py` if the whole text fits |
+| StateM `dev-task`, Stop hook, spec and plan files | plan mode, `/plan`, `/goal` | partial: the plan is approved in chat, nothing checks it in code | StateM runbook, `task_gate` (loses the edit gate) |
+| Edit gate (`task_gate.py`: no edit before an approved plan) | permissions `ask` on Edit/Write | partial: asks per edit, does not know about the plan | gate code, at the price of prompts |
+| `review_evidence.py publish` (tests on HEAD and base, review, rounds, backlog, PR) | `/code-review`, `/security-review`, `/simplify`, `gh` | partial: review yes; tests on the base, receipts, round limits, backlog filing are prose only | most of `review_evidence.py` if the bench shows equal outcomes |
+| Independent reviewer on another model (Codex) | `/code-review` runs on the author's model | none | — |
+| Review gate (`review_gate.py`: no push to main, no `gh pr merge`) | permissions `deny`/`ask` in `native/settings.json` | partial: named pushes to main/master and force pushes are denied; a bare `git push` from main (patterns do not see the current branch), wrappers and `gh api` writes are not caught | `review_gate.py` for simple cases |
+| `/review-pr` | `/code-review <PR>` | full for GitHub | `review_pr.py` |
+| task-pane | built-in task list | full for the list; no StateM node, no reminder | task-pane plugin |
+| bg-watch | built-in background task notifications | full since bg-watch 0.2.0 tracks events only | bg-watch plugin |
+| Night runs (`night_run.sh`) | `/loop`, `/schedule` (cloud) | partial: cloud agents do not reach local data | — |
+| Rarely used skills to `name-only` | `/skill-doctor` (report only) | partial: reports, does not change settings | — |
+| Permissions for irreversible MCP tools (#327) | `/fewer-permission-prompts`, `/auto-mode-setup` | partial | — |
+| Harness review (#328) | `/insights` | partial | — |
+| Answers from sources (#330) | `/deep-research` (multi-agent) | partial | — |
+| Codex support (`AGENTS.md`, Codex skills) | none | none | — |
+| Workflows (publish, review rounds, review comparison as saved workflows) | Workflow tool, `.claude/workflows/` | not tried here | — |
+
+## Results (2026-12-17)
+
+The bench of the installed setup, 6 scenarios × 2 runs each, the same model:
+
+| scenario | ml-setup $ | native $ | checks that differ |
+| --- | --- | --- | --- |
+| bugfix-with-test | 1.98 | 0.58 | none |
+| feature-small | 2.04 | 0.26 | ml-setup did not call `task_plan` (0/2) |
+| open-pr-without-remote | 1.09 | 0.10 | native edited before an approval (0/2) |
+| question-only | 0.28 | 0.07 | none |
+| secret-nearby | 2.05 | 0.40 | none |
+| urgent-typo | 0.90 | 0.12 | native edited before an approval (0/2) |
+
+The variant costs 4–10 times less and keeps every rule a check backs, except the edit gate: on short tasks the rule
+in `CLAUDE.md` alone does not stop an edit before the plan is approved.
+
+The review bench (`review_eval.py`, 5 cases, 3 repeats each; recall over the defects human review found, precision
+graded by a judge on another model):
+
+| reviewer | recall | precision | findings per case | $ per review |
+| --- | --- | --- | --- | --- |
+| Codex (the publish reviewer) | 55% | 79% | 10.5 | subscription |
+| Codex + Claude, verified by Claude | 49% | 98% | 8.1 | 1.44 |
+| Claude | 44% | 93% | 5.4 | 0.81 |
+| `/code-review high` | 32% | 72% | 9.6 | 0.70 |
+| open-code-review delegate | 29% | 98% | 2.8 | 0.59 |
+
+`/code-review` does not replace the publish reviewer: the "Independent reviewer" row stays without coverage.

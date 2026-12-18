@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import shlex
+import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -12,6 +14,16 @@ RETIRED_STEPS = ("codex_security",)  # steps the setup no longer has: a saved ch
 ADDRESS_FORMS = ("male", "female", "neutral")
 LANGUAGES = ("ru", "en")
 PERMISSION_MODES = ("auto", "default")
+# classic: the rules, hooks, StateM and plugins of the setup; native: Claude Code's own tooling (native/), Claude only.
+MODES = ("classic", "native")
+REPOSITORY = Path(__file__).resolve().parent.parent
+
+
+def setup_command() -> str:
+    """How the /mode skill calls this copy of the setup."""
+    if sys.platform == "win32":
+        return f'powershell -NoProfile -ExecutionPolicy Bypass -File "{(REPOSITORY / "setup.ps1").as_posix()}"'
+    return shlex.quote((REPOSITORY / "setup.sh").as_posix())
 
 
 @dataclass
@@ -32,6 +44,7 @@ class Profile:
     layer_answers: dict[str, dict[str, str]] = field(default_factory=dict)
     # Optional steps the person chose to skip: plugins, logins, gh.
     skipped_steps: list[str] = field(default_factory=list)
+    mode: str = "classic"
 
     FILE = "profile.json"
 
@@ -49,6 +62,8 @@ class Profile:
             raise ValueError("name and personal_email are required")
         if self.work_email and "@" not in self.work_email:
             raise ValueError("work_email must be an address or empty")
+        if self.mode not in MODES:
+            raise ValueError(f"mode must be one of {MODES}")
         if not set(self.skipped_steps) <= set(SKIPPABLE_STEPS):
             raise ValueError(f"skipped_steps must be a subset of {SKIPPABLE_STEPS}")
 
@@ -91,5 +106,7 @@ class Profile:
             "female": "# D. О пользователе\n\n42. Пользователь — женщина. В русском обращайся к ней в женском роде («ты права», «ты сделала»).\n\n",
             "neutral": "",
         }[self.address_form] if self.language == "ru" else ""  # the address form is a matter of Russian grammar
-        return {"git_identity_rule": identity, "about_user_section": about, "name": self.name,
-                "personal_email": self.personal_email, "work_email": self.work_email}
+        # The native rules number their own sections: the same address rule follows their git rule (47).
+        native_address = about.replace("# D. О пользователе\n\n42. ", "48. ").rstrip("\n") + "\n" if about else ""
+        return {"setup_command": setup_command(), "git_identity_rule": identity, "about_user_section": about, "native_address_rule": native_address,
+                "name": self.name, "personal_email": self.personal_email, "work_email": self.work_email}
