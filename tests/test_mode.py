@@ -3,6 +3,7 @@ own tooling, native/), switched by `setup.sh mode` and the /mode skill."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import fnmatch
 import json
@@ -18,6 +19,7 @@ from test_support import HermeticTest  # noqa: E402
 
 from ml_setup import cli  # noqa: E402
 from ml_setup import profile as profile_module  # noqa: E402
+from ml_setup.installer import Installer  # noqa: E402
 from ml_setup.ledger import Journal, Ledger  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.steps import SetupStopped  # noqa: E402
@@ -338,6 +340,29 @@ class ModeCommandTest(InstallerBase):
         self.assertEqual(self.mode("native"), 1)
         self.assertEqual(Profile.load(self.layout.config_dir).mode, "classic")
         self.assertEqual(self.read(".claude/CLAUDE.md"), rules)
+
+    def test_an_updated_layer_outside_the_package_is_installed_first(self):
+        layer = self.home / "work-layer"
+        layer.mkdir()
+        (layer / "layer.json").write_text(json.dumps({"name": "work", "hook_config": {"review_effort": "medium"}}))
+        self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), layers=[str(layer)]))
+        (layer / "layer.json").write_text(json.dumps({"name": "work", "hook_config": {"review_effort": "high"}}))
+        self.assertEqual(self.mode("native"), 1)
+
+    def test_an_install_that_stopped_leaves_no_package_to_switch_from(self):
+        self.setup(self.profile(["claude"], workplace=False))
+        # a required step of the next install fails midway
+        with mock.patch.object(Installer, "_step_settings", side_effect=OSError("disk full")), \
+                contextlib.suppress(SetupStopped):
+            self.install(self.profile(["claude"], workplace=False))
+        self.ledger.save(self.layout.config_dir)
+        self.assertEqual(self.ledger.package, "")
+        self.assertEqual(self.mode("native"), 1)
+
+    def test_uninstall_forgets_the_package(self):
+        self.setup(self.profile(["claude"], workplace=False))
+        self.uninstall()
+        self.assertEqual(self.ledger.package, "")
 
     def test_a_file_edited_by_hand_does_not_stop_the_switch(self):
         self.setup(self.profile(["claude"], workplace=False))

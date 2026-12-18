@@ -232,7 +232,7 @@ class SetupCommand:
         installer = Installer(Environment.detect(self.layout, self.runner), self.runner, AnswersPrompter({}), self.ledger)
         stack = self.stack(profile)
         # The mode's rules may need files of this package version (env_keys.py): an older install is updated first.
-        if self.ledger.package != package_digest():
+        if self.ledger.package != package_digest(stack):
             self.prompter.show(tr("Пакет обновлен после последней установки: сначала запусти setup.sh, потом mode."))
             return 1
         profile.mode = target
