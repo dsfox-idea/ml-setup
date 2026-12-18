@@ -185,10 +185,11 @@ class SettingKeys:
 
     @staticmethod
     def union(first: dict, second: dict) -> dict:
-        """A record that knows every key and list item of both: kept while a file moves from one to the other."""
+        """A record that knows every key and list item of both: kept while a file moves from `first` to `second`. A
+        key in both keeps its `first` entry: the file holds that value until it is written."""
         merged = copy.deepcopy(first)
         for path, entry in second.get("set", {}).items():
-            merged.setdefault("set", {})[path] = copy.deepcopy(entry)
+            merged.setdefault("set", {}).setdefault(path, copy.deepcopy(entry))
         for path, items in second.get("added", {}).items():
             added = merged.setdefault("added", {}).setdefault(path, [])
             added.extend(item for item in items if item not in added)
@@ -213,12 +214,19 @@ class SettingKeys:
                 added[:] = [item for item in added if item not in dropped]
                 added.extend(item for item in missing if item not in added)
             else:
-                if keep_edits and path in self.record["set"] and current != self.record["set"][path].get("value"):
+                if keep_edits and path in self.record["set"] and self._edited(self.record["set"][path], current, value):
                     continue
                 if path not in self.record["set"]:
                     self.record["set"][path] = {"previous": None if current is MISSING else current, "had": current is not MISSING}
                 self.record["set"][path]["value"] = value
                 self._set(path, value)
+
+    @staticmethod
+    def _edited(entry: dict, current, desired) -> bool:
+        """The person's value: not one the setup wrote or is about to write, nor the one before the setup. Those
+        three are what a run killed around the write of the file leaves on disk."""
+        before = entry.get("previous") if entry.get("had") else MISSING
+        return current not in (entry.get("value"), desired, before)
 
     def drift(self) -> list[str]:
         """Keys the setup set that now hold another value, and lists missing items the setup added."""

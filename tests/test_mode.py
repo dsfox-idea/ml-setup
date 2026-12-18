@@ -242,6 +242,48 @@ class ModeCommandTest(InstallerBase):
         self.assertIn("phase_context.py", self.read(".claude/CLAUDE.md"))
         self.assertEqual(self.settings()["modelSettings"]["claude-opus-5-5"]["effortLevel"], "medium")
 
+    def killed_at_settings(self):
+        real = Journal.write_text
+
+        def write(journal, path, text):
+            if path.name == "settings.json":
+                raise KeyboardInterrupt
+            real(journal, path, text)
+
+        return mock.patch.object(Journal, "write_text", write)
+
+    def test_a_switch_killed_at_the_settings_write_is_finished_by_the_same_command(self):
+        self.setup(self.profile(["claude"], workplace=False))
+        with self.killed_at_settings():
+            self.assertNotEqual(self.mode("native"), 0)
+        self.assertEqual(self.mode("native"), 0)
+        self.assertEqual(self.settings()["enabledPlugins"]["task-pane@ml-setup"], False)
+        self.assertEqual(self.settings()["enabledPlugins"]["bg-watch@ml-setup"], False)
+        self.assertEqual(self.setup_hooks(), [])
+
+    def test_uninstall_after_a_killed_switch_leaves_the_plugins_as_before(self):
+        self.setup(self.profile(["claude"], workplace=False))
+        with self.killed_at_settings():
+            self.mode("native")
+        self.ledger = Ledger.load(self.layout.config_dir)
+        self.uninstall()
+        self.assertNotIn("permissions", self.settings())
+        self.assertFalse(any(value is False for value in self.settings().get("enabledPlugins", {}).values()))
+
+    def test_native_keeps_the_plugins_a_layer_turns_on(self):
+        layer = self.home / "work-layer"
+        layer.mkdir()
+        key = "typescript-lsp@work"
+        (layer / "layer.json").write_text(json.dumps({"name": "work", "settings": {"claude": {"enabledPlugins": {key: True}}}}))
+        profile = dataclasses.replace(self.profile(["claude"], workplace=False), layers=[str(layer)])
+        self.setup(profile)
+        self.assertEqual(self.mode("native"), 0)
+        self.assertEqual(self.settings()["enabledPlugins"][key], True)
+        self.assertEqual(self.settings()["enabledPlugins"]["task-pane@ml-setup"], False)
+
+    def setup_hooks(self) -> list[str]:
+        return [command for command in self.hook_commands(self.settings()) if "/.claude/hooks/" in command]
+
     def test_a_dry_run_changes_nothing(self):
         self.setup(self.profile(["claude"], workplace=False))
         before = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file() and path.name != "setup.log"}
