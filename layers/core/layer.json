@@ -38,7 +38,9 @@
   ],
   "settings": {
     "claude": {
-      "permissions": {"allow": ["Read", "Glob", "Grep"], "ask": ["Bash(gh pr merge *)"]},
+      "permissions": {"allow": ["Read", "Glob", "Grep"], "ask": ["Bash(gh pr merge *)"],
+                      "deny": ["Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.netrc)", "Read(~/.config/gh/hosts.yml)",
+                               "Read(.env)", "Read(.env.local)", "Read(.env.*.local)", "Read(.env.production)"]},
       "modelSettings": {"claude-opus-5-5": {"effortLevel": "high"}},
       "skillListingBudgetFraction": 0.05,
       "tui": "fullscreen",

@@ -3,6 +3,7 @@ own tooling, native/), switched by `setup.sh mode` and the /mode skill."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import fnmatch
 import json
@@ -18,6 +19,7 @@ from test_support import HermeticTest  # noqa: E402
 
 from ml_setup import cli  # noqa: E402
 from ml_setup import profile as profile_module  # noqa: E402
+from ml_setup.installer import Installer  # noqa: E402
 from ml_setup.ledger import Journal, Ledger  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.steps import SetupStopped  # noqa: E402
@@ -109,7 +111,7 @@ class ModeInstallTest(InstallerBase):
             self.install(self.native)
         self.ledger = Ledger.load(self.layout.config_dir)
         self.install(self.classic)
-        self.assertNotIn("deny", self.settings()["permissions"], "the native denies are still on record")
+        self.assertFalse(set(NATIVE_DENY) & set(self.settings()["permissions"]["deny"]), "the native denies are still on record")
 
     def test_native_turns_the_plugins_off_also_when_the_plugin_step_is_skipped(self):
         self.install(self.classic)
@@ -125,6 +127,19 @@ class ModeInstallTest(InstallerBase):
         self.install(self.classic)
         self.assertEqual(self.settings()["enabledPlugins"]["bg-watch@ml-setup"], False)
         self.assertEqual(self.settings()["enabledPlugins"]["task-pane@ml-setup"], True)
+
+    def test_secret_files_are_closed_to_reads_in_both_modes(self):
+        settings = json.loads(self.read(".claude/settings.json"))
+        settings["permissions"] = {"deny": ["Read(./private/**)"]}
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        for profile in (self.classic, self.native):
+            self.install(profile)
+            deny = self.settings()["permissions"]["deny"]
+            for rule in ("Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(.env)", "Read(.env.local)"):
+                self.assertIn(rule, deny, profile.mode)
+            self.assertNotIn("Read(.env.example)", deny)
+        self.uninstall()
+        self.assertEqual(self.settings()["permissions"]["deny"], ["Read(./private/**)"], "the person's own rule stays")
 
     def test_uninstall_after_native_leaves_nothing_of_it(self):
         self.install(self.native)
@@ -184,6 +199,14 @@ class ModeProfileTest(HermeticTest):
 
 class ModeRulesTest(HermeticTest):
     NUMBER = re.compile(r"^(\d+)\. ", re.M)
+
+    def test_rule_12_reads_key_names_through_the_helper_everywhere(self):
+        for path in ("layers/core/rules/core.md", "layers/core/rules/core.en.md", "layers/core/rules/codex.md",
+                     "layers/core/rules/codex.en.md", "native/CLAUDE.md", "native/CLAUDE.en.md"):
+            rule = next(line for line in (REPOSITORY / path).read_text(encoding="utf-8").splitlines() if line.startswith("12. "))
+            with self.subTest(path=path):
+                self.assertIn("env_keys.py", rule)
+                self.assertIn("/.codex/hooks/" if "codex" in path else "/.claude/hooks/", rule)
 
     def test_the_english_native_rules_carry_the_same_rules(self):
         russian = (REPOSITORY / "native" / "CLAUDE.md").read_text(encoding="utf-8")
@@ -307,6 +330,44 @@ class ModeCommandTest(InstallerBase):
 
     def setup_hooks(self) -> list[str]:
         return [command for command in self.hook_commands(self.settings()) if "/.claude/hooks/" in command]
+
+    def test_a_package_updated_since_the_install_is_installed_first(self):
+        self.setup(self.profile(["claude"], workplace=False))
+        rules = self.read(".claude/CLAUDE.md")
+        self.assertTrue(self.ledger.package, "an install records the package it came from")
+        self.ledger.package = "an older package"
+        self.ledger.save(self.layout.config_dir)
+        self.assertEqual(self.mode("native"), 1)
+        self.assertEqual(Profile.load(self.layout.config_dir).mode, "classic")
+        self.assertEqual(self.read(".claude/CLAUDE.md"), rules)
+
+    def test_an_updated_layer_outside_the_package_is_installed_first(self):
+        layer = self.home / "work-layer"
+        layer.mkdir()
+        (layer / "layer.json").write_text(json.dumps({"name": "work", "hook_config": {"review_effort": "medium"}}))
+        self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), layers=[str(layer)]))
+        (layer / "layer.json").write_text(json.dumps({"name": "work", "hook_config": {"review_effort": "high"}}))
+        self.assertEqual(self.mode("native"), 1)
+
+    def test_an_install_that_stopped_leaves_no_package_to_switch_from(self):
+        self.setup(self.profile(["claude"], workplace=False))
+        # a required step of the next install fails midway
+        with mock.patch.object(Installer, "_step_settings", side_effect=OSError("disk full")), \
+                contextlib.suppress(SetupStopped):
+            self.install(self.profile(["claude"], workplace=False))
+        self.ledger.save(self.layout.config_dir)
+        self.assertEqual(self.ledger.package, "")
+        self.assertEqual(self.mode("native"), 1)
+
+    def test_uninstall_forgets_the_package(self):
+        self.setup(self.profile(["claude"], workplace=False))
+        self.uninstall()
+        self.assertEqual(self.ledger.package, "")
+
+    def test_a_file_edited_by_hand_does_not_stop_the_switch(self):
+        self.setup(self.profile(["claude"], workplace=False))
+        (self.home / ".claude/hooks/env_keys.py").write_text("# mine\n", encoding="utf-8")
+        self.assertEqual(self.mode("native"), 0)
 
     def test_a_dry_run_changes_nothing(self):
         self.setup(self.profile(["claude"], workplace=False))

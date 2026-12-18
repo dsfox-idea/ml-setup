@@ -26,7 +26,7 @@ from pathlib import Path
 
 from .detect import Environment
 from .i18n import Language, tr
-from .installer import STEP_TITLES, Installer
+from .installer import STEP_TITLES, Installer, package_digest
 from .layers import Layer, LayerError, LayerStack
 from .ledger import Ledger
 from .mcp import McpCatalog
@@ -229,13 +229,18 @@ class SetupCommand:
             self.prompter.show(tr("Режим касается только Claude Code, а в сетапе он не выбран."))
             return 1
         profile, target = self.previous, self.options.target
+        installer = Installer(Environment.detect(self.layout, self.runner), self.runner, AnswersPrompter({}), self.ledger)
+        stack = self.stack(profile)
+        # The mode's rules may need files of this package version (env_keys.py): an older install is updated first.
+        if self.ledger.package != package_digest(stack):
+            self.prompter.show(tr("Пакет обновлен после последней установки: сначала запусти setup.sh, потом mode."))
+            return 1
         profile.mode = target
         if not self.runner.dry_run:
             profile.save(self.layout.config_dir)
         # Only the mode changes: the Claude rules block and Claude's settings, the rest as the last install left it.
-        installer = Installer(Environment.detect(self.layout, self.runner), self.runner, AnswersPrompter({}), self.ledger)
         try:
-            changes = installer.switch(profile, self.stack(profile))
+            changes = installer.switch(profile, stack)
         finally:
             installer.journal.save()
         if self.runner.dry_run:

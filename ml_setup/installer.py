@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import re
@@ -36,7 +37,20 @@ LOGIN_HINTS = {"claude": "claude auth login", "codex": "codex login", "gh": "gh 
 LOGIN_TITLES = {**AGENT_TITLES, "gh": "GitHub CLI"}
 # Run after the report of the main part: the sign-ins, and the GitHub MCP server that needs the GitHub one.
 LATE_STEPS = ("logins", "github_mcp")
-NATIVE = MCP_REPOSITORY / "native"  # the native mode: Claude Code's own tooling instead of the setup's rules and hooks
+NATIVE = MCP_REPOSITORY / "native"
+PACKAGE_PARTS = ("layers", "native", "plugins", "mcp", "ml_setup")
+
+
+def package_digest(stack: LayerStack) -> str:
+    """One hash of everything an install reads: this package and every layer of the setup, also one kept outside it.
+    Any change asks for an install before a switch."""
+    roots = sorted({MCP_REPOSITORY / part for part in PACKAGE_PARTS} | {layer.root.resolve() for layer in stack.layers})
+    hasher = hashlib.sha256()
+    for root in roots:
+        for path in sorted(root.rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                hasher.update(path.as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
+    return hasher.hexdigest()  # the native mode: Claude Code's own tooling instead of the setup's rules and hooks
 
 
 MCP_CHANGE = re.compile(r"^(\w+): MCP (\S+) ")
@@ -175,6 +189,8 @@ class Installer:
         the main part)."""
         self._renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
         self._ask = ask
+        if not self.runner.dry_run:
+            self.ledger.package = ""  # until this install has gone through: a stopped one leaves no package behind
         steps = self.steps(profile, stack)
         main = [step for step in steps if step.key not in LATE_STEPS]
         late = [step for step in steps if step.key in LATE_STEPS]
@@ -187,10 +203,13 @@ class Installer:
         if between is not None and "logins" not in profile.skipped_steps and self._pending_logins(profile):
             between(results)
         try:
-            return results + runner.run_all(late)
+            results = results + runner.run_all(late)
         except SetupStopped as stop:
             stop.results = results + stop.results
             raise
+        if not self.runner.dry_run:
+            self.ledger.package = package_digest(stack)
+        return results
 
     def _installing(self, action) -> list[str]:
         """Runs `action`; every program that appeared meanwhile is a change, also when `action` fails later."""
@@ -723,6 +742,7 @@ class Installer:
                 self.journal.remove(target.with_name(target.name + ".part"))
 
     def _uninstall(self) -> None:
+        self.ledger.package = ""
         for agent in ("claude", "codex"):
             if self.ledger.mcp.get(agent) and self.environment.has(agent):
                 McpInstaller(agent, self.environment, self.runner, self.ledger, self.prompter).remove_all()

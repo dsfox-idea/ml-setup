@@ -16,6 +16,8 @@ ENGLISH = {
         "The mode is about Claude Code only, and the setup does not include it.",
     "План переключения (--dry-run, ничего не изменено):": "Switch plan (--dry-run, nothing changed):",
     "Режим {mode}:": "The {mode} mode:",
+    "Пакет обновлен после последней установки: сначала запусти setup.sh, потом mode.":
+        "The package changed after the last install: run setup.sh first, then mode.",
     "Режим {mode} уже стоит, ничего не изменено.": "The {mode} mode is already on, nothing changed.",
     "Режим указывается только с командой mode: setup.sh mode classic|native":
         "A mode goes only with the mode command: setup.sh mode classic|native",

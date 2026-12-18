@@ -8,7 +8,7 @@
 8. Always use Git. Commit a finished task; roll back by commits.
 9. Code, code comments and commit messages are in English, without transliteration. In chat, use the language of the current message; follow an explicitly specified language of the text.
 10. Enforce process strictness with checks in code and tests, not by strengthening the wording in Markdown.
-12. Keep the established secret store; look for secrets there first. New secrets go there too; if there is no store, into a local .env excluded from Git. Do not print values.
+12. Keep the established secret store; look for secrets there first. New secrets go there too; if there is no store, into a local .env excluded from Git. Do not read or print secret values: .env is closed to reads; `python3 ~/.codex/hooks/env_keys.py <file>` shows which keys it has (names only). Add a new key with `python3 ~/.codex/hooks/env_keys.py --add NAME <file>` and ask me to fill in the value.
 13. If you repeat the same mistake twice, close it without reminders with a check in code or a test (rule 10), and write the personal lesson into personal memory. General conclusions about the project go into the project instructions (the project's CLAUDE.md) under rule 22, without personal directions.
 17. Do not go beyond physics and mathematics without my explicit consent.
 18. Having found a probable cause of an error, keep looking for the others. Stay skeptical.
