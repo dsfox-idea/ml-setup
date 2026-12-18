@@ -619,7 +619,7 @@ class Installer:
             # The setup's plugins are turned off, not removed: classic puts back the state the person had.
             own = {plugin: False for plugin in self.ledger.plugins if plugin.endswith(f"@{MARKETPLACE}")}
             if own:  # an empty table would be one key that replaces the person's whole enabledPlugins
-                desired["enabledPlugins"] = own
+                desired["enabledPlugins"] = {**desired.get("enabledPlugins", {}), **own}
         if profile.permission_mode == "auto":
             desired.setdefault("permissions", {})["defaultMode"] = "auto"
         SettingKeys(document, record).apply(desired, keep_edits=keep_edits)
@@ -634,6 +634,7 @@ class Installer:
         self.ledger.claude_hooks, self.ledger.replaced_hooks["claude"] = after[0], after[1]
         record.clear()
         record.update(after[2])
+        self.journal.save()  # the file is written: the record says so before anything else can stop the run
 
     def switch(self, profile: Profile, stack: LayerStack) -> list[str]:
         """The mode alone: the Claude rules block and Claude's settings (hooks, permissions, the setup's plugins on or
