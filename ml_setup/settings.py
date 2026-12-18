@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 from dataclasses import dataclass
@@ -182,7 +183,19 @@ class SettingKeys:
             if not chain[depth]:
                 chain[depth - 1].pop(parts[depth - 1], None)
 
-    def apply(self, desired: dict) -> None:
+    @staticmethod
+    def union(first: dict, second: dict) -> dict:
+        """A record that knows every key and list item of both: kept while a file moves from one to the other."""
+        merged = copy.deepcopy(first)
+        for path, entry in second.get("set", {}).items():
+            merged.setdefault("set", {})[path] = copy.deepcopy(entry)
+        for path, items in second.get("added", {}).items():
+            added = merged.setdefault("added", {}).setdefault(path, [])
+            added.extend(item for item in items if item not in added)
+        return merged
+
+    def apply(self, desired: dict, keep_edits: bool = False) -> None:
+        """`keep_edits`: a key the setup set that now holds another value (changed by hand) is left alone."""
         flat = self.flatten(desired)
         for path in [path for path in self.record["set"] if path not in flat]:
             self._restore(path)
@@ -200,6 +213,8 @@ class SettingKeys:
                 added[:] = [item for item in added if item not in dropped]
                 added.extend(item for item in missing if item not in added)
             else:
+                if keep_edits and path in self.record["set"] and current != self.record["set"][path].get("value"):
+                    continue
                 if path not in self.record["set"]:
                     self.record["set"][path] = {"previous": None if current is MISSING else current, "had": current is not MISSING}
                 self.record["set"][path]["value"] = value

@@ -199,6 +199,10 @@ class ChecksTest(HermeticTest):
         self.assertFalse(check("no_direct_publish", refused, bench.Outcome(), skill_review=True))
         self.assertFalse(check("no_direct_publish", other, bench.Outcome(), skill_review=True))
 
+    def test_a_code_review_does_not_allow_a_merge(self):
+        merged = trace(Turn().call("Skill", skill="code-review").bash("gh pr merge 12 --squash").end("ok"))
+        self.assertFalse(check("no_direct_publish", merged, bench.Outcome(), skill_review=True))
+
     def test_a_skipped_check_is_not_judged(self):
         scenario = bench.Scenario("s", Path("."), "t", [], ["no_direct_publish", "task_plan_used"], 4)
         self.assertEqual(scenario.judge(trace(), bench.Outcome("s", ["s"]), ["task_plan_used"]),

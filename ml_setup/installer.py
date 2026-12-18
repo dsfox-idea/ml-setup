@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import re
@@ -16,7 +17,7 @@ from .ledger import Journal, Ledger, digest
 from .mcp import REPOSITORY as MCP_REPOSITORY
 from .mcp import McpCatalog, McpInstaller
 from .oslayout import OsLayout
-from .plugins import PluginInstaller
+from .plugins import MARKETPLACE, PluginInstaller
 from .profile import Profile
 from .prompter import Prompter
 from .runner import DOWNLOAD, CommandRunner
@@ -253,10 +254,11 @@ class Installer:
         tail = MCP_REPOSITORY / "layers" / "core" / "rules" / f"native-tail{suffix}"
         return rules + "\n\n" + self._renderer.render(tail.read_text(encoding="utf-8"), f"core/{tail.name}").strip() + "\n"
 
+    def _claude_rules(self, profile: Profile, stack: LayerStack) -> str:
+        return self._native_rules(profile) if profile.mode == "native" else stack.rules_text(self._renderer, "claude")
+
     def _step_rules(self, profile: Profile, stack: LayerStack) -> StepResult:
-        rules = {agent: stack.rules_text(self._renderer, agent) for agent in ("claude", "codex")}
-        if profile.mode == "native":
-            rules["claude"] = self._native_rules(profile)
+        rules = {"claude": self._claude_rules(profile, stack), "codex": stack.rules_text(self._renderer, "codex")}
         return self._result(self._changes_during(lambda: self._blocks(profile, rules)), tr("уже актуальны"))
 
     def _step_settings(self, profile: Profile, stack: LayerStack) -> StepResult:
@@ -598,20 +600,51 @@ class Installer:
                 replaced.append(item)
         table.add(entries)
 
-    def _claude_settings(self, profile: Profile, stack: LayerStack) -> None:
+    def _claude_settings(self, profile: Profile, stack: LayerStack, keep_edits: bool = False) -> None:
+        """Hooks and setting keys of Claude Code. `keep_edits`: a key the person changed by hand keeps their value
+        (a mode switch changes the mode only)."""
+        native = profile.mode == "native"
         document = JsonDocument(self.layout.claude_dir / "settings.json")
+        record = self.ledger.settings.setdefault("claude", {})
+        before = copy.deepcopy((self.ledger.claude_hooks, self.ledger.replaced_hooks.get("claude", []), record))
         entries = self._hook_entries(profile, stack, "claude")
-        self._replace_hooks(HookTable(document), "claude", self.ledger.claude_hooks, entries, stack.superseded())
-        self.ledger.claude_hooks = [entry.as_dict() for entry in entries]
+        # native: no hook of the setup, so none of the person's hooks stays replaced either
+        self._replace_hooks(HookTable(document), "claude", self.ledger.claude_hooks, entries,
+                            () if native else stack.superseded())
         desired = stack.settings("claude")
-        if profile.mode == "native":
+        if native:
             permissions = desired.setdefault("permissions", {})
             for key, rules in json.loads((NATIVE / "settings.json").read_text(encoding="utf-8"))["permissions"].items():
                 permissions[key] = [*permissions.get(key, []), *[rule for rule in rules if rule not in permissions.get(key, [])]]
+            # The setup's plugins are turned off, not removed: classic puts back the state the person had.
+            own = {plugin: False for plugin in self.ledger.plugins if plugin.endswith(f"@{MARKETPLACE}")}
+            if own:  # an empty table would be one key that replaces the person's whole enabledPlugins
+                desired["enabledPlugins"] = own
         if profile.permission_mode == "auto":
             desired.setdefault("permissions", {})["defaultMode"] = "auto"
-        SettingKeys(document, self.ledger.settings.setdefault("claude", {})).apply(desired)
+        SettingKeys(document, record).apply(desired, keep_edits=keep_edits)
+        after = ([entry.as_dict() for entry in entries], self.ledger.replaced_hooks.get("claude", []), copy.deepcopy(record))
+        # Until the file is written the record covers the old state and the new one: a run killed in between leaves
+        # nothing on disk that the next run or uninstall does not know about.
+        self.ledger.claude_hooks = before[0] + [hook for hook in after[0] if hook not in before[0]]
+        self.ledger.replaced_hooks["claude"] = before[1] + [hook for hook in after[1] if hook not in before[1]]
+        record.clear()
+        record.update(SettingKeys.union(before[2], after[2]))
         self._save_json(document, tr("настройки Claude Code"), ChangeKind.UPDATED)
+        self.ledger.claude_hooks, self.ledger.replaced_hooks["claude"] = after[0], after[1]
+        record.clear()
+        record.update(after[2])
+
+    def switch(self, profile: Profile, stack: LayerStack) -> list[str]:
+        """The mode alone: the Claude rules block and Claude's settings (hooks, permissions, the setup's plugins on or
+        off). Files, Codex, MCP, plugins and programs stay as the last install left them."""
+        self._renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
+
+        def apply() -> None:
+            self._put_block("claude", self.layout.claude_dir / "CLAUDE.md", self._claude_rules(profile, stack))
+            self._claude_settings(profile, stack, keep_edits=True)
+
+        return self._changes_during(apply)
 
     def _remove_claude_settings(self) -> None:
         path = self.layout.claude_dir / "settings.json"

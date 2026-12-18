@@ -6,7 +6,7 @@
     setup.sh mode classic|native [--dry-run]
 
 `mode` switches Claude Code between the setup's own rules and hooks (classic) and Claude Code's own tooling
-(native/); it applies the saved answers again without questions.
+(native/); it changes the Claude rules block and Claude's settings only.
 
 A second `install` shows the current setup and asks only what to change; it also updates everything from the
 repository. `--answers FILE` answers the questions from JSON (keys as in tests/ci-answers.json).
@@ -225,16 +225,28 @@ class SetupCommand:
         if self.previous is None:
             self.prompter.show(tr("Сетап на этой машине еще не ставился."))
             return 1
-        self.previous.mode = self.options.target
+        if not self.previous.uses("claude"):
+            self.prompter.show(tr("Режим касается только Claude Code, а в сетапе он не выбран."))
+            return 1
+        profile, target = self.previous, self.options.target
+        profile.mode = target
         if not self.runner.dry_run:
-            self.previous.save(self.layout.config_dir)
-        # A second install with every question at its default: the saved answers stay, only the mode changes.
-        self.prompter = AnswersPrompter({})
-        self.options.yes = True
-        code = self.install()
-        if not self.runner.dry_run and code in (EXIT_DONE, EXIT_PARTIAL):
-            self.prompter.show(tr("Режим {mode} вступит в силу в новой сессии Claude Code.", mode=self.options.target))
-        return code
+            profile.save(self.layout.config_dir)
+        # Only the mode changes: the Claude rules block and Claude's settings, the rest as the last install left it.
+        installer = Installer(Environment.detect(self.layout, self.runner), self.runner, AnswersPrompter({}), self.ledger)
+        try:
+            changes = installer.switch(profile, self.stack(profile))
+        finally:
+            installer.journal.save()
+        if self.runner.dry_run:
+            self.report(tr("План переключения (--dry-run, ничего не изменено):"), changes, installer.warnings)
+            return 0
+        if not changes:
+            self.report(tr("Режим {mode} уже стоит, ничего не изменено.", mode=target), changes, installer.warnings)
+            return 0
+        self.report(tr("Режим {mode}:", mode=target), changes, installer.warnings)
+        self.prompter.show(tr("Режим {mode} вступит в силу в новой сессии Claude Code.", mode=target))
+        return 0
 
     def report(self, title: str, changes: list[str], warnings: list[str]) -> None:
         lines = [title, *[f"  - {change}" for change in changes]]

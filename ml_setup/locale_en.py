@@ -12,6 +12,11 @@ ENGLISH = {
     "Ничего не изменено.": "Nothing changed.",
     "Сетап на этой машине еще не ставился.": "The setup has not been installed on this machine yet.",
     "Режим {mode} вступит в силу в новой сессии Claude Code.": "The {mode} mode takes effect in a new Claude Code session.",
+    "Режим касается только Claude Code, а в сетапе он не выбран.":
+        "The mode is about Claude Code only, and the setup does not include it.",
+    "План переключения (--dry-run, ничего не изменено):": "Switch plan (--dry-run, nothing changed):",
+    "Режим {mode}:": "The {mode} mode:",
+    "Режим {mode} уже стоит, ничего не изменено.": "The {mode} mode is already on, nothing changed.",
     "Режим указывается только с командой mode: setup.sh mode classic|native":
         "A mode goes only with the mode command: setup.sh mode classic|native",
     "Файлов сетапа: {count}; MCP: ": "Setup files: {count}; MCP: ",

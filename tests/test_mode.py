@@ -4,6 +4,7 @@ own tooling, native/), switched by `setup.sh mode` and the /mode skill."""
 from __future__ import annotations
 
 import dataclasses
+import fnmatch
 import json
 import re
 import sys
@@ -16,7 +17,10 @@ from test_installer import FOREIGN_RULES, REPOSITORY, InstallerBase  # noqa: E40
 from test_support import HermeticTest  # noqa: E402
 
 from ml_setup import cli  # noqa: E402
+from ml_setup import profile as profile_module  # noqa: E402
+from ml_setup.ledger import Journal, Ledger  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
+from ml_setup.steps import SetupStopped  # noqa: E402
 
 NATIVE_DENY = json.loads((REPOSITORY / "native" / "settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
 
@@ -49,8 +53,9 @@ class ModeInstallTest(InstallerBase):
         self.assertIn("their-stop-hook", self.hook_commands(self.settings()))
         for rule in NATIVE_DENY:
             self.assertIn(rule, self.settings()["permissions"]["deny"])
-        self.assertTrue(self.runner.ran("plugin", "uninstall", "task-pane@ml-setup"))
-        self.assertTrue(self.runner.ran("plugin", "uninstall", "bg-watch@ml-setup"))
+        self.assertEqual(self.settings()["enabledPlugins"]["task-pane@ml-setup"], False)
+        self.assertEqual(self.settings()["enabledPlugins"]["bg-watch@ml-setup"], False)
+        self.assertFalse(self.runner.ran("plugin", "uninstall"), "turned off, not removed")
         self.assertEqual(self.read(".codex/AGENTS.md"), agents, "Codex stays classic")
 
         self.install(self.classic)
@@ -73,6 +78,54 @@ class ModeInstallTest(InstallerBase):
         self.install(self.native)
         self.assertIn(theirs["command"], self.hook_commands(self.settings()))
 
+    def test_a_hook_a_layer_supersedes_comes_back_in_native(self):
+        old = {"type": "command", "command": f"/usr/bin/python3 -I -S {self.home}/.claude/hooks/old_workplace_guard.py"}
+        settings = json.loads(self.read(".claude/settings.json"))
+        settings["hooks"]["PreToolUse"] = [{"matcher": "", "hooks": [old]}]
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        workplace = self.profile(["claude"], workplace=True)
+        self.install(workplace)
+        self.assertNotIn(old["command"], self.hook_commands(self.settings()))
+        self.install(dataclasses.replace(workplace, mode="native"))
+        self.assertIn(old["command"], self.hook_commands(self.settings()))
+
+    def test_a_switch_killed_at_the_settings_write_is_finished_by_the_next_run(self):
+        self.install(self.classic)
+        real = Journal.write_text
+
+        def killed(journal, path, text):
+            if path.name == "settings.json":
+                raise KeyboardInterrupt
+            real(journal, path, text)
+
+        with mock.patch.object(Journal, "write_text", killed), self.assertRaises((SetupStopped, KeyboardInterrupt)):
+            self.install(self.native)
+        self.ledger = Ledger.load(self.layout.config_dir)
+        self.install(self.native)
+        self.assertEqual(self.setup_hooks(), [])
+        self.install(self.classic)
+        self.ledger = Ledger.load(self.layout.config_dir)
+        with mock.patch.object(Journal, "write_text", killed), self.assertRaises((SetupStopped, KeyboardInterrupt)):
+            self.install(self.native)
+        self.ledger = Ledger.load(self.layout.config_dir)
+        self.install(self.classic)
+        self.assertNotIn("deny", self.settings()["permissions"], "the native denies are still on record")
+
+    def test_native_turns_the_plugins_off_also_when_the_plugin_step_is_skipped(self):
+        self.install(self.classic)
+        self.install(dataclasses.replace(self.native, skipped_steps=["plugins"]))
+        self.assertEqual(self.settings()["enabledPlugins"]["task-pane@ml-setup"], False)
+
+    def test_classic_puts_back_a_plugin_the_person_turned_off(self):
+        self.install(self.classic)
+        settings = self.settings()
+        settings["enabledPlugins"]["bg-watch@ml-setup"] = False
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.install(self.native)
+        self.install(self.classic)
+        self.assertEqual(self.settings()["enabledPlugins"]["bg-watch@ml-setup"], False)
+        self.assertEqual(self.settings()["enabledPlugins"]["task-pane@ml-setup"], True)
+
     def test_uninstall_after_native_leaves_nothing_of_it(self):
         self.install(self.native)
         self.uninstall()
@@ -89,9 +142,31 @@ class ModeInstallTest(InstallerBase):
     def test_the_mode_skill_is_installed_for_claude_with_this_setup_command(self):
         self.install(self.classic)
         skill = self.read(".claude/skills/mode/SKILL.md")
-        self.assertIn(str(REPOSITORY / "setup.sh"), skill)
+        self.assertIn(profile_module.setup_command(), skill)
         self.assertNotIn("{{", skill)
         self.assertFalse((self.home / ".codex/skills/mode").exists())
+
+
+class SetupCommandTest(HermeticTest):
+    def test_each_system_calls_its_own_script(self):
+        with mock.patch.object(profile_module.sys, "platform", "win32"):
+            self.assertIn("powershell", profile_module.setup_command())
+            self.assertIn("/setup.ps1", profile_module.setup_command())
+        with mock.patch.object(profile_module.sys, "platform", "darwin"):
+            self.assertTrue(profile_module.setup_command().endswith("/setup.sh"))
+
+
+class NativePermissionsTest(HermeticTest):
+    def denied(self, command: str) -> bool:
+        return any(fnmatch.fnmatchcase(command, rule[len("Bash("):-1]) for rule in NATIVE_DENY)
+
+    def test_pushes_to_main_and_force_pushes_are_denied(self):
+        for command in ("git push origin main", "git push -u origin main", "git push origin main --tags",
+                        "git push origin HEAD:main", "git push origin topic --force-with-lease", "git push -f origin topic",
+                        "git push origin topic -f", "git push origin +topic"):
+            self.assertTrue(self.denied(command), command)
+        for command in ("git push -u origin topic", "git push origin feature/main-menu", "git push"):
+            self.assertFalse(self.denied(command), command)
 
 
 class ModeProfileTest(HermeticTest):
@@ -117,40 +192,63 @@ class ModeRulesTest(HermeticTest):
 
 
 class ModeCommandTest(InstallerBase):
-    def command(self, *arguments: str) -> cli.SetupCommand:
-        options = cli.parse(["mode", *arguments])
-        with mock.patch.object(cli.OsLayout, "current", return_value=self.layout):
-            return cli.SetupCommand(options)
+    """`setup.sh mode` through cli.main, with the fake runner and environment of the installer tests."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(cli.OsLayout, "current", return_value=self.layout))
+        self.enterContext(mock.patch.object(cli.Environment, "detect", return_value=self.environment()))
+        self.enterContext(mock.patch.object(cli, "CommandRunner", return_value=self.runner))
+        self.addCleanup(cli.close_logging)
+
+    def setup(self, profile: Profile) -> None:
+        self.install(profile)
+        profile.save(self.layout.config_dir)
+        self.ledger.save(self.layout.config_dir)
+
+    def mode(self, *arguments: str) -> int:
+        with mock.patch("builtins.print"), mock.patch.object(cli.ConsolePrompter, "show"):
+            return cli.main(["mode", *arguments])
 
     def test_the_command_takes_only_the_two_modes(self):
         self.assertEqual(cli.parse(["mode", "native"]).target, "native")
         with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
             cli.parse(["mode", "fast"])
+        self.assertNotEqual(self.mode(), 0, "mode needs a target")
 
-    def test_without_a_setup_it_refuses_and_writes_nothing(self):
-        command = self.command("native")
-        with mock.patch.object(command.prompter, "show") as show:
-            self.assertEqual(command.mode(), 1)
-        self.assertIn("еще не ставился", show.call_args.args[0])
+    def test_without_a_setup_it_refuses_and_writes_no_profile(self):
+        self.assertEqual(self.mode("native"), 1)
         self.assertFalse((self.layout.config_dir / Profile.FILE).exists())
 
-    def test_it_keeps_the_mode_and_applies_the_setup_without_questions(self):
-        self.profile(["claude"], workplace=False).save(self.layout.config_dir)
-        command = self.command("native")
-        with mock.patch.object(cli.SetupCommand, "install", autospec=True, return_value=0) as install:
-            self.assertEqual(command.mode(), 0)
-        self.assertEqual(Profile.load(self.layout.config_dir).mode, "native")
-        applied = install.call_args.args[0]
-        self.assertTrue(applied.options.yes)
-        self.assertIsInstance(applied.prompter, cli.AnswersPrompter)
-        self.assertEqual(applied.previous.mode, "native")
+    def test_it_switches_the_mode_and_keeps_the_rest_as_it_was(self):
+        self.runner.which = lambda name: "/usr/bin/gopls" if name == "gopls" else None
+        self.setup(self.profile(["claude", "codex"], workplace=False))
+        self.runner.which = lambda name: None  # Claude Code's own PATH may not see gopls
+        skill = self.home / ".codex/skills/review-pr/SKILL.md"
+        skill.write_text("my own notes", encoding="utf-8")
+        settings = self.settings()
+        settings["modelSettings"]["claude-opus-5-5"]["effortLevel"] = "medium"
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
 
-    def test_a_dry_run_keeps_the_profile_as_it_is(self):
-        self.profile(["claude"], workplace=False).save(self.layout.config_dir)
-        command = self.command("native", "--dry-run")
-        with mock.patch.object(cli.SetupCommand, "install", autospec=True, return_value=0):
-            command.mode()
-        self.assertEqual(Profile.load(self.layout.config_dir).mode, "classic")
+        self.assertEqual(self.mode("native"), 0)
+        self.assertEqual(Profile.load(self.layout.config_dir).mode, "native")
+        self.assertIn("встроенные средства Claude Code", self.read(".claude/CLAUDE.md"))
+        self.assertEqual(skill.read_text(encoding="utf-8"), "my own notes")
+        self.assertEqual(self.settings()["modelSettings"]["claude-opus-5-5"]["effortLevel"], "medium")
+        self.assertIn("gopls-lsp@claude-plugins-official", self.settings()["enabledPlugins"])
+        self.assertFalse(self.runner.ran("plugin", "uninstall"))
+
+        self.assertEqual(self.mode("classic"), 0)
+        self.assertIn("phase_context.py", self.read(".claude/CLAUDE.md"))
+        self.assertEqual(self.settings()["modelSettings"]["claude-opus-5-5"]["effortLevel"], "medium")
+
+    def test_a_dry_run_changes_nothing(self):
+        self.setup(self.profile(["claude"], workplace=False))
+        before = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file() and path.name != "setup.log"}
+        self.runner.dry_run = True  # what cli builds for --dry-run; the patched constructor hands out this runner
+        self.assertEqual(self.mode("native", "--dry-run"), 0)
+        after = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file() and path.name != "setup.log"}
+        self.assertEqual(after, before)
 
 
 if __name__ == "__main__":

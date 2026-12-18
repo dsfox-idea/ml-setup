@@ -28,7 +28,7 @@ with a dash).
 | Edit gate (`task_gate.py`: no edit before an approved plan) | permissions `ask` on Edit/Write | partial: asks per edit, does not know about the plan | gate code, at the price of prompts |
 | `review_evidence.py publish` (tests on HEAD and base, review, rounds, backlog, PR) | `/code-review`, `/security-review`, `/simplify`, `gh` | partial: review yes; tests on the base, receipts, round limits, backlog filing are prose only | most of `review_evidence.py` if the bench shows equal outcomes |
 | Independent reviewer on another model (Codex) | `/code-review` runs on the author's model | none | — |
-| Review gate (`review_gate.py`: no push to main, no `gh pr merge`) | permissions `deny`/`ask` in `native/settings.json` | full for plain commands; wrappers and `gh api` writes are not caught | `review_gate.py` for simple cases |
+| Review gate (`review_gate.py`: no push to main, no `gh pr merge`) | permissions `deny`/`ask` in `native/settings.json` | partial: named pushes to main/master and force pushes are denied; a bare `git push` from main (patterns do not see the current branch), wrappers and `gh api` writes are not caught | `review_gate.py` for simple cases |
 | `/review-pr` | `/code-review <PR>` | full for GitHub | `review_pr.py` |
 | task-pane | built-in task list | full for the list; no StateM node, no reminder | task-pane plugin |
 | bg-watch | built-in background task notifications | full since bg-watch 0.2.0 tracks events only | bg-watch plugin |

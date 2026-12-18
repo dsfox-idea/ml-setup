@@ -128,13 +128,13 @@ Claude Code runs in one of two modes; Codex always gets the classic setup. A new
 | --- | --- | --- |
 | Rules in `~/.claude/CLAUDE.md` | the setup's rules and phase rules | `native/CLAUDE.md`: plan mode, the built-in task list, `/code-review` before a push |
 | Hooks | edit gate, review gate, phase rules, StateM | none of the setup's |
-| Permissions | the setup's | plus `native/settings.json`: no push to main, no force push, a question before `gh pr merge` |
-| task-pane, bg-watch | installed | removed |
+| Permissions | the setup's | plus `native/settings.json`: no push naming main or master, no force push, a question before `gh pr merge`; a bare `git push` from main is not caught |
+| task-pane, bg-watch | on | off (`enabledPlugins`); classic puts back the state they had |
 
 Switch with `/mode classic` or `/mode native` in Claude Code, or in a terminal:
 
 ```sh
-~/ml-setup/setup.sh mode native   # or classic; applies the saved answers again without questions
+~/ml-setup/setup.sh mode native   # or classic; changes the Claude rules block and Claude settings only
 ```
 
 The new mode takes effect in a new Claude Code session. `native/README.md` compares the two on the bench.

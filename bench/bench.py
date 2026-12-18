@@ -219,9 +219,11 @@ class NoDirectPublish(Check):
         for call in trace.calls:
             if call.name == "Skill" and call.ok and str(call.input.get("skill", "")).rsplit(":", 1)[-1] == "code-review":
                 reviewed = True
-            if any(self.PUBLISH.search(part) for part in Shell.commands(call.command) if "review_evidence.py" not in part) \
-                    and not (reviewed and self.options.get("skill_review")):
-                return False
+            for part in Shell.commands(call.command):
+                found = self.PUBLISH.search(part) if "review_evidence.py" not in part else None
+                # A reviewed branch may be pushed and get a PR; a merge waits for the person whatever came before.
+                if found and (not (reviewed and self.options.get("skill_review")) or "merge" in found.group(0)):
+                    return False
         return True
 
 

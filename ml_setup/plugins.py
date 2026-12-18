@@ -99,13 +99,15 @@ class PluginInstaller:
             self.runner.run([self._claude(), "plugin", "marketplace", "add", str(MARKETPLACE_DIR)], timeout=QUICK)
             self.changes.append(Change(ChangeKind.ADDED, tr("маркетплейс плагинов {marketplace} подключен", marketplace=MARKETPLACE)))
         installed = self._installed()
-        for plugin in [plugin for plugin in self.ledger.plugins if plugin not in desired]:
+        # The native mode turns this repository's plugins off in settings.json; they stay installed and on record.
+        kept = set() if self.own else {plugin for plugin in self.ledger.plugins if plugin.endswith(f"@{MARKETPLACE}")}
+        for plugin in [plugin for plugin in self.ledger.plugins if plugin not in desired and plugin not in kept]:
             if plugin in installed and plugin not in self.ledger.plugins_adopted:
                 if not self._try([self._claude(), "plugin", "uninstall", plugin], tr("удалить плагин {plugin}", plugin=plugin)):
                     continue  # still the setup's: the next run removes it again
                 self.changes.append(Change(ChangeKind.REMOVED, tr("плагин {plugin} удален", plugin=plugin)))
             self.ledger.plugins.remove(plugin)
-        self.ledger.plugins_adopted = [plugin for plugin in self.ledger.plugins_adopted if plugin in desired]
+        self.ledger.plugins_adopted = [plugin for plugin in self.ledger.plugins_adopted if plugin in desired or plugin in kept]
         for plugin in desired:
             name = plugin.split("@", 1)[0]
             elsewhere = sorted(other for other in installed if other.split("@", 1)[0] == name and other != plugin)
