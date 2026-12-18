@@ -39,14 +39,14 @@ PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "-
 
 def history_rewrite(command: str, cwd: Path, protected=None) -> str | None:
     """The PUB-2 command a line runs (rewriting history or dropping uncommitted work): git commit --amend,
-    reset --hard, push --force, and the forms of checkout, switch, restore, clean and stash that throw away changes.
-    Only the person runs them, after asking for them."""
+    reset --hard, push --force, and every form of checkout, switch, restore, clean and stash the gate cannot show to be
+    harmless. Only the person runs them, after asking for them."""
     protected = protected or ProtectedBranches()
+    switched = False  # an earlier command of the line may have moved HEAD: the current branch is no longer known
     for words, directory in ShellCommand(command).launched(cwd, {"git"}):
-        subcommand, directory = git_subcommand(words, directory)
+        subcommand, rest, directory = git_arguments(words, directory)
         if subcommand is None:
             continue
-        rest = words[words.index(subcommand) + 1:]
         if subcommand == "commit" and "--amend" in rest:
             return "commit --amend"
         if subcommand == "reset" and "--hard" in rest:
@@ -54,51 +54,75 @@ def history_rewrite(command: str, cwd: Path, protected=None) -> str | None:
         if subcommand == "push" and any(word in ("-f", "--force") or word.startswith("--force-with-lease")
                                         or word.startswith("+") for word in rest):
             return "push --force"
-        dropped = dropped_work(subcommand, rest, directory, protected)
+        dropped = dropped_work(subcommand, rest, directory, protected, switched)
         if dropped:
             return dropped
+        switched = switched or subcommand in ("checkout", "switch")
     return None
 
 
-def short_flags(rest: list[str]) -> str:
-    """The letters of every bundled short option (`-xfd` -> "xfd")."""
-    return "".join(word[1:] for word in rest if word.startswith("-") and not word.startswith("--"))
+SWITCH_FLAGS = {"-q", "--quiet", "-t", "--track", "--no-track", "--detach", "--guess", "--no-guess"}
+CREATE_OPTIONS = {"-b", "-B", "-c", "-C", "--create", "--force-create", "--orphan"}
+RESTORE_FLAGS = {"--staged", "-S", "-q", "--quiet"}
 
 
-def dropped_work(subcommand: str, rest: list[str], directory: Path, protected) -> str | None:
-    """The git command that throws away uncommitted changes, named; None for its harmless forms (a dry run, the
-    index only, another revision's file, a branch switch that keeps the changes)."""
+def opaque(word: str) -> bool:
+    """A word the shell or git expands later (a substitution or a pathspec pattern): what it names is unknown."""
+    return unresolved(word) or any(mark in word for mark in "*?[")
+
+
+def dropped_work(subcommand: str, rest: list[str], directory: Path, protected, switched: bool = False) -> str | None:
+    """The git command that may throw away uncommitted changes, named; None only for the forms the line shows to be
+    harmless: a branch switch, a file from another local branch, the index only, a dry run, a stash kept. Anything
+    else is refused: an exact parse of git's options keeps missing forms (bundled flags, values, abbreviations)."""
     if subcommand == "stash":
         return f"stash {rest[0]}" if rest[:1] in (["drop"], ["clear"]) else None
-    if subcommand == "clean":
-        return None if "--dry-run" in rest or "n" in short_flags(rest) else "clean"
+    if subcommand not in ("checkout", "switch", "restore", "clean"):
+        return None
+    if any(opaque(word) for word in rest):
+        return subcommand
+    separated = "--" in rest
+    options = rest[:rest.index("--")] if separated else rest
+    after = rest[rest.index("--") + 1:] if separated else []
+    flags = [word for word in options if word.startswith("-")]
     if subcommand == "restore":
-        staged = "--staged" in rest or "S" in short_flags(rest)
-        worktree = "--worktree" in rest or "W" in short_flags(rest)
-        return None if staged and not worktree else "restore"
-    if subcommand not in ("checkout", "switch"):
+        return None if flags and set(flags) <= RESTORE_FLAGS and {"--staged", "-S"} & set(flags) else "restore"
+    if subcommand == "clean":
+        return None if {"-n", "--dry-run"} & set(flags) and "--no-dry-run" not in flags else "clean"
+    names, creating, index = [], False, 0
+    while index < len(options):
+        word = options[index]
+        if word in CREATE_OPTIONS:
+            creating, index = True, index + 2
+        elif (word.split("=", 1)[0] in CREATE_OPTIONS and "=" in word) \
+                or (word[:2] in CREATE_OPTIONS and len(word) > 2 and not word.startswith("--")):
+            creating, index = True, index + 1  # --create=x, -bx
+        elif word in SWITCH_FLAGS or word.startswith("--track="):
+            index += 1
+        elif word.startswith("-"):
+            return subcommand  # -f, --discard-changes, --conflict, --pathspec-from-file, a bundle like -qf, ...
+        else:
+            names, index = names + [word], index + 1
+    if subcommand == "switch" or creating:
+        return None if not separated and len(names) <= 1 else subcommand
+    if separated or len(names) > 1:
+        # `checkout <branch> -- <paths>` or `checkout <branch> <paths>`: a file from another local branch (#52)
+        shaped = (len(names) == 1 and bool(after)) if separated else len(names) >= 2
+        revision = names[0] if names else ""
+        current = protected.current(directory)
+        other_branch = (shaped and not switched and plain_branch(revision) and current is not None
+                        and revision != current and protected.local_branch(directory, revision))
+        return None if other_branch else "checkout <paths>"
+    if not names or protected.local_branch(directory, names[0]):
         return None
-    if "-f" in rest or "--force" in rest or "--discard-changes" in rest:
-        return f"{subcommand} --force"
-    if subcommand == "switch" or any(word in LineState.CREATES or word.split("=", 1)[0] in LineState.CREATES
-                                     or (word[:2] in LineState.CREATES and not word.startswith("--")) for word in rest):
-        return None
-
-    def current(revision: str) -> bool:
-        # The checked-out revision restores the file as committed: the same as `git checkout -- <paths>`.
-        return revision in ("HEAD", "@") or revision == protected.current(directory)
-
-    if "--" in rest:
-        names = [word for word in rest[:rest.index("--")] if not word.startswith("-")]
-        paths = rest[rest.index("--") + 1:]
-        return "checkout -- <paths>" if paths and (not names or current(names[0])) else None
-    names = [word for word in rest if not word.startswith("-")]
-    if len(names) > 1:
-        return "checkout <paths>" if current(names[0]) else None
-    if names and not protected.branch_exists(directory, names[0]) \
-            and (names[0] == "." or os.path.lexists(directory / names[0])):
+    if names[0] == "." or os.path.lexists(directory / names[0]):
         return "checkout <path>"
-    return None
+    return None  # a tag, a commit or a remote branch: a switch carries the changes over or stops
+
+
+def plain_branch(name: str) -> bool:
+    """A short branch name, not HEAD, a full ref or a revision expression that may resolve to the current branch."""
+    return name != "HEAD" and not name.startswith("refs/") and not any(mark in name for mark in "@~^:")
 
 
 EVIDENCE_MARKS = ("review-gate/", "review-gate\\", "approvals.json", "no-spec.json")
@@ -143,6 +167,13 @@ def published_branch_push(command: str, cwd: Path) -> str | None:
 
 def git_subcommand(words: list[str], directory: Path) -> tuple[str | None, Path]:
     """`git -C dir -c k=v push ...` -> ("push", dir)."""
+    subcommand, _rest, directory = git_arguments(words, directory)
+    return subcommand, directory
+
+
+def git_arguments(words: list[str], directory: Path) -> tuple[str | None, list[str], Path]:
+    """`git -C dir -c k=v push origin x` -> ("push", ["origin", "x"], dir): the arguments from the same parse that
+    reads -C, so a directory named like the subcommand is not taken for it."""
     index = 1
     while index < len(words) and words[index].startswith("-"):
         option = words[index]
@@ -153,7 +184,9 @@ def git_subcommand(words: list[str], directory: Path) -> tuple[str | None, Path]
             index += 2
         else:
             index += 1
-    return (words[index] if index < len(words) else None), directory
+    if index >= len(words):
+        return None, [], directory
+    return words[index], words[index + 1:], directory
 
 
 DIRECT_PUSH_TOPIC = "agent-direct-push"
@@ -262,6 +295,9 @@ class ProtectedBranches:
     def root(self, directory: Path) -> str:
         """One key per working copy: the top level, or the normalized path outside a repository."""
         return self._git(directory, ["rev-parse", "--show-toplevel"]) or os.path.normpath(str(directory))
+
+    def local_branch(self, directory: Path, name: str) -> bool:
+        return self._git(directory, ["show-ref", "--verify", "--quiet", f"refs/heads/{name}"]) is not None
 
     def branch_exists(self, directory: Path, name: str) -> bool:
         """A local branch, or a remote-tracking one that `git checkout <name>` turns into a local branch."""

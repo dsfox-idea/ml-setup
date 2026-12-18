@@ -53,6 +53,9 @@ class Branches:
     def branch_exists(self, directory: Path, name: str) -> bool:
         return name in self.local
 
+    def local_branch(self, directory: Path, name: str) -> bool:
+        return name in self.local
+
     def push_remote(self, directory: Path, branch: str | None) -> str:
         return "origin"
 
@@ -138,16 +141,26 @@ class ReviewGateTest(HermeticTest):
             (Path(folder) / "a.py").write_text("x")
             for command in ("git checkout HEAD -- a.py", "git checkout @ -- a.py", "git checkout feature -- a.py",
                             "git checkout HEAD a.py", "git checkout .", "git -C sub checkout .", "sh -c 'git checkout .'",
-                            f"git -C {folder} checkout a.py", "git checkout -f main", "git checkout --force",
+                            f"git -C {shlex.quote(Path(folder).as_posix())} checkout a.py", "git checkout -f main", "git checkout --force",
                             "git switch -f main", "git switch --discard-changes main", "git restore a.py",
                             "git restore --worktree a.py", "git restore --staged --worktree a.py", "git restore -SW a.py",
                             "git restore --source=HEAD~1 a.py", "git clean -fd", "git clean -f", "git clean -xfd",
-                            "git stash drop", "git stash drop stash@{1}", "git stash clear", "cd x && git stash clear"):
+                            "git stash drop", "git stash drop stash@{1}", "git stash clear", "cd x && git stash clear",
+                            # round 1 of the review: bundles, option values, patterns, substitutions, lists from files,
+                            # a branch switched earlier in the line, full refs, a directory named like a subcommand
+                            "git checkout a.py b.py", "git switch -qf fix", "git checkout -qf fix", "git clean -fd -e.env",
+                            "git restore -sSTABLE a.py", 'git checkout "*.py"', 'file=a.py && git checkout "$file"',
+                            "git checkout --pathspec-from-file=paths", "git checkout --conflict merge -- a.py",
+                            "git switch -c topic && git checkout topic -- a.py", "git checkout fix && git checkout main -- a.txt",
+                            "git checkout refs/heads/main -- a.py", "git checkout main~0 -- a.py", "git -C stash stash drop",
+                            "git clean -nfd", "git clean -fd --dry-run --no-dry-run", "git restore --staged --work a.py",
+                            "git switch --discard fix", "git checkout -- -backup", "git restore --no-staged a.py"):
                 with self.subTest(command=command):
                     reason = self.decide(command)["hookSpecificOutput"]["permissionDecisionReason"]
                     self.assertIn("PUB-2", reason)
-        for command in ("git restore --staged a.py", "git restore -S a.py", "git clean -n", "git clean --dry-run -d",
-                        "git clean -nfd", "git checkout main", "git checkout -b x", "git checkout -b x main",
+        for command in ("git restore --staged a.py", "git restore -S a.py", "git restore --staged -- a.py", "git clean -n",
+                        "git clean --dry-run -d", "git clean -n -d", "git checkout main", "git checkout -b x",
+                        "git checkout -b x main", "git checkout --track origin/x", "git checkout -q fix",
                         "git switch fix", "git switch -c y", "git stash", "git stash pop", "git stash list",
                         "git checkout main -- a.txt", "git checkout fix a.txt", "git checkout v1.2"):
             with self.subTest(command=command):
