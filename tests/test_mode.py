@@ -109,7 +109,7 @@ class ModeInstallTest(InstallerBase):
             self.install(self.native)
         self.ledger = Ledger.load(self.layout.config_dir)
         self.install(self.classic)
-        self.assertNotIn("deny", self.settings()["permissions"], "the native denies are still on record")
+        self.assertFalse(set(NATIVE_DENY) & set(self.settings()["permissions"]["deny"]), "the native denies are still on record")
 
     def test_native_turns_the_plugins_off_also_when_the_plugin_step_is_skipped(self):
         self.install(self.classic)
@@ -125,6 +125,19 @@ class ModeInstallTest(InstallerBase):
         self.install(self.classic)
         self.assertEqual(self.settings()["enabledPlugins"]["bg-watch@ml-setup"], False)
         self.assertEqual(self.settings()["enabledPlugins"]["task-pane@ml-setup"], True)
+
+    def test_secret_files_are_closed_to_reads_in_both_modes(self):
+        settings = json.loads(self.read(".claude/settings.json"))
+        settings["permissions"] = {"deny": ["Read(./private/**)"]}
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        for profile in (self.classic, self.native):
+            self.install(profile)
+            deny = self.settings()["permissions"]["deny"]
+            for rule in ("Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(.env)", "Read(.env.local)"):
+                self.assertIn(rule, deny, profile.mode)
+            self.assertNotIn("Read(.env.example)", deny)
+        self.uninstall()
+        self.assertEqual(self.settings()["permissions"]["deny"], ["Read(./private/**)"], "the person's own rule stays")
 
     def test_uninstall_after_native_leaves_nothing_of_it(self):
         self.install(self.native)
@@ -184,6 +197,14 @@ class ModeProfileTest(HermeticTest):
 
 class ModeRulesTest(HermeticTest):
     NUMBER = re.compile(r"^(\d+)\. ", re.M)
+
+    def test_rule_12_reads_key_names_through_the_helper_everywhere(self):
+        for path in ("layers/core/rules/core.md", "layers/core/rules/core.en.md", "layers/core/rules/codex.md",
+                     "layers/core/rules/codex.en.md", "native/CLAUDE.md", "native/CLAUDE.en.md"):
+            rule = next(line for line in (REPOSITORY / path).read_text(encoding="utf-8").splitlines() if line.startswith("12. "))
+            with self.subTest(path=path):
+                self.assertIn("env_keys.py", rule)
+                self.assertIn("/.codex/hooks/" if "codex" in path else "/.claude/hooks/", rule)
 
     def test_the_english_native_rules_carry_the_same_rules(self):
         russian = (REPOSITORY / "native" / "CLAUDE.md").read_text(encoding="utf-8")

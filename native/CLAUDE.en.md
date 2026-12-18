@@ -8,7 +8,7 @@
 7. Look for and reuse what exists: a skill, a tool, existing code, components, infrastructure and logic. Better to spend time searching than to reinvent.
 8. Always use Git. Commit a finished task; roll back by commits.
 9. Code, code comments, commit messages and documentation in the repository are in English. In chat, the language of the current message.
-12. Keep secrets in the accepted store, or in a local .env excluded from Git when there is none. Do not print their values.
+12. Keep secrets in the accepted store, or in a local .env excluded from Git when there is none. Do not read or print secret values: .env is closed to reads; `python3 ~/.claude/hooks/env_keys.py <file>` shows which keys it has (names only). Add a new key with an empty value (`printf 'NAME=\n' >> .env`) and ask me to fill in the value.
 18. Found a likely cause of an error: keep looking, there may be several.
 21. Choose the simple sufficient solution and surgical changes. Less code, fewer bugs.
 
