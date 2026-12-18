@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import re
@@ -36,7 +37,18 @@ LOGIN_HINTS = {"claude": "claude auth login", "codex": "codex login", "gh": "gh 
 LOGIN_TITLES = {**AGENT_TITLES, "gh": "GitHub CLI"}
 # Run after the report of the main part: the sign-ins, and the GitHub MCP server that needs the GitHub one.
 LATE_STEPS = ("logins", "github_mcp")
-NATIVE = MCP_REPOSITORY / "native"  # the native mode: Claude Code's own tooling instead of the setup's rules and hooks
+NATIVE = MCP_REPOSITORY / "native"
+PACKAGE_PARTS = ("layers", "native", "plugins", "mcp", "ml_setup")
+
+
+def package_digest() -> str:
+    """One hash of everything an install reads from this package: any change asks for an install before a switch."""
+    hasher = hashlib.sha256()
+    for part in PACKAGE_PARTS:
+        for path in sorted((MCP_REPOSITORY / part).rglob("*")):
+            if path.is_file() and "__pycache__" not in path.parts:
+                hasher.update(path.relative_to(MCP_REPOSITORY).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
+    return hasher.hexdigest()  # the native mode: Claude Code's own tooling instead of the setup's rules and hooks
 
 
 MCP_CHANGE = re.compile(r"^(\w+): MCP (\S+) ")
@@ -187,10 +199,13 @@ class Installer:
         if between is not None and "logins" not in profile.skipped_steps and self._pending_logins(profile):
             between(results)
         try:
-            return results + runner.run_all(late)
+            results = results + runner.run_all(late)
         except SetupStopped as stop:
             stop.results = results + stop.results
             raise
+        if not self.runner.dry_run:
+            self.ledger.package = package_digest()
+        return results
 
     def _installing(self, action) -> list[str]:
         """Runs `action`; every program that appeared meanwhile is a change, also when `action` fails later."""
@@ -635,14 +650,6 @@ class Installer:
         record.clear()
         record.update(after[2])
         self.journal.save()  # the file is written: the record says so before anything else can stop the run
-
-    def stale_files(self, profile: Profile, stack: LayerStack) -> list[Path]:
-        """Files this package would install that the last install did not write as they are now: the package changed
-        since. Compared with the install's record, not the disk, so a file the person edited is not stale."""
-        renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
-        adopted = set(self.ledger.adopted_files)
-        return sorted(path for path, data in stack.files(self.layout, renderer, profile.agents).items()
-                      if str(path) not in adopted and self.ledger.files.get(str(path)) != digest(data))
 
     def switch(self, profile: Profile, stack: LayerStack) -> list[str]:
         """The mode alone: the Claude rules block and Claude's settings (hooks, permissions, the setup's plugins on or

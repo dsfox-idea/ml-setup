@@ -16,34 +16,22 @@ KEY = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def closes(text: str, quote: str) -> bool:
-    """`text` holds the closing `quote` (a backslash escapes it inside double quotes)."""
-    escaped = False
-    for character in text:
-        if escaped:
-            escaped = False
-        elif character == "\\" and quote == '"':
-            escaped = True
-        elif character == quote:
-            return True
-    return False
+class MultiLine(Exception):
+    """A quoted value goes on past its line: where it ends is not told, so nothing after it is read."""
 
 
 def names(text: str) -> list[str]:
-    """Key names; the lines of a quoted value that goes on over several lines are part of the value, not keys."""
-    found, open_quote = [], None
+    """Key names; stops (MultiLine, with the names so far) at a quoted value that does not close on its line."""
+    found = []
     for line in text.splitlines():
-        if open_quote:
-            if closes(line, open_quote):
-                open_quote = None
-            continue
         match = KEY.match(line)
         if not match:
             continue
         found.append(match.group(1))
-        value = line[match.end():].lstrip()
-        if value[:1] in ("'", '"') and not closes(value[1:], value[0]):
-            open_quote = value[0]
+        value = line[match.end():].strip()
+        quote = value[:1]
+        if quote in ("'", '"') and (len(value) < 2 or not value.endswith(quote) or value.endswith("\\" + quote)):
+            raise MultiLine(found)
     return found
 
 
@@ -56,7 +44,12 @@ def add(name: str, path: Path) -> int:
     except OSError:
         print(f"no readable file {path}")
         return 1
-    if name in names(text):
+    try:
+        present = names(text)
+    except MultiLine:
+        print(f"{path} has a value over several lines: add {name}= yourself or ask the person to")
+        return 3
+    if name in present:
         print(f"{name} is in {path} already")
         return 0
     with path.open("a", encoding="utf-8") as file:
@@ -77,8 +70,15 @@ def main(arguments: list[str]) -> int:
     except OSError:
         print(f"no readable file {path}")
         return 1
-    for name in names(text):
+    try:
+        found, stopped = names(text), False
+    except MultiLine as error:
+        found, stopped = error.args[0], True
+    for name in found:
         print(name)
+    if stopped:
+        print("(a value over several lines follows: the rest is not shown)")
+        return 3
     return 0
 
 

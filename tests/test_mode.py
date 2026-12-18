@@ -332,8 +332,8 @@ class ModeCommandTest(InstallerBase):
     def test_a_package_updated_since_the_install_is_installed_first(self):
         self.setup(self.profile(["claude"], workplace=False))
         rules = self.read(".claude/CLAUDE.md")
-        helper = str(self.home / ".claude/hooks/env_keys.py")
-        self.ledger.files.pop(helper)  # the installed version did not have the file yet
+        self.assertTrue(self.ledger.package, "an install records the package it came from")
+        self.ledger.package = "an older package"
         self.ledger.save(self.layout.config_dir)
         self.assertEqual(self.mode("native"), 1)
         self.assertEqual(Profile.load(self.layout.config_dir).mode, "classic")

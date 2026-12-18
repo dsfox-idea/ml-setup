@@ -26,7 +26,7 @@ from pathlib import Path
 
 from .detect import Environment
 from .i18n import Language, tr
-from .installer import STEP_TITLES, Installer
+from .installer import STEP_TITLES, Installer, package_digest
 from .layers import Layer, LayerError, LayerStack
 from .ledger import Ledger
 from .mcp import McpCatalog
@@ -232,10 +232,8 @@ class SetupCommand:
         installer = Installer(Environment.detect(self.layout, self.runner), self.runner, AnswersPrompter({}), self.ledger)
         stack = self.stack(profile)
         # The mode's rules may need files of this package version (env_keys.py): an older install is updated first.
-        stale = installer.stale_files(profile, stack)
-        if stale:
-            self.prompter.show(tr("Пакет обновлен после последней установки (файлов: {count}, например {path}): сначала "
-                                  "запусти setup.sh, потом mode.", count=len(stale), path=stale[0]))
+        if self.ledger.package != package_digest():
+            self.prompter.show(tr("Пакет обновлен после последней установки: сначала запусти setup.sh, потом mode."))
             return 1
         profile.mode = target
         if not self.runner.dry_run:

@@ -35,6 +35,8 @@ class Ledger:
     plugins_adopted: list[str] = field(default_factory=list)
     marketplaces: list[str] = field(default_factory=list)
     created_paths: list[str] = field(default_factory=list)
+    # The package this install came from (installer.package_digest): `mode` asks for an install after an update.
+    package: str = ""
     # How the last install ended: {"status": "done" | "partial" | "stopped", "step": title}.
     last_run: dict = field(default_factory=dict)
     # An install got through once (done or partial): later runs, stopped or not, are not first installs.
