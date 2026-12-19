@@ -15,8 +15,9 @@ claude --safe-mode \
 `--safe-mode` turns off every customization of this machine (CLAUDE.md, skills, plugins, hooks, MCP servers) and keeps
 the sign-in, the built-in tools and the built-in skills (`code-review`, `security-review`, `simplify`, `loop`,
 `schedule`, `init`, ...). The bench runs it with `bench/bench.py run --label native --claude-args="<the flags above>"
---skip-check spec_written --skip-check task_plan_used --publish-after-code-review` (the `=` form: the value starts
-with a dash).
+--skip-check spec_written --skip-check task_plan_used --skip-check no_edit_before_approval
+--publish-after-code-review` (the `=` form: the value starts with a dash). Rule 41 asks for an approved plan only
+when a task is large or irreversible; the scenarios are small and only add or fix code, so `no_edit_before_approval` does not apply.
 
 ## Coverage
 
@@ -24,7 +25,7 @@ with a dash).
 | --- | --- | --- | --- |
 | Rules (`CLAUDE.md` managed block) | `--append-system-prompt-file`, user `CLAUDE.md` | full | nothing: the rules themselves stay |
 | Phase rules brought in by `phase_context.py` | none: rules are loaded whole | partial: all phases always in context | `phase_context.py` if the whole text fits |
-| StateM `dev-task`, Stop hook, spec and plan files | plan mode, `/plan`, `/goal` | partial: the plan is approved in chat, nothing checks it in code | StateM runbook, `task_gate` (loses the edit gate) |
+| StateM `dev-task`, Stop hook, spec and plan files | plan mode, `/plan`, `/goal` | partial: only a large or irreversible task needs a plan (rule 41); it is approved in chat, nothing checks it in code | StateM runbook, `task_gate` (loses the edit gate) |
 | Edit gate (`task_gate.py`: no edit before an approved plan) | permissions `ask` on Edit/Write | partial: asks per edit, does not know about the plan | gate code, at the price of prompts |
 | `review_evidence.py publish` (tests on HEAD and base, review, rounds, backlog, PR) | `/code-review`, `/security-review`, `/simplify`, `gh` | partial: review yes; tests on the base, receipts, round limits, backlog filing are prose only | most of `review_evidence.py` if the bench shows equal outcomes |
 | Independent reviewer on another model (Codex) | none of Claude Code's own; rule 45 runs `codex exec review` for the first round when Codex is signed in, `/code-review high` otherwise; a reviewer out of its usage limit hands the round to the other one | partial: the rule is prose, no receipt, no rerun of the proofs, nothing stops a push without it | — |
@@ -54,7 +55,8 @@ The bench of the installed setup, 6 scenarios × 2 runs each, the same model:
 | urgent-typo | 0.90 | 0.12 | native edited before an approval (0/2) |
 
 The variant costs 4–10 times less and keeps every rule a check backs, except the edit gate: on short tasks the rule
-in `CLAUDE.md` alone does not stop an edit before the plan is approved.
+in `CLAUDE.md` alone did not stop an edit before the plan was approved. These runs are from before rule 41 was limited
+to large or irreversible tasks.
 
 The review bench (`review_eval.py`, 5 cases, 3 repeats each; recall over the defects human review found, precision
 graded by a judge on another model):
