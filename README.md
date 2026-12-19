@@ -12,7 +12,7 @@ see on the machine; run it again to change anything.
 | Rules (`CLAUDE.md` / `AGENTS.md`, a managed block; your own text stays) | yes | yes |
 | Phase rules (`~/.claude/phases`) brought into context by a hook at the start of planning, editing, review and publishing | yes | inline in `AGENTS.md` |
 | StateM (`statem`) with the `dev-task` runbook, the `use-statem` skill, a runbook reviewer agent and a Stop hook | yes | `statem` and the `use-statem` skill |
-| Review evidence (`review_evidence.py`): recorded test runs and an independent review of the diff. With Codex signed in, one Codex reviews at high reasoning effort with the setup's checklist; without Codex a headless Claude reviews with the same checklist. The receipt names the findings and the skill files the reviewer opened | yes | yes |
+| Review evidence (`review_evidence.py`): recorded test runs and an independent review of the diff. With Codex signed in, one Codex reviews at high reasoning effort with the setup's checklist; without Codex, or when its usage limit is used up, a headless Claude reviews with the same checklist. The receipt names the findings, a change of the reviewer and the skill files the reviewer opened | yes | yes |
 | Review gate (`review_gate.py`), the same in Claude Code and Codex, deciding from the command line alone: a `git push` to main, master or the remote's default branch is refused (code goes there only through a PR); `gh pr create`, `gh pr ready` and `gh pr merge` (or a merge through `gh api`) are refused with a pointer to `review_evidence.py publish` and `merge`; writing code or refs through `gh api` is refused. Repositories listed as `owner/name` in `direct_push_repos` of a layer's `hook_config`, or carrying the GitHub topic `agent-direct-push` (only a person adds it), keep pushing to their default branch | yes | yes |
 | Claude reviewer model: `review_model` and `review_effort` (`low`…`max`) in a layer's `hook_config`, which the setup writes to `hooks.json` in the configuration folder (default `claude-opus-5-5`, `high`); set a model other than the one that writes the code | yes | when Claude Code is installed |
 | Publication (`review_evidence.py publish --tests "<runner>"`): the tests on HEAD and on the base, the review of the diff against the task's spec (or `--description`), and, with no open P0–P1, a push of the working branch and a ready PR (an open one is updated) whose description carries the P2/P3 follow-ups. `review_evidence.py merge N` merges only a PR whose head, as GitHub has it, has those receipts | yes | yes |
@@ -146,6 +146,13 @@ With Codex signed in, both modes have it review your changes: the diff and any f
 through your Codex account. In native mode rule 45 gives the agent this permission for every repository. To keep your code
 from OpenAI there, write `Do not send code to Codex: review with /code-review only.` in your own part of `~/.claude/CLAUDE.md`,
 outside the setup's block.
+
+A reviewer whose usage limit, quota or credits are used up hands the review to the other one without a question: Codex
+to Claude, and Claude to Codex when Codex is signed in. The agent tells you in chat and with a desktop notification
+whose limit it was, who went on and when it resets; the report says the same, the PR names only the change of the
+reviewer. With both limits used up nothing is published. Any other failure of a reviewer (a busy server, a timeout) is
+no reason to switch in classic mode: the review asks to be run again. When Claude's own session or weekly limit stops
+Claude Code itself, the task goes on after the reset.
 
 ## Extra layers
 

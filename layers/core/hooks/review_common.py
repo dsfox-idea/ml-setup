@@ -1264,6 +1264,22 @@ class PatchSet:
         return common
 
 
+class LimitReached(RuntimeError):
+    """The reviewer's plan, credits or spend cap are used up until a reset or a payment: the other reviewer can take
+    over. A server that is busy for a moment is an ordinary failure."""
+
+    # As codex and claude word it, either apostrophe. Only for a program's error message: a review may say the same words.
+    WORDING = re.compile(r"\byou(?:['\u2019]ve| have)? (?:hit|reached) your [^\n\u00b7]{0,60}?(?:limit|budget|spend cap)\b"
+                         r"|\bout of (?:extra usage|(?:usage )?credits)\b"
+                         r"|\bquota exceeded\b|\breached its spend limit\b|\bcredit balance (?:is )?too low\b"
+                         r"|\bspend limit reached\b|\busage credits ran out\b", re.IGNORECASE)
+
+    @classmethod
+    def error(cls, program: str, code: int, message: str) -> RuntimeError:
+        """The exception for a run that ended with the error `message`."""
+        return (cls if cls.WORDING.search(message) else RuntimeError)(f"{program} exit {code}: {message[-800:]}")
+
+
 def performed(answer: dict, reviewer: str) -> dict:
     """A reviewer that stopped short (its own instructions can make it wait for an approval nobody will give) answers
     by the schema with no findings: only `completed` true makes an answer a review, clean or not."""
@@ -1537,8 +1553,27 @@ class CodexReviewer:
                 if read not in self.skills_read:
                     self.skills_read.append(read)
             if result.returncode != 0 or not answer.exists():
+                message = self._failure(result.stdout)
+                if message:
+                    raise LimitReached.error("codex", result.returncode, message)
                 raise RuntimeError(f"codex exit {result.returncode}: {result.stderr[-800:]}")
             return json.loads(answer.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _failure(stdout: str) -> str:
+        """Why the run failed: with --json Codex says it in its last `error` or `turn.failed` event, not on stderr."""
+        message = ""
+        for line in stdout.splitlines() if isinstance(stdout, str) else ():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("type") not in ("error", "turn.failed"):
+                continue
+            source = event.get("error") if event["type"] == "turn.failed" else event
+            said = source.get("message") if isinstance(source, dict) else None
+            message = said if isinstance(said, str) and said else message
+        return message
 
 
 class SkillReads:
@@ -1636,6 +1671,9 @@ class HeadlessClaude:
             ["--add-dir", str(self.writable)] if self.writable else [])
         environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
         result = run_tree(command, prompt, self.timeout, environment, self.cwd)
+        message = self._failure(result.stdout)
+        if message:
+            raise LimitReached.error("claude", result.returncode, message)
         if result.returncode != 0:
             raise RuntimeError(f"claude exit {result.returncode}: {(result.stderr or result.stdout)[-800:]}")
         answer = json.loads(result.stdout)
@@ -1643,6 +1681,16 @@ class HeadlessClaude:
         if not isinstance(structured, dict):
             raise RuntimeError(f"claude returned no structured answer: {str(answer.get('result', ''))[-800:]}")
         return structured, answer.get("total_cost_usd")
+
+    @staticmethod
+    def _failure(stdout: str) -> str:
+        """The error an API failure leaves in `result`, marked by `is_error`."""
+        try:
+            answer = json.loads(stdout)
+        except (TypeError, ValueError):
+            return ""
+        said = answer.get("result") if isinstance(answer, dict) and answer.get("is_error") is True else None
+        return said if isinstance(said, str) else ""
 
 
 class ClaudeReviewer:
@@ -1810,6 +1858,11 @@ class ProofCheck:
         words = [word for word in part.replace("(", " ").replace("{", " ").split() if word not in ("command", "builtin")]
         return Path(words[0]).name.lower() if words else ""
 
+    @staticmethod
+    def _cause(error: Exception) -> str:
+        """A used-up limit in the program's own words: the person learns whose it is and when it resets."""
+        return str(error)[:300] if isinstance(error, LimitReached) else type(error).__name__
+
     def confirm(self, findings: list[dict]) -> None:
         self.unconfirmed(findings)
         pending = [item for item in findings
@@ -1820,7 +1873,7 @@ class ProofCheck:
         try:
             answer = self.rerun(tr(PROOF_PROMPT).format(commands=commands), PROOF_SCHEMA)
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
-            self.problem = tr("перепроверка не прошла ({name}), находки с доказательством P0–P1 блокируют", name=type(error).__name__)
+            self.problem = tr("перепроверка не прошла ({name}), находки с доказательством P0–P1 блокируют", name=self._cause(error))
             for item in pending:
                 item["proof_unchecked"] = True
             return
@@ -1857,7 +1910,7 @@ class ProofCheck:
         try:
             answer = self.rerun(tr(PROOF_PROMPT).format(commands=commands), PROOF_SCHEMA)
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
-            self.problem = tr("перепроверка не прошла ({name}), находки с доказательством P0–P1 блокируют", name=type(error).__name__)
+            self.problem = tr("перепроверка не прошла ({name}), находки с доказательством P0–P1 блокируют", name=self._cause(error))
             return statuses
         results = {result.get("index"): result for result in answer.get("results", []) if isinstance(result, dict)}
         for number, (index, item) in enumerate(pending, 1):
@@ -2006,7 +2059,8 @@ class ReviewSandbox:
             return
         if self.scratch is not None:
             shutil.rmtree(self.scratch, ignore_errors=True)
-        if kind is None:
+        # After a limit another reviewer takes the same working copy: what this one changed must not pass for the diff.
+        if kind is None or issubclass(kind, LimitReached):
             try:
                 after = self._snapshot(self.status)
             except subprocess.TimeoutExpired as timeout:

@@ -70,6 +70,11 @@ class OnRequestTest(HermeticTest):
             code = review_pr.main([*arguments, "--repo", str(self.clone.path)])
         return code, out.getvalue(), err.getvalue()
 
+    def limit(self, other) -> None:
+        self.reviewer.label = "Codex (gpt)"
+        self.reviewer.review_and_prove.side_effect = review_common.LimitReached("resets at five")
+        self.enterContext(mock.patch.object(review_evidence.ReviewerChoice, "instead_of", return_value=other))
+
     def assertNoReceipts(self):
         self.assertFalse((review_evidence.gate_dir() / "receipts").exists())
 
@@ -170,6 +175,22 @@ class BranchTest(OnRequestTest):
         self.assertIn("Add b for the report", self.seen["description"])
         self.assertIn("R: looked", out)
         self.assertNoReceipts()
+
+    def test_a_reviewer_out_of_its_limit_hands_over_to_the_other_one(self):
+        git("switch", "-q", "-c", "feature", cwd=self.clone.path)
+        self.clone.commit("b.py", "y = 2\n", "add b")
+        other = mock.Mock(label="Claude (opus)", cost_usd=0, warnings=[])
+        other.review_and_prove.side_effect = self.reviewer.review_and_prove.side_effect
+        self.limit(other)
+        code, out, _ = self.review()
+        self.assertEqual(code, 0)
+        for part in ("Codex (gpt)", "resets at five", "Claude (opus): looked"):
+            self.assertIn(part, out)
+        other.review_and_prove.side_effect = review_common.LimitReached("resets at six")
+        code, _, err = self.review()
+        self.assertEqual(code, 1)
+        for part in ("resets at five", "resets at six"):
+            self.assertIn(part, err)
 
     def test_uncommitted_changes_are_refused(self):
         git("switch", "-q", "-c", "work", cwd=self.clone.path)

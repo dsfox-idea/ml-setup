@@ -242,6 +242,32 @@ class ReviewSandboxTest(HermeticTest):
             with ReviewSandbox(self.repo, self.repo, InPlace()):
                 status.write_text("M some/file\n")
 
+    def test_a_limit_does_not_hide_a_working_copy_changed_in_place(self):
+        """The next reviewer would take the changed copy for the reviewed one."""
+        class InPlace(VcsAdapter):
+            def status_command(self, untracked: bool = True) -> list[str]:
+                return ["git", "status", "--porcelain"]
+
+        with self.assertRaises(review_common.WorkingCopyChanged):
+            with ReviewSandbox(self.repo, self.repo, InPlace()) as cwd:
+                (cwd / "stray.txt").write_text("left by the first reviewer")
+                raise review_common.LimitReached("resets at five")
+        with self.assertRaises(review_common.LimitReached), ReviewSandbox(self.repo, self.repo, InPlace()):
+            raise review_common.LimitReached("resets at five")
+
+    def test_a_limit_during_the_rerun_is_named_and_keeps_the_findings_blocking(self):
+        def out_of_limit(prompt, schema):
+            raise review_common.LimitReached("codex exit 1: You've hit your usage limit, try again at 5:33 PM")
+
+        check, item = ProofCheck(out_of_limit), finding("P1", command="python -c 1", observed="boom")
+        check.confirm([item])
+        self.assertTrue(blocks(item))
+        again = ProofCheck(out_of_limit)
+        self.assertEqual(again.recheck([item]), ["unknown"])
+        for problem in (check.problem, again.problem):
+            self.assertIn("try again at 5:33 PM", problem)
+            self.assertFalse(review_common.settled([problem]), "the next review of the same diff runs again")
+
     def test_the_status_after_a_review_in_place_gets_the_budget_it_was_given(self):
         class InPlace(VcsAdapter):
             names = ("inplace",)
@@ -349,6 +375,137 @@ class ReviewAfterPushTest(HermeticTest):
                     self.assertRaisesRegex(review_evidence.EvidenceError, f"Codex.*{type(error).__name__}.*review"):
                 self.cli().review(self.requirements)
             self.assertFalse(self.covered())
+
+    def limited(self, label: str, reason: str):
+        reviewer = mock.Mock(label=label, cost_usd=0, warnings=["of the first attempt"])
+        reviewer.review_and_prove.side_effect = review_common.LimitReached(reason)
+        return reviewer
+
+    def test_a_reviewer_out_of_its_limit_hands_the_round_to_the_other_one(self):
+        self.commit("b.py", "y = 2\n")
+        folders = []
+
+        def look(description, patch, cwd, scratch=None, carried=(), deadline=None):
+            folders.append((Path(cwd), deadline - time.monotonic(), (Path(cwd) / "stray.txt").exists()))
+            return {"summary": "ok", "findings": [finding("P2")]}
+
+        for first, second in (("Codex (gpt, high)", "Claude (opus, high)"), ("Claude (opus, high)", "Codex (gpt, high)")):
+            with self.subTest(first=first):
+                limited = self.limited(first, "You've hit your usage limit, try again at 5:33 PM")
+                refuse = limited.review_and_prove.side_effect
+
+                def leave_a_file(*arguments, **options):
+                    (Path(arguments[2]) / "stray.txt").write_text("left by the first reviewer")
+                    raise refuse
+
+                limited.review_and_prove.side_effect = leave_a_file
+                other = mock.Mock(label=second, cost_usd=0, warnings=[])
+                other.review_and_prove.side_effect = look
+                self.requirements.write_text(f"change x, {first}\n")  # another requirement: the diff is reviewed anew
+                out = io.StringIO()
+                with mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=limited), \
+                        mock.patch.object(review_evidence.ReviewerChoice, "instead_of", return_value=other) as instead, \
+                        contextlib.redirect_stdout(out):
+                    self.assertEqual(self.cli().review(self.requirements), 0)
+                instead.assert_called_once()
+                receipt = self.store.review_by_digest(self.store.review_pointer(self.cli().repository.head())["digest"])
+                self.assertEqual((receipt["reviewer"], receipt["reviewers"]), (second, [second]))
+                for shown in (out.getvalue(), " ".join(self.warnings())):
+                    for part in (first, second, "try again at 5:33 PM"):
+                        self.assertIn(part, shown)
+                self.assertEqual(len(receipt["switched"]), 1)
+                self.assertNotIn("of the first attempt", receipt["warnings"])
+                _folder, left, stray = folders[-1]
+                self.assertFalse(stray, "the other reviewer reads the commit, not what the first one left")
+                self.assertGreater(left, review_evidence.REVIEW_SECONDS - 120, "the other reviewer gets its own time")
+
+    def test_what_the_first_reviewer_proved_fixed_stays_fixed_after_the_handover(self):
+        self.commit("b.py", "y = 2\n")
+        reviewer = review_evidence.ReviewerChoice.make(self.work)
+        reviewer.review_and_prove.return_value = {"summary": "bad", "findings": [
+            finding("P1", command="python b.py", observed="boom", title=title, confirmed=True) for title in ("gone", "stays")]}
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.cli().review(self.requirements), 1)
+        self.commit("b.py", "y = 3\n")
+        limited = self.limited("Codex (gpt)", "resets at five")
+        limited.recheck.return_value = ["fixed", "open"]
+        other = mock.Mock(label="Claude (opus)", cost_usd=0, warnings=[])
+        other.recheck.side_effect = lambda items, cwd, deadline: ["unknown"] * len(items)  # no sandbox: it runs nothing
+        other.review_and_prove.return_value = {"summary": "ok", "findings": []}
+        with mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=limited), \
+                mock.patch.object(review_evidence.ReviewerChoice, "instead_of", return_value=other), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.cli().review(self.requirements)
+        self.assertEqual([item["title"] for item in other.review_and_prove.call_args.kwargs["carried"]], ["stays"])
+        receipt = self.store.review_by_digest(self.store.review_pointer(self.cli().repository.head())["digest"])
+        self.assertEqual([item["title"] for item in receipt["resolved"]], ["gone"])
+
+    def test_after_a_handover_to_a_reviewer_without_a_sandbox_its_p1_blocks(self):
+        """Codex would have run the proof: a limit must not turn the gate into advice."""
+        self.commit("b.py", "y = 2\n")
+        answer = {"completed": True, "summary": "bad", "findings": [finding("P1", title="breaks"), finding("P2", title="a nicety")]}
+        for reason, code in (("no sandbox here", 1), (None, 0)):  # with a sandbox an unconfirmed finding was run and refuted
+            claude = review_common.ClaudeReviewer(self.work)
+            self.requirements.write_text(f"change x, {reason}\n")
+            with self.subTest(reason=reason), \
+                    mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=self.limited("Codex (gpt)", "resets at five")), \
+                    mock.patch.object(review_evidence.ReviewerChoice, "instead_of", return_value=claude), \
+                    mock.patch.object(review_common.SandboxSupport, "claude", return_value=reason), \
+                    mock.patch.object(review_common.HeadlessClaude, "ask", return_value=(json.loads(json.dumps(answer)), 0.1)), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.cli().review(self.requirements), code, out.getvalue())
+                self.assertEqual("dispute" in out.getvalue(), bool(reason))
+
+    def test_the_other_reviewer_reads_the_commit_the_round_began_with(self):
+        head, seen = self.commit("b.py", "y = 2\n"), []
+        limited = self.limited("Codex (gpt)", "resets at five")
+
+        def commit_meanwhile(*arguments, **options):
+            self.commit("late.py", "z = 3\n")
+            raise review_common.LimitReached("resets at five")
+
+        limited.review_and_prove.side_effect = commit_meanwhile
+        other = mock.Mock(label="Claude (opus)", cost_usd=0, warnings=[])
+        other.review_and_prove.side_effect = lambda description, patch, cwd, *rest, **options: (
+            seen.append(git("rev-parse", "HEAD", cwd=Path(cwd)).strip()) or {"summary": "ok", "findings": []})
+        with mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=limited), \
+                mock.patch.object(review_evidence.ReviewerChoice, "instead_of", return_value=other), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.cli().review(self.requirements)
+        self.assertEqual(seen, [head])
+
+    def warnings(self) -> list[str]:
+        return review_evidence.Evidence(self.cli().repository, self.store).verdict(("review",)).warnings
+
+    def test_when_both_reviewers_are_out_of_their_limits_nothing_is_recorded(self):
+        self.commit("b.py", "y = 2\n")
+        codex, claude = self.limited("Codex (gpt)", "resets at five"), self.limited("Claude (opus)", "resets at six")
+        with mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=codex), \
+                mock.patch.object(review_evidence.ReviewerChoice, "instead_of", return_value=claude), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(review_evidence.EvidenceError) as caught:
+            self.cli().review(self.requirements)
+        for part in ("Codex (gpt)", "resets at five", "Claude (opus)", "resets at six"):
+            self.assertIn(part, str(caught.exception))
+        self.assertEqual((codex.review_and_prove.call_count, claude.review_and_prove.call_count), (1, 1))
+        self.assertFalse(self.covered())
+
+    def test_without_another_reviewer_the_limit_is_the_error(self):
+        self.commit("b.py", "y = 2\n")
+        with mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=self.limited("Codex (gpt)", "resets at five")), \
+                mock.patch.object(review_evidence.ReviewerChoice, "instead_of", return_value=None), \
+                self.assertRaisesRegex(review_evidence.EvidenceError, "Codex \\(gpt\\).*resets at five"):
+            self.cli().review(self.requirements)
+        self.assertFalse(self.covered())
+
+    def test_another_failure_does_not_change_the_reviewer(self):
+        self.commit("b.py", "y = 2\n")
+        reviewer = review_evidence.ReviewerChoice.make(self.work)
+        for error in (RuntimeError("codex exit 1: exceeded retry limit, last status: 429"), subprocess.TimeoutExpired("codex", 1)):
+            reviewer.review_and_prove.side_effect = error
+            with self.subTest(error=error), mock.patch.object(review_evidence.ReviewerChoice, "instead_of") as instead, \
+                    self.assertRaises(review_evidence.EvidenceError):
+                self.cli().review(self.requirements)
+            instead.assert_not_called()
 
     def test_a_base_that_leaves_out_an_unpublished_commit_is_refused(self):
         hidden = self.commit("b.py", "y = 2\n")
@@ -1500,6 +1657,18 @@ class PublishTest(HermeticTest):
         self.assertIn("the parser is the feature", self.published[-1][1])
         self.assertEqual(self.publish(), 0, self.output)
         self.assertIn("the parser is the feature", self.published[-1][1], "a later publish keeps the accepted reason")
+
+    def test_the_pr_names_the_reviewer_that_took_over_after_a_limit(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        limited = mock.Mock(label="Codex (gpt)", cost_usd=0, warnings=[])
+        limited.review_and_prove.side_effect = review_common.LimitReached("resets at five")
+        other = review_evidence.ReviewerChoice.make(self.work)
+        with mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=limited), \
+                mock.patch.object(review_evidence.ReviewerChoice, "instead_of", return_value=other), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.publish(), 0, self.output)
+        self.assertIn("Codex (gpt)", self.published[-1][1])
+        self.assertNotIn("resets at five", self.published[-1][1], "the program's words name the plan and the time zone: not for a public PR")
 
     def test_the_p2_of_a_round_stopped_for_growth_reach_the_backlog(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})

@@ -294,6 +294,18 @@ class ModeRulesTest(HermeticTest):
                                 "without it Codex opens its review skill and starts a second reviewer")
         self.assertEqual(len(set(commands)), 1, "both languages run the same command")
 
+    def test_a_used_up_limit_changes_the_reviewer_and_tells_the_person(self):
+        for path, limit, both in (("native/CLAUDE.md", "лимит", "у обоих"), ("native/CLAUDE.en.md", "limit", "both")):
+            rule = next(line for line in (REPOSITORY / path).read_text(encoding="utf-8").splitlines() if line.startswith("45. "))
+            with self.subTest(path=path):
+                for part in (limit, both, "PushNotification"):
+                    self.assertIn(part, rule)
+        for path, limit in (("layers/core/phases/review.md", "лимит"), ("layers/core/phases.en/review.md", "limit"),
+                            ("layers/core/rules/codex.md", "лимит"), ("layers/core/rules/codex.en.md", "limit")):
+            rule = next(line for line in (REPOSITORY / path).read_text(encoding="utf-8").splitlines() if line.startswith("REV-2. "))
+            with self.subTest(path=path):
+                self.assertIn(limit, rule)
+
     def test_the_english_native_rules_carry_the_same_rules(self):
         russian = (REPOSITORY / "native" / "CLAUDE.md").read_text(encoding="utf-8")
         english = (REPOSITORY / "native" / "CLAUDE.en.md").read_text(encoding="utf-8")

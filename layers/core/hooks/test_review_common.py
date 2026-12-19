@@ -281,6 +281,74 @@ class ReviewerTest(HermeticTest):
         self.assertIn('model_reasoning_effort="high"', calls["command"])
         self.assertEqual(calls["command"].count('windows.sandbox="unelevated"'), 1 if os.name == "nt" else 0)
 
+    # What codex 0.179 and claude 2.1.353 print against a server that refuses every request.
+    CODEX_LIMITS = (
+        "You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at 5:33 PM.",
+        "Quota exceeded. Check your plan and billing details.",
+        "Your workspace is out of credits. Add credits to continue.",
+        "You hit your spend cap set in your workspace. Increase your spend cap to continue.",
+        "Your API key has reached its spend limit.",
+        "You've reached your spend limit. Contact your administrator for more access.",
+        "You're out of credits. Your workspace is out of credits. Add credits to continue using Codex.",
+    )
+    CODEX_FAILURES = (
+        "exceeded retry limit, last status: 429 Too Many Requests. Try again later. If this keeps happening, check your provider's rate limits.",
+        "Selected model is at capacity. Please try a different model.",
+        "stream disconnected before completion: response.failed",
+    )
+    CLAUDE_LIMITS = (
+        "You've hit your 5-hour limit \u00b7 resets 5:33pm (Europe/Budapest)",
+        "You've hit your weekly limit \u00b7 resets 5:33pm (Europe/Budapest)",
+        "You've hit your Opus limit \u00b7 resets 5:33pm (Europe/Budapest)",
+        "You've hit your org's monthly spend limit \u00b7 visit https://claude.ai/admin-settings/usage to raise it",
+        "You've hit your team's shared budget \u00b7 ask your admin to raise it at https://claude.ai/admin-settings/usage",
+        "Credit balance is too low",
+        "You're out of usage credits \u00b7 resets 5:33pm",
+        "Your organization is out of usage credits.",
+        "You're out of extra usage \u00b7 resets 5:33pm",
+        "API Error: Usage credits ran out before the response was finished.",
+    )
+    CLAUDE_FAILURES = (
+        "API Error: Server is temporarily limiting requests (not your usage limit) \u00b7 Too many requests",
+        "API Error: Request rejected (429) \u00b7 Too many requests",
+        "API Error: Repeated 529 Overloaded errors",
+    )
+
+    def codex_fails(self, message: str, stdout_before: str = "") -> Exception:
+        events = [{"type": "thread.started"}, {"type": "error", "message": message}, {"type": "turn.failed", "error": {"message": message}}]
+        result = mock.Mock(returncode=1, stderr="WARNING: This thread is configured to ask a human for approval.",
+                           stdout=stdout_before + "\n".join(json.dumps(event) for event in events))
+        with mock.patch.object(review_common, "run_tree", return_value=result), self.assertRaises(RuntimeError) as caught:
+            review_common.CodexReviewer(Path(".")).review("requirements", "diff")
+        return caught.exception
+
+    def claude_fails(self, message: str, code: int = 1, **answer) -> Exception:
+        result = mock.Mock(returncode=code, stderr="", stdout=json.dumps({"type": "result", "subtype": "success", "is_error": True,
+                                                                         "result": message, **answer}))
+        with mock.patch.object(review_common, "run_tree", return_value=result), self.assertRaises(RuntimeError) as caught:
+            review_common.ClaudeReviewer(Path(".")).review("requirements", "diff")
+        return caught.exception
+
+    def test_a_used_up_limit_is_told_from_other_failures_of_a_reviewer(self):
+        for fails, limits, failures in ((self.codex_fails, self.CODEX_LIMITS, self.CODEX_FAILURES),
+                                        (self.claude_fails, self.CLAUDE_LIMITS, self.CLAUDE_FAILURES)):
+            for message in limits + failures:
+                with self.subTest(message=message):
+                    error = fails(message)
+                    self.assertIn(message, str(error), "the person sees what the program said")
+                    self.assertEqual(isinstance(error, review_common.LimitReached), message in limits)
+        self.assertIsInstance(self.claude_fails(self.CLAUDE_LIMITS[0], code=0), review_common.LimitReached)
+
+    def test_the_words_of_a_review_are_not_a_limit(self):
+        said = json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": self.CODEX_LIMITS[0]}}) + "\n"
+        self.assertNotIsInstance(self.codex_fails(self.CODEX_FAILURES[0], said), review_common.LimitReached)
+        broken = self.claude_fails(self.CLAUDE_LIMITS[0], code=0, is_error=False)  # an answer, not an error
+        self.assertNotIsInstance(broken, review_common.LimitReached)
+        for stdout in ("not json", "[1]", '{"type": "turn.failed", "error": null}', '{"type": "error", "message": 5}', ""):
+            with self.subTest(stdout=stdout), self.assertRaisesRegex(RuntimeError, "codex exit 1: plain reason"), \
+                    mock.patch.object(review_common, "run_tree", return_value=mock.Mock(returncode=1, stderr="plain reason", stdout=stdout)):
+                review_common.CodexReviewer(Path(".")).review("requirements", "diff")
+
     def test_on_windows_codex_reviews_in_its_own_sandbox(self):
         with mock.patch.object(review_common.os, "name", "nt"):
             options = review_common.CodexReviewer.sandbox_options()
@@ -593,6 +661,20 @@ class ReviewerTest(HermeticTest):
             which["claude"] = None
             with self.assertRaises(review_evidence.EvidenceError):
                 review_evidence.ReviewerChoice.make(Path("/tmp"))
+
+    def test_after_a_limit_the_other_reviewer_takes_over(self):
+        which = {"claude": "/usr/bin/claude"}
+        with mock.patch.object(review_evidence.shutil, "which", lambda name: which.get(name)), \
+                mock.patch.object(review_common.CodexReviewer, "available", return_value=True) as codex:
+            instead = review_evidence.ReviewerChoice.instead_of
+            claude = instead(review_common.CodexReviewer(Path("/tmp")), Path("/tmp"))
+            self.assertIsInstance(claude, review_common.ClaudeReviewer)
+            back = instead(claude, Path("/tmp"))
+            self.assertIsInstance(back, review_common.CodexReviewer)
+            self.assertEqual(back.prompt.checklist, claude.prompt.checklist)
+            codex.return_value, which["claude"] = False, None
+            self.assertIsNone(instead(claude, Path("/tmp")))
+            self.assertIsNone(instead(back, Path("/tmp")))
 
     def test_codex_is_available_only_when_installed_and_signed_in(self):
         status = mock.Mock(returncode=0)

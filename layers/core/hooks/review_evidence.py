@@ -38,8 +38,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import shutil  # noqa: E402
 
 from review_common import (  # noqa: E402
-    BLOCKING, DESCRIPTION_CHARS, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, PatchSet, Publication, PullRequestSource, ShellCommand,
-    ReviewPrompt, ReviewSandbox, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
+    BLOCKING, DESCRIPTION_CHARS, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, LimitReached, PatchSet, Publication, PullRequestSource, ShellCommand,
+    ReviewPrompt, ReviewSandbox, SandboxSupport, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
 from hook_text import tr  # noqa: E402
 from task_run import TaskRun  # noqa: E402
@@ -249,7 +249,8 @@ class ReviewerChoice:
     """One Codex with the setup's checklist when Codex is installed and signed in, otherwise a fresh headless Claude
     with the same checklist.
 
-    A Codex that fails during the review is an error to retry, never a silent switch to Claude."""
+    A reviewer that fails during the review is an error to retry, never a silent switch to the other one. Only a used-up
+    limit hands the review over, and the person is told (`run`)."""
 
     @staticmethod
     def make(workdir: Path, repository: "Repository | None" = None, diff_base: str | None = None):
@@ -258,6 +259,39 @@ class ReviewerChoice:
         if shutil.which("claude"):
             return ClaudeReviewer(workdir)
         raise EvidenceError("no reviewer: Codex is not installed or not signed in (codex login), and claude is not on PATH")
+
+    @staticmethod
+    def instead_of(limited, workdir: Path):
+        """The other vendor's reviewer, or None when this machine has none."""
+        if isinstance(limited, ClaudeReviewer):
+            return CodexReviewer(workdir, ReviewPrompt.from_checklist()) if CodexReviewer.available() else None
+        return ClaudeReviewer(workdir) if shutil.which("claude") else None
+
+    @classmethod
+    def run(cls, reviewer, workdir: Path, attempt):
+        """(reviewer, attempt(reviewer), switched): the whole attempt is made again by the other reviewer when the first
+        one ran out of its limit. The note for the person is printed at once and stays among the reviewer's warnings;
+        `switched` is for a PR, which can be public: without the program's words, they name the plan and the time zone."""
+        try:
+            return reviewer, attempt(reviewer), []
+        except LimitReached as error:
+            first, reason = reviewer.label, str(error)
+        log(f"review limit: {first}: {reason}")
+        other = cls.instead_of(reviewer, workdir)
+        if other is None:
+            raise EvidenceError(tr("ревью не выполнено: у {reviewer} исчерпан лимит ({reason}), другого ревьюера нет. Скажи "
+                                   "человеку и повтори после сброса", reviewer=first, reason=reason))
+        note = tr("у {reviewer} исчерпан лимит ({reason}); ревью делает {other}", reviewer=first, reason=reason, other=other.label)
+        print(f"! {note}", file=sys.stderr, flush=True)
+        try:
+            answer = attempt(other)
+        except LimitReached as error:
+            log(f"review limit: {other.label}: {error}")
+            raise EvidenceError(tr("ревью не выполнено: лимит исчерпан у обоих ревьюеров, {reviewer} ({reason}) и {other} "
+                                   "({other_reason}). Скажи человеку и повтори после сброса", reviewer=first, reason=reason,
+                                   other=other.label, other_reason=str(error))) from error
+        other.warnings.insert(0, note)
+        return other, answer, [tr("у {reviewer} исчерпан лимит; ревью сделал {other}", reviewer=first, other=other.label)]
 
 
 class RunnerPolicy:
@@ -586,7 +620,7 @@ class EvidenceCommands:
                                    reason=large) + requirements_text
         # Cut here, before the earlier round's findings follow: they must reach the reviewer whole.
         requirements_text = requirements_text[:DESCRIPTION_CHARS]
-        number, convergence, earlier_open, known = 1, None, [], []
+        number, convergence, earlier_open = 1, None, []
         if previous and earlier is not None:
             delta = self.repository.patch_between(previous["head"])
             moved = previous.get("identity", identity) != identity
@@ -612,32 +646,52 @@ class EvidenceCommands:
         reviewer = ReviewerChoice.make(workdir, self.repository, previous["head"] if number > 1 else base)
         convergence = convergence if number > 1 else None
         started = time.time()
-        deadline = time.monotonic() + REVIEW_SECONDS
-        try:
-            # A copy to run reproductions in: a git worktree at HEAD, or the working copy checked for changes after.
-            sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter,
-                                    status=ReviewSandbox.STATUS)
-            with sandbox as cwd:
-                # The folder the proofs ran in, from the copy's top (the throwaway one, or the working copy itself when
-                # the system has none): a proof of another folder cannot run as written.
-                folder = Path(os.path.relpath(cwd, sandbox.worktree or self.repository.root)).as_posix()
-                # A proof that used files the reviewer made in the earlier copy (gone now) cannot run as written.
-                carried, resolved = self._recheck(reviewer, [item if item.get("cwd", folder) == folder and not item.get("proof_files")
-                                                             else {**item, "_skip": True} for item in earlier_open], cwd, deadline)
-                if earlier_open and sandbox.worktree:  # the reviewer reads the commit, not what the proofs changed
-                    ReviewSandbox.reset(sandbox.worktree)
-                if number > 1:
-                    text, known = self._known(earlier, previous, {entry["number"] for entry in resolved}, key)
-                    requirements_text += text
-                answer = reviewer.review_and_prove(requirements_text, reviewed.text(), cwd, sandbox.scratch, carried=carried,
-                                                   deadline=deadline)
-                left = ReviewSandbox.changed(sandbox.worktree) if sandbox.worktree else []
-        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-            if isinstance(error, WorkingCopyChanged):
-                raise EvidenceError(str(error)) from error
-            log(f"review {head[:10]} failed: {reviewer.label}: {type(error).__name__}: {error}")
-            raise EvidenceError(tr("ревью {reviewer} не выполнено ({kind}: {error}); повтори review",
-                                   reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
+        fixed: list[dict] = []  # earlier findings a reviewer proved fixed: they stay so when another one takes over
+
+        def attempt(reviewer):
+            """One reviewer's whole round in its own copy and with its own time: (answer, folder, left, known)."""
+            deadline = time.monotonic() + REVIEW_SECONDS
+            try:
+                # A copy to run reproductions in: a git worktree at `head` (HEAD may move before the second attempt), or the working copy checked for changes after.
+                sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter, revision=head,
+                                        status=ReviewSandbox.STATUS)
+                with sandbox as cwd:
+                    # The folder the proofs ran in, from the copy's top (the throwaway one, or the working copy itself when
+                    # the system has none): a proof of another folder cannot run as written.
+                    folder = Path(os.path.relpath(cwd, sandbox.worktree or self.repository.root)).as_posix()
+                    # A proof that used files the reviewer made in the earlier copy (gone now) cannot run as written.
+                    carried, resolved = self._recheck(reviewer, [item if item.get("cwd", folder) == folder and not item.get("proof_files")
+                                                                 else {**item, "_skip": True} for item in earlier_open
+                                                                 if item["_number"] not in {entry["number"] for entry in fixed}],
+                                                      cwd, deadline)
+                    fixed.extend(resolved)
+                    if earlier_open and sandbox.worktree:  # the reviewer reads the commit, not what the proofs changed
+                        ReviewSandbox.reset(sandbox.worktree)
+                    text, known = "", []
+                    if number > 1:
+                        text, known = self._known(earlier, previous, {entry["number"] for entry in fixed}, key)
+                    answer = reviewer.review_and_prove(requirements_text + text, reviewed.text(), cwd, sandbox.scratch,
+                                                       carried=carried, deadline=deadline)
+                    left = ReviewSandbox.changed(sandbox.worktree) if sandbox.worktree else []
+                return answer, folder, left, known
+            except LimitReached:
+                raise
+            except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+                if isinstance(error, WorkingCopyChanged):
+                    raise EvidenceError(str(error)) from error
+                log(f"review {head[:10]} failed: {reviewer.label}: {type(error).__name__}: {error}")
+                raise EvidenceError(tr("ревью {reviewer} не выполнено ({kind}: {error}); повтори review",
+                                       reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
+
+        reviewer, (answer, folder, left, known), switched = ReviewerChoice.run(reviewer, workdir, attempt)
+        if switched and isinstance(reviewer, ClaudeReviewer) and SandboxSupport.claude():
+            # Codex would have run their proofs: unproven here, they block until fixed or disputed.
+            unproven = [item for item in answer["findings"] if item["priority"] in BLOCKING and not item.get("confirmed")]
+            for item in unproven:
+                item["proof_unchecked"] = True
+            if unproven:
+                reviewer.warnings.append(tr("после перехода P0–P1 блокируют и без запуска: исправь или оспорь с причиной, "
+                                            "review_evidence.py dispute <номер> --reason"))
         for item in answer["findings"]:
             item.setdefault("cwd", folder)  # where its proof ran: a later round reruns it only from there
             if left:
@@ -656,6 +710,8 @@ class EvidenceCommands:
             "summary": answer.get("summary", ""), "findings": answer["findings"],
             "completed": True,  # the reviewer said so (performed): receipts without it are not reused
             "warnings": list(reviewer.warnings),
+            # Rounds another reviewer took over because of a used-up limit: the PR's text names them.
+            "switched": [*(earlier.get("switched", []) if number > 1 and earlier else []), *switched],
             # Skill files the reviewer opened (Codex only): which instructions it actually followed.
             **observed,
             "large_diff": large,
@@ -668,7 +724,7 @@ class EvidenceCommands:
             "disputes": {}, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             # Findings of earlier rounds fixed since (their proofs no longer show the defect): the reviewer did not see
             # them. And what the reviewer was told is known: the next round starts from it.
-            "resolved": resolved if number > 1 else [], "known": known,
+            "resolved": fixed, "known": known,
         }
         path = self.store.put_review(receipt)
         if key:
@@ -935,6 +991,8 @@ class EvidenceCommands:
         if (receipt.get("convergence") or {}).get("accepted"):
             text += "\n\n## Convergence\n\n" + tr("код исправлений растет без убывания P0–P1, автор принял это: {reason}",
                                                       reason=receipt["convergence"]["accepted"])
+        if receipt.get("switched"):
+            text += "\n\n## Reviewer\n\n" + "\n".join(f"- {note}" for note in receipt["switched"])
         heading = next((line.lstrip("#").strip() for line in text.splitlines() if line.strip()), "")
         # Every round's backlog of this PR, not only the last one's: an update keeps the earlier links.
         follow_ups = [f"- {entry['priority']} {entry['file']}:{entry['line']} {entry['title']}"
