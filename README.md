@@ -129,7 +129,7 @@ Claude Code runs in one of two modes; Codex always gets the classic setup. A new
 
 | | classic | native |
 | --- | --- | --- |
-| Rules in `~/.claude/CLAUDE.md` | the setup's rules and phase rules | `native/CLAUDE.md`: plan mode, the built-in task list, a review before a push: Codex first when it is signed in, `/code-review` otherwise and after fixes |
+| Rules in `~/.claude/CLAUDE.md` | the shared rules and the classic tools part (StateM, phase rules) | the same shared rules and the native tools part: plan mode, the built-in task list, a review before a push |
 | Hooks | edit gate, review gate, phase rules, StateM | none of the setup's |
 | Permissions | the setup's | plus `native/settings.json`: no push naming main or master, no force push, a question before `gh pr merge`; a bare `git push` from main is not caught |
 | task-pane, bg-watch | on | off (`enabledPlugins`); classic puts back the state they had |

@@ -15,6 +15,7 @@ repository. `--answers FILE` answers the questions from JSON (keys as in tests/c
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 import json
 import logging
 import os
@@ -31,7 +32,7 @@ from .layers import Layer, LayerError, LayerStack
 from .ledger import Ledger
 from .mcp import McpCatalog
 from .oslayout import OsLayout
-from .profile import MODES, Profile
+from .profile import LANGUAGES, MODES, Profile
 from .report import EXIT_DECLINED, EXIT_DONE, EXIT_INTERRUPTED, EXIT_PARTIAL, EXIT_STOPPED, Report
 from .prompter import AnswersPrompter, ConsolePrompter, Prompter
 from .runner import CommandError, CommandRunner
@@ -253,6 +254,18 @@ class SetupCommand:
         self.prompter.show(tr("Режим {mode} вступит в силу в новой сессии Claude Code.", mode=target))
         return 0
 
+    def rules(self) -> int:
+        """Claude's rules of a mode as the install writes them, on stdout: the bench runs native with this text."""
+        profile = replace(self.previous) if self.previous else Profile(agents=["claude"], name="", personal_email="")
+        profile.mode = self.options.target
+        profile.language = self.options.language or profile.language
+        values = profile.template_vars()
+        if self.previous is None:  # no install here: the bench's sessions commit as git is configured
+            values["git_identity_rule"] = "Git operations use the identity configured in git."
+        stack = self.stack(profile)
+        print(self.layout.runnable(stack.rules_text(stack.renderer(values, profile.layer_answers), "claude", profile.mode)), end="")
+        return 0
+
     def report(self, title: str, changes: list[str], warnings: list[str]) -> None:
         lines = [title, *[f"  - {change}" for change in changes]]
         if warnings:
@@ -262,8 +275,9 @@ class SetupCommand:
 
 def parse(arguments: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="setup", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", nargs="?", default="install", choices=("install", "status", "uninstall", "mode"))
-    parser.add_argument("target", nargs="?", choices=MODES, help="mode: classic or native")
+    parser.add_argument("command", nargs="?", default="install", choices=("install", "status", "uninstall", "mode", "rules"))
+    parser.add_argument("target", nargs="?", choices=MODES, help="mode or rules: classic or native")
+    parser.add_argument("--language", choices=LANGUAGES, help="rules: the language of the printed rules")
     parser.add_argument("--layer", action="append", default=[], help="folder of an extra layer (layer.json)")
     parser.add_argument("--answers", help="JSON file with answers instead of questions")
     parser.add_argument("--dry-run", action="store_true", help="show what would change, change nothing")
@@ -274,14 +288,14 @@ def parse(arguments: list[str]) -> argparse.Namespace:
 
 def main(arguments: list[str] | None = None) -> int:
     options = parse(sys.argv[1:] if arguments is None else arguments)
-    if (options.command == "mode") != (options.target is not None):
+    if (options.command in ("mode", "rules")) != (options.target is not None):
         print(tr("Режим указывается только с командой mode: setup.sh mode classic|native"), file=sys.stderr)
         return EXIT_STOPPED
     Language.use(Language.detect())  # until the saved profile or the question says otherwise
     try:
         command = SetupCommand(options)
         return {"install": command.install, "status": command.status, "uninstall": command.uninstall,
-                "mode": command.mode}[options.command]()
+                "mode": command.mode, "rules": command.rules}[options.command]()
     except (LayerError, ToolchainError, CommandError, ValueError, RuntimeError) as error:
         log.error("setup stopped: %s", error)
         print(tr("Остановлено: {error}", error=error), file=sys.stderr)

@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import fnmatch
+import io
 import json
 import re
 import shlex
@@ -21,6 +22,7 @@ from test_support import HermeticTest  # noqa: E402
 from ml_setup import cli  # noqa: E402
 from ml_setup import profile as profile_module  # noqa: E402
 from ml_setup.installer import Installer  # noqa: E402
+from ml_setup.layers import Layer, LayerStack  # noqa: E402
 from ml_setup.ledger import Journal, Ledger  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.steps import SetupStopped  # noqa: E402
@@ -49,7 +51,7 @@ class ModeInstallTest(InstallerBase):
 
         self.install(self.native)
         native = self.read(".claude/CLAUDE.md")
-        self.assertIn("встроенные средства Claude Code", native)
+        self.assertIn("(plan mode)", native)
         self.assertNotIn("phase_context.py", native)
         self.assertIn("Ann", native, "the git identity of the person comes with the native rules")
         self.assertIn("в женском роде", native)
@@ -197,8 +199,8 @@ class ModeInstallTest(InstallerBase):
     def test_an_english_setup_gets_the_english_native_rules(self):
         self.install(dataclasses.replace(self.native, language="en"))
         native = self.read(".claude/CLAUDE.md")
-        self.assertIn("Claude Code's own tooling", native)
-        self.assertNotIn("встроенные", native)
+        self.assertIn("plan mode", native)
+        self.assertNotIn("Работа агента", native)
         self.assertIn("All Git operations use the name Ann", native)
 
     def test_the_mode_skill_is_installed_for_claude_with_this_setup_command(self):
@@ -267,7 +269,7 @@ class ModeRulesTest(HermeticTest):
 
     def test_rule_12_reads_key_names_through_the_helper_everywhere(self):
         for path in ("layers/core/rules/core.md", "layers/core/rules/core.en.md", "layers/core/rules/codex.md",
-                     "layers/core/rules/codex.en.md", "native/CLAUDE.md", "native/CLAUDE.en.md"):
+                     "layers/core/rules/codex.en.md"):
             rule = next(line for line in (REPOSITORY / path).read_text(encoding="utf-8").splitlines() if line.startswith("12. "))
             with self.subTest(path=path):
                 self.assertIn("env_keys.py", rule)
@@ -275,8 +277,8 @@ class ModeRulesTest(HermeticTest):
 
     def test_the_first_review_round_is_codex_when_it_is_signed_in(self):
         commands = []
-        for path in ("native/CLAUDE.md", "native/CLAUDE.en.md"):
-            rule = next(line for line in (REPOSITORY / path).read_text(encoding="utf-8").splitlines() if line.startswith("45. "))
+        for path in ("layers/core/rules/mode-native.md", "layers/core/rules/mode-native.en.md"):
+            rule = next(line for line in (REPOSITORY / path).read_text(encoding="utf-8").splitlines() if line.startswith("NAT-4. "))
             with self.subTest(path=path):
                 self.assertIn("`codex login status`", rule)
                 self.assertIn("`/code-review high`", rule, "the first round without Codex, and the second one")
@@ -295,8 +297,9 @@ class ModeRulesTest(HermeticTest):
         self.assertEqual(len(set(commands)), 1, "both languages run the same command")
 
     def test_a_used_up_limit_changes_the_reviewer_and_tells_the_person(self):
-        for path, limit, both in (("native/CLAUDE.md", "лимит", "у обоих"), ("native/CLAUDE.en.md", "limit", "both")):
-            rule = next(line for line in (REPOSITORY / path).read_text(encoding="utf-8").splitlines() if line.startswith("45. "))
+        for path, limit, both in (("layers/core/rules/mode-native.md", "лимит", "у обоих"),
+                                  ("layers/core/rules/mode-native.en.md", "limit", "both")):
+            rule = next(line for line in (REPOSITORY / path).read_text(encoding="utf-8").splitlines() if line.startswith("NAT-4. "))
             with self.subTest(path=path):
                 for part in (limit, both, "PushNotification"):
                     self.assertIn(part, rule)
@@ -306,10 +309,54 @@ class ModeRulesTest(HermeticTest):
             with self.subTest(path=path):
                 self.assertIn(limit, rule)
 
-    def test_the_english_native_rules_carry_the_same_rules(self):
-        russian = (REPOSITORY / "native" / "CLAUDE.md").read_text(encoding="utf-8")
-        english = (REPOSITORY / "native" / "CLAUDE.en.md").read_text(encoding="utf-8")
-        self.assertEqual(self.NUMBER.findall(english), self.NUMBER.findall(russian))
+    def test_the_english_mode_rules_carry_the_same_rules(self):
+        ids = re.compile(r"^((?:NAT-)?\d+)\. ", re.M)
+        for mode in ("classic", "native"):
+            russian = (REPOSITORY / "layers/core/rules" / f"mode-{mode}.md").read_text(encoding="utf-8")
+            english = (REPOSITORY / "layers/core/rules" / f"mode-{mode}.en.md").read_text(encoding="utf-8")
+            with self.subTest(mode=mode):
+                self.assertEqual(ids.findall(english), ids.findall(russian))
+
+    def test_both_modes_share_every_rule_but_the_tools_part(self):
+        for language in ("ru", "en"):
+            profile = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", address_form="male",
+                              language=language)
+            stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")], language)
+            renderer = stack.renderer(profile.template_vars(), {})
+            suffix = ".en.md" if language == "en" else ".md"
+            texts = {}
+            for mode in ("classic", "native"):
+                mode_text = renderer.render((REPOSITORY / "layers/core/rules" / f"mode-{mode}{suffix}").read_text(encoding="utf-8"), mode)
+                full = stack.rules_text(renderer, "claude", mode)
+                self.assertIn(mode_text.strip(), full)
+                texts[mode] = full.replace(mode_text.strip(), "<tools>")
+            with self.subTest(language=language):
+                self.assertEqual(texts["classic"], texts["native"])
+                native = stack.rules_text(renderer, "claude", "native")
+                for classic_only in ("StateM", "phase_context"):
+                    self.assertNotIn(classic_only, native)
+                # review_evidence.py is named only where NAT-7 sends a phase rule's publish to NAT-4
+                self.assertEqual([line[:6] for line in native.splitlines() if "review_evidence" in line], ["NAT-7."])
+
+    def test_native_reads_the_phase_rules_a_layer_points_to(self):
+        from test_rule_references import SCENARIOS, Rendered, RuleText  # noqa: PLC0415 - helpers of another test file
+        for name in ("core + workplace", "core + workplace, English"):
+            profile, extra = SCENARIOS[name]
+            stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(path) for path in extra]], profile.language)
+            native = RuleText(Path("CLAUDE.md"), stack.rules_text(stack.renderer(profile.template_vars(), profile.layer_answers),
+                                                                  "claude", "native"))
+            phases = Rendered(profile, extra).phases
+            known = set(native.definitions()) | {rule for text in phases.values() for rule in text.definitions()}
+            with self.subTest(scenario=name):
+                self.assertTrue(any("PUB-" in rule or "CORP-" in rule for _line, rule in native.references()),
+                                "the workplace layer points to phase rules")
+                self.assertEqual(native.dangling(known), [])
+                self.assertIn("~/.claude/phases/", native.text, "with no phase hook native reads them itself")
+
+    def test_no_rules_file_claude_code_would_load_by_itself_below_the_root(self):
+        nested = [path for path in REPOSITORY.rglob("CLAUDE.md")
+                  if path.parent != REPOSITORY and ".git" not in path.parts and "results" not in path.parts]
+        self.assertEqual(nested, [])
 
 
 class ModeCommandTest(InstallerBase):
@@ -353,7 +400,7 @@ class ModeCommandTest(InstallerBase):
 
         self.assertEqual(self.mode("native"), 0)
         self.assertEqual(Profile.load(self.layout.config_dir).mode, "native")
-        self.assertIn("встроенные средства Claude Code", self.read(".claude/CLAUDE.md"))
+        self.assertIn("(plan mode)", self.read(".claude/CLAUDE.md"))
         self.assertEqual(skill.read_text(encoding="utf-8"), "my own notes")
         self.assertEqual(self.settings()["modelSettings"]["claude-opus-5-5"]["effortLevel"], "medium")
         self.assertIn("gopls-lsp@claude-plugins-official", self.settings()["enabledPlugins"])
@@ -466,6 +513,14 @@ class ModeCommandTest(InstallerBase):
         self.setup(self.profile(["claude"], workplace=False))
         (self.home / ".claude/hooks/env_keys.py").write_text("# mine\n", encoding="utf-8")
         self.assertEqual(self.mode("native"), 0)
+
+    def test_the_rules_command_prints_the_installed_native_rules(self):
+        native = dataclasses.replace(self.profile(["claude"], workplace=False), mode="native")
+        self.setup(native)
+        block = self.read(".claude/CLAUDE.md").split("\n", 1)[1].rsplit("\n<!--", 1)[0]
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(cli.main(["rules", "native"]), 0)
+        self.assertEqual(out.getvalue().strip(), block.strip())
 
     def test_a_dry_run_changes_nothing(self):
         self.setup(self.profile(["claude"], workplace=False))
