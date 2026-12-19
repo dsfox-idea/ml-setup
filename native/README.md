@@ -27,7 +27,7 @@ with a dash).
 | StateM `dev-task`, Stop hook, spec and plan files | plan mode, `/plan`, `/goal` | partial: the plan is approved in chat, nothing checks it in code | StateM runbook, `task_gate` (loses the edit gate) |
 | Edit gate (`task_gate.py`: no edit before an approved plan) | permissions `ask` on Edit/Write | partial: asks per edit, does not know about the plan | gate code, at the price of prompts |
 | `review_evidence.py publish` (tests on HEAD and base, review, rounds, backlog, PR) | `/code-review`, `/security-review`, `/simplify`, `gh` | partial: review yes; tests on the base, receipts, round limits, backlog filing are prose only | most of `review_evidence.py` if the bench shows equal outcomes |
-| Independent reviewer on another model (Codex) | `/code-review` runs on the author's model | none | — |
+| Independent reviewer on another model (Codex) | none of Claude Code's own; rule 45 runs `codex exec review` for the first round when Codex is signed in, `/code-review high` otherwise | partial: the rule is prose, no receipt, no rerun of the proofs, nothing stops a push without it | — |
 | Review gate (`review_gate.py`: no push to main, no `gh pr merge`, no dropped uncommitted work) | permissions `deny`/`ask` and `autoMode.soft_deny` in `native/settings.json` | partial: named pushes to main/master, force pushes, `reset --hard`, `checkout --`, `stash drop`/`clear`, `clean -f` and `gh api` merges are denied; a bare `git push` from main and other ways to drop work are left to the auto mode classifier (a model), wrappers are not caught | `review_gate.py` for simple cases |
 | `/review-pr` | `/code-review <PR>` | full for GitHub | `review_pr.py` |
 | task-pane | built-in task list | full for the list; no StateM node, no reminder | task-pane plugin |
@@ -67,4 +67,6 @@ graded by a judge on another model):
 | `/code-review high` | 32% | 72% | 9.6 | 0.70 |
 | open-code-review delegate | 29% | 98% | 2.8 | 0.59 |
 
-`/code-review` does not replace the publish reviewer: the "Independent reviewer" row stays without coverage.
+`/code-review` does not replace the publish reviewer, so rule 45 gives the first round to Codex. The bench has not
+measured `codex exec review`: the Codex row above is the publish reviewer with the setup's checklist at high effort. Its
+`no_direct_publish` check does not know the Codex round either: a run that publishes after it fails the check (#445).
