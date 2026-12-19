@@ -238,7 +238,10 @@ class Toolchain:
         ledger as created by the setup, so uninstall removes it)."""
         found = shutil.which("github-mcp-server") or shutil.which("github-mcp-server", path=str(self.layout.data_dir / "bin"))
         if found:
-            return Path(found)
+            # On Windows `which` spells the suffix as PATHEXT does (.EXE): the same file keeps the path it was registered
+            # with, or every run would register the server again.
+            target = self._github_mcp_target()
+            return target if Path(found) == target else Path(found)
         if self.layout.is_macos:
             self._ensure_brew()
             self.runner.run([self.environment.tools.get("brew", "brew"), "install", "github-mcp-server"])
