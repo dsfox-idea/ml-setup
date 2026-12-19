@@ -102,14 +102,34 @@ class ReviewGateTest(HermeticTest):
                         "& 'C:\\Program Files\\Git\\cmd\\git.exe' push origin main", "if ($?) { git push origin main }",
                         "try { git push origin main } catch { Write-Output $_ }", "git push origin `\n  main",
                         'Write-Output "C:\\dir\\"; git push origin main', 'Write-Output "a `" b"; git push origin main',
-                        "foreach ($name in 'main') { git push origin $name }", "gh pr merge 5 --squash", "git reset --hard"):
+                        "foreach ($name in 'main') { git push origin $name }", "gh pr merge 5 --squash", "git reset --hard",
+                        "$out = git push origin main 2>&1", "pwsh -Command \"gh pr merge 5\"", "iex 'git push origin main'",
+                        "git reset (git merge-base HEAD main) --hard", "git -C (Resolve-Path ..\\repo) push origin main", "<# note #> git push origin main",
+                        "git commit -m @'\nIt's done\n'@\ngit push origin main"):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(self.decide(command, tool="PowerShell")))
         for command in ("git push origin feature", "git status", "Get-Content 'C:\\dev\\x.txt'", 'Write-Output "git push origin main"',
                         "Get-ChildItem | Where-Object { $_.Name -match 'main' }", "git commit -m 'why git push origin main fails'",
-                        "git log --format='%h {x}' -3"):
+                        "git log --format='%h {x}' -3", "<# git push origin main #> git status",
+                        "git push origin feature *>&1", "git push origin feature *> log.txt", "Get-Content r\\approvals.json | ConvertFrom-Json",
+                        "git commit -m @'\nWhy it's wrong to run\ngit push origin main\n'@",
+                        'git commit -m @"\nsay "hi"\ngit push origin main\n"@; git push origin feature'):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, tool="PowerShell"))
+
+    def test_powershell_directory_commands_are_followed(self):
+        for line, expected in (("sl C:/other; git push", "other"), ("pushd -Path C:/other; git push", "other"),
+                               ("Push-Location C:/other; Pop-Location; git push", "$unknown_cd"), ("popd; git push", "$unknown_cd")):
+            with self.subTest(line=line):
+                command = review_gate.ShellCommand(review_gate.posix_spelling("PowerShell", line))
+                self.assertEqual(command.launched(Path("/tmp/repo"), {"git"})[-1][1].name, expected)
+
+    def test_a_command_inside_a_windows_shell_is_read(self):
+        for command in ('cmd /c "git push origin main"', "powershell.exe -NoProfile -Command 'git push origin main'", 'cmd.exe //c "gh pr merge 5"',
+                        "timeout 60 pwsh -c 'cd x; git push origin main'"):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.decide(command)))
+        self.assertIsNone(self.decide("powershell -NoProfile -Command 'git push origin feature'"))
 
     def test_a_program_named_with_exe_is_the_same_program(self):
         for command in ("git.exe push origin main", "/c/git/cmd/git.exe push origin main", "sudo git.exe push origin main",

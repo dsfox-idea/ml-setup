@@ -250,16 +250,30 @@ def program_name(word: str) -> str:
 
 
 SHELL_TOOLS = ("Bash", "PowerShell", "exec_command")
+# PowerShell text that has no POSIX reading, in the order it is respelled; here-strings become plain quoted strings.
+POWERSHELL_SPELLINGS = (
+    (re.compile(r"@'[ \t]*\r?\n(.*?)\r?\n'@", re.DOTALL), lambda match: "'" + match.group(1).replace("'", "''") + "'"),
+    (re.compile(r'@"[ \t]*\r?\n(.*?)\r?\n"@', re.DOTALL), lambda match: '"' + match.group(1).replace('"', '`"') + '"'),
+    (re.compile(r"<#.*?#>", re.DOTALL), " "),
+    (re.compile(r"(^|[;\n{(])[ \t]*\$env:(\w+)[ \t]*=(?!=)[ \t]*", re.IGNORECASE), r"\1 \2="),
+    (re.compile(r"(^|[;\n{(])[ \t]*(?:\[[\w.]+\][ \t]*)?\$(?:\w+:)?\w+[ \t]*\+?=(?!=)"), r"\1 "),  # $out = git push
+    (re.compile(r"(^|[;|&\n{(])[ \t]*(?:Set-Location|Push-Location|sl|chdir|pushd|cd)(?![\w-])(?:\s+-(?:Literal)?Path\b)?", re.IGNORECASE),
+     r"\1 cd"),
+    (re.compile(r"(^|[;|&\n{(])[ \t]*(?:Pop-Location|popd)(?![\w-])", re.IGNORECASE), r"\1 cd -"),
+    (re.compile(r"\*(?=>)"), ""),  # *> file, *>&1: every stream
+)
+GIT_ARGUMENTS = re.compile(r"(?:^|[/\s&])(?:git|gh)(?:\.exe)?['\"]?\s", re.IGNORECASE)
 
 
 def posix_spelling(tool: str, command: str) -> str:
     """The command of a shell tool as ShellCommand reads it. PowerShell escapes with a backtick, its backslash is a path
-    separator, script blocks hold commands of their own, and Set-Location is its cd."""
+    separator, script blocks hold commands of their own, and `(...)` among the arguments is what bash writes `$(...)`."""
     if tool != "PowerShell":
         return command
+    for pattern, spelling in POWERSHELL_SPELLINGS:
+        command = pattern.sub(spelling, command)
     text = command.replace("\\", "/").replace("`", "\\")
-    text = re.sub(r"\b(?:Set-Location|Push-Location)\b(?:\s+-(?:Literal)?Path\b)?", "cd", text, flags=re.IGNORECASE)
-    characters, blocks = list(text), []
+    characters, blocks, start = list(text), [], 0
     for index, char, single, double in ShellCommand.scan(text):
         if single or double:
             continue
@@ -267,6 +281,10 @@ def posix_spelling(tool: str, command: str) -> str:
             blocks.append(text[index - 1:index] not in ("$", "@"))  # ${name} and @{...} are values
         if char in "{}" and (blocks.pop() if char == "}" and blocks else char == "{" and blocks[-1]):
             characters[index] = "\n"
+        if char in ";|&\n{}":
+            start = index + 1
+        elif char == "(" and text[index - 1:index] in (" ", "=") and GIT_ARGUMENTS.search(text[start:index]):
+            characters[index] = "$("
     return "".join(characters)
 
 
@@ -528,6 +546,7 @@ class ShellCommand:
         return directory
 
     SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+    WINDOWS_SHELLS = {"powershell": ("-c", "-command"), "pwsh": ("-c", "-command"), "cmd": ("/c", "//c", "/k")}
 
     def programs(self, cwd: Path, depth: int = 0) -> list[tuple[list[str], Path]]:
         """Every program the line runs with its directory, including `sh -c '...'` and `eval ...` bodies."""
@@ -552,7 +571,7 @@ class ShellCommand:
         if program_name(program[0]) not in cls.WRAPPERS:
             return program
         return next((program[index:] for index, word in enumerate(program)
-                     if program_name(word) in cls.SHELLS or word == "eval"), program)
+                     if program_name(word) in cls.SHELLS | cls.WINDOWS_SHELLS.keys() or word == "eval"), program)
 
     def launched(self, cwd: Path, names: set[str], depth: int = 0) -> list[tuple[list[str], Path]]:
         """Runs of the programs called `names`, from that program's word on, with their directories, in the order the
@@ -655,9 +674,15 @@ class ShellCommand:
         return len(text) + 1
 
     def _nested_body(self, program: list[str]) -> str | None:
-        name = program_name(program[0])
+        name = program_name(program[0]).lower()
         if name == "eval":
             return " ".join(program[1:])
+        if name in ("iex", "invoke-expression"):
+            return posix_spelling("PowerShell", " ".join(program[1:]))
+        if name in self.WINDOWS_SHELLS:
+            body = next((program[position + 1:] for position, word in enumerate(program)
+                         if word.lower() in self.WINDOWS_SHELLS[name]), None)
+            return posix_spelling("PowerShell", " ".join(body)) if body else None
         if name in self.SHELLS:
             for position, word in enumerate(program[1:-1], 1):
                 if word.startswith("-") and not word.startswith("--") and "c" in word[1:]:

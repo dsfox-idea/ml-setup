@@ -126,7 +126,9 @@ def plain_branch(name: str) -> bool:
 
 
 EVIDENCE_MARKS = ("review-gate/", "review-gate\\", "approvals.json", "no-spec.json")
-EVIDENCE_READERS = {"cat", "head", "tail", "less", "ls", "jq", "wc", "stat", "grep", "rg", "file", "diff"}
+EVIDENCE_READERS = {"cat", "head", "tail", "less", "ls", "jq", "wc", "stat", "grep", "rg", "file", "diff",
+                    "get-content", "gc", "type", "get-childitem", "gci", "dir", "test-path", "select-string", "convertfrom-json",
+                    "select-object", "measure-object", "format-list", "format-table", "out-string"}
 
 
 def touches_evidence(command: str, cwd: Path) -> bool:

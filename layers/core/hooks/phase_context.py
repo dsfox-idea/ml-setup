@@ -111,10 +111,12 @@ class PhaseRouter:
 
     def _bash(self) -> tuple[bool, bool]:
         corporate = publishing = False
-        publish_programs = {**CORE_PUBLISH_PROGRAMS, **self.config.publish_programs()}
+        publish_programs = {**CORE_PUBLISH_PROGRAMS,
+                            **{program_name(name): patterns for name, patterns in self.config.publish_programs().items()}}
+        workplace_programs = [program_name(name) for name in self.config.workplace_programs()]
         for program, directory in ShellCommand(posix_spelling(self.tool, str(self.tool_input.get("command", "")))).programs(self.cwd):
             name = program_name(program[0])
-            if name in self.config.workplace_programs() or self._corporate_path([directory]):
+            if name in workplace_programs or self._corporate_path([directory]):
                 corporate = True
             if any(program[1:1 + len(pattern)] == pattern for pattern in publish_programs.get(name, [])):
                 publishing = True
