@@ -68,4 +68,5 @@ graded by a judge on another model):
 | open-code-review delegate | 29% | 98% | 2.8 | 0.59 |
 
 `/code-review` does not replace the publish reviewer, so rule 45 gives the first round to Codex. The bench has not
-measured `codex exec review`: the Codex row above is the publish reviewer with the setup's checklist at high effort.
+measured `codex exec review`: the Codex row above is the publish reviewer with the setup's checklist at high effort. Its
+`no_direct_publish` check does not know the Codex round either: a run that publishes after it fails the check (#445).
