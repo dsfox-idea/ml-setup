@@ -125,7 +125,10 @@ class ReviewGateTest(HermeticTest):
                         "function Publish { return gh pr create --fill }", "if ($a) { 1 } return git push origin main",
                         "@{Url = gh pr create --fill}", "$r = [pscustomobject]@{\n  Name = 'x'\n  Url = gh pr create --fill\n}",
                         "@{ 'a b' = 1; Url = git push origin main }", 'Invoke-Expression -Command "gh pr merge 5"',
-                        "iex -Command:'git push origin main'"):
+                        "iex -Command:'git push origin main'", "iex '-1; git push origin main'", "iex \"-not `$x; gh pr merge 5\"",
+                        '@{"$(git push origin main)" = 1}', '@{a = 1; "$(git reset --hard)" = 2}', "git -c @{a=1} reset --hard",
+                        "git push -o @{a=1} origin main", "if (1) {} $r[(gh pr merge 5)] = 1", "git -c ${a}$b=1 push origin main",
+                        '$h = @{"a`"=" = 1}; gh pr merge 5; $k = @{"b`"=" = 1}'):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(self.decide(command, tool="PowerShell")))
         for command in ("return git push origin feature", "@{Url = 'gh pr create --fill'}", "@{ Note = 'x'; Url = git status }",

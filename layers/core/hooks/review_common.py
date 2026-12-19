@@ -255,10 +255,10 @@ POWERSHELL_SPELLINGS = (
     (re.compile(r"@'[ \t]*\r?\n(.*?)\r?\n'@", re.DOTALL), lambda match: "'" + match.group(1).replace("'", "''") + "'"),
     (re.compile(r'@"[ \t]*\r?\n(.*?)\r?\n"@', re.DOTALL), lambda match: '"' + match.group(1).replace('"', '`"') + '"'),
     (re.compile(r"<#.*?#>", re.DOTALL), " "),
-    (re.compile(r"(^|[;|&\n{}(])[ \t]*return(?![\w-])", re.IGNORECASE), r"\1 "),  # return git push: the command runs
-    (re.compile(r"(^|[;\n{}(])[ \t]*\$env:(\w+)[ \t]*=[ \t]*"
+    (re.compile(r"(^|[;|&\n{(]|\}(?=\s))[ \t]*return(?![\w-])", re.IGNORECASE), r"\1 "),  # return git push: the command runs
+    (re.compile(r"(^|[;\n{(])[ \t]*\$env:(\w+)[ \t]*=[ \t]*"
                 r"(?=(?:'[^'\n]*'|\"[^\"\n]*\"|[^\s;]+)[ \t]*(?:[;\n]|$))", re.IGNORECASE), r"\1 \2="),  # a value, not a command
-    (re.compile(r"(^|[;\n{}(])[ \t]*(?:\[[\w.\[\]]+\][ \t]*)?\$(?:\{[^}\n]*\}|\[[^]\n]*\]|[\w:.]|,[ \t]*\$)+[ \t]*\+?=(?!=)"),
+    (re.compile(r"(^|[;\n{(])[ \t]*(?:\[[\w.\[\]]+\][ \t]*)?\$(?:\{[^}\n]*\}|\[[^]\n]*\]|[\w:.]|,[ \t]*\$)+[ \t]*\+?=(?!=)"),
      r"\1 "),  # $out = git push, $r.Url = ..., $r['x'] = ...
     (re.compile(r"(^|[;|&\n{(])[ \t]*(?:Set-Location|Push-Location|sl|chdir|pushd|cd)(?![\w-])(?:\s+-(?:Literal)?Path\b)?", re.IGNORECASE),
      r"\1 cd"),
@@ -266,8 +266,9 @@ POWERSHELL_SPELLINGS = (
     (re.compile(r"\*(?=>)"), ""),  # *> file, *>&1: every stream
 )
 SCRIPT_BLOCK = {"{": "__script_block_start__", "}": "__script_block_end__"}
-# `Url = ` in @{Url = gh pr create}: what follows the key is a command, as after an assignment.
-HASHTABLE_KEY = re.compile(r"""\s*(?:[\w.-]+|'[^'\n]*'|"[^"\n]*")[ \t]*=(?!=)""")
+# `Url = ` in @{Url = gh pr create}: what follows the key is a command, as after an assignment. A key that PowerShell
+# evaluates ("$(...)") is not one of these: its own commands stay in the line.
+HASHTABLE_KEY = re.compile(r"""\s*(?:[\w.-]+|'[^'\n]*'|"[^"$\\\n]*")[ \t]*=(?!=)""")
 GIT_ARGUMENTS = re.compile(r"(?:^|[/\s&])(?:git|gh)(?:\.exe)?['\"]?\s", re.IGNORECASE)
 
 
@@ -287,7 +288,8 @@ def posix_spelling(tool: str, command: str) -> str:
             continue
         if char == "{":
             before = text[index - 1:index]
-            hashtable = before == "@" and HASHTABLE_KEY.match(text, index + 1)
+            # Among the arguments of git a hashtable is one word: it does not end the command.
+            hashtable = before == "@" and HASHTABLE_KEY.match(text, index + 1) and not GIT_ARGUMENTS.search(text[start:index])
             blocks.append("hashtable" if hashtable else "" if before in ("$", "@") else "script")  # "": ${name}, @{u}
         if char in "{}" and blocks:
             kind = blocks.pop() if char == "}" else blocks[-1]
@@ -713,9 +715,9 @@ class ShellCommand:
             return " ".join(program[1:])
         if name in ("iex", "invoke-expression"):
             body = program[1:]
-            while body and body[0].startswith("-"):  # -Command TEXT, -Command:TEXT
-                value = body[0].partition(":")[2]
-                body = [value, *body[1:]] if value else body[1:]
+            option = re.fullmatch(r"-c[a-z]*(?::(.*))?", body[0], re.IGNORECASE | re.DOTALL) if body else None
+            if option:  # -Command TEXT, -Command:TEXT
+                body = [option.group(1), *body[1:]] if option.group(1) else body[1:]
             return posix_spelling("PowerShell", self._line_of(body)) if body else None
         if name in self.WINDOWS_SHELLS:
             options = [word.lower() for word in program]
