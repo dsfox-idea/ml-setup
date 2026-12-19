@@ -24,7 +24,8 @@ from ml_setup.ledger import Journal, Ledger  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.steps import SetupStopped  # noqa: E402
 
-NATIVE_DENY = json.loads((REPOSITORY / "native" / "settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
+NATIVE_PERMISSIONS = json.loads((REPOSITORY / "native" / "settings.json").read_text(encoding="utf-8"))["permissions"]
+NATIVE_DENY = NATIVE_PERMISSIONS["deny"]
 
 
 class ModeInstallTest(InstallerBase):
@@ -173,7 +174,15 @@ class SetupCommandTest(HermeticTest):
 
 class NativePermissionsTest(HermeticTest):
     def denied(self, command: str) -> bool:
-        return any(fnmatch.fnmatchcase(command, rule[len("Bash("):-1]) for rule in NATIVE_DENY)
+        return any(fnmatch.fnmatchcase(command, rule[len("Bash("):-1]) for rule in NATIVE_DENY if rule.startswith("Bash("))
+
+    def test_powershell_has_every_rule_of_bash(self):
+        """A Bash deny without a PowerShell rule makes Claude Code on Windows turn its PowerShell tool off."""
+        core = json.loads((REPOSITORY / "layers/core/layer.json").read_text(encoding="utf-8"))["settings"]["claude"]["permissions"]
+        for permissions in (NATIVE_PERMISSIONS, core):
+            for kind, rules in permissions.items():
+                inner = {tool: [rule.partition("(")[2] for rule in rules if rule.startswith(f"{tool}(")] for tool in ("Bash", "PowerShell")}
+                self.assertEqual(inner["Bash"], inner["PowerShell"], kind)
 
     def test_pushes_to_main_and_force_pushes_are_denied(self):
         for command in ("git push origin main", "git push -u origin main", "git push origin main --tags",

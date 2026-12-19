@@ -17,6 +17,7 @@ stronger wording.
 | Every Russian text of the wizard has an English one with the same fields; an English run shows no Russian | `tests/test_i18n.py` |
 | A PR is opened, made ready and merged only through `review_evidence.py publish` / `merge`; the gate refuses the direct commands in both harnesses and asks no network for them | `layers/core/hooks/test_review_gate.py` |
 | Before a PR is published: tests on HEAD, a test that fails on the base, an independent review | `review_evidence.py publish`; `test_review_proof.py::PublishTest` |
+| A Bash permission rule has its PowerShell twin: without one Claude Code on Windows turns the PowerShell tool off | `tests/test_mode.py::NativePermissionsTest` |
 | Shell commands are read with `review_common.ShellCommand` only | `layers/core/hooks/test_one_shell_parser.py` |
 | The task-pane list stays current: Claude is reminded after 15 tool calls without a change, after a commit, push, PR or StateM step, and once after an approved plan (BUILD-8) | `plugins/task-pane/hooks/logic.ts` (`Nudge`); `claude plugin test plugins/task-pane` |
 | No backtick inside a double-quoted interpreter script | `layers/core/hooks/shell_quoting.py` |

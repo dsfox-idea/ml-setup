@@ -12,10 +12,23 @@
       "Bash(git push *--force*)",
       "Bash(git push *-f)",
       "Bash(git push *-f *)",
-      "Bash(git push *+*)"
+      "Bash(git push *+*)",
+      "PowerShell(git push * main)",
+      "PowerShell(git push * master)",
+      "PowerShell(git push * main *)",
+      "PowerShell(git push * master *)",
+      "PowerShell(git push *:main)",
+      "PowerShell(git push *:master)",
+      "PowerShell(git push *refs/heads/main)",
+      "PowerShell(git push *refs/heads/master)",
+      "PowerShell(git push *--force*)",
+      "PowerShell(git push *-f)",
+      "PowerShell(git push *-f *)",
+      "PowerShell(git push *+*)"
     ],
     "ask": [
-      "Bash(gh pr merge *)"
+      "Bash(gh pr merge *)",
+      "PowerShell(gh pr merge *)"
     ]
   }
 }
