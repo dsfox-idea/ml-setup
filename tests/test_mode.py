@@ -272,6 +272,20 @@ class ModeRulesTest(HermeticTest):
                 self.assertIn("env_keys.py", rule)
                 self.assertIn("/.codex/hooks/" if "codex" in path else "/.claude/hooks/", rule)
 
+    def test_the_first_review_round_is_codex_when_it_is_signed_in(self):
+        commands = []
+        for path in ("native/CLAUDE.md", "native/CLAUDE.en.md"):
+            rule = next(line for line in (REPOSITORY / path).read_text(encoding="utf-8").splitlines() if line.startswith("45. "))
+            with self.subTest(path=path):
+                self.assertIn("`codex login status`", rule)
+                self.assertIn("`/code-review high`", rule, "the first round without Codex, and the second one")
+                command = re.search(r"`(codex exec review [^`]+)`", rule)
+                self.assertIsNotNone(command, "the rule names the command")
+                for option in ("-m gpt-6.3-astra", "-c model_reasoning_effort=medium", "-c sandbox_mode=read-only"):
+                    self.assertIn(option, command.group(1))
+                commands.append(re.sub(r"<[^>]+>", "<>", command.group(1)))
+        self.assertEqual(len(set(commands)), 1, "both languages run the same command")
+
     def test_the_english_native_rules_carry_the_same_rules(self):
         russian = (REPOSITORY / "native" / "CLAUDE.md").read_text(encoding="utf-8")
         english = (REPOSITORY / "native" / "CLAUDE.en.md").read_text(encoding="utf-8")
