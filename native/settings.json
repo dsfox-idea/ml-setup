@@ -12,10 +12,31 @@
       "Bash(git push *--force*)",
       "Bash(git push *-f)",
       "Bash(git push *-f *)",
-      "Bash(git push *+*)"
+      "Bash(git push *+*)",
+      "Bash(git * --hard*)",
+      "Bash(git checkout -- *)",
+      "Bash(git stash drop*)",
+      "Bash(git stash clear*)",
+      "Bash(gh api *merge*)",
+      "Bash(git -C * checkout -- *)",
+      "Bash(git -C * stash drop*)",
+      "Bash(git -C * stash clear*)",
+      "Bash(git clean *f*)",
+      "Bash(git -C * clean *f*)"
     ],
     "ask": [
       "Bash(gh pr merge *)"
+    ]
+  },
+  "autoMode": {
+    "hard_deny": [
+      "$defaults",
+      "Pushing to main or master (the default branch) is never done by the agent, even when asked: the user pushes there"
+    ],
+    "soft_deny": [
+      "$defaults",
+      "Merging a pull request needs an explicit request from the user",
+      "Discarding uncommitted changes (git restore, git checkout of paths, git clean) needs an explicit request from the user"
     ]
   }
 }

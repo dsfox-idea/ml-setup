@@ -24,7 +24,8 @@ from ml_setup.ledger import Journal, Ledger  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.steps import SetupStopped  # noqa: E402
 
-NATIVE_DENY = json.loads((REPOSITORY / "native" / "settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
+NATIVE_SETTINGS = json.loads((REPOSITORY / "native" / "settings.json").read_text(encoding="utf-8"))
+NATIVE_DENY = NATIVE_SETTINGS["permissions"]["deny"]
 
 
 class ModeInstallTest(InstallerBase):
@@ -69,6 +70,51 @@ class ModeInstallTest(InstallerBase):
         before = self.files()
         self.install(self.native)
         self.assertEqual(self.files(), before)
+
+    def test_native_tells_auto_mode_what_needs_a_request_and_classic_takes_it_back(self):
+        settings = json.loads(self.read(".claude/settings.json"))
+        settings["autoMode"] = {"environment": ["$defaults", "Source control: my org"]}
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.install(self.classic)
+        before = self.settings()["autoMode"]
+        self.install(self.native)
+        auto_mode = self.settings()["autoMode"]
+        for key in ("hard_deny", "soft_deny"):
+            self.assertEqual(auto_mode[key], NATIVE_SETTINGS["autoMode"][key], key)
+        self.assertTrue(any("main" in line for line in auto_mode["hard_deny"]))
+        self.assertTrue(any("Merging" in line for line in auto_mode["soft_deny"]))
+        self.assertTrue(any("uncommitted" in line for line in auto_mode["soft_deny"]))
+        self.assertEqual(auto_mode["environment"], ["$defaults", "Source control: my org"])
+        self.install(self.classic)
+        self.assertEqual(self.settings()["autoMode"], before)
+
+    def test_an_empty_list_of_the_person_means_the_defaults(self):
+        settings = json.loads(self.read(".claude/settings.json"))
+        settings["autoMode"] = {"soft_deny": []}
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.install(self.native)
+        self.assertEqual(self.settings()["autoMode"]["soft_deny"][0], "$defaults")
+
+    def test_a_line_the_person_adds_in_native_keeps_the_defaults_after_classic(self):
+        self.install(self.native)
+        settings = self.settings()
+        settings["autoMode"]["soft_deny"].append("Deploys need a request")
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.install(self.classic)
+        self.assertEqual(self.settings()["autoMode"]["soft_deny"], ["$defaults", "Deploys need a request"])
+        self.assertNotIn("hard_deny", self.settings()["autoMode"])
+
+    def test_a_soft_deny_of_the_person_without_defaults_keeps_its_meaning(self):
+        settings = json.loads(self.read(".claude/settings.json"))
+        settings["autoMode"] = {"soft_deny": ["Deploys need a request"]}
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.install(self.native)
+        soft_deny = self.settings()["autoMode"]["soft_deny"]
+        self.assertNotIn("$defaults", soft_deny)
+        self.assertEqual(soft_deny[0], "Deploys need a request")
+        self.assertEqual(len(soft_deny), 3)
+        self.install(self.native)
+        self.assertEqual(self.settings()["autoMode"]["soft_deny"], soft_deny)
 
     def test_a_hook_of_the_person_the_setup_replaced_comes_back_in_native(self):
         theirs = {"type": "command", "command": f"/usr/bin/python3 {self.home}/.claude/hooks/statem_stop.py"}
@@ -181,6 +227,16 @@ class NativePermissionsTest(HermeticTest):
                         "git push origin topic -f", "git push origin +topic"):
             self.assertTrue(self.denied(command), command)
         for command in ("git push -u origin topic", "git push origin feature/main-menu", "git push"):
+            self.assertFalse(self.denied(command), command)
+
+    def test_work_that_cannot_be_undone_is_denied(self):
+        for command in ("git reset --hard", "git -C x reset --hard HEAD~1", "git checkout -- a.py",
+                        "git -C x checkout -- a.py", "git stash drop", "git -C x stash drop", "git stash clear",
+                        "git -C x stash clear", "git clean -fd", "git clean -df", "git clean -xfd", "git clean -d -f",
+                        "git -C x clean -fd", "git clean --force",
+                        "gh api -X PUT repos/o/r/pulls/1/merge"):
+            self.assertTrue(self.denied(command), command)
+        for command in ("git stash", "git stash pop", "git clean -n", "git checkout main", "git reset HEAD a.py"):
             self.assertFalse(self.denied(command), command)
 
 
