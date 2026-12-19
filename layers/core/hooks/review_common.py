@@ -1264,6 +1264,21 @@ class PatchSet:
         return common
 
 
+class LimitReached(RuntimeError):
+    """The reviewer's plan, credits or spend cap are used up until a reset or a payment: the other reviewer can take
+    over. A server that is busy for a moment is an ordinary failure."""
+
+    # As codex and claude word it, either apostrophe. Only for a program's error message: a review may say the same words.
+    WORDING = re.compile(r"\byou(?:['\u2019]ve)? hit your [^\n\u00b7]{0,60}?(?:limit|budget|spend cap)\b|\bworkspace is out of credits\b"
+                         r"|\bquota exceeded\b|\breached its spend limit\b|\bcredit balance (?:is )?too low\b"
+                         r"|\bspend limit reached\b|\busage credits ran out\b", re.IGNORECASE)
+
+    @classmethod
+    def error(cls, program: str, code: int, message: str) -> RuntimeError:
+        """The exception for a run that ended with the error `message`."""
+        return (cls if cls.WORDING.search(message) else RuntimeError)(f"{program} exit {code}: {message[-800:]}")
+
+
 def performed(answer: dict, reviewer: str) -> dict:
     """A reviewer that stopped short (its own instructions can make it wait for an approval nobody will give) answers
     by the schema with no findings: only `completed` true makes an answer a review, clean or not."""
@@ -1537,8 +1552,27 @@ class CodexReviewer:
                 if read not in self.skills_read:
                     self.skills_read.append(read)
             if result.returncode != 0 or not answer.exists():
+                message = self._failure(result.stdout)
+                if message:
+                    raise LimitReached.error("codex", result.returncode, message)
                 raise RuntimeError(f"codex exit {result.returncode}: {result.stderr[-800:]}")
             return json.loads(answer.read_text(encoding="utf-8"))
+
+    @staticmethod
+    def _failure(stdout: str) -> str:
+        """Why the run failed: with --json Codex says it in its last `error` or `turn.failed` event, not on stderr."""
+        message = ""
+        for line in stdout.splitlines() if isinstance(stdout, str) else ():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or event.get("type") not in ("error", "turn.failed"):
+                continue
+            source = event.get("error") if event["type"] == "turn.failed" else event
+            said = source.get("message") if isinstance(source, dict) else None
+            message = said if isinstance(said, str) and said else message
+        return message
 
 
 class SkillReads:
@@ -1636,6 +1670,9 @@ class HeadlessClaude:
             ["--add-dir", str(self.writable)] if self.writable else [])
         environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
         result = run_tree(command, prompt, self.timeout, environment, self.cwd)
+        message = self._failure(result.stdout)
+        if message:
+            raise LimitReached.error("claude", result.returncode, message)
         if result.returncode != 0:
             raise RuntimeError(f"claude exit {result.returncode}: {(result.stderr or result.stdout)[-800:]}")
         answer = json.loads(result.stdout)
@@ -1643,6 +1680,16 @@ class HeadlessClaude:
         if not isinstance(structured, dict):
             raise RuntimeError(f"claude returned no structured answer: {str(answer.get('result', ''))[-800:]}")
         return structured, answer.get("total_cost_usd")
+
+    @staticmethod
+    def _failure(stdout: str) -> str:
+        """The error an API failure leaves in `result`, marked by `is_error`."""
+        try:
+            answer = json.loads(stdout)
+        except (TypeError, ValueError):
+            return ""
+        said = answer.get("result") if isinstance(answer, dict) and answer.get("is_error") is True else None
+        return said if isinstance(said, str) else ""
 
 
 class ClaudeReviewer:

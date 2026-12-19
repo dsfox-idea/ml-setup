@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from review_common import DESCRIPTION_CHARS, GitAdapter, PatchSet, PrSource, ReviewSandbox, run  # noqa: E402
+from review_common import DESCRIPTION_CHARS, GitAdapter, LimitReached, PatchSet, PrSource, ReviewSandbox, run  # noqa: E402
 from review_evidence import (  # noqa: E402
     REVIEW_SECONDS, SPLIT_LINES, EvidenceError, Repository, ReviewerChoice, gate_dir, log, show_findings,
 )
@@ -106,19 +106,24 @@ class OnRequestReview:
 
     def _review(self, label: str, text: str, patches: PatchSet, revision: str) -> int:
         workdir = patches.workdir(self.root)
-        reviewer = ReviewerChoice.make(workdir)
-        deadline = time.monotonic() + REVIEW_SECONDS
         started = time.time()
         # In place the status check does not see a switch to another commit: HEAD is compared as well.
         before = self.repository.head() if self.in_place else None
-        try:
-            sandbox = ReviewSandbox(self.root, workdir, self.adapter, revision=revision, status=ReviewSandbox.STATUS)
-            with sandbox as cwd:
-                answer = reviewer.review_and_prove(text[:DESCRIPTION_CHARS], patches.text(), cwd, sandbox.scratch,
-                                                   deadline=deadline)
-        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-            log(f"review-pr {label} failed: {reviewer.label}: {type(error).__name__}: {error}")
-            raise EvidenceError(f"review by {reviewer.label} failed ({type(error).__name__}: {str(error)[:300]})") from error
+
+        def attempt(reviewer):
+            deadline = time.monotonic() + REVIEW_SECONDS
+            try:
+                sandbox = ReviewSandbox(self.root, workdir, self.adapter, revision=revision, status=ReviewSandbox.STATUS)
+                with sandbox as cwd:
+                    return reviewer.review_and_prove(text[:DESCRIPTION_CHARS], patches.text(), cwd, sandbox.scratch,
+                                                     deadline=deadline)
+            except LimitReached:
+                raise
+            except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+                log(f"review-pr {label} failed: {reviewer.label}: {type(error).__name__}: {error}")
+                raise EvidenceError(f"review by {reviewer.label} failed ({type(error).__name__}: {str(error)[:300]})") from error
+
+        reviewer, answer, _switched = ReviewerChoice.run(ReviewerChoice.make(workdir), workdir, attempt)
         if before is not None and self.repository.head() != before:
             raise EvidenceError(f"the working copy moved to another commit during the review of {label}: the reviewer "
                                 "read other code; run it again")

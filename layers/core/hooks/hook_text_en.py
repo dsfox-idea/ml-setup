@@ -179,6 +179,15 @@ ENGLISH = {
     # review_evidence
     "ревью {reviewer} не выполнено ({kind}: {error}); повтори review":
         "the {reviewer} review did not run ({kind}: {error}); run review again",
+    "у {reviewer} исчерпан лимит ({reason}); ревью делает {other}":
+        "{reviewer} ran out of its limit ({reason}); {other} does the review",
+    "ревью не выполнено: у {reviewer} исчерпан лимит ({reason}), другого ревьюера нет. Скажи человеку и повтори после сброса":
+        "the review did not run: {reviewer} ran out of its limit ({reason}) and there is no other reviewer. Tell the person "
+        "and run it again after the reset",
+    "ревью не выполнено: лимит исчерпан у обоих ревьюеров, {reviewer} ({reason}) и {other} ({other_reason}). Скажи "
+    "человеку и повтори после сброса":
+        "the review did not run: both reviewers ran out of their limits, {reviewer} ({reason}) and {other} "
+        "({other_reason}). Tell the person and run it again after the reset",
     "тесты `{command}` проходят и на базе {base}: они не проверяют изменение. Добавь тест, который падает на старом "
     "коде, или, если поведение не меняется, запусти test --no-behavior-change '<почему>' -- <раннер>":
         "the tests `{command}` pass on the base {base} too: they do not check the change. Add a test that fails on "
