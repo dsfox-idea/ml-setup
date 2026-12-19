@@ -632,9 +632,16 @@ class Installer:
                             () if native else stack.superseded())
         desired = stack.settings("claude")
         if native:
-            permissions = desired.setdefault("permissions", {})
-            for key, rules in json.loads((NATIVE / "settings.json").read_text(encoding="utf-8"))["permissions"].items():
-                permissions[key] = [*permissions.get(key, []), *[rule for rule in rules if rule not in permissions.get(key, [])]]
+            extra = json.loads((NATIVE / "settings.json").read_text(encoding="utf-8"))
+            own_soft_deny = document.data.get("autoMode", {}).get("soft_deny") if isinstance(document.data.get("autoMode"), dict) else None
+            if isinstance(own_soft_deny, list) and "$defaults" not in own_soft_deny \
+                    and "$defaults" not in record.get("added", {}).get("autoMode.soft_deny", []):
+                # The person's own list without Anthropic's defaults is their choice: only the setup's lines join it.
+                extra["autoMode"]["soft_deny"] = [line for line in extra["autoMode"]["soft_deny"] if line != "$defaults"]
+            for section in ("permissions", "autoMode"):
+                target = desired.setdefault(section, {})
+                for key, lines in extra[section].items():
+                    target[key] = [*target.get(key, []), *[line for line in lines if line not in target.get(key, [])]]
             # The setup's plugins are turned off, not removed: classic puts back the state the person had.
             own = {plugin: False for plugin in self.ledger.plugins if plugin.endswith(f"@{MARKETPLACE}")}
             if own:  # an empty table would be one key that replaces the person's whole enabledPlugins

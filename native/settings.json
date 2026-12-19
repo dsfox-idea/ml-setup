@@ -12,10 +12,24 @@
       "Bash(git push *--force*)",
       "Bash(git push *-f)",
       "Bash(git push *-f *)",
-      "Bash(git push *+*)"
+      "Bash(git push *+*)",
+      "Bash(git * --hard*)",
+      "Bash(git checkout -- *)",
+      "Bash(git stash drop*)",
+      "Bash(git stash clear*)",
+      "Bash(git clean *-f*)",
+      "Bash(git clean *--force*)",
+      "Bash(gh api *merge*)"
     ],
     "ask": [
       "Bash(gh pr merge *)"
+    ]
+  },
+  "autoMode": {
+    "soft_deny": [
+      "$defaults",
+      "Pushing to main or master, or merging a pull request, needs an explicit request from the user",
+      "Discarding uncommitted changes (git restore, git checkout of paths, git clean) needs an explicit request from the user"
     ]
   }
 }
