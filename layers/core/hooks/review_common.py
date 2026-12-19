@@ -1857,6 +1857,11 @@ class ProofCheck:
         words = [word for word in part.replace("(", " ").replace("{", " ").split() if word not in ("command", "builtin")]
         return Path(words[0]).name.lower() if words else ""
 
+    @staticmethod
+    def _cause(error: Exception) -> str:
+        """A used-up limit in the program's own words: the person learns whose it is and when it resets."""
+        return str(error)[:300] if isinstance(error, LimitReached) else type(error).__name__
+
     def confirm(self, findings: list[dict]) -> None:
         self.unconfirmed(findings)
         pending = [item for item in findings
@@ -1867,7 +1872,7 @@ class ProofCheck:
         try:
             answer = self.rerun(tr(PROOF_PROMPT).format(commands=commands), PROOF_SCHEMA)
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
-            self.problem = tr("перепроверка не прошла ({name}), находки с доказательством P0–P1 блокируют", name=type(error).__name__)
+            self.problem = tr("перепроверка не прошла ({name}), находки с доказательством P0–P1 блокируют", name=self._cause(error))
             for item in pending:
                 item["proof_unchecked"] = True
             return
@@ -1904,7 +1909,7 @@ class ProofCheck:
         try:
             answer = self.rerun(tr(PROOF_PROMPT).format(commands=commands), PROOF_SCHEMA)
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
-            self.problem = tr("перепроверка не прошла ({name}), находки с доказательством P0–P1 блокируют", name=type(error).__name__)
+            self.problem = tr("перепроверка не прошла ({name}), находки с доказательством P0–P1 блокируют", name=self._cause(error))
             return statuses
         results = {result.get("index"): result for result in answer.get("results", []) if isinstance(result, dict)}
         for number, (index, item) in enumerate(pending, 1):
@@ -2053,7 +2058,8 @@ class ReviewSandbox:
             return
         if self.scratch is not None:
             shutil.rmtree(self.scratch, ignore_errors=True)
-        if kind is None:
+        # After a limit another reviewer takes the same working copy: what this one changed must not pass for the diff.
+        if kind is None or issubclass(kind, LimitReached):
             try:
                 after = self._snapshot(self.status)
             except subprocess.TimeoutExpired as timeout:

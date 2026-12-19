@@ -181,6 +181,7 @@ ENGLISH = {
         "the {reviewer} review did not run ({kind}: {error}); run review again",
     "у {reviewer} исчерпан лимит ({reason}); ревью делает {other}":
         "{reviewer} ran out of its limit ({reason}); {other} does the review",
+    "у {reviewer} исчерпан лимит; ревью сделал {other}": "{reviewer} ran out of its limit; {other} did the review",
     "ревью не выполнено: у {reviewer} исчерпан лимит ({reason}), другого ревьюера нет. Скажи человеку и повтори после сброса":
         "the review did not run: {reviewer} ran out of its limit ({reason}) and there is no other reviewer. Tell the person "
         "and run it again after the reset",

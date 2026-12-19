@@ -147,11 +147,12 @@ through your Codex account. In native mode rule 45 gives the agent this permissi
 from OpenAI there, write `Do not send code to Codex: review with /code-review only.` in your own part of `~/.claude/CLAUDE.md`,
 outside the setup's block.
 
-A reviewer whose usage limit, quota or credits are used up hands the review to the other one without a question: Codex to
-Claude, and Claude to Codex when Codex is signed in. The agent tells you in chat and with a desktop notification whose limit
-it was, who went on and when it resets; the report and the PR name it too. With both limits used up nothing is published.
-Any other failure of a reviewer (a busy server, a timeout) is no reason to switch in classic mode: the review asks to be run
-again. When Claude's own session or weekly limit stops Claude Code itself, the task goes on after the reset.
+A reviewer whose usage limit, quota or credits are used up hands the review to the other one without a question: Codex
+to Claude, and Claude to Codex when Codex is signed in. The agent tells you in chat and with a desktop notification
+whose limit it was, who went on and when it resets; the report says the same, the PR names only the change of the
+reviewer. With both limits used up nothing is published. Any other failure of a reviewer (a busy server, a timeout) is
+no reason to switch in classic mode: the review asks to be run again. When Claude's own session or weekly limit stops
+Claude Code itself, the task goes on after the reset.
 
 ## Extra layers
 

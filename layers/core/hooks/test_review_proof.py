@@ -242,6 +242,32 @@ class ReviewSandboxTest(HermeticTest):
             with ReviewSandbox(self.repo, self.repo, InPlace()):
                 status.write_text("M some/file\n")
 
+    def test_a_limit_does_not_hide_a_working_copy_changed_in_place(self):
+        """The next reviewer would take the changed copy for the reviewed one."""
+        class InPlace(VcsAdapter):
+            def status_command(self, untracked: bool = True) -> list[str]:
+                return ["git", "status", "--porcelain"]
+
+        with self.assertRaises(review_common.WorkingCopyChanged):
+            with ReviewSandbox(self.repo, self.repo, InPlace()) as cwd:
+                (cwd / "stray.txt").write_text("left by the first reviewer")
+                raise review_common.LimitReached("resets at five")
+        with self.assertRaises(review_common.LimitReached), ReviewSandbox(self.repo, self.repo, InPlace()):
+            raise review_common.LimitReached("resets at five")
+
+    def test_a_limit_during_the_rerun_is_named_and_keeps_the_findings_blocking(self):
+        def out_of_limit(prompt, schema):
+            raise review_common.LimitReached("codex exit 1: You've hit your usage limit, try again at 5:33 PM")
+
+        check, item = ProofCheck(out_of_limit), finding("P1", command="python -c 1", observed="boom")
+        check.confirm([item])
+        self.assertTrue(blocks(item))
+        again = ProofCheck(out_of_limit)
+        self.assertEqual(again.recheck([item]), ["unknown"])
+        for problem in (check.problem, again.problem):
+            self.assertIn("try again at 5:33 PM", problem)
+            self.assertFalse(review_common.settled([problem]), "the next review of the same diff runs again")
+
     def test_the_status_after_a_review_in_place_gets_the_budget_it_was_given(self):
         class InPlace(VcsAdapter):
             names = ("inplace",)
@@ -384,13 +410,32 @@ class ReviewAfterPushTest(HermeticTest):
                 instead.assert_called_once()
                 receipt = self.store.review_by_digest(self.store.review_pointer(self.cli().repository.head())["digest"])
                 self.assertEqual((receipt["reviewer"], receipt["reviewers"]), (second, [second]))
-                for shown in (out.getvalue(), " ".join(receipt["switched"]), " ".join(self.warnings())):
+                for shown in (out.getvalue(), " ".join(self.warnings())):
                     for part in (first, second, "try again at 5:33 PM"):
                         self.assertIn(part, shown)
+                self.assertEqual(len(receipt["switched"]), 1)
                 self.assertNotIn("of the first attempt", receipt["warnings"])
                 _folder, left, stray = folders[-1]
                 self.assertFalse(stray, "the other reviewer reads the commit, not what the first one left")
                 self.assertGreater(left, review_evidence.REVIEW_SECONDS - 120, "the other reviewer gets its own time")
+
+    def test_the_other_reviewer_reads_the_commit_the_round_began_with(self):
+        head, seen = self.commit("b.py", "y = 2\n"), []
+        limited = self.limited("Codex (gpt)", "resets at five")
+
+        def commit_meanwhile(*arguments, **options):
+            self.commit("late.py", "z = 3\n")
+            raise review_common.LimitReached("resets at five")
+
+        limited.review_and_prove.side_effect = commit_meanwhile
+        other = mock.Mock(label="Claude (opus)", cost_usd=0, warnings=[])
+        other.review_and_prove.side_effect = lambda description, patch, cwd, *rest, **options: (
+            seen.append(git("rev-parse", "HEAD", cwd=Path(cwd)).strip()) or {"summary": "ok", "findings": []})
+        with mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=limited), \
+                mock.patch.object(review_evidence.ReviewerChoice, "instead_of", return_value=other), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.cli().review(self.requirements)
+        self.assertEqual(seen, [head])
 
     def warnings(self) -> list[str]:
         return review_evidence.Evidence(self.cli().repository, self.store).verdict(("review",)).warnings
@@ -1586,7 +1631,7 @@ class PublishTest(HermeticTest):
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(self.publish(), 0, self.output)
         self.assertIn("Codex (gpt)", self.published[-1][1])
-        self.assertIn("resets at five", self.published[-1][1])
+        self.assertNotIn("resets at five", self.published[-1][1], "the program's words name the plan and the time zone: not for a public PR")
 
     def test_the_p2_of_a_round_stopped_for_growth_reach_the_backlog(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})

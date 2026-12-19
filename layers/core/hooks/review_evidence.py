@@ -269,8 +269,9 @@ class ReviewerChoice:
 
     @classmethod
     def run(cls, reviewer, workdir: Path, attempt):
-        """(reviewer, attempt(reviewer), notes): the whole attempt is made again by the other reviewer when the first one
-        ran out of its limit. The note for the person is printed at once and stays among the reviewer's warnings."""
+        """(reviewer, attempt(reviewer), switched): the whole attempt is made again by the other reviewer when the first
+        one ran out of its limit. The note for the person is printed at once and stays among the reviewer's warnings;
+        `switched` is for a PR, which can be public: without the program's words, they name the plan and the time zone."""
         try:
             return reviewer, attempt(reviewer), []
         except LimitReached as error:
@@ -290,7 +291,7 @@ class ReviewerChoice:
                                    "({other_reason}). Скажи человеку и повтори после сброса", reviewer=first, reason=reason,
                                    other=other.label, other_reason=str(error))) from error
         other.warnings.insert(0, note)
-        return other, answer, [note]
+        return other, answer, [tr("у {reviewer} исчерпан лимит; ревью сделал {other}", reviewer=first, other=other.label)]
 
 
 class RunnerPolicy:
@@ -650,8 +651,8 @@ class EvidenceCommands:
             """One reviewer's whole round in its own copy and with its own time: (answer, folder, left, resolved, known)."""
             deadline = time.monotonic() + REVIEW_SECONDS
             try:
-                # A copy to run reproductions in: a git worktree at HEAD, or the working copy checked for changes after.
-                sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter,
+                # A copy to run reproductions in: a git worktree at `head` (HEAD may move before the second attempt), or the working copy checked for changes after.
+                sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter, revision=head,
                                         status=ReviewSandbox.STATUS)
                 with sandbox as cwd:
                     # The folder the proofs ran in, from the copy's top (the throwaway one, or the working copy itself when
