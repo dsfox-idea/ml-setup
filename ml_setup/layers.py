@@ -19,6 +19,7 @@ from .oslayout import OsLayout
 
 TEMPLATE = re.compile(r"\{\{(\w+)\}\}")
 TEMPLATED_SUFFIXES = {".md"}
+COMMAND_SUFFIXES = {".md", ".yaml"}  # texts that tell the agent which command to run
 ALWAYS_EXCLUDED = ("__pycache__", "*.pyc", "test_*", ".DS_Store", "._*")  # ._*: AppleDouble files of a Mac archive
 
 
@@ -231,6 +232,8 @@ class LayerStack:
                 data = source.read_bytes()
                 if source.suffix in TEMPLATED_SUFFIXES:
                     data = renderer.render(data.decode("utf-8"), f"{layer.name}/{source.relative_to(layer.root)}").encode("utf-8")
+                if source.suffix in COMMAND_SUFFIXES:
+                    data = layout.runnable(data.decode("utf-8")).encode("utf-8")
                 if destination in contents:
                     contents[destination] = contents[destination].rstrip(b"\n") + b"\n\n" + data
                 else:

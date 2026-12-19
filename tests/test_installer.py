@@ -455,6 +455,24 @@ class WindowsInstallTest(InstallerBase):
         self.uninstall()
         self.assertEqual(list((self.home / ".local/bin").glob("statem*")), [])
 
+    def test_the_texts_name_the_python_of_the_hooks(self):
+        python = (self.home / ".local/share/ml-setup/venv/Scripts/python.exe").as_posix()
+        for mode in ("classic", "native"):
+            profile = self.profile(["claude", "codex"], workplace=False)
+            profile.mode = mode
+            self.install(profile)
+            for name in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".claude/phases/review.md", ".claude/skills/review-pr/SKILL.md",
+                         ".claude/statem/dev-task.yaml"):
+                with self.subTest(mode=mode, name=name):
+                    text = self.read(name)
+                    self.assertNotRegex(text, r"python3? ~/")
+                    self.assertIn(f"{python} {(self.home / '.claude/hooks').as_posix()}/", text)
+            self.assertIn(f"{python} {(self.home / '.codex/hooks/env_keys.py').as_posix()}", self.read(".codex/AGENTS.md"))
+
+    def test_a_home_with_a_space_is_quoted(self):
+        command = OsLayout(Path("C:/Users/Ann B"), "win32").runnable("python3 ~/.claude/hooks/env_keys.py --add X")
+        self.assertEqual(command, '"C:/Users/Ann B/.local/share/ml-setup/venv/Scripts/python.exe" "C:/Users/Ann B/.claude/hooks/env_keys.py" --add X')
+
 
 class InstallerTest(InstallerBase):
     def test_full_cycle(self):

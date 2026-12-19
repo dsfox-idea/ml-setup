@@ -117,6 +117,19 @@ class HookLanguageTest(HermeticTest):
         self.assertEqual(both("перепроверка не прошла"), ("перепроверка не прошла", "the rerun failed"))
 
 
+class HookCommandTest(HermeticTest):
+    TEXT = "нет успешного прогона тестов на HEAD {head}: python3 ~/.claude/hooks/review_evidence.py test --repo {root} -- <go test ... | pytest ... | npm test>"
+
+    def test_a_message_names_a_python_that_runs(self):
+        message = tr(self.TEXT, head="abc", root="repo")
+        if os.name == "nt":
+            self.assertNotIn("python3 ~", message)
+            self.assertIn(Path(sys.executable).as_posix(), message)
+            self.assertIn((Path.home() / ".claude/hooks/review_evidence.py").as_posix(), message)
+        else:
+            self.assertIn("python3 ~/.claude/hooks/review_evidence.py test", message)
+
+
 class Utf8OutputTest(HermeticTest):
     """On Windows a pipe is written in the ANSI code page: a hook printing Russian crashed, and the agent ran the
     command the hook could not stop."""
