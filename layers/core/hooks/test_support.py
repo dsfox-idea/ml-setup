@@ -21,6 +21,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+# The wizard runs with PYTHONUTF8 (setup.ps1) and the hooks set this themselves: a module run alone on Windows must not
+# fail at printing an arrow into a pipe in the ANSI code page.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 HOME_VARIABLES = ("HOME", "USERPROFILE")
 FOLDER_VARIABLES = {"APPDATA": "AppData/Roaming", "LOCALAPPDATA": "AppData/Local", "XDG_CONFIG_HOME": ".config",
                     "XDG_DATA_HOME": ".local/share", "XDG_STATE_HOME": ".local/state", "XDG_CACHE_HOME": ".cache",
