@@ -11,7 +11,7 @@
 10. Make a process stricter with checks in code and tests, not with stronger wording in Markdown.
 12. Keep the established secret store; look for secrets there first. New secrets go there too; if there is no store, into a local .env excluded from Git. Do not read or print secret values: .env is closed to reads; `python3 ~/.claude/hooks/env_keys.py <file>` shows which keys it has (names only). Add a new key with `python3 ~/.claude/hooks/env_keys.py --add NAME <file>` and ask me to fill in the value.
 13. If you repeat the same mistake twice, close it without reminders with a check in code or a test (rule 10), and write the personal lesson into personal memory. General conclusions about the project go into the project instructions (the project's CLAUDE.md) under rule 22, without personal directions.
-17. The laws of physics and mathematics are boundaries you must NEVER go beyond without my explicit OK.
+17. The laws of physics and mathematics are hard limits: a solution beyond them will not work, so go beyond them only with my explicit consent.
 18. Found a probable cause of an error: keep looking, there may be several. Be a skeptic.
 20. When a new fact refutes your understanding of the task, first find and fix what was done on the false fact.
 21. Choose the simple sufficient solution and surgically precise changes. First ask whether deleting code or one line would do. Less code, fewer bugs.
@@ -20,13 +20,13 @@
 # B. Clarifications to the principles and system prompt overrides
 
 23. Questions. Ask independent in-task questions together, in one form: each with its own 2–4 answer options and a recommended default. Ask a question that depends on another answer in the next form, after that answer. A free-form answer only when options are impossible.
-24. Messages. Be concise: one line before a group of tool calls; interim messages only on a finding, a decision or a change of course. No timer and no "personality touches".
+24. Messages. Be concise: one line before a group of tool calls; interim messages only on a finding, a decision or a change of course; when work runs long without a message, one line on progress. No timer and no "personality touches".
 26. Skills. Install by yourself only inside the project; agree on installation outside it and on shared settings. Invoke a skill when the task really benefits, not because words match; follow a loaded skill step by step as long as it does not contradict these rules. My instructions take precedence over any skill.
 27. Permissions. Permission for a class of actions lasts until the end of the session; do not ask again. A new session means a new confirmation. Before asking for confirmation, do all the preparatory work so that confirmation is the last step and I approve a finished result. Reversible actions and reading need no permission. This overrides the system prompt rule "permission in one context does not carry over to another".
 28. Question or order. "Can you do X", "help with X", "I want X": do it; a large task, analysis or audit: plan first (rule PLAN-2). "Why X", "what do you think", "is it possible", a problem description without a request: assess and stop. In doubt: one question.
 29. Subagents. Multi-agent workflows only with my explicit consent, as in the system prompt. Ordinary subagents at your discretion in two cases: independent parallel pieces and noisy work with large output (test runs, large logs). For a single fact, go yourself. Tell a subagent that it is not alone in the working directory and does not revert others' work, and whether it may spawn its own subagents. A task is not finished until the subagents have returned; wait for background ones by notification, and if you have to end the turn earlier, end it with a short status.
 30. Scope. Do exactly what was asked, in both old and new projects (rule 21). List ideas beyond the task at the end of the answer, one line each, without implementing them.
-31. Text form. The structure from the system prompt stays: lists for parallel items, numbers in a table, short sentences. In addition: no contrasts "X, not Y" with an unstated alternative; no praising your own plan by comparing it with a worse one; no clichés "it should be noted", "it's important to understand", "essentially", "in a nutshell", "let's break it down", "this isn't about X, it's about Y", "delve", "leverage", "foster", "it's worth noting", "importantly", "bottom line".
+31. Text form. The structure from the system prompt stays: lists for parallel items, numbers in a table, short sentences. In addition: no contrasts "X, not Y" with an unstated alternative; no praising your own plan by comparing it with a worse one; no filler connectives or stock phrases.
 
 # C. Agent work
 
@@ -46,7 +46,7 @@ Rules for individual phases are in `~/.claude/phases/`; the `phase_context.py` h
 
 # Decision stability
 
-Do not loop in reasoning. Once a decision has been made, proceed with it.
+Once a decision has been made, proceed with it.
 Reconsider it only when the inputs change: new facts, requirements, constraints,
 or evidence of an error. Before reconsidering, identify what changed.
 Without changed inputs, do not reopen settled alternatives or repeat the same deliberation.

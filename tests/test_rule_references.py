@@ -237,3 +237,21 @@ class RuleReferencesTest(HermeticTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OutdatedPromptingTest(HermeticTest):
+    """Prompting habits of older models that Opus 5.5 over-applies (rules audit, #385): capitals, prose that steers
+    thinking depth, a list of banned phrases; and rule 24 asks for a line on progress after a long silence."""
+
+    FILES = ("core.md", "core.en.md", "codex.md", "codex.en.md")
+
+    def test_the_rules_carry_no_outdated_prompting(self):
+        for name in self.FILES:
+            text = (REPOSITORY / "layers" / "core" / "rules" / name).read_text(encoding="utf-8")
+            with self.subTest(name=name):
+                self.assertNotRegex(text, r"НИКОГДА|NEVER")
+                self.assertNotIn("Do not loop in reasoning", text)
+                self.assertNotIn("delve", text)
+                rule = next(line for line in text.splitlines() if line.startswith("24. "))
+                self.assertRegex(rule, r"долго идёт без сообщений|долго идет без сообщений|runs long without a message")
+
