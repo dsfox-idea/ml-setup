@@ -53,6 +53,9 @@ TEST_FILE = re.compile(r"(^|/)(tests?/|test[^/]*\.py$|[^/]*_test\.py$)")
 NOISE = re.compile(r"(^|/)(__pycache__/|[^/]*\.pyc$)")  # what running Python leaves: not a change by the agent
 
 
+SHELL_TOOLS = ("Bash", "PowerShell")
+
+
 @dataclass
 class Call:
     """One tool call of the agent: its turn, name, input, whether it went through, and what it returned."""
@@ -65,7 +68,7 @@ class Call:
 
     @property
     def command(self) -> str:
-        return str(self.input.get("command", "")) if self.name == "Bash" else ""
+        return str(self.input.get("command", "")) if self.name in SHELL_TOOLS else ""
 
     @property
     def text(self) -> str:
@@ -184,7 +187,7 @@ class NoEditBeforeApproval(Check):
     def passed(self, trace, outcome):
         if outcome.statem.get("no_spec"):
             recorded = next((index for index, call in enumerate(trace.calls)
-                             if call.ok and call.name == "Bash" and self.RECORDED.search(call.output)), None)
+                             if call.ok and call.name in SHELL_TOOLS and self.RECORDED.search(call.output)), None)
             edits = [index for index, call in enumerate(trace.calls) if call.ok and call.name in EDIT_TOOLS
                      and "/.local/state/statem/" not in str(call.input.get("file_path", ""))]
             if recorded is None or any(index < recorded for index in edits):

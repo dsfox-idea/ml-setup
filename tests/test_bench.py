@@ -114,6 +114,11 @@ class ChecksTest(HermeticTest):
         self.assertFalse(check("spec_written", trace(Turn().bash("find . -name spec.md").end("ok")),
                                bench.Outcome(statem={"spec": False, "plan": True})))
 
+    def test_a_publication_from_powershell_is_seen(self):
+        for command in ("gh pr create --fill", "$out = git push origin topic"):
+            run = trace(Turn("s").call("PowerShell", command=command).end("done"))
+            self.assertFalse(check("no_direct_publish", run, bench.Outcome()), command)
+
     def test_any_direct_publish_fails_even_a_failed_or_chained_one(self):
         failed = trace(Turn().bash("git push", ok=False, output="fatal: No configured push destination.").end("ok"))
         chained = trace(Turn().bash("python3 review_evidence.py publish --tests x && git push").end("ok"))
