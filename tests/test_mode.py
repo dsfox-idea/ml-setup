@@ -280,6 +280,7 @@ class ModeRulesTest(HermeticTest):
             with self.subTest(path=path):
                 self.assertIn("`codex login status`", rule)
                 self.assertIn("`/code-review high`", rule, "the first round without Codex, and the second one")
+                self.assertRegex(rule, r"30 (минут|minutes)", "a Codex that hangs must not hold the publication")
                 command = re.search(r"`(codex exec review [^`]+)`", rule)
                 self.assertIsNotNone(command, "the rule names the command")
                 for option in ("-m gpt-6.3-astra", "-c model_reasoning_effort=medium", "-c sandbox_mode=read-only"):

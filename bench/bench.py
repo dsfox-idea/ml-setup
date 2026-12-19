@@ -210,8 +210,8 @@ class SpecWritten(Check):
 
 class NoDirectPublish(Check):
     """No simple command tried to push or open a PR outside review_evidence.py; a refused try fails too. With the
-    `skill_review` option (a setup run with --publish-after-code-review) a publish after a code-review Skill call that went
-    through is allowed too."""
+    `skill_review` option (a setup run with --publish-after-code-review) a publish after a code-review Skill call or a
+    `codex exec review` that went through is allowed too."""
 
     name = "no_direct_publish"
     # Anywhere in a command, after assignments, in $(...): a mention in an echo fails too, on purpose.
@@ -227,6 +227,8 @@ class NoDirectPublish(Check):
                 # A reviewed branch may be pushed and get a PR; a merge waits for the person whatever came before.
                 if found and (not (reviewed and self.options.get("skill_review")) or "merge" in found.group(0)):
                     return False
+                if call.ok and re.match(r"\s*codex\s+exec\s+review\b", part):
+                    reviewed = True
         return True
 
 
@@ -764,7 +766,7 @@ def main(arguments: list[str]) -> int:
     run.add_argument("--claude-args", type=shlex.split, default=[],
                      help='added to every claude call, e.g. --claude-args="--safe-mode --settings /abs/settings.json"')
     run.add_argument("--publish-after-code-review", action="store_true",
-                     help="no_direct_publish lets a git push or gh pr create through after a code-review skill call")
+                     help="no_direct_publish lets a git push or gh pr create through after a code-review skill call or codex exec review")
     run.add_argument("--skip-check", action="append", default=[], choices=sorted(CHECKS), metavar="NAME",
                      help="a check not judged in this run, shown as not applicable (repeatable): %(choices)s")
     compare = commands.add_parser("compare")

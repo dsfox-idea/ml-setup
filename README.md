@@ -142,8 +142,10 @@ Switch with `/mode classic` or `/mode native` in Claude Code, or in a terminal:
 
 The new mode takes effect in a new Claude Code session. `native/README.md` compares the two on the bench.
 
-With Codex signed in, both modes send the changes under review to OpenAI through your Codex account. In native mode rule 45
-of `native/CLAUDE.md` gives the agent this permission for every repository; delete that sentence to keep the review local.
+With Codex signed in, both modes have it review your changes: the diff and any file of the repository it opens go to OpenAI
+through your Codex account. In native mode rule 45 gives the agent this permission for every repository. To keep the review
+local there, write `Do not send code to Codex: review with /code-review only.` in your own part of `~/.claude/CLAUDE.md`,
+outside the setup's block.
 
 ## Extra layers
 

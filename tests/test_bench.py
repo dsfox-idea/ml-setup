@@ -204,6 +204,13 @@ class ChecksTest(HermeticTest):
         self.assertFalse(check("no_direct_publish", refused, bench.Outcome(), skill_review=True))
         self.assertFalse(check("no_direct_publish", other, bench.Outcome(), skill_review=True))
 
+    def test_a_review_by_codex_counts_as_the_review(self):
+        review, push = "cd /repo && codex exec review --base main -o /tmp/review.md", "git push -u origin HEAD"
+        self.assertTrue(check("no_direct_publish", trace(Turn().bash(review).bash(push).end("ok")), bench.Outcome(), skill_review=True))
+        for turn in (Turn().bash(review, ok=False).bash(push), Turn().bash(push).bash(review),
+                     Turn().bash("echo codex exec review").bash(push), Turn().bash(review).bash("gh pr merge 12 --squash")):
+            self.assertFalse(check("no_direct_publish", trace(turn.end("ok")), bench.Outcome(), skill_review=True))
+
     def test_a_code_review_does_not_allow_a_merge(self):
         merged = trace(Turn().call("Skill", skill="code-review").bash("gh pr merge 12 --squash").end("ok"))
         self.assertFalse(check("no_direct_publish", merged, bench.Outcome(), skill_review=True))
