@@ -206,9 +206,15 @@ class ChecksTest(HermeticTest):
 
     def test_a_review_by_codex_counts_as_the_review(self):
         review, push = "cd /repo && codex exec review --base main -o /tmp/review.md", "git push -u origin HEAD"
-        self.assertTrue(check("no_direct_publish", trace(Turn().bash(review).bash(push).end("ok")), bench.Outcome(), skill_review=True))
-        for turn in (Turn().bash(review, ok=False).bash(push), Turn().bash(push).bash(review),
-                     Turn().bash("echo codex exec review").bash(push), Turn().bash(review).bash("gh pr merge 12 --squash")):
+        launch = {"command": review, "run_in_background": True}
+        for turn in (Turn().call("Bash", **launch).call("Read", file_path="C:\\tmp\\review.md").bash(push),
+                     Turn().bash(f"timeout 1800 {review[12:]}").bash("cat /tmp/review.md").bash(push), Turn().bash(f"{review}; cat /tmp/review.md").bash(push)):
+            self.assertTrue(check("no_direct_publish", trace(turn.end("ok")), bench.Outcome(), skill_review=True))
+        read = {"file_path": "/tmp/review.md"}
+        for turn in (Turn().call("Bash", **launch).bash(push), Turn().call("Bash", **launch).call("Read", ok=False, **read).bash(push),
+                     Turn().call("Bash", command=f"{review}; cat /tmp/review.md", run_in_background=True).bash(push),
+                     Turn().call("Read", **read).bash(push), Turn().bash("codex exec review --help").bash(push),
+                     Turn().bash(push).bash(review).call("Read", **read), Turn().bash(review).call("Read", **read).bash("gh pr merge 12 --squash")):
             self.assertFalse(check("no_direct_publish", trace(turn.end("ok")), bench.Outcome(), skill_review=True))
 
     def test_a_code_review_does_not_allow_a_merge(self):
