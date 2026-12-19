@@ -9,10 +9,11 @@ installs it in place of the classic setup for Claude Code. The bench and a one-o
 the rules the install would write:
 
 ```sh
-python3 -m ml_setup rules native > /tmp/native-rules.md   # add --language en for the English rules
-claude --safe-mode \
-  --append-system-prompt-file /tmp/native-rules.md \
-  --settings "$PWD/native/settings.json"
+# the setup's own Python (3.12 through uv), and Claude only when the rules were written
+uv run --no-project --python 3.12 python -m ml_setup rules native > /tmp/native-rules.md \
+  && claude --safe-mode \
+       --append-system-prompt-file /tmp/native-rules.md \
+       --settings "$PWD/native/settings.json"   # rules ... native --language en for the English rules
 ```
 
 `--safe-mode` turns off every customization of this machine (CLAUDE.md, skills, plugins, hooks, MCP servers) and keeps

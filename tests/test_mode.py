@@ -333,8 +333,25 @@ class ModeRulesTest(HermeticTest):
             with self.subTest(language=language):
                 self.assertEqual(texts["classic"], texts["native"])
                 native = stack.rules_text(renderer, "claude", "native")
-                for classic_only in ("StateM", "phase_context", "review_evidence"):
+                for classic_only in ("StateM", "phase_context"):
                     self.assertNotIn(classic_only, native)
+                # review_evidence.py is named only where NAT-7 sends a phase rule's publish to NAT-4
+                self.assertEqual([line[:6] for line in native.splitlines() if "review_evidence" in line], ["NAT-7."])
+
+    def test_native_reads_the_phase_rules_a_layer_points_to(self):
+        from test_rule_references import SCENARIOS, Rendered, RuleText  # noqa: PLC0415 - helpers of another test file
+        for name in ("core + workplace", "core + workplace, English"):
+            profile, extra = SCENARIOS[name]
+            stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(path) for path in extra]], profile.language)
+            native = RuleText(Path("CLAUDE.md"), stack.rules_text(stack.renderer(profile.template_vars(), profile.layer_answers),
+                                                                  "claude", "native"))
+            phases = Rendered(profile, extra).phases
+            known = set(native.definitions()) | {rule for text in phases.values() for rule in text.definitions()}
+            with self.subTest(scenario=name):
+                self.assertTrue(any("PUB-" in rule or "CORP-" in rule for _line, rule in native.references()),
+                                "the workplace layer points to phase rules")
+                self.assertEqual(native.dangling(known), [])
+                self.assertIn("~/.claude/phases/", native.text, "with no phase hook native reads them itself")
 
     def test_no_rules_file_claude_code_would_load_by_itself_below_the_root(self):
         nested = [path for path in REPOSITORY.rglob("CLAUDE.md")
