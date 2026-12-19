@@ -154,7 +154,7 @@ export const register: Register = on => {
     }
     if (e.tool === TOOL_NAME) return ran
     try {
-      const command = e.tool === 'Bash' ? String((e as unknown as { command?: unknown }).command ?? '') : undefined
+      const command = e.tool === 'Bash' || e.tool === 'PowerShell' ? String((e as unknown as { command?: unknown }).command ?? '') : undefined
       const answered = ran.deny === undefined && !ran.isError
       if (command !== undefined && answered) {
         const run = StatemProbe.from(command, ran.text ?? '')

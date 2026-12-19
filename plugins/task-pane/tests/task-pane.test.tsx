@@ -153,7 +153,7 @@ test('the pane shows the steps left, the run, and a reminder reaches Claude', as
   const reminded = results.filter(result => (result.context ?? []).some(text => /task_plan/.test(text)))
   expect(reminded.length).toBe(1)
 
-  const commit = (await $.tool.call({ tool: 'Bash', command: 'git commit -qm step' } as never)) as never as {
+  const commit = (await $.tool.call({ tool: 'PowerShell', command: 'git commit -qm step' } as never)) as never as {
     context?: readonly string[]
   }
   expect((commit.context ?? []).join(' ')).toMatch(/A commit, push, PR or StateM step just ran/)
