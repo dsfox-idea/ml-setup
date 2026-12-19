@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import GitAdapter, ShellCommand, run, windows_drive_path  # noqa: E402
+from review_common import GitAdapter, ShellCommand, program_name, run, windows_drive_path  # noqa: E402
 
 DEADLINE = 50  # seconds, inside the hook timeout of layer.json (tests/test_hook_budgets.py); decide_in_time's default
 GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
@@ -134,7 +134,7 @@ def touches_evidence(command: str, cwd: Path) -> bool:
     a redirection. Only review_evidence.py and the hooks write them; a slip of the shell must not forge one."""
     if not any(mark in command for mark in EVIDENCE_MARKS):
         return False
-    programs = [Path(words[0]).name.lower() for words, _directory in ShellCommand(command).programs(cwd)]
+    programs = [program_name(words[0]).lower() for words, _directory in ShellCommand(command).programs(cwd)]
     return ">" in command or any(program not in EVIDENCE_READERS for program in programs)
 
 
@@ -528,7 +528,7 @@ class LineState:
         self.remotes: dict[tuple[str, str], str] = {}
 
     def follow(self, words: list[str], directory: Path) -> None:
-        if Path(words[0]).name == "gh":
+        if program_name(words[0]) == "gh":
             self._follow_gh(words, directory)
             return
         subcommand, directory = git_subcommand(words, directory)
@@ -636,7 +636,7 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
     protected = protected or ProtectedBranches()
     state = LineState(protected)
     for words, directory in ShellCommand(command).launched(cwd, {"git", "gh"}):
-        if Path(words[0]).name == "gh":
+        if program_name(words[0]) == "gh":
             state.follow(words, directory)
             continue
         subcommand, push_directory = git_subcommand(words, directory)

@@ -243,6 +243,12 @@ def run(args: list[str], cwd: Path, timeout: int = 300, env: dict[str, str] | No
                           env=env)
 
 
+def program_name(word: str) -> str:
+    """The program a command word names: `git` for /usr/bin/git, git.exe and C:\\Program Files\\Git\\cmd\\git.exe."""
+    name = re.sub(r"\.exe$", "", Path(word).name, flags=re.IGNORECASE)
+    return name.lower() if os.name == "nt" else name
+
+
 class ShellCommand:
     """Simple commands of a shell command line, with quotes, newlines and here-documents respected.
 
@@ -522,10 +528,10 @@ class ShellCommand:
     @classmethod
     def _shell_behind_wrappers(cls, program: list[str]) -> list[str]:
         """`sudo sh -c ...`, `nice bash -c ...`, `xargs sh -c ...` -> the shell's words on."""
-        if Path(program[0]).name not in cls.WRAPPERS:
+        if program_name(program[0]) not in cls.WRAPPERS:
             return program
         return next((program[index:] for index, word in enumerate(program)
-                     if Path(word).name in cls.SHELLS or word == "eval"), program)
+                     if program_name(word) in cls.SHELLS or word == "eval"), program)
 
     def launched(self, cwd: Path, names: set[str], depth: int = 0) -> list[tuple[list[str], Path]]:
         """Runs of the programs called `names`, from that program's word on, with their directories, in the order the
@@ -558,9 +564,9 @@ class ShellCommand:
                 continue
             program = [line.PLACEHOLDER.sub(lambda match: bodies[match.group(1)][0] if match.group(1) in bodies
                                             else match.group(0), word) for word in masked_program]
-            if Path(program[0]).name in self.WRAPPERS or program[0].startswith("-"):
-                program = next((program[index:] for index, word in enumerate(program) if Path(word).name in names), program)
-            if Path(program[0]).name in names:
+            if program_name(program[0]) in self.WRAPPERS or program[0].startswith("-"):
+                program = next((program[index:] for index, word in enumerate(program) if program_name(word) in names), program)
+            if program_name(program[0]) in names:
                 found.append((program, directory))
         return found
 
@@ -628,7 +634,7 @@ class ShellCommand:
         return len(text) + 1
 
     def _nested_body(self, program: list[str]) -> str | None:
-        name = Path(program[0]).name
+        name = program_name(program[0])
         if name == "eval":
             return " ".join(program[1:])
         if name in self.SHELLS:
@@ -875,7 +881,7 @@ class GitAdapter(VcsAdapter):
         return kept, slug
 
     def match(self, words: list[str], directory: Path) -> Publication | None:
-        if Path(words[0]).name != "gh":
+        if program_name(words[0]) != "gh":
             return None
         plain, slug = self.gh_words(words)
         if plain[1:2] != ["pr"] or plain[2:3] not in (["create"], ["new"], ["ready"]):

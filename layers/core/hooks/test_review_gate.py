@@ -97,6 +97,13 @@ class ReviewGateTest(HermeticTest):
                     self.assertIn("review_evidence.py", reason)
         self.assertIn("merge", self.decide("gh pr merge 5")["hookSpecificOutput"]["permissionDecisionReason"])
 
+    def test_a_program_named_with_exe_is_the_same_program(self):
+        for command in ("git.exe push origin main", "/c/git/cmd/git.exe push origin main", "sudo git.exe push origin main",
+                        "gh.exe pr merge 5", "bash.exe -c 'git push origin main'"):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.decide(command)))
+        self.assertIsNone(self.decide("git.exe push origin feature"))
+
     def test_a_published_branch_takes_its_commits_through_publish(self):
         def config(args, cwd, timeout=300, env=None):
             if args[:3] == ["git", "rev-parse", "--abbrev-ref"]:
