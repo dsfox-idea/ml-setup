@@ -78,13 +78,31 @@ class ModeInstallTest(InstallerBase):
         self.install(self.classic)
         before = self.settings()["autoMode"]
         self.install(self.native)
-        soft_deny = self.settings()["autoMode"]["soft_deny"]
-        self.assertEqual(soft_deny[0], "$defaults")
-        self.assertEqual(len(soft_deny), 3)
-        self.assertTrue(any("main" in line and "merging" in line for line in soft_deny))
-        self.assertEqual(self.settings()["autoMode"]["environment"], ["$defaults", "Source control: my org"])
+        auto_mode = self.settings()["autoMode"]
+        for key in ("hard_deny", "soft_deny"):
+            self.assertEqual(auto_mode[key], NATIVE_SETTINGS["autoMode"][key], key)
+        self.assertTrue(any("main" in line for line in auto_mode["hard_deny"]))
+        self.assertTrue(any("Merging" in line for line in auto_mode["soft_deny"]))
+        self.assertTrue(any("uncommitted" in line for line in auto_mode["soft_deny"]))
+        self.assertEqual(auto_mode["environment"], ["$defaults", "Source control: my org"])
         self.install(self.classic)
         self.assertEqual(self.settings()["autoMode"], before)
+
+    def test_an_empty_list_of_the_person_means_the_defaults(self):
+        settings = json.loads(self.read(".claude/settings.json"))
+        settings["autoMode"] = {"soft_deny": []}
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.install(self.native)
+        self.assertEqual(self.settings()["autoMode"]["soft_deny"][0], "$defaults")
+
+    def test_a_line_the_person_adds_in_native_keeps_the_defaults_after_classic(self):
+        self.install(self.native)
+        settings = self.settings()
+        settings["autoMode"]["soft_deny"].append("Deploys need a request")
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.install(self.classic)
+        self.assertEqual(self.settings()["autoMode"]["soft_deny"], ["$defaults", "Deploys need a request"])
+        self.assertNotIn("hard_deny", self.settings()["autoMode"])
 
     def test_a_soft_deny_of_the_person_without_defaults_keeps_its_meaning(self):
         settings = json.loads(self.read(".claude/settings.json"))
@@ -212,8 +230,10 @@ class NativePermissionsTest(HermeticTest):
             self.assertFalse(self.denied(command), command)
 
     def test_work_that_cannot_be_undone_is_denied(self):
-        for command in ("git reset --hard", "git -C x reset --hard HEAD~1", "git checkout -- a.py", "git stash drop",
-                        "git stash clear", "git clean -fd", "git clean -d -f", "git clean --force",
+        for command in ("git reset --hard", "git -C x reset --hard HEAD~1", "git checkout -- a.py",
+                        "git -C x checkout -- a.py", "git stash drop", "git -C x stash drop", "git stash clear",
+                        "git -C x stash clear", "git clean -fd", "git clean -df", "git clean -xfd", "git clean -d -f",
+                        "git -C x clean -fd", "git clean --force",
                         "gh api -X PUT repos/o/r/pulls/1/merge"):
             self.assertTrue(self.denied(command), command)
         for command in ("git stash", "git stash pop", "git clean -n", "git checkout main", "git reset HEAD a.py"):

@@ -633,11 +633,14 @@ class Installer:
         desired = stack.settings("claude")
         if native:
             extra = json.loads((NATIVE / "settings.json").read_text(encoding="utf-8"))
-            own_soft_deny = document.data.get("autoMode", {}).get("soft_deny") if isinstance(document.data.get("autoMode"), dict) else None
-            if isinstance(own_soft_deny, list) and "$defaults" not in own_soft_deny \
-                    and "$defaults" not in record.get("added", {}).get("autoMode.soft_deny", []):
-                # The person's own list without Anthropic's defaults is their choice: only the setup's lines join it.
-                extra["autoMode"]["soft_deny"] = [line for line in extra["autoMode"]["soft_deny"] if line != "$defaults"]
+            auto_mode = document.data.get("autoMode") if isinstance(document.data.get("autoMode"), dict) else {}
+            for key, lines in extra["autoMode"].items():
+                own = auto_mode.get(key)
+                if isinstance(own, list) and own and "$defaults" not in own \
+                        and "$defaults" not in record.get("added", {}).get(f"autoMode.{key}", []):
+                    # The person's own non-empty list without Anthropic's defaults is their choice: only the
+                    # setup's lines join it. An empty list means the defaults, like no list.
+                    extra["autoMode"][key] = [line for line in lines if line != "$defaults"]
             for section in ("permissions", "autoMode"):
                 target = desired.setdefault(section, {})
                 for key, lines in extra[section].items():
