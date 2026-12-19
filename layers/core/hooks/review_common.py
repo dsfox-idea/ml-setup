@@ -680,8 +680,10 @@ class ShellCommand:
         if name in ("iex", "invoke-expression"):
             return posix_spelling("PowerShell", " ".join(program[1:]))
         if name in self.WINDOWS_SHELLS:
-            body = next((program[position + 1:] for position, word in enumerate(program)
-                         if word.lower() in self.WINDOWS_SHELLS[name]), None)
+            options = [word.lower() for word in program]
+            position = next((index for index, word in enumerate(options) if word in self.WINDOWS_SHELLS[name]), None)
+            # After -File the rest goes to the script: its own -Command is not the shell's.
+            body = program[position + 1:] if position and not {"-f", "-file"} & set(options[:position]) else None
             return posix_spelling("PowerShell", " ".join(body)) if body else None
         if name in self.SHELLS:
             for position, word in enumerate(program[1:-1], 1):

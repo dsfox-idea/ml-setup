@@ -130,6 +130,7 @@ class ReviewGateTest(HermeticTest):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(self.decide(command)))
         self.assertIsNone(self.decide("powershell -NoProfile -Command 'git push origin feature'"))
+        self.assertTrue(self.denied(self.decide("powershell -File x.ps1 -Command cat review-gate/x")), "x.ps1 may write the receipt")
 
     def test_a_program_named_with_exe_is_the_same_program(self):
         for command in ("git.exe push origin main", "/c/git/cmd/git.exe push origin main", "sudo git.exe push origin main",
