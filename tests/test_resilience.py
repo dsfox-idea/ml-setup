@@ -697,7 +697,7 @@ class ClosedInputTest(HermeticTest):
             environment = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "XDG_CONFIG_HOME": str(home / ".config"),
                            "APPDATA": str(home / "AppData"), "CODEX_HOME": str(home / ".codex"), "PYTHONUTF8": "1"}
             result = subprocess.run([sys.executable, "-m", "ml_setup", "--dry-run"], cwd=REPOSITORY, env=environment,
-                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(result.returncode, EXIT_STOPPED, result.stdout + result.stderr)
         self.assertIn("ввод закрыт", result.stderr)
         self.assertNotIn("Traceback", result.stdout + result.stderr)
