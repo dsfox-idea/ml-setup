@@ -255,8 +255,10 @@ POWERSHELL_SPELLINGS = (
     (re.compile(r"@'[ \t]*\r?\n(.*?)\r?\n'@", re.DOTALL), lambda match: "'" + match.group(1).replace("'", "''") + "'"),
     (re.compile(r'@"[ \t]*\r?\n(.*?)\r?\n"@', re.DOTALL), lambda match: '"' + match.group(1).replace('"', '`"') + '"'),
     (re.compile(r"<#.*?#>", re.DOTALL), " "),
-    (re.compile(r"(^|[;\n{(])[ \t]*\$env:(\w+)[ \t]*=(?!=)[ \t]*", re.IGNORECASE), r"\1 \2="),
-    (re.compile(r"(^|[;\n{(])[ \t]*(?:\[[\w.]+\][ \t]*)?\$(?:\w+:)?\w+[ \t]*\+?=(?!=)"), r"\1 "),  # $out = git push
+    (re.compile(r"(^|[;\n{(])[ \t]*\$env:(\w+)[ \t]*=[ \t]*"
+                r"(?=(?:'[^'\n]*'|\"[^\"\n]*\"|[^\s;]+)[ \t]*(?:[;\n]|$))", re.IGNORECASE), r"\1 \2="),  # a value, not a command
+    (re.compile(r"(^|[;\n{(])[ \t]*(?:\[[\w.\[\]]+\][ \t]*)?\$(?:\{[^}\n]*\}|\[[^]\n]*\]|[\w:.]|,[ \t]*\$)+[ \t]*\+?=(?!=)"),
+     r"\1 "),  # $out = git push, $r.Url = ..., $r['x'] = ...
     (re.compile(r"(^|[;|&\n{(])[ \t]*(?:Set-Location|Push-Location|sl|chdir|pushd|cd)(?![\w-])(?:\s+-(?:Literal)?Path\b)?", re.IGNORECASE),
      r"\1 cd"),
     (re.compile(r"(^|[;|&\n{(])[ \t]*(?:Pop-Location|popd)(?![\w-])", re.IGNORECASE), r"\1 cd -"),
@@ -272,7 +274,7 @@ def posix_spelling(tool: str, command: str) -> str:
         return command
     for pattern, spelling in POWERSHELL_SPELLINGS:
         command = pattern.sub(spelling, command)
-    text = command.replace("\\", "/").replace("`", "\\")
+    text = ShellCommand.without_comments(command.replace("\\", "/").replace("`", "\\"))
     characters, blocks, start = list(text), [], 0
     for index, char, single, double in ShellCommand.scan(text):
         if single or double:
@@ -673,18 +675,23 @@ class ShellCommand:
                     return start + index + 1
         return len(text) + 1
 
+    @staticmethod
+    def _line_of(words: list[str]) -> str:
+        """One word is a command line; several are the words of one command and keep their quotes."""
+        return words[0] if len(words) == 1 else shlex.join(words)
+
     def _nested_body(self, program: list[str]) -> str | None:
         name = program_name(program[0]).lower()
         if name == "eval":
             return " ".join(program[1:])
         if name in ("iex", "invoke-expression"):
-            return posix_spelling("PowerShell", " ".join(program[1:]))
+            return posix_spelling("PowerShell", self._line_of(program[1:]))
         if name in self.WINDOWS_SHELLS:
             options = [word.lower() for word in program]
             position = next((index for index, word in enumerate(options) if word in self.WINDOWS_SHELLS[name]), None)
             # After -File the rest goes to the script: its own -Command is not the shell's.
             body = program[position + 1:] if position and not {"-f", "-file"} & set(options[:position]) else None
-            return posix_spelling("PowerShell", " ".join(body)) if body else None
+            return posix_spelling("PowerShell", self._line_of(body)) if body else None
         if name in self.SHELLS:
             for position, word in enumerate(program[1:-1], 1):
                 if word.startswith("-") and not word.startswith("--") and "c" in word[1:]:

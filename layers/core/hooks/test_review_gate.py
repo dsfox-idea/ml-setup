@@ -103,7 +103,9 @@ class ReviewGateTest(HermeticTest):
                         "try { git push origin main } catch { Write-Output $_ }", "git push origin `\n  main",
                         'Write-Output "C:\\dir\\"; git push origin main', 'Write-Output "a `" b"; git push origin main',
                         "foreach ($name in 'main') { git push origin $name }", "gh pr merge 5 --squash", "git reset --hard",
-                        "$out = git push origin main 2>&1", "pwsh -Command \"gh pr merge 5\"", "iex 'git push origin main'",
+                        "$out = git push origin main 2>&1", "$env:OUT = git push origin main", "$r.Url = gh pr merge 5",
+                        "$r['x'] = git push origin main", "[string[]]$a, $b = git push origin main", "# {x} it's\ngit push origin main # that's",
+                        "pwsh -Command \"gh pr merge 5\"", "iex 'git push origin main'",
                         "git reset (git merge-base HEAD main) --hard", "git -C (Resolve-Path ..\\repo) push origin main", "<# note #> git push origin main",
                         "git commit -m @'\nIt's done\n'@\ngit push origin main"):
             with self.subTest(command=command):
@@ -111,6 +113,7 @@ class ReviewGateTest(HermeticTest):
         for command in ("git push origin feature", "git status", "Get-Content 'C:\\dev\\x.txt'", 'Write-Output "git push origin main"',
                         "Get-ChildItem | Where-Object { $_.Name -match 'main' }", "git commit -m 'why git push origin main fails'",
                         "git log --format='%h {x}' -3", "<# git push origin main #> git status",
+                        "git status # if ($ok) { git push origin main }", "$x -match 'a=git push origin main'",
                         "git push origin feature *>&1", "git push origin feature *> log.txt", "Get-Content r\\approvals.json | ConvertFrom-Json",
                         "git commit -m @'\nWhy it's wrong to run\ngit push origin main\n'@",
                         'git commit -m @"\nsay "hi"\ngit push origin main\n"@; git push origin feature'):
@@ -130,6 +133,7 @@ class ReviewGateTest(HermeticTest):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(self.decide(command)))
         self.assertIsNone(self.decide("powershell -NoProfile -Command 'git push origin feature'"))
+        self.assertIsNone(self.decide('cmd /c git commit -m "docs; git push origin main is refused"'))
         self.assertTrue(self.denied(self.decide("powershell -File x.ps1 -Command cat review-gate/x")), "x.ps1 may write the receipt")
 
     def test_a_program_named_with_exe_is_the_same_program(self):

@@ -469,6 +469,16 @@ class WindowsInstallTest(InstallerBase):
                     self.assertIn(f"{python} {(self.home / '.claude/hooks').as_posix()}/", text)
             self.assertIn(f"{python} {(self.home / '.codex/hooks/env_keys.py').as_posix()}", self.read(".codex/AGENTS.md"))
 
+    def test_a_yaml_file_of_a_layer_in_another_encoding_is_copied_as_it_is(self):
+        folder = self.home / "layer"
+        (folder / "files").mkdir(parents=True)
+        content = "key: значение\n".encode("cp1251")
+        (folder / "files" / "a.yaml").write_bytes(content)
+        (folder / "layer.json").write_text(json.dumps({"name": "theirs", "files": [{"from": "files", "to": "claude:theirs"}]}), encoding="utf-8")
+        installer = Installer(self.environment(), self.runner, AnswersPrompter({}), self.ledger)
+        installer.install(self.profile(["claude"], workplace=False), LayerStack([Layer.load(REPOSITORY / "layers" / "core"), Layer.load(folder)]))
+        self.assertEqual((self.home / ".claude/theirs/a.yaml").read_bytes(), content)
+
     def test_a_home_the_shells_split_is_quoted_behind_uv(self):
         for home in ("C:/Users/Ann B", "C:/Users/O'Brien"):
             command = OsLayout(Path(home), "win32").runnable("python3 ~/.claude/hooks/env_keys.py --add X")
