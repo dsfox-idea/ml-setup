@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import ShellCommand, windows_drive_path  # noqa: E402
+from review_common import SHELL_TOOLS, ShellCommand, posix_spelling, program_name, windows_drive_path  # noqa: E402
 
 HOME = Path.home()
 PHASES = HOME / ".claude" / "phases"
@@ -99,7 +99,7 @@ class PhaseRouter:
                 phases.append("review")
             if any(skill.startswith(prefix) for prefix in self.config.workplace_skill_prefixes()):
                 phases += WORKPLACE_PHASES
-        if self.tool == "Bash":
+        if self.tool in SHELL_TOOLS:
             corporate, publishing = self._bash()
             if corporate:
                 phases += WORKPLACE_PHASES
@@ -112,8 +112,8 @@ class PhaseRouter:
     def _bash(self) -> tuple[bool, bool]:
         corporate = publishing = False
         publish_programs = {**CORE_PUBLISH_PROGRAMS, **self.config.publish_programs()}
-        for program, directory in ShellCommand(str(self.tool_input.get("command", ""))).programs(self.cwd):
-            name = Path(program[0]).name
+        for program, directory in ShellCommand(posix_spelling(self.tool, str(self.tool_input.get("command", "")))).programs(self.cwd):
+            name = program_name(program[0])
             if name in self.config.workplace_programs() or self._corporate_path([directory]):
                 corporate = True
             if any(program[1:1 + len(pattern)] == pattern for pattern in publish_programs.get(name, [])):

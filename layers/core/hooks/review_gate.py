@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import GitAdapter, ShellCommand, program_name, run, windows_drive_path  # noqa: E402
+from review_common import SHELL_TOOLS, GitAdapter, ShellCommand, posix_spelling, program_name, run, windows_drive_path  # noqa: E402
 
 DEADLINE = 50  # seconds, inside the hook timeout of layer.json (tests/test_hook_budgets.py); decide_in_time's default
 GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
@@ -866,12 +866,12 @@ def within(seconds: float, work):
 
 def decide(payload: dict, protected=None) -> dict | None:
     """Only what the line says decides, except a push to the default branch of a repository that may be exempt."""
-    if payload.get("tool_name") not in ("Bash", "exec_command"):
+    if payload.get("tool_name") not in SHELL_TOOLS:
         return None
     protected = protected or ProtectedBranches()
     tool_input = payload.get("tool_input") or {}
     cwd = Path(str(tool_input.get("workdir") or payload.get("cwd") or os.getcwd()))
-    command = command_of(tool_input)
+    command = posix_spelling(payload["tool_name"], command_of(tool_input))
     branch = protected_push(command, cwd, protected)
     if branch == UNRESOLVED_PUSH:
         return deny(tr("Push заблокирован: не удалось заранее определить ветку (переменная, подстановка или неизвестная текущая ветка), а в основную ветку код попадает только через PR. Назови ветку явно: `git push -u origin <ветка>`."))

@@ -249,6 +249,27 @@ def program_name(word: str) -> str:
     return name.lower() if os.name == "nt" else name
 
 
+SHELL_TOOLS = ("Bash", "PowerShell", "exec_command")
+
+
+def posix_spelling(tool: str, command: str) -> str:
+    """The command of a shell tool as ShellCommand reads it. PowerShell escapes with a backtick, its backslash is a path
+    separator, script blocks hold commands of their own, and Set-Location is its cd."""
+    if tool != "PowerShell":
+        return command
+    text = command.replace("\\", "/").replace("`", "\\")
+    text = re.sub(r"\b(?:Set-Location|Push-Location)\b(?:\s+-(?:Literal)?Path\b)?", "cd", text, flags=re.IGNORECASE)
+    characters, blocks = list(text), []
+    for index, char, single, double in ShellCommand.scan(text):
+        if single or double:
+            continue
+        if char == "{":
+            blocks.append(text[index - 1:index] not in ("$", "@"))  # ${name} and @{...} are values
+        if char in "{}" and (blocks.pop() if char == "}" and blocks else char == "{" and blocks[-1]):
+            characters[index] = "\n"
+    return "".join(characters)
+
+
 class ShellCommand:
     """Simple commands of a shell command line, with quotes, newlines and here-documents respected.
 

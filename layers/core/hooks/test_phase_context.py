@@ -272,6 +272,11 @@ class PublishTest(PhaseContextTestCase):
                 self.assertPhases(session.bash(command), ["publish", "review"])
                 self.assertTrue(Answer(session.bash(command)).silent)
 
+    def test_publishing_from_powershell_brings_the_rules(self):
+        for index, command in enumerate(("git commit -m x", "if ($?) { git.exe push origin topic }")):
+            with self.subTest(command=command):
+                self.assertPhases(HookSession(session_id=f"ps-{index}").tool("PowerShell", command=command), ["publish", "review"])
+
     def test_workplace_publishing_brings_the_corporate_rules(self):
         for index, command in enumerate(("vcsx commit -m x", "vcsx push", "vcsx pr create")):
             with self.subTest(command=command):
