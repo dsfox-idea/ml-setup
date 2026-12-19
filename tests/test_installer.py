@@ -439,6 +439,23 @@ class RestoredModeTest(InstallerBase):
         self.assertTrue(os.access(statem, os.X_OK))
 
 
+class WindowsInstallTest(InstallerBase):
+    """What the agents on Windows are given: they run commands in Git Bash and in PowerShell."""
+
+    def setUp(self):
+        super().setUp()
+        self.layout = OsLayout(self.home, "win32")
+
+    def test_statem_is_found_by_git_bash_and_by_powershell(self):
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertIn("%*", self.read(".local/bin/statem.cmd"))
+        script = self.read(".local/bin/statem")
+        self.assertTrue(script.startswith("#!/bin/sh\n"))
+        self.assertIn((self.home / ".venvs/statem/Scripts/python.exe").as_posix(), script)
+        self.uninstall()
+        self.assertEqual(list((self.home / ".local/bin").glob("statem*")), [])
+
+
 class InstallerTest(InstallerBase):
     def test_full_cycle(self):
         self.install(self.profile(["claude", "codex"], workplace=True))
