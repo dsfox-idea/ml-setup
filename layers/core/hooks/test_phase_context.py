@@ -274,7 +274,8 @@ class PublishTest(PhaseContextTestCase):
 
     def test_publishing_from_powershell_brings_the_rules(self):
         for index, command in enumerate(("git commit -m x", "if ($?) { git.exe push origin topic }", "git.exe -C src commit -m x",
-                                         "git -C (Resolve-Path src) push origin topic", "gh -R o/r pr create --fill")):
+                                         "git -C (Resolve-Path src) push origin topic", "gh -R o/r pr create --fill",
+                                         "gh pr -R o/r create --fill")):
             with self.subTest(command=command):
                 self.assertPhases(HookSession(session_id=f"ps-{index}").tool("PowerShell", command=command), ["publish", "review"])
 

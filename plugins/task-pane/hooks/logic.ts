@@ -124,7 +124,7 @@ export class ShellWords {
   static readonly HEREDOC = /<<-?[ \t]*(['"]?)([^\s'"<>|;&()]+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g
   // Words that run the next word as the command: shell keywords and prefixes.
   static readonly LEADING = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', 'time', 'env', 'command',
-    'exec', 'nohup', 'builtin', '{'])
+    'exec', 'nohup', 'builtin'])
   static readonly ASSIGNMENT = /^[A-Za-z_]\w*=/
   // PowerShell's `$out = git push`: the command after it runs. No bash line starts a command this way.
   static readonly VARIABLE = /(^|[;\n{}(])[ \t]*\$[\w:.]+[ \t]*\+?=(?!=)/g
@@ -137,6 +137,7 @@ export class ShellWords {
     let words: string[] = []
     let word = ''
     let started = false
+    let blocks = 0
     const endWord = () => {
       if (started) words.push(word)
       word = ''
@@ -162,7 +163,7 @@ export class ShellWords {
       } else if (char === '"') {
         let close = index + 1
         while (close < text.length && text[close] !== '"') close += text[close] === '\\' ? 2 : 1
-        word += text.slice(index + 1, close).replace(/\\(.)/g, '$1')
+        word += text.slice(index + 1, close).replace(/\\(["\\$`\n])/g, '$1')
         started = true
         index = close
       } else if (char === '\\' && text[index + 1] === '\n') {
@@ -173,6 +174,11 @@ export class ShellWords {
         index++
       } else if (char === '#' && !started) {
         while (index < text.length && text[index] !== '\n') index++
+        endCommand()
+      } else if (char === '{' && !started && words.length === 0) {
+        blocks++ // a script block or a group: its first word is a command, with or without a space after the brace
+      } else if (char === '}' && blocks > 0 && !word.includes('{')) {
+        blocks--
         endCommand()
       } else if (';&|\n()'.includes(char)) {
         endCommand()

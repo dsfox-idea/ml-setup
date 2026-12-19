@@ -137,16 +137,19 @@ class ReviewGateTest(HermeticTest):
         on_main = Branches(current="main")
         for tool, command in (("PowerShell", "if ($make) { git switch -c topic }; git push origin HEAD"),
                               ("PowerShell", "try { git switch -c topic } catch { }\ngit push origin HEAD"),
-                              ("Bash", "if test -n \"$make\"; then git switch -c topic; fi; git push origin HEAD"),
+                              ("PowerShell", "if ($a) { if ($b) { git switch -c topic } }; git push origin HEAD"),
                               ("Bash", "pwsh -Command 'if ($make) { git switch -c topic }; git push origin HEAD'")):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(self.decide(command, tool=tool, branches=on_main)))
         for tool in ("PowerShell", "Bash"):
             self.assertIsNone(self.decide("git switch -c topic; git push origin HEAD", tool=tool, branches=on_main))
-        self.assertIsNone(self.decide("git switch -c topic; if ($?) { git push origin topic }", tool="PowerShell", branches=on_main))
+        for command in ("git switch -c topic; if ($?) { git push origin HEAD }", "if ($make) { git switch -c topic; git push origin HEAD }",
+                        "if (Test-Path VERSION) { Get-Content VERSION }; git switch -c topic; git push origin HEAD"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, tool="PowerShell", branches=on_main))
 
     def test_powershell_directory_commands_are_followed(self):
-        for line, expected in (("sl C:/other; git push", "other"), ("pushd -Path C:/other; git push", "other"),
+        for line, expected in (("Push-Location C:/other; try { git push } finally { Pop-Location }", "other"), ("sl C:/other; git push", "other"), ("pushd -Path C:/other; git push", "other"),
                                ("Push-Location C:/other; Pop-Location; git push", "$unknown_cd"), ("popd; git push", "$unknown_cd")):
             with self.subTest(line=line):
                 command = review_gate.ShellCommand(review_gate.posix_spelling("PowerShell", line))

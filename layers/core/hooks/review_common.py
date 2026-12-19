@@ -265,6 +265,7 @@ POWERSHELL_SPELLINGS = (
     (re.compile(r"(^|[;|&\n{(])[ \t]*(?:Pop-Location|popd)(?![\w-])", re.IGNORECASE), r"\1 cd -"),
     (re.compile(r"\*(?=>)"), ""),  # *> file, *>&1: every stream
 )
+SCRIPT_BLOCK = {"{": "__script_block_start__", "}": "__script_block_end__"}
 # `Url = ` in @{Url = gh pr create}: what follows the key is a command, as after an assignment.
 HASHTABLE_KEY = re.compile(r"""\s*(?:[\w.-]+|'[^'\n]*'|"[^"\n]*")[ \t]*=(?!=)""")
 GIT_ARGUMENTS = re.compile(r"(?:^|[/\s&])(?:git|gh)(?:\.exe)?['\"]?\s", re.IGNORECASE)
@@ -273,7 +274,7 @@ GIT_ARGUMENTS = re.compile(r"(?:^|[/\s&])(?:git|gh)(?:\.exe)?['\"]?\s", re.IGNOR
 def posix_spelling(tool: str, command: str) -> str:
     """The command of a shell tool as ShellCommand reads it. PowerShell escapes with a backtick, its backslash is a path
     separator, script blocks and hashtable values hold commands of their own, and `(...)` among the arguments is what bash
-    writes `$(...)`. A script block keeps its braces as words of their own: they tell that its commands may not run."""
+    writes `$(...)`. Words of their own mark where a script block starts and ends: its commands may not run."""
     if tool != "PowerShell":
         return command
     command = command.replace("\r\n", "\n")
@@ -291,7 +292,7 @@ def posix_spelling(tool: str, command: str) -> str:
         if char in "{}" and blocks:
             kind = blocks.pop() if char == "}" else blocks[-1]
             if kind:
-                characters[index] = "\n" if kind == "hashtable" else f"\n{char}\n"
+                characters[index] = "\n" if kind == "hashtable" else f"\n{SCRIPT_BLOCK[char]}\n"
         if char in "{;\n" and blocks and blocks[-1] == "hashtable":
             key = HASHTABLE_KEY.match(text, index + 1)
             if key:
@@ -304,15 +305,15 @@ def posix_spelling(tool: str, command: str) -> str:
 
 
 GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
-GH_OPTIONS_WITH_VALUE = {"-R", "--repo"}
 
 
 def after_global_options(words: list[str]) -> list[str]:
     """The subcommand of git or gh and its arguments: `git -C dir push origin x` -> push, origin, x."""
-    with_value = {"git": GIT_OPTIONS_WITH_VALUE, "gh": GH_OPTIONS_WITH_VALUE}.get(program_name(words[0]), set())
+    if program_name(words[0]) == "gh":
+        return GitAdapter.gh_words(words)[0][1:]
     index = 1
     while index < len(words) and words[index].startswith("-"):
-        index += 2 if words[index] in with_value else 1
+        index += 2 if words[index] in GIT_OPTIONS_WITH_VALUE else 1
     return words[index:]
 
 
