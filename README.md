@@ -107,6 +107,9 @@ the installation and a cleanup of what the machine carried from before (unused M
 duplicated instructions). `/doctor` can only be started by a person, so without a terminal (an answers file,
 `--yes`) or before signing in to Claude Code the report asks you to run it.
 
+Claude Code sessions that are open during the install pick up the hooks at once: in the classic mode their next edit
+of a working copy waits for an approved plan. Finish or close them first.
+
 ## Run again, check, remove
 
 ```sh

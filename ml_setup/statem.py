@@ -55,5 +55,6 @@ class StatemInstaller:
         cli = self.layout.claude_dir / "statem" / "statem_cli.py"
         if self.layout.is_windows:
             writer.write(self.layout.bin_dir / "statem.cmd", f'@"{python}" "{cli}" %*\r\n'.encode())
-        else:
-            writer.write(self.layout.bin_dir / "statem", f'#!/bin/sh\nexec "{python}" "{cli}" "$@"\n'.encode(), executable=True)
+        # On Windows too: Git Bash, where the agents run most commands, does not find statem.cmd by the name `statem`.
+        writer.write(self.layout.bin_dir / "statem", f'#!/bin/sh\nexec "{python.as_posix()}" "{cli.as_posix()}" "$@"\n'.encode(),
+                     executable=True)

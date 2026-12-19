@@ -65,6 +65,7 @@ test('launch detection per tool, foreground calls ignored', async () => {
   expect(TaskLaunch.from('Bash', { command: 'make', description: 'build' }, { backgroundTaskId: 'b9' }, '')?.label).toBe(
     'build',
   )
+  expect(TaskLaunch.from('PowerShell', { command: 'make' }, { backgroundTaskId: 'p1' }, '')?.kind).toBe('shell')
   expect(TaskLaunch.from('Agent', {}, { status: 'completed', agentId: 'a1' }, '')).toBe(undefined)
   expect(
     TaskLaunch.from('Agent', {}, { status: 'async_launched', agentId: 'a1', description: 'scan', outputFile: '/o' }, ''),
@@ -99,10 +100,9 @@ test('a background Bash call shows in the pane, a failure notification marks it;
   on('ui.log', () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
   on('ui.notify', () => ({ value: { isSent: true, channel: 'terminal_bell' } }))
-  on('session.id', () => ({ value: 'session-1' }))
-  const snapshots: string[] = []
-  on('fs.write', (_, e) => {
-    snapshots.push(e.path)
+  let writes = 0
+  on('fs.write', () => {
+    writes++
     return { value: undefined }
   })
   on('tool.call', () => ({
@@ -140,7 +140,7 @@ test('a background Bash call shows in the pane, a failure notification marks it;
   await after.unmount()
   expect(statuses).toEqual(['фон ▶1', 'фон ✗1'])
   expect(timers).toBe(0)
-  expect(new Set(snapshots)).toEqual(new Set(['/tmp/bg-watch/session-1.json']))
+  expect(writes).toBe(0)
 })
 
 test('an empty session shows the placeholder', async ($, on) => {
@@ -151,7 +151,7 @@ test('an empty session shows the placeholder', async ($, on) => {
 })
 
 const events = (on: Parameters<Parameters<typeof test>[1]>[1], clock: { now: number }) => {
-  const seen = { statuses: [] as (string | undefined)[], snapshots: [] as string[] }
+  const seen = { statuses: [] as (string | undefined)[] }
   on('clock.now', () => ({ value: clock.now }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.status', (_, e) => {
@@ -161,14 +161,16 @@ const events = (on: Parameters<Parameters<typeof test>[1]>[1], clock: { now: num
   on('ui.log', () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
   on('ui.notify', () => ({ value: { isSent: true, channel: 'terminal_bell' } }))
-  on('session.id', () => ({ value: 'session-1' }))
-  on('fs.write', (_, e) => {
-    seen.snapshots.push((JSON.parse(e.text).tasks as BgTask[]).map(task => `${task.id}:${task.status}`).join(' '))
-    return { value: undefined }
-  })
   let id = 0
-  on('tool.call', (_, e) => ({ result: (e as { tool: string }).tool === 'Bash' ? { backgroundTaskId: `b${++id}` } : {} }))
+  on('tool.call', (_, e) => ({ result: (e as { tool: string }).tool !== 'TaskStop' ? { backgroundTaskId: `b${++id}` } : {} }))
   return seen
+}
+
+const shown = async ($: Parameters<Parameters<typeof test>[1]>[0]) => {
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const lines = (await ui.findAll({ type: 'Text', text: /^[▶✓✗■] / })).map(line => line.text)
+  await ui.unmount()
+  return lines
 }
 
 const notice = (id: string, status: string) => ({
@@ -179,16 +181,16 @@ const notice = (id: string, status: string) => ({
     text: `<task-notification><task-id>${id}</task-id><status>${status}</status></task-notification>` }] },
 }) as never
 
-test('a stop and a notification write the snapshot; old finished tasks go with the next change', async ($, on) => {
+test('a stop and a notification finish tasks of either shell; old finished tasks go with the next change', async ($, on) => {
   const clock = { now: 1000 }
   const seen = events(on, clock)
   await $.tool.call({ tool: 'Bash', command: 'sleep 1', description: 'one' })
-  await $.tool.call({ tool: 'Bash', command: 'sleep 2', description: 'two' })
+  await $.tool.call({ tool: 'PowerShell', command: 'Start-Sleep 2', description: 'two' } as never)
   await $.tool.call({ tool: 'TaskStop', task_id: 'b1' } as never)
-  expect(seen.snapshots.at(-1)).toBe('b1:killed b2:running')
+  expect(await shown($)).toEqual(['▶ two', '■ one'])
   clock.now += KEEP_FINISHED_MS + 1
   await $.session.append(notice('b2', 'completed'))
-  expect(seen.snapshots.at(-1)).toBe('b2:completed')
+  expect(await shown($)).toEqual(['✓ two'])
   expect(seen.statuses.at(-1)).toBe(undefined)
 })
 
@@ -196,7 +198,6 @@ test('launches at once: the status line counts both and is not written twice', a
   const seen = events(on, { now: 1000 })
   await Promise.all([1, 2].map(() => $.tool.call({ tool: 'Bash', command: 'sleep 5', description: 'job' })))
   expect(seen.statuses).toEqual(['фон ▶1', 'фон ▶2'])
-  expect(seen.snapshots.at(-1)).toBe('b1:running b2:running')
   await Promise.all([$.tool.call({ tool: 'TaskStop', task_id: 'b1' } as never), $.session.append(notice('b1', 'killed'))])
   expect(seen.statuses).toEqual(['фон ▶1', 'фон ▶2', 'фон ▶1'])
 })

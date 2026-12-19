@@ -15,6 +15,6 @@ export type BgTask = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'bg-watch': { state: Shaped<{ tasks: BgTask[]; shown: string; version: number }> }
+    'bg-watch': { state: Shaped<{ tasks: BgTask[]; shown: string }> }
   }
 }

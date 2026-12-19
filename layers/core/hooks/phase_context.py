@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import ShellCommand, windows_drive_path  # noqa: E402
+from review_common import SHELL_TOOLS, ShellCommand, after_global_options, posix_spelling, program_name, windows_drive_path  # noqa: E402
 
 HOME = Path.home()
 PHASES = HOME / ".claude" / "phases"
@@ -99,7 +99,7 @@ class PhaseRouter:
                 phases.append("review")
             if any(skill.startswith(prefix) for prefix in self.config.workplace_skill_prefixes()):
                 phases += WORKPLACE_PHASES
-        if self.tool == "Bash":
+        if self.tool in SHELL_TOOLS:
             corporate, publishing = self._bash()
             if corporate:
                 phases += WORKPLACE_PHASES
@@ -111,12 +111,16 @@ class PhaseRouter:
 
     def _bash(self) -> tuple[bool, bool]:
         corporate = publishing = False
-        publish_programs = {**CORE_PUBLISH_PROGRAMS, **self.config.publish_programs()}
-        for program, directory in ShellCommand(str(self.tool_input.get("command", ""))).programs(self.cwd):
-            name = Path(program[0]).name
-            if name in self.config.workplace_programs() or self._corporate_path([directory]):
+        publish_programs = {**CORE_PUBLISH_PROGRAMS,
+                            **{program_name(name): patterns for name, patterns in self.config.publish_programs().items()}}
+        workplace_programs = [program_name(name) for name in self.config.workplace_programs()]
+        line = ShellCommand(posix_spelling(self.tool, str(self.tool_input.get("command", ""))))
+        for program, directory in line.programs(self.cwd):
+            if program_name(program[0]) in workplace_programs or self._corporate_path([directory]):
                 corporate = True
-            if any(program[1:1 + len(pattern)] == pattern for pattern in publish_programs.get(name, [])):
+        for program, _directory in line.launched(self.cwd, set(publish_programs)):
+            words = after_global_options(program)
+            if any(words[:len(pattern)] == pattern for pattern in publish_programs[program_name(program[0])]):
                 publishing = True
         return corporate, publishing
 

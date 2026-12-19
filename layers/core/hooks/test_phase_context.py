@@ -272,6 +272,21 @@ class PublishTest(PhaseContextTestCase):
                 self.assertPhases(session.bash(command), ["publish", "review"])
                 self.assertTrue(Answer(session.bash(command)).silent)
 
+    def test_publishing_from_powershell_brings_the_rules(self):
+        for index, command in enumerate(("git commit -m x", "if ($?) { git.exe push origin topic }", "git.exe -C src commit -m x",
+                                         "git -C (Resolve-Path src) push origin topic", "gh -R o/r pr create --fill",
+                                         "gh pr -R o/r create --fill")):
+            with self.subTest(command=command):
+                self.assertPhases(HookSession(session_id=f"ps-{index}").tool("PowerShell", command=command), ["publish", "review"])
+
+    @unittest.skipUnless(os.name == "nt", "program names have no case on Windows only")
+    def test_a_workplace_program_is_known_in_any_case(self):
+        config = HookConfig({**WORKPLACE, "workplace_programs": ["VcsX"], "publish_programs": {"VcsX": [["push"]]}})
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "cwd": "/tmp", "tool_input": {"command": "vcsx push"}}
+        router = phase_context.PhaseRouter(payload)
+        router.config = config
+        self.assertEqual(router._bash(), (True, True))
+
     def test_workplace_publishing_brings_the_corporate_rules(self):
         for index, command in enumerate(("vcsx commit -m x", "vcsx push", "vcsx pr create")):
             with self.subTest(command=command):

@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+
+# How the rules, skills and runbooks name a script of the hooks.
+HOOK_COMMAND = re.compile(r"python3? ~/\.(claude|codex)/hooks/(\w+\.py)")
+BARE_PATH = re.compile(r"[\w./:~-]+")
 
 
 @dataclass(frozen=True)
@@ -64,6 +69,23 @@ class OsLayout:
 
     def venv_python(self, venv: Path) -> Path:
         return venv / ("Scripts/python.exe" if self.is_windows else "bin/python")
+
+    def runnable(self, text: str) -> str:
+        """`text` with its hook commands as this system runs them. On Windows `python3` is often only the Microsoft
+        Store's stub, and PowerShell 5.1 leaves `~` to the program: the hooks' own Python and full paths work in both
+        shells. The hooks do the same for their messages (hook_text.tr)."""
+        if not self.is_windows:
+            return text
+
+        def spelled(match: re.Match) -> str:
+            agent = {"claude": self.claude_dir, "codex": self.codex_dir}[match.group(1)]
+            python, script = self.venv_python(self.venv).as_posix(), (agent / "hooks" / match.group(2)).as_posix()
+            if BARE_PATH.fullmatch(python + script):
+                return f"{python} {script}"
+            # PowerShell takes a quoted first word for a string, not for a command: uv starts the same Python.
+            return f'uv run --no-project --python "{python}" python "{script}"'
+
+        return HOOK_COMMAND.sub(spelled, text)
 
     def resolve(self, target: str) -> Path:
         """`claude:phases/x.md`, `codex:AGENTS.md`, `config:hooks.json`, `home:.local/bin/x` -> absolute path."""

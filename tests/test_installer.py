@@ -104,10 +104,10 @@ class FakeRunner(CommandRunner):
         """What Claude Code records for an installed plugin: this repository's version of it; nothing once removed."""
         name, _, marketplace = plugin.partition("@")
         source = REPOSITORY / "plugins" / name / ".claude-plugin" / "plugin.json"
-        version = json.loads(source.read_text())["version"] if marketplace == "ml-setup" and source.is_file() else "1.0.0"
+        version = json.loads(source.read_text(encoding="utf-8"))["version"] if marketplace == "ml-setup" and source.is_file() else "1.0.0"
         path = self.home / ".claude" / "plugins" / "installed_plugins.json"
         try:
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):  # missing or broken: written afresh, as Claude Code does
             data = {"version": 2, "plugins": {}}
         if remove:
@@ -121,7 +121,7 @@ class FakeRunner(CommandRunner):
 
     def _plugin(self, plugin: str, enabled: bool) -> None:
         path = self.home / ".claude" / "settings.json"
-        data = json.loads(path.read_text()) if path.is_file() else {}
+        data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         plugins = data.setdefault("enabledPlugins", {})
         if enabled:
             plugins[plugin] = True
@@ -136,7 +136,7 @@ class FakeRunner(CommandRunner):
             self.codex_commands[argv[3]] = " ".join(argv[argv.index("--") + 1:])
             return
         path = self.home / ".claude.json"
-        data = json.loads(path.read_text()) if path.is_file() else {}
+        data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         if "--transport" in argv:
             name, url = argv[-2], argv[-1]
             entry = {"type": "http", "url": url}
@@ -155,7 +155,7 @@ class FakeRunner(CommandRunner):
                 self.codex_config.write_text(re.sub(rf"\n*\[mcp_servers\.{re.escape(name)}\]\n[^\[]*", "\n", text), encoding="utf-8")
             return
         path = self.home / ".claude.json"
-        data = json.loads(path.read_text())
+        data = json.loads(path.read_text(encoding="utf-8"))
         data["mcpServers"].pop(name, None)
         path.write_text(json.dumps(data))
 
@@ -439,6 +439,53 @@ class RestoredModeTest(InstallerBase):
         self.assertTrue(os.access(statem, os.X_OK))
 
 
+class WindowsInstallTest(InstallerBase):
+    """What the agents on Windows are given: they run commands in Git Bash and in PowerShell."""
+
+    def setUp(self):
+        super().setUp()
+        self.layout = OsLayout(self.home, "win32")
+
+    def test_statem_is_found_by_git_bash_and_by_powershell(self):
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertIn("%*", self.read(".local/bin/statem.cmd"))
+        script = self.read(".local/bin/statem")
+        self.assertTrue(script.startswith("#!/bin/sh\n"))
+        self.assertIn((self.home / ".venvs/statem/Scripts/python.exe").as_posix(), script)
+        self.uninstall()
+        self.assertEqual(list((self.home / ".local/bin").glob("statem*")), [])
+
+    def test_the_texts_name_the_python_of_the_hooks(self):
+        python = (self.home / ".local/share/ml-setup/venv/Scripts/python.exe").as_posix()
+        for mode in ("classic", "native"):
+            profile = self.profile(["claude", "codex"], workplace=False)
+            profile.mode = mode
+            self.install(profile)
+            for name in (".claude/CLAUDE.md", ".codex/AGENTS.md", ".claude/phases/review.md", ".claude/skills/review-pr/SKILL.md",
+                         ".claude/statem/dev-task.yaml"):
+                with self.subTest(mode=mode, name=name):
+                    text = self.read(name)
+                    self.assertNotRegex(text, r"python3? ~/")
+                    self.assertIn(f"{python} {(self.home / '.claude/hooks').as_posix()}/", text)
+            self.assertIn(f"{python} {(self.home / '.codex/hooks/env_keys.py').as_posix()}", self.read(".codex/AGENTS.md"))
+
+    def test_a_yaml_file_of_a_layer_in_another_encoding_is_copied_as_it_is(self):
+        folder = self.home / "layer"
+        (folder / "files").mkdir(parents=True)
+        content = "key: значение\n".encode("cp1251")
+        (folder / "files" / "a.yaml").write_bytes(content)
+        (folder / "layer.json").write_text(json.dumps({"name": "theirs", "files": [{"from": "files", "to": "claude:theirs"}]}), encoding="utf-8")
+        installer = Installer(self.environment(), self.runner, AnswersPrompter({}), self.ledger)
+        installer.install(self.profile(["claude"], workplace=False), LayerStack([Layer.load(REPOSITORY / "layers" / "core"), Layer.load(folder)]))
+        self.assertEqual((self.home / ".claude/theirs/a.yaml").read_bytes(), content)
+
+    def test_a_home_the_shells_split_is_quoted_behind_uv(self):
+        for home in ("C:/Users/Ann B", "C:/Users/O'Brien"):
+            command = OsLayout(Path(home), "win32").runnable("python3 ~/.claude/hooks/env_keys.py --add X")
+            self.assertEqual(command, f'uv run --no-project --python "{home}/.local/share/ml-setup/venv/Scripts/python.exe" python '
+                                      f'"{home}/.claude/hooks/env_keys.py" --add X')
+
+
 class InstallerTest(InstallerBase):
     def test_full_cycle(self):
         self.install(self.profile(["claude", "codex"], workplace=True))
@@ -525,7 +572,7 @@ class InstallerTest(InstallerBase):
         plan.write_text("my own planning rules", encoding="utf-8")
         stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
         Installer(self.environment(), self.runner, AnswersPrompter({"conflict": "keep"}), self.ledger).install(self.profile(["claude"], False), stack)
-        self.assertEqual(plan.read_text(), "my own planning rules")
+        self.assertEqual(plan.read_text(encoding="utf-8"), "my own planning rules")
 
     def test_dry_run_changes_nothing(self):
         before = {path: path.read_bytes() for path in self.home.rglob("*") if path.is_file()}
@@ -562,9 +609,9 @@ class RestoreTest(InstallerBase):
         agent.parent.mkdir(parents=True)
         agent.write_bytes((REPOSITORY / "layers/core/agents/statem-runbook-reviewer.md").read_bytes())
         self.install(self.profile(["claude"], workplace=False), {"conflict": "backup"})
-        self.assertNotEqual(plan.read_text(), "MY PLAN RULES")
+        self.assertNotEqual(plan.read_text(encoding="utf-8"), "MY PLAN RULES")
         self.uninstall()
-        self.assertEqual(plan.read_text(), "MY PLAN RULES")
+        self.assertEqual(plan.read_text(encoding="utf-8"), "MY PLAN RULES")
         self.assertTrue(agent.is_file())
 
     def test_hand_installed_hooks_come_back(self):
@@ -640,7 +687,7 @@ class RestoreTest(InstallerBase):
     def test_created_rules_file_goes_and_wrapped_rules_come_back(self):
         (self.home / ".claude/CLAUDE.md").unlink()
         self.install(self.profile(["claude", "codex"], workplace=False))
-        rules = (self.home / ".codex/AGENTS.md").read_text()
+        rules = (self.home / ".codex/AGENTS.md").read_text(encoding="utf-8")
         self.uninstall()
         self.assertFalse((self.home / ".codex/AGENTS.md").exists())
         self.assertFalse((self.home / ".claude/CLAUDE.md").exists())
@@ -650,22 +697,22 @@ class RestoreTest(InstallerBase):
         self.install(self.profile(["codex"], workplace=False))
         self.uninstall()
         # The person's notes after the hand-installed rules sent the whole file to .bak; it comes back as it was.
-        self.assertEqual((self.home / ".codex/AGENTS.md").read_text(), inner + "\n\nmy notes\n")
+        self.assertEqual((self.home / ".codex/AGENTS.md").read_text(encoding="utf-8"), inner + "\n\nmy notes\n")
 
     def test_deleted_rules_block_is_asked_about(self):
         self.install(self.profile(["claude"], workplace=False))
         path = self.home / ".claude/CLAUDE.md"
         path.write_text(FOREIGN_RULES, encoding="utf-8")
         self.install(self.profile(["claude"], workplace=False), {"conflict": "keep"})
-        self.assertEqual(path.read_text(), FOREIGN_RULES)
+        self.assertEqual(path.read_text(encoding="utf-8"), FOREIGN_RULES)
 
     def test_edited_rules_block_is_asked_about(self):
         self.install(self.profile(["claude"], workplace=False))
         path = self.home / ".claude/CLAUDE.md"
-        path.write_text(path.read_text().replace("# A. ", "# A (edited). "), encoding="utf-8")
+        path.write_text(path.read_text(encoding="utf-8").replace("# A. ", "# A (edited). "), encoding="utf-8")
         installer = Installer(self.environment(), self.runner, AnswersPrompter({"conflict": "keep"}), self.ledger)
         installer.install(self.profile(["claude"], workplace=False), LayerStack([Layer.load(REPOSITORY / "layers" / "core")]))
-        self.assertIn("# A (edited). ", path.read_text())
+        self.assertIn("# A (edited). ", path.read_text(encoding="utf-8"))
         self.assertTrue(any("блок правил изменен" in line for line in installer.drift()))
 
     def test_status_reports_hand_edits_to_settings_and_hooks(self):
@@ -749,7 +796,7 @@ class PartialRunTest(InstallerBase):
         return self.home / ".claude/plugins/installed_plugins.json"
 
     def set_installed_version(self, plugin: str, version: str) -> None:
-        data = json.loads(self.installed_plugins().read_text())
+        data = json.loads(self.installed_plugins().read_text(encoding="utf-8"))
         data["plugins"][plugin] = [{"scope": "user", "version": version}]
         self.installed_plugins().write_text(json.dumps(data))
 
@@ -763,7 +810,7 @@ class PartialRunTest(InstallerBase):
         self.set_installed_version("task-pane@ml-setup", "0.0.1")
         result = self.install(profile)
         self.assertEqual(self.updates(), ["task-pane@ml-setup"])
-        version = json.loads((REPOSITORY / "plugins/task-pane/.claude-plugin/plugin.json").read_text())["version"]
+        version = json.loads((REPOSITORY / "plugins/task-pane/.claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
         self.assertIn(f"плагин task-pane обновлен до {version}", result.changes)
         before = len(self.updates())
         self.install(profile)
@@ -777,10 +824,10 @@ class PartialRunTest(InstallerBase):
         self.runner._installed_version = lambda plugin, remove=False: None  # a dry run changes no record
         result = self.install(profile)
         self.assertEqual(self.updates()[-1:], ["task-pane@ml-setup"])
-        version = json.loads((REPOSITORY / "plugins/task-pane/.claude-plugin/plugin.json").read_text())["version"]
+        version = json.loads((REPOSITORY / "plugins/task-pane/.claude-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
         self.assertIn(f"плагин task-pane обновлен до {version}", result.changes)
         self.assertFalse(any("другой копии" in warning for warning in result.warnings), result.warnings)
-        self.assertEqual(json.loads(self.installed_plugins().read_text())["plugins"]["task-pane@ml-setup"][0]["version"], "0.0.1")
+        self.assertEqual(json.loads(self.installed_plugins().read_text(encoding="utf-8"))["plugins"]["task-pane@ml-setup"][0]["version"], "0.0.1")
 
     def test_a_plugin_version_that_cannot_be_told_is_updated_and_a_failed_update_is_a_warning(self):
         profile = self.profile(["claude"], workplace=False)
@@ -804,7 +851,7 @@ class PartialRunTest(InstallerBase):
     def test_only_the_persons_install_decides_an_update(self):
         profile = self.profile(["claude"], workplace=False)
         self.install(profile)
-        data = json.loads(self.installed_plugins().read_text())
+        data = json.loads(self.installed_plugins().read_text(encoding="utf-8"))
         data["plugins"]["task-pane@ml-setup"].append({"scope": "project", "version": "0.0.1"})
         self.installed_plugins().write_text(json.dumps(data))
         before = len(self.updates())

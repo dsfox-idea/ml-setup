@@ -70,6 +70,16 @@ test('shell words: quotes, comments, here-documents, assignments and paths', asy
   expect(Nudge.milestone('if git commit -m done; then echo ok; fi')).toBe(true)
   expect(Nudge.milestone('env GIT_TERMINAL_PROMPT=0 git push')).toBe(true)
   expect(Nudge.milestone('command git push')).toBe(true)
+  // PowerShell: the program with .exe or a Windows path, the result kept in a variable, a script block.
+  expect(Nudge.milestone('git.exe commit -m x')).toBe(true)
+  expect(Nudge.milestone("& 'C:\\Program Files\\Git\\cmd\\git.exe' push")).toBe(true)
+  expect(Nudge.milestone('$out = git commit -m x')).toBe(true)
+  expect(Nudge.milestone('$r.Url=gh pr create --fill')).toBe(true)
+  expect(Nudge.milestone('& "C:\\Program Files\\GitHub CLI\\gh.exe" pr create --fill')).toBe(true)
+  expect(Nudge.milestone('if ($?) { git push }')).toBe(true)
+  expect(Nudge.milestone('if ($?) {git push}')).toBe(true)
+  expect(ShellWords.commands('echo "a \\"b\\"" ${x} {a,b}')).toEqual([['echo', 'a "b"', '${x}', '{a,b}']])
+  expect(Nudge.milestone("$out = 'git push'")).toBe(false)
   expect(Nudge.milestone('git \\\n  push')).toBe(true)
 })
 
@@ -98,6 +108,8 @@ test('the StateM node comes from the command and what it printed', async () => {
   expect(StatemProbe.from('statem cur --run-id r --json | jq -r .current', 'проверка\n')?.node).toBe('проверка')
   expect(StatemProbe.from('statem cur --run-id missing --json | jq -r .current', 'null\n')).toBe(undefined)
   expect(StatemProbe.from('echo statem', json)).toBe(undefined)
+  expect(StatemProbe.from('if ($ok) {statem goto verify --json}', json)).toEqual({ runId: 'task-pane', node: 'verify' })
+  expect(StatemProbe.from('$run = statem goto verify --json; $run', json)).toEqual({ runId: 'task-pane', node: 'verify' })
   // Without --run-id the run is the one StateM printed.
   expect(StatemProbe.from('statem cur --json', json)).toEqual({ runId: 'task-pane', node: 'verify' })
   expect(StatemProbe.from('statem cur --json', '{"current": "verify"}')).toBe(undefined)
@@ -153,7 +165,7 @@ test('the pane shows the steps left, the run, and a reminder reaches Claude', as
   const reminded = results.filter(result => (result.context ?? []).some(text => /task_plan/.test(text)))
   expect(reminded.length).toBe(1)
 
-  const commit = (await $.tool.call({ tool: 'Bash', command: 'git commit -qm step' } as never)) as never as {
+  const commit = (await $.tool.call({ tool: 'PowerShell', command: 'git commit -qm step' } as never)) as never as {
     context?: readonly string[]
   }
   expect((commit.context ?? []).join(' ')).toMatch(/A commit, push, PR or StateM step just ran/)

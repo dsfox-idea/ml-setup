@@ -28,10 +28,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import GitAdapter, ShellCommand, run, windows_drive_path  # noqa: E402
+from review_common import GIT_OPTIONS_WITH_VALUE, SCRIPT_BLOCK, SHELL_TOOLS, GitAdapter, ShellCommand, posix_spelling, program_name, run, windows_drive_path  # noqa: E402
 
 DEADLINE = 50  # seconds, inside the hook timeout of layer.json (tests/test_hook_budgets.py); decide_in_time's default
-GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
 
 
 PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--signed"}
@@ -126,7 +125,9 @@ def plain_branch(name: str) -> bool:
 
 
 EVIDENCE_MARKS = ("review-gate/", "review-gate\\", "approvals.json", "no-spec.json")
-EVIDENCE_READERS = {"cat", "head", "tail", "less", "ls", "jq", "wc", "stat", "grep", "rg", "file", "diff"}
+EVIDENCE_READERS = {"cat", "head", "tail", "less", "ls", "jq", "wc", "stat", "grep", "rg", "file", "diff",
+                    "get-content", "gc", "type", "get-childitem", "gci", "dir", "test-path", "select-string", "convertfrom-json",
+                    "select-object", "measure-object", "format-list", "format-table", "out-string"}
 
 
 def touches_evidence(command: str, cwd: Path) -> bool:
@@ -134,7 +135,7 @@ def touches_evidence(command: str, cwd: Path) -> bool:
     a redirection. Only review_evidence.py and the hooks write them; a slip of the shell must not forge one."""
     if not any(mark in command for mark in EVIDENCE_MARKS):
         return False
-    programs = [Path(words[0]).name.lower() for words, _directory in ShellCommand(command).programs(cwd)]
+    programs = [program_name(words[0]).lower() for words, _directory in ShellCommand(command).programs(cwd)]
     return ">" in command or any(program not in EVIDENCE_READERS for program in programs)
 
 
@@ -524,11 +525,24 @@ class LineState:
 
     def __init__(self, protected):
         self.protected = protected
+        self.blocks: list[set[str]] = []  # per open script block: the working copies whose branch it changed
         self.branches: dict[str, str] = {}
         self.remotes: dict[tuple[str, str], str] = {}
 
+    def _switch(self, key: str, branch: str) -> None:
+        self.branches[key] = branch
+        for block in self.blocks:
+            block.add(key)
+
     def follow(self, words: list[str], directory: Path) -> None:
-        if Path(words[0]).name == "gh":
+        if words[0] == SCRIPT_BLOCK["{"]:
+            self.blocks.append(set())
+            return
+        if words[0] == SCRIPT_BLOCK["}"]:
+            for key in self.blocks.pop() if self.blocks else ():
+                self._switch(key, UNKNOWN)  # the block may not have run
+            return
+        if program_name(words[0]) == "gh":
             self._follow_gh(words, directory)
             return
         subcommand, directory = git_subcommand(words, directory)
@@ -539,10 +553,10 @@ class LineState:
         if subcommand in ("checkout", "switch"):
             branch = self._switched_to(subcommand, rest, directory)
             if branch is not None:
-                self.branches[key] = UNKNOWN if unresolved(branch) else branch
+                self._switch(key, UNKNOWN if unresolved(branch) else branch)
         elif subcommand == "branch" and rest[:1] in (["-m"], ["-M"], ["--move"]):
             names = [word for word in rest[1:] if not word.startswith("-")]
-            self.branches[key] = names[0] if len(names) == 1 and not unresolved(names[0]) else UNKNOWN
+            self._switch(key, names[0] if len(names) == 1 and not unresolved(names[0]) else UNKNOWN)
         elif subcommand == "remote" and rest[:1] in (["add"], ["set-url"]):
             names = [word for word in rest[1:] if not word.startswith("-")]
             if len(names) >= 2:
@@ -635,8 +649,8 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
     the hook cannot resolve (an unknown checked-out branch, a refspec the shell expands) counts as protected."""
     protected = protected or ProtectedBranches()
     state = LineState(protected)
-    for words, directory in ShellCommand(command).launched(cwd, {"git", "gh"}):
-        if Path(words[0]).name == "gh":
+    for words, directory in ShellCommand(command).launched(cwd, {"git", "gh", *SCRIPT_BLOCK.values()}):
+        if program_name(words[0]) != "git":
             state.follow(words, directory)
             continue
         subcommand, push_directory = git_subcommand(words, directory)
@@ -866,12 +880,12 @@ def within(seconds: float, work):
 
 def decide(payload: dict, protected=None) -> dict | None:
     """Only what the line says decides, except a push to the default branch of a repository that may be exempt."""
-    if payload.get("tool_name") not in ("Bash", "exec_command"):
+    if payload.get("tool_name") not in SHELL_TOOLS:
         return None
     protected = protected or ProtectedBranches()
     tool_input = payload.get("tool_input") or {}
     cwd = Path(str(tool_input.get("workdir") or payload.get("cwd") or os.getcwd()))
-    command = command_of(tool_input)
+    command = posix_spelling(payload["tool_name"], command_of(tool_input))
     branch = protected_push(command, cwd, protected)
     if branch == UNRESOLVED_PUSH:
         return deny(tr("Push заблокирован: не удалось заранее определить ветку (переменная, подстановка или неизвестная текущая ветка), а в основную ветку код попадает только через PR. Назови ветку явно: `git push -u origin <ветка>`."))

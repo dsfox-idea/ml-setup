@@ -126,14 +126,18 @@ export class ShellWords {
   static readonly LEADING = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', 'time', 'env', 'command',
     'exec', 'nohup', 'builtin'])
   static readonly ASSIGNMENT = /^[A-Za-z_]\w*=/
+  // PowerShell's `$out = git push`: the command after it runs. No bash line starts a command this way.
+  static readonly VARIABLE = /(^|[;\n{}(])[ \t]*\$[\w:.]+[ \t]*\+?=(?!=)/g
 
   /** Each simple command's words, with leading variable assignments dropped and the program as its base name. */
   static commands(line: string): string[][] {
     const text = line.replace(ShellWords.HEREDOC, match => match.slice(0, match.indexOf('\n')))
+      .replace(ShellWords.VARIABLE, '$1 ')
     const commands: string[][] = []
     let words: string[] = []
     let word = ''
     let started = false
+    let blocks = 0
     const endWord = () => {
       if (started) words.push(word)
       word = ''
@@ -144,7 +148,7 @@ export class ShellWords {
       const first = words.findIndex(item => !ShellWords.ASSIGNMENT.test(item) && !ShellWords.LEADING.has(item))
       const kept = first < 0 ? [] : words.slice(first)
       if (kept.length > 0) {
-        kept[0] = kept[0]!.split('/').pop() ?? kept[0]!
+        kept[0] = (kept[0]!.split(/[\\/]/).pop() ?? kept[0]!).replace(/\.exe$/i, '')
         commands.push(kept)
       }
       words = []
@@ -159,7 +163,7 @@ export class ShellWords {
       } else if (char === '"') {
         let close = index + 1
         while (close < text.length && text[close] !== '"') close += text[close] === '\\' ? 2 : 1
-        word += text.slice(index + 1, close).replace(/\\(.)/g, '$1')
+        word += text.slice(index + 1, close).replace(/\\(["\\$`\n])/g, '$1')
         started = true
         index = close
       } else if (char === '\\' && text[index + 1] === '\n') {
@@ -170,6 +174,11 @@ export class ShellWords {
         index++
       } else if (char === '#' && !started) {
         while (index < text.length && text[index] !== '\n') index++
+        endCommand()
+      } else if (char === '{' && !started && words.length === 0) {
+        blocks++ // a script block or a group: its first word is a command, with or without a space after the brace
+      } else if (char === '}' && blocks > 0 && !word.includes('{')) {
+        blocks--
         endCommand()
       } else if (';&|\n()'.includes(char)) {
         endCommand()

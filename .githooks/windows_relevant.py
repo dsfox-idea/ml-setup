@@ -2,7 +2,8 @@
 
     python3 -I .githooks/windows_relevant.py <base> <commit>
 
-Hooks, the wizard and the setup scripts behave differently on Windows (paths, encodings, processes). A change to them
+Hooks, the wizard, the setup scripts, the plugins and the permissions behave differently on Windows (paths, encodings,
+processes, two shells). A change to them
 that only rewords text does not: a document, the English catalog of the hooks, the reviewer's checklist, or Python
 whose syntax tree is the same once docstrings and the strings passed to tr(...) are left out (comments are not in the
 tree). Anything else needs the VM, and so does any doubt: a new or deleted file, another kind of file, a file that does
@@ -15,8 +16,8 @@ import ast
 import subprocess
 import sys
 
-WINDOWS_PATHS = ("layers/core/hooks/", "ml_setup/", ".githooks/", "bench/")
-WINDOWS_FILES = ("setup.sh", "setup.ps1")
+WINDOWS_PATHS = ("layers/core/hooks/", "ml_setup/", ".githooks/", "bench/", "plugins/", "native/")
+WINDOWS_FILES = ("setup.sh", "setup.ps1", "layers/core/layer.json")
 TEXT_FILES = ("layers/core/hooks/hook_text_en.py", "layers/core/hooks/review_checklist.md")
 NO_VM = 10  # its own code: a Python that fails before main() exits 1, which must not read as "no VM"
 

@@ -274,10 +274,11 @@ class Installer:
         return rules + "\n\n" + self._renderer.render(tail.read_text(encoding="utf-8"), f"core/{tail.name}").strip() + "\n"
 
     def _claude_rules(self, profile: Profile, stack: LayerStack) -> str:
-        return self._native_rules(profile) if profile.mode == "native" else stack.rules_text(self._renderer, "claude")
+        rules = self._native_rules(profile) if profile.mode == "native" else stack.rules_text(self._renderer, "claude")
+        return self.layout.runnable(rules)
 
     def _step_rules(self, profile: Profile, stack: LayerStack) -> StepResult:
-        rules = {"claude": self._claude_rules(profile, stack), "codex": stack.rules_text(self._renderer, "codex")}
+        rules = {"claude": self._claude_rules(profile, stack), "codex": self.layout.runnable(stack.rules_text(self._renderer, "codex"))}
         return self._result(self._changes_during(lambda: self._blocks(profile, rules)), tr("уже актуальны"))
 
     def _step_settings(self, profile: Profile, stack: LayerStack) -> StepResult:

@@ -22,10 +22,33 @@
       "Bash(git -C * stash drop*)",
       "Bash(git -C * stash clear*)",
       "Bash(git clean *f*)",
-      "Bash(git -C * clean *f*)"
+      "Bash(git -C * clean *f*)",
+      "PowerShell(git push * main)",
+      "PowerShell(git push * master)",
+      "PowerShell(git push * main *)",
+      "PowerShell(git push * master *)",
+      "PowerShell(git push *:main)",
+      "PowerShell(git push *:master)",
+      "PowerShell(git push *refs/heads/main)",
+      "PowerShell(git push *refs/heads/master)",
+      "PowerShell(git push *--force*)",
+      "PowerShell(git push *-f)",
+      "PowerShell(git push *-f *)",
+      "PowerShell(git push *+*)",
+      "PowerShell(git * --hard*)",
+      "PowerShell(git checkout -- *)",
+      "PowerShell(git stash drop*)",
+      "PowerShell(git stash clear*)",
+      "PowerShell(gh api *merge*)",
+      "PowerShell(git -C * checkout -- *)",
+      "PowerShell(git -C * stash drop*)",
+      "PowerShell(git -C * stash clear*)",
+      "PowerShell(git clean *f*)",
+      "PowerShell(git -C * clean *f*)"
     ],
     "ask": [
-      "Bash(gh pr merge *)"
+      "Bash(gh pr merge *)",
+      "PowerShell(gh pr merge *)"
     ]
   },
   "autoMode": {

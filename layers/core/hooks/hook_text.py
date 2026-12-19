@@ -7,7 +7,10 @@ named fields: tr("создан: {path}", path=path). test_hook_text.py keeps eve
 
 from __future__ import annotations
 
+import os
+import re
 import sys
+from pathlib import Path
 
 from hook_config import HookConfig
 from hook_text_en import ENGLISH
@@ -20,6 +23,8 @@ for _stream in (sys.stdout, sys.stderr):
         _stream.reconfigure(encoding="utf-8", errors="replace")
 
 SOURCE = "ru"  # the language of the texts in the code
+HOOK_COMMAND = re.compile(r"python3? ~/\.claude/hooks/(\w+\.py)")
+BARE_PATH = re.compile(r"[\w./:~-]+")
 
 
 class HookLanguage:
@@ -36,8 +41,23 @@ class HookLanguage:
 
 def tr(text: str, **values) -> str:
     """`text` in the setup's language, with its {name} fields filled from `values`."""
-    template = text if HookLanguage.get() == SOURCE else ENGLISH.get(text, text)
+    template = runnable(text if HookLanguage.get() == SOURCE else ENGLISH.get(text, text))
     return template.format(**values) if values else template
+
+
+def runnable(text: str) -> str:
+    """On Windows `python3` is often only the Microsoft Store's stub: the message names the Python that runs this hook
+    and full paths, as the setup does in the rules (ml_setup.oslayout.OsLayout.runnable)."""
+    if os.name != "nt":
+        return text
+
+    def spelled(match: re.Match) -> str:
+        python, script = Path(sys.executable).as_posix(), (Path.home() / ".claude" / "hooks" / match.group(1)).as_posix()
+        if BARE_PATH.fullmatch(python + script):
+            return f"{python} {script}"
+        return f'uv run --no-project --python "{python}" python "{script}"'  # PowerShell runs no quoted first word
+
+    return HOOK_COMMAND.sub(spelled, text)
 
 
 def both(text: str) -> tuple[str, ...]:

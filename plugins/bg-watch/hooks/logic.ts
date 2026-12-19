@@ -2,6 +2,7 @@ import type { BgTask, TaskStatus } from '../types'
 
 export const KEEP_FINISHED_MS = 30 * 60_000
 export const MAX_TASKS = 30
+export const SHELL_TOOLS = ['Bash', 'PowerShell']
 
 export type TaskNotification = { id: string; status: TaskStatus | undefined; summary?: string }
 
@@ -71,7 +72,7 @@ const text = (value: unknown): string | undefined =>
 // Reads a finished tool call and names the background task it started, if any.
 export class TaskLaunch {
   static from(tool: string, input: Loose, result: Loose, modelText: string): NewTask | undefined {
-    if (tool === 'Bash') {
+    if (SHELL_TOOLS.includes(tool)) {
       const id = text(result.backgroundTaskId)
       if (id === undefined) return undefined
       return {

@@ -22,7 +22,8 @@ class PluginSuitesTest(HermeticTest):
     def test_each_plugin_with_tests_passes_them(self):
         for plugin in sorted(path.parent for path in ROOT.glob("plugins/*/tests")):
             with self.subTest(plugin=plugin.name):
-                result = subprocess.run(["claude", "plugin", "test", str(plugin)], capture_output=True, text=True, timeout=600)
+                result = subprocess.run([shutil.which("claude"), "plugin", "test", str(plugin)], capture_output=True, text=True,
+                                        encoding="utf-8", errors="replace", timeout=600)
                 self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-3000:])
 
 

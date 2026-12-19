@@ -713,6 +713,19 @@ class WindowsInstallerTest(HermeticTest):
             self.assertNotIn("PSModulePath", env)
 
 
+class GithubMcpPathTest(TempDirTest):
+    @unittest.skipUnless(sys.platform == "win32", "only Windows finds a program under another spelling of its suffix")
+    def test_the_server_keeps_the_path_it_was_registered_with(self):
+        from ml_setup.runner import CommandRunner
+        from ml_setup.toolchain import Toolchain
+
+        toolchain = Toolchain(Environment(OsLayout(self.root, "win32")), CommandRunner(), AnswersPrompter({}))
+        target = self.root / ".local/share/ml-setup/bin/github-mcp-server.exe"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"MZ")
+        self.assertEqual(str(toolchain.github_mcp_server(None)), str(target))
+
+
 class ClaudeFromNpmTest(TempDirTest):
     """downloads.claude.ai answers 403 in some networks: the binary then comes from its npm platform package."""
 
