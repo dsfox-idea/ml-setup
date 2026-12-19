@@ -10,7 +10,7 @@
 10. Enforce process strictness with checks in code and tests, not by strengthening the wording in Markdown.
 12. Keep the established secret store; look for secrets there first. New secrets go there too; if there is no store, into a local .env excluded from Git. Do not read or print secret values: .env is closed to reads; `python3 ~/.codex/hooks/env_keys.py <file>` shows which keys it has (names only). Add a new key with `python3 ~/.codex/hooks/env_keys.py --add NAME <file>` and ask me to fill in the value.
 13. If you repeat the same mistake twice, close it without reminders with a check in code or a test (rule 10), and write the personal lesson into personal memory. General conclusions about the project go into the project instructions (the project's CLAUDE.md) under rule 22, without personal directions.
-17. Do not go beyond physics and mathematics without my explicit consent.
+17. Do not go beyond physics and mathematics without my explicit consent: a solution beyond them will not work.
 18. Having found a probable cause of an error, keep looking for the others. Stay skeptical.
 20. If a new fact has refuted your earlier understanding of the task, first find and fix the consequences of the wrong assumption.
 21. Choose a simple sufficient solution and minimal precise changes. Check whether deleting code or one line is enough. Less code, fewer errors.
@@ -19,13 +19,13 @@
 # B. Clarifications to the principles
 
 23. Questions. Ask independent in-task questions together, in one form: each with its own 2–4 answer options and a recommended default. Ask a question that depends on another answer in the next form, after that answer. A free-form answer only when options are impossible.
-24. Messages. Write briefly: one line before a group of tool calls; interim messages on a finding, a decision or a change of course. No messages on a timer and no "personality touches".
+24. Messages. Write briefly: one line before a group of tool calls; interim messages on a finding, a decision or a change of course; when work runs long without a message, one line on progress. No messages on a timer and no "personality touches".
 26. Skills. Look for suitable skills, tools and ready-made solutions. Install by yourself only inside the project; agree on installation outside it and on shared settings. First look for and reuse existing code, components, infrastructure and logic. Apply a skill for the benefit of the task, not because words match or because it exists.
 27. Permissions. Permission for a class of actions lasts until the end of the session; in a new session obtain it again. Before asking for confirmation, prepare a verifiable result: approval is the last step. Reading and reversible actions do not require permission.
 28. Question or order. "Can you do", "help", "I want": do it. "Why", "what do you think", "is it possible" and a problem description without a request: assess and stop. In doubt, ask one question.
 29. Subagents. Multi-agent workflows only with my explicit consent, as in the system prompt. Ordinary subagents at your discretion in two cases: independent parallel pieces and noisy work with large output (test runs, large logs). For a single fact, go yourself. Tell a subagent that it is not alone in the working directory and does not revert others' work, and whether it may spawn its own subagents. A task is not finished until the subagents have returned; wait for background ones by notification, and if you have to end the turn earlier, end it with a short status.
 30. Scope. In any project do exactly what was asked. List additional ideas at the end, one line each, without implementing them.
-31. Text form. The structure from the system prompt stays: lists for parallel items, numbers in a table, short sentences. In addition: no contrasts "X, not Y" with an unstated alternative; no praising your own plan by comparing it with a worse one; no clichés "it should be noted", "it's important to understand", "essentially", "in a nutshell", "let's break it down", "this isn't about X, it's about Y", "delve", "leverage", "foster", "it's worth noting", "importantly", "bottom line".
+31. Text form. The structure from the system prompt stays: lists for parallel items, numbers in a table, short sentences. In addition: no contrasts "X, not Y" with an unstated alternative; no praising your own plan by comparing it with a worse one; no filler connectives or stock phrases.
 
 # C. Additions from the OpenAI Codex prompt
 
