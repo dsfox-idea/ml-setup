@@ -10,6 +10,7 @@ from pathlib import Path
 
 # How the rules, skills and runbooks name a script of the hooks.
 HOOK_COMMAND = re.compile(r"python3? ~/\.(claude|codex)/hooks/(\w+\.py)")
+BARE_PATH = re.compile(r"[\w./:~-]+")
 
 
 @dataclass(frozen=True)
@@ -78,8 +79,11 @@ class OsLayout:
 
         def spelled(match: re.Match) -> str:
             agent = {"claude": self.claude_dir, "codex": self.codex_dir}[match.group(1)]
-            words = (self.venv_python(self.venv).as_posix(), (agent / "hooks" / match.group(2)).as_posix())
-            return " ".join(f'"{word}"' if " " in word else word for word in words)
+            python, script = self.venv_python(self.venv).as_posix(), (agent / "hooks" / match.group(2)).as_posix()
+            if BARE_PATH.fullmatch(python + script):
+                return f"{python} {script}"
+            # PowerShell takes a quoted first word for a string, not for a command: uv starts the same Python.
+            return f'uv run --no-project --python "{python}" python "{script}"'
 
         return HOOK_COMMAND.sub(spelled, text)
 

@@ -24,6 +24,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 SOURCE = "ru"  # the language of the texts in the code
 HOOK_COMMAND = re.compile(r"python3? ~/\.claude/hooks/(\w+\.py)")
+BARE_PATH = re.compile(r"[\w./:~-]+")
 
 
 class HookLanguage:
@@ -51,8 +52,10 @@ def runnable(text: str) -> str:
         return text
 
     def spelled(match: re.Match) -> str:
-        words = (Path(sys.executable).as_posix(), (Path.home() / ".claude" / "hooks" / match.group(1)).as_posix())
-        return " ".join(f'"{word}"' if " " in word else word for word in words)
+        python, script = Path(sys.executable).as_posix(), (Path.home() / ".claude" / "hooks" / match.group(1)).as_posix()
+        if BARE_PATH.fullmatch(python + script):
+            return f"{python} {script}"
+        return f'uv run --no-project --python "{python}" python "{script}"'  # PowerShell runs no quoted first word
 
     return HOOK_COMMAND.sub(spelled, text)
 

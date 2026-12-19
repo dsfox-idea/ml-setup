@@ -469,9 +469,11 @@ class WindowsInstallTest(InstallerBase):
                     self.assertIn(f"{python} {(self.home / '.claude/hooks').as_posix()}/", text)
             self.assertIn(f"{python} {(self.home / '.codex/hooks/env_keys.py').as_posix()}", self.read(".codex/AGENTS.md"))
 
-    def test_a_home_with_a_space_is_quoted(self):
-        command = OsLayout(Path("C:/Users/Ann B"), "win32").runnable("python3 ~/.claude/hooks/env_keys.py --add X")
-        self.assertEqual(command, '"C:/Users/Ann B/.local/share/ml-setup/venv/Scripts/python.exe" "C:/Users/Ann B/.claude/hooks/env_keys.py" --add X')
+    def test_a_home_the_shells_split_is_quoted_behind_uv(self):
+        for home in ("C:/Users/Ann B", "C:/Users/O'Brien"):
+            command = OsLayout(Path(home), "win32").runnable("python3 ~/.claude/hooks/env_keys.py --add X")
+            self.assertEqual(command, f'uv run --no-project --python "{home}/.local/share/ml-setup/venv/Scripts/python.exe" python '
+                                      f'"{home}/.claude/hooks/env_keys.py" --add X')
 
 
 class InstallerTest(InstallerBase):
