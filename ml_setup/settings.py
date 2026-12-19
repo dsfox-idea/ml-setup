@@ -261,11 +261,16 @@ class SettingKeys:
         else:
             self._delete(path)
 
+    # Claude Code's marker for its built-in rules (autoMode lists): a list without it replaces them, so it stays
+    # while the person's own items are left in the list.
+    KEPT_WITH_OTHERS = ("$defaults",)
+
     def _remove_added(self, path: str) -> None:
         added = self.record["added"].pop(path)
         current = self._get(path)
         if isinstance(current, list):
-            remaining = [item for item in current if item not in added]
+            others = [item for item in current if item not in added and item not in self.KEPT_WITH_OTHERS]
+            remaining = [item for item in current if item not in added or (others and item in self.KEPT_WITH_OTHERS)]
             if remaining:
                 self._set(path, remaining)
             else:
