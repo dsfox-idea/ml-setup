@@ -129,7 +129,7 @@ Claude Code runs in one of two modes; Codex always gets the classic setup. A new
 
 | | classic | native |
 | --- | --- | --- |
-| Rules in `~/.claude/CLAUDE.md` | the setup's rules and phase rules | `native/CLAUDE.md`: plan mode, the built-in task list, `/code-review` before a push |
+| Rules in `~/.claude/CLAUDE.md` | the setup's rules and phase rules | `native/CLAUDE.md`: plan mode, the built-in task list, a review before a push: Codex first when it is signed in, `/code-review` otherwise and after fixes |
 | Hooks | edit gate, review gate, phase rules, StateM | none of the setup's |
 | Permissions | the setup's | plus `native/settings.json`: no push naming main or master, no force push, a question before `gh pr merge`; a bare `git push` from main is not caught |
 | task-pane, bg-watch | on | off (`enabledPlugins`); classic puts back the state they had |
@@ -141,6 +141,11 @@ Switch with `/mode classic` or `/mode native` in Claude Code, or in a terminal:
 ```
 
 The new mode takes effect in a new Claude Code session. `native/README.md` compares the two on the bench.
+
+With Codex signed in, both modes have it review your changes: the diff and any file of the repository it opens go to OpenAI
+through your Codex account. In native mode rule 45 gives the agent this permission for every repository. To keep your code
+from OpenAI there, write `Do not send code to Codex: review with /code-review only.` in your own part of `~/.claude/CLAUDE.md`,
+outside the setup's block.
 
 ## Extra layers
 
