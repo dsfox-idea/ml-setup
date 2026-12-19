@@ -25,7 +25,7 @@ stronger wording.
 | `docs/pipeline.html` draws the path of a task: every hook of the core layer, every node of the dev-task runbook, every `review_evidence.py` command and the flow's constants, in Russian and English | `tests/test_pipeline_page.py` |
 | The layout of `docs/pipeline.html` comes from ELK (`docs/tools/build_layout.mjs`) for the page's current model; no arrow crosses a step, steps keep to their lanes | `docs/tools/build_layout.mjs` (refuses), `tests/test_pipeline_page.py` (sha256 of the model) |
 | A push does not run a suite again when a clean HEAD already has a passing receipt of the same command | `tests/test_publication_checks.py` |
-| A push does not wait for the Windows VM: a change of hooks, the wizard or the setup scripts starts the suites there in the background (`.githooks/windows-check`), other pushes pass at once; the commit status `windows` carries the result and main requires it | `tests/test_publication_checks.py` |
+| A push does not wait for the Windows VM: a change of hooks, the wizard, the setup scripts, the plugins or the native permissions starts the suites there in the background (`.githooks/windows-check`), other pushes pass at once; the commit status `windows` carries the result and main requires it | `tests/test_publication_checks.py` |
 | A change of text alone in those files (documents, the English catalog, the checklist, docstrings, comments, `tr(...)` strings: the same `ast` otherwise) needs no Windows VM; any other change, a new or deleted file or a doubt does | `.githooks/windows_relevant.py`; `tests/test_windows_relevant.py` |
 
 Verification runs locally: `.claude/skills/verify-ml-setup` (both suites, a dry run on macOS, a Linux VM, a Windows VM).
