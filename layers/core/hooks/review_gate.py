@@ -28,10 +28,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import SHELL_TOOLS, GitAdapter, ShellCommand, posix_spelling, program_name, run, windows_drive_path  # noqa: E402
+from review_common import GIT_OPTIONS_WITH_VALUE, SHELL_TOOLS, GitAdapter, ShellCommand, posix_spelling, program_name, run, windows_drive_path  # noqa: E402
 
 DEADLINE = 50  # seconds, inside the hook timeout of layer.json (tests/test_hook_budgets.py); decide_in_time's default
-GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
 
 
 PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--signed"}
@@ -520,12 +519,16 @@ def matches_branch(pattern: str, name: str) -> bool:
     return any(fnmatch.fnmatchcase(spelling, pattern) for spelling in (name, f"heads/{name}", f"refs/heads/{name}"))
 
 
+COMPOUND_ENDS = {"fi", "done", "esac", "}"}
+
+
 class LineState:
     """What earlier commands of the same line change before a push runs: the checked-out branch and new remotes,
     kept per working copy so a `cd` into a subdirectory between them does not lose them."""
 
-    def __init__(self, protected):
+    def __init__(self, protected, conditional: bool = False):
         self.protected = protected
+        self.conditional = conditional  # the line has compound commands: a switch in it may not have run
         self.branches: dict[str, str] = {}
         self.remotes: dict[tuple[str, str], str] = {}
 
@@ -541,10 +544,11 @@ class LineState:
         if subcommand in ("checkout", "switch"):
             branch = self._switched_to(subcommand, rest, directory)
             if branch is not None:
-                self.branches[key] = UNKNOWN if unresolved(branch) else branch
+                self.branches[key] = UNKNOWN if self.conditional or unresolved(branch) else branch
         elif subcommand == "branch" and rest[:1] in (["-m"], ["-M"], ["--move"]):
             names = [word for word in rest[1:] if not word.startswith("-")]
-            self.branches[key] = names[0] if len(names) == 1 and not unresolved(names[0]) else UNKNOWN
+            known = len(names) == 1 and not self.conditional and not unresolved(names[0])
+            self.branches[key] = names[0] if known else UNKNOWN
         elif subcommand == "remote" and rest[:1] in (["add"], ["set-url"]):
             names = [word for word in rest[1:] if not word.startswith("-")]
             if len(names) >= 2:
@@ -636,8 +640,9 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
     """What protected branch the first matching `git push` of the line writes to, or None. A push to a branch
     the hook cannot resolve (an unknown checked-out branch, a refspec the shell expands) counts as protected."""
     protected = protected or ProtectedBranches()
-    state = LineState(protected)
-    for words, directory in ShellCommand(command).launched(cwd, {"git", "gh"}):
+    line = ShellCommand(command)
+    state = LineState(protected, any(words[0] in COMPOUND_ENDS for words, _directory in line.programs(cwd)))
+    for words, directory in line.launched(cwd, {"git", "gh"}):
         if program_name(words[0]) == "gh":
             state.follow(words, directory)
             continue

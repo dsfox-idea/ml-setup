@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import SHELL_TOOLS, ShellCommand, posix_spelling, program_name, windows_drive_path  # noqa: E402
+from review_common import SHELL_TOOLS, ShellCommand, after_global_options, posix_spelling, program_name, windows_drive_path  # noqa: E402
 
 HOME = Path.home()
 PHASES = HOME / ".claude" / "phases"
@@ -114,11 +114,13 @@ class PhaseRouter:
         publish_programs = {**CORE_PUBLISH_PROGRAMS,
                             **{program_name(name): patterns for name, patterns in self.config.publish_programs().items()}}
         workplace_programs = [program_name(name) for name in self.config.workplace_programs()]
-        for program, directory in ShellCommand(posix_spelling(self.tool, str(self.tool_input.get("command", "")))).programs(self.cwd):
-            name = program_name(program[0])
-            if name in workplace_programs or self._corporate_path([directory]):
+        line = ShellCommand(posix_spelling(self.tool, str(self.tool_input.get("command", ""))))
+        for program, directory in line.programs(self.cwd):
+            if program_name(program[0]) in workplace_programs or self._corporate_path([directory]):
                 corporate = True
-            if any(program[1:1 + len(pattern)] == pattern for pattern in publish_programs.get(name, [])):
+        for program, _directory in line.launched(self.cwd, set(publish_programs)):
+            words = after_global_options(program)
+            if any(words[:len(pattern)] == pattern for pattern in publish_programs[program_name(program[0])]):
                 publishing = True
         return corporate, publishing
 

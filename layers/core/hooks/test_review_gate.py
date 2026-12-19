@@ -120,6 +120,31 @@ class ReviewGateTest(HermeticTest):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, tool="PowerShell"))
 
+    def test_powershell_hides_no_command_behind_its_own_syntax(self):
+        for command in ("git reset `\r\n  --hard", "git push origin `\r\n  HEAD:main", "return gh pr create --fill",
+                        "function Publish { return gh pr create --fill }", "if ($a) { 1 } return git push origin main",
+                        "@{Url = gh pr create --fill}", "$r = [pscustomobject]@{\n  Name = 'x'\n  Url = gh pr create --fill\n}",
+                        "@{ 'a b' = 1; Url = git push origin main }", 'Invoke-Expression -Command "gh pr merge 5"',
+                        "iex -Command:'git push origin main'"):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.decide(command, tool="PowerShell")))
+        for command in ("return git push origin feature", "@{Url = 'gh pr create --fill'}", "@{ Note = 'x'; Url = git status }",
+                        "Write-Output return; git status", "Invoke-Expression -Command 'git push origin feature'"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, tool="PowerShell"))
+
+    def test_a_branch_switched_to_under_a_condition_is_not_relied_on(self):
+        on_main = Branches(current="main")
+        for tool, command in (("PowerShell", "if ($make) { git switch -c topic }; git push origin HEAD"),
+                              ("PowerShell", "try { git switch -c topic } catch { }\ngit push origin HEAD"),
+                              ("Bash", "if test -n \"$make\"; then git switch -c topic; fi; git push origin HEAD"),
+                              ("Bash", "pwsh -Command 'if ($make) { git switch -c topic }; git push origin HEAD'")):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.decide(command, tool=tool, branches=on_main)))
+        for tool in ("PowerShell", "Bash"):
+            self.assertIsNone(self.decide("git switch -c topic; git push origin HEAD", tool=tool, branches=on_main))
+        self.assertIsNone(self.decide("git switch -c topic; if ($?) { git push origin topic }", tool="PowerShell", branches=on_main))
+
     def test_powershell_directory_commands_are_followed(self):
         for line, expected in (("sl C:/other; git push", "other"), ("pushd -Path C:/other; git push", "other"),
                                ("Push-Location C:/other; Pop-Location; git push", "$unknown_cd"), ("popd; git push", "$unknown_cd")):

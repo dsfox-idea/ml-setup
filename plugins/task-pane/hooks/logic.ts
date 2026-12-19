@@ -124,12 +124,15 @@ export class ShellWords {
   static readonly HEREDOC = /<<-?[ \t]*(['"]?)([^\s'"<>|;&()]+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g
   // Words that run the next word as the command: shell keywords and prefixes.
   static readonly LEADING = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', 'time', 'env', 'command',
-    'exec', 'nohup', 'builtin'])
+    'exec', 'nohup', 'builtin', '{'])
   static readonly ASSIGNMENT = /^[A-Za-z_]\w*=/
+  // PowerShell's `$out = git push`: the command after it runs. No bash line starts a command this way.
+  static readonly VARIABLE = /(^|[;\n{}(])[ \t]*\$[\w:.]+[ \t]*\+?=(?!=)/g
 
   /** Each simple command's words, with leading variable assignments dropped and the program as its base name. */
   static commands(line: string): string[][] {
     const text = line.replace(ShellWords.HEREDOC, match => match.slice(0, match.indexOf('\n')))
+      .replace(ShellWords.VARIABLE, '$1 ')
     const commands: string[][] = []
     let words: string[] = []
     let word = ''
@@ -144,7 +147,7 @@ export class ShellWords {
       const first = words.findIndex(item => !ShellWords.ASSIGNMENT.test(item) && !ShellWords.LEADING.has(item))
       const kept = first < 0 ? [] : words.slice(first)
       if (kept.length > 0) {
-        kept[0] = kept[0]!.split('/').pop() ?? kept[0]!
+        kept[0] = (kept[0]!.split(/[\\/]/).pop() ?? kept[0]!).replace(/\.exe$/i, '')
         commands.push(kept)
       }
       words = []

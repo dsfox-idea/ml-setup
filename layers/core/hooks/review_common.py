@@ -255,23 +255,28 @@ POWERSHELL_SPELLINGS = (
     (re.compile(r"@'[ \t]*\r?\n(.*?)\r?\n'@", re.DOTALL), lambda match: "'" + match.group(1).replace("'", "''") + "'"),
     (re.compile(r'@"[ \t]*\r?\n(.*?)\r?\n"@', re.DOTALL), lambda match: '"' + match.group(1).replace('"', '`"') + '"'),
     (re.compile(r"<#.*?#>", re.DOTALL), " "),
-    (re.compile(r"(^|[;\n{(])[ \t]*\$env:(\w+)[ \t]*=[ \t]*"
+    (re.compile(r"(^|[;|&\n{}(])[ \t]*return(?![\w-])", re.IGNORECASE), r"\1 "),  # return git push: the command runs
+    (re.compile(r"(^|[;\n{}(])[ \t]*\$env:(\w+)[ \t]*=[ \t]*"
                 r"(?=(?:'[^'\n]*'|\"[^\"\n]*\"|[^\s;]+)[ \t]*(?:[;\n]|$))", re.IGNORECASE), r"\1 \2="),  # a value, not a command
-    (re.compile(r"(^|[;\n{(])[ \t]*(?:\[[\w.\[\]]+\][ \t]*)?\$(?:\{[^}\n]*\}|\[[^]\n]*\]|[\w:.]|,[ \t]*\$)+[ \t]*\+?=(?!=)"),
+    (re.compile(r"(^|[;\n{}(])[ \t]*(?:\[[\w.\[\]]+\][ \t]*)?\$(?:\{[^}\n]*\}|\[[^]\n]*\]|[\w:.]|,[ \t]*\$)+[ \t]*\+?=(?!=)"),
      r"\1 "),  # $out = git push, $r.Url = ..., $r['x'] = ...
     (re.compile(r"(^|[;|&\n{(])[ \t]*(?:Set-Location|Push-Location|sl|chdir|pushd|cd)(?![\w-])(?:\s+-(?:Literal)?Path\b)?", re.IGNORECASE),
      r"\1 cd"),
     (re.compile(r"(^|[;|&\n{(])[ \t]*(?:Pop-Location|popd)(?![\w-])", re.IGNORECASE), r"\1 cd -"),
     (re.compile(r"\*(?=>)"), ""),  # *> file, *>&1: every stream
 )
+# `Url = ` in @{Url = gh pr create}: what follows the key is a command, as after an assignment.
+HASHTABLE_KEY = re.compile(r"""\s*(?:[\w.-]+|'[^'\n]*'|"[^"\n]*")[ \t]*=(?!=)""")
 GIT_ARGUMENTS = re.compile(r"(?:^|[/\s&])(?:git|gh)(?:\.exe)?['\"]?\s", re.IGNORECASE)
 
 
 def posix_spelling(tool: str, command: str) -> str:
     """The command of a shell tool as ShellCommand reads it. PowerShell escapes with a backtick, its backslash is a path
-    separator, script blocks hold commands of their own, and `(...)` among the arguments is what bash writes `$(...)`."""
+    separator, script blocks and hashtable values hold commands of their own, and `(...)` among the arguments is what bash
+    writes `$(...)`. A script block keeps its braces as words of their own: they tell that its commands may not run."""
     if tool != "PowerShell":
         return command
+    command = command.replace("\r\n", "\n")
     for pattern, spelling in POWERSHELL_SPELLINGS:
         command = pattern.sub(spelling, command)
     text = ShellCommand.without_comments(command.replace("\\", "/").replace("`", "\\"))
@@ -280,14 +285,35 @@ def posix_spelling(tool: str, command: str) -> str:
         if single or double:
             continue
         if char == "{":
-            blocks.append(text[index - 1:index] not in ("$", "@"))  # ${name} and @{...} are values
-        if char in "{}" and (blocks.pop() if char == "}" and blocks else char == "{" and blocks[-1]):
-            characters[index] = "\n"
+            before = text[index - 1:index]
+            hashtable = before == "@" and HASHTABLE_KEY.match(text, index + 1)
+            blocks.append("hashtable" if hashtable else "" if before in ("$", "@") else "script")  # "": ${name}, @{u}
+        if char in "{}" and blocks:
+            kind = blocks.pop() if char == "}" else blocks[-1]
+            if kind:
+                characters[index] = "\n" if kind == "hashtable" else f"\n{char}\n"
+        if char in "{;\n" and blocks and blocks[-1] == "hashtable":
+            key = HASHTABLE_KEY.match(text, index + 1)
+            if key:
+                characters[key.start():key.end()] = " " * (key.end() - key.start())
         if char in ";|&\n{}":
             start = index + 1
         elif char == "(" and text[index - 1:index] in (" ", "=") and GIT_ARGUMENTS.search(text[start:index]):
             characters[index] = "$("
     return "".join(characters)
+
+
+GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
+GH_OPTIONS_WITH_VALUE = {"-R", "--repo"}
+
+
+def after_global_options(words: list[str]) -> list[str]:
+    """The subcommand of git or gh and its arguments: `git -C dir push origin x` -> push, origin, x."""
+    with_value = {"git": GIT_OPTIONS_WITH_VALUE, "gh": GH_OPTIONS_WITH_VALUE}.get(program_name(words[0]), set())
+    index = 1
+    while index < len(words) and words[index].startswith("-"):
+        index += 2 if words[index] in with_value else 1
+    return words[index:]
 
 
 class ShellCommand:
@@ -685,7 +711,11 @@ class ShellCommand:
         if name == "eval":
             return " ".join(program[1:])
         if name in ("iex", "invoke-expression"):
-            return posix_spelling("PowerShell", self._line_of(program[1:]))
+            body = program[1:]
+            while body and body[0].startswith("-"):  # -Command TEXT, -Command:TEXT
+                value = body[0].partition(":")[2]
+                body = [value, *body[1:]] if value else body[1:]
+            return posix_spelling("PowerShell", self._line_of(body)) if body else None
         if name in self.WINDOWS_SHELLS:
             options = [word.lower() for word in program]
             position = next((index for index, word in enumerate(options) if word in self.WINDOWS_SHELLS[name]), None)
