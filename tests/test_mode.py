@@ -8,6 +8,7 @@ import dataclasses
 import fnmatch
 import json
 import re
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -284,6 +285,12 @@ class ModeRulesTest(HermeticTest):
                 for option in ("-m gpt-6.3-astra", "-c model_reasoning_effort=medium", "-c sandbox_mode=read-only"):
                     self.assertIn(option, command.group(1))
                 commands.append(re.sub(r"<[^>]+>", "<>", command.group(1)))
+                # Codex refuses a prompt next to --base: only options with a value may follow.
+                arguments = shlex.split(re.sub(r"<[^>]+>", "<>", command.group(1)))[3:]
+                self.assertEqual([item for item in arguments[::2] if not item.startswith("-")], [])
+                self.assertEqual(len(arguments) % 2, 0, "an argument without its option")
+                self.assertTrue(any(item.startswith("developer_instructions=") for item in arguments),
+                                "without it Codex opens its review skill and starts a second reviewer")
         self.assertEqual(len(set(commands)), 1, "both languages run the same command")
 
     def test_the_english_native_rules_carry_the_same_rules(self):

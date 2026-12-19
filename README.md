@@ -142,6 +142,9 @@ Switch with `/mode classic` or `/mode native` in Claude Code, or in a terminal:
 
 The new mode takes effect in a new Claude Code session. `native/README.md` compares the two on the bench.
 
+With Codex signed in, both modes send the changes under review to OpenAI through your Codex account. In native mode rule 45
+of `native/CLAUDE.md` gives the agent this permission for every repository; delete that sentence to keep the review local.
+
 ## Extra layers
 
 A layer is a folder with `layer.json` that adds rules, phase rules, files, hooks and settings on top of the
