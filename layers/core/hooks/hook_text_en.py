@@ -181,6 +181,9 @@ ENGLISH = {
         "the {reviewer} review did not run ({kind}: {error}); run review again",
     "у {reviewer} исчерпан лимит ({reason}); ревью делает {other}":
         "{reviewer} ran out of its limit ({reason}); {other} does the review",
+    "после перехода P0–P1 блокируют и без запуска: исправь или оспорь с причиной, review_evidence.py dispute <номер> --reason":
+        "after the change of the reviewer P0–P1 block without a run too: fix them or dispute them with a reason, "
+        "review_evidence.py dispute <number> --reason",
     "у {reviewer} исчерпан лимит; ревью сделал {other}": "{reviewer} ran out of its limit; {other} did the review",
     "ревью не выполнено: у {reviewer} исчерпан лимит ({reason}), другого ревьюера нет. Скажи человеку и повтори после сброса":
         "the review did not run: {reviewer} ran out of its limit ({reason}) and there is no other reviewer. Tell the person "

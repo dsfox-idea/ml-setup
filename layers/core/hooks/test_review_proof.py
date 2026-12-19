@@ -419,6 +419,43 @@ class ReviewAfterPushTest(HermeticTest):
                 self.assertFalse(stray, "the other reviewer reads the commit, not what the first one left")
                 self.assertGreater(left, review_evidence.REVIEW_SECONDS - 120, "the other reviewer gets its own time")
 
+    def test_what_the_first_reviewer_proved_fixed_stays_fixed_after_the_handover(self):
+        self.commit("b.py", "y = 2\n")
+        reviewer = review_evidence.ReviewerChoice.make(self.work)
+        reviewer.review_and_prove.return_value = {"summary": "bad", "findings": [
+            finding("P1", command="python b.py", observed="boom", title=title, confirmed=True) for title in ("gone", "stays")]}
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.cli().review(self.requirements), 1)
+        self.commit("b.py", "y = 3\n")
+        limited = self.limited("Codex (gpt)", "resets at five")
+        limited.recheck.return_value = ["fixed", "open"]
+        other = mock.Mock(label="Claude (opus)", cost_usd=0, warnings=[])
+        other.recheck.side_effect = lambda items, cwd, deadline: ["unknown"] * len(items)  # no sandbox: it runs nothing
+        other.review_and_prove.return_value = {"summary": "ok", "findings": []}
+        with mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=limited), \
+                mock.patch.object(review_evidence.ReviewerChoice, "instead_of", return_value=other), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.cli().review(self.requirements)
+        self.assertEqual([item["title"] for item in other.review_and_prove.call_args.kwargs["carried"]], ["stays"])
+        receipt = self.store.review_by_digest(self.store.review_pointer(self.cli().repository.head())["digest"])
+        self.assertEqual([item["title"] for item in receipt["resolved"]], ["gone"])
+
+    def test_after_a_handover_to_a_reviewer_without_a_sandbox_its_p1_blocks(self):
+        """Codex would have run the proof: a limit must not turn the gate into advice."""
+        self.commit("b.py", "y = 2\n")
+        answer = {"completed": True, "summary": "bad", "findings": [finding("P1", title="breaks"), finding("P2", title="a nicety")]}
+        for reason, code in (("no sandbox here", 1), (None, 0)):  # with a sandbox an unconfirmed finding was run and refuted
+            claude = review_common.ClaudeReviewer(self.work)
+            self.requirements.write_text(f"change x, {reason}\n")
+            with self.subTest(reason=reason), \
+                    mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=self.limited("Codex (gpt)", "resets at five")), \
+                    mock.patch.object(review_evidence.ReviewerChoice, "instead_of", return_value=claude), \
+                    mock.patch.object(review_common.SandboxSupport, "claude", return_value=reason), \
+                    mock.patch.object(review_common.HeadlessClaude, "ask", return_value=(json.loads(json.dumps(answer)), 0.1)), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.cli().review(self.requirements), code, out.getvalue())
+                self.assertEqual("dispute" in out.getvalue(), bool(reason))
+
     def test_the_other_reviewer_reads_the_commit_the_round_began_with(self):
         head, seen = self.commit("b.py", "y = 2\n"), []
         limited = self.limited("Codex (gpt)", "resets at five")

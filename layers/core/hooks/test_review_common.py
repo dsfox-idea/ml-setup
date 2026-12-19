@@ -288,6 +288,8 @@ class ReviewerTest(HermeticTest):
         "Your workspace is out of credits. Add credits to continue.",
         "You hit your spend cap set in your workspace. Increase your spend cap to continue.",
         "Your API key has reached its spend limit.",
+        "You've reached your spend limit. Contact your administrator for more access.",
+        "You're out of credits. Your workspace is out of credits. Add credits to continue using Codex.",
     )
     CODEX_FAILURES = (
         "exceeded retry limit, last status: 429 Too Many Requests. Try again later. If this keeps happening, check your provider's rate limits.",
@@ -301,6 +303,10 @@ class ReviewerTest(HermeticTest):
         "You've hit your org's monthly spend limit \u00b7 visit https://claude.ai/admin-settings/usage to raise it",
         "You've hit your team's shared budget \u00b7 ask your admin to raise it at https://claude.ai/admin-settings/usage",
         "Credit balance is too low",
+        "You're out of usage credits \u00b7 resets 5:33pm",
+        "Your organization is out of usage credits.",
+        "You're out of extra usage \u00b7 resets 5:33pm",
+        "API Error: Usage credits ran out before the response was finished.",
     )
     CLAUDE_FAILURES = (
         "API Error: Server is temporarily limiting requests (not your usage limit) \u00b7 Too many requests",

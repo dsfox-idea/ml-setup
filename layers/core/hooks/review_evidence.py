@@ -39,7 +39,7 @@ import shutil  # noqa: E402
 
 from review_common import (  # noqa: E402
     BLOCKING, DESCRIPTION_CHARS, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, LimitReached, PatchSet, Publication, PullRequestSource, ShellCommand,
-    ReviewPrompt, ReviewSandbox, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
+    ReviewPrompt, ReviewSandbox, SandboxSupport, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
 from hook_text import tr  # noqa: E402
 from task_run import TaskRun  # noqa: E402
@@ -646,9 +646,10 @@ class EvidenceCommands:
         reviewer = ReviewerChoice.make(workdir, self.repository, previous["head"] if number > 1 else base)
         convergence = convergence if number > 1 else None
         started = time.time()
+        fixed: list[dict] = []  # earlier findings a reviewer proved fixed: they stay so when another one takes over
 
         def attempt(reviewer):
-            """One reviewer's whole round in its own copy and with its own time: (answer, folder, left, resolved, known)."""
+            """One reviewer's whole round in its own copy and with its own time: (answer, folder, left, known)."""
             deadline = time.monotonic() + REVIEW_SECONDS
             try:
                 # A copy to run reproductions in: a git worktree at `head` (HEAD may move before the second attempt), or the working copy checked for changes after.
@@ -660,16 +661,19 @@ class EvidenceCommands:
                     folder = Path(os.path.relpath(cwd, sandbox.worktree or self.repository.root)).as_posix()
                     # A proof that used files the reviewer made in the earlier copy (gone now) cannot run as written.
                     carried, resolved = self._recheck(reviewer, [item if item.get("cwd", folder) == folder and not item.get("proof_files")
-                                                                 else {**item, "_skip": True} for item in earlier_open], cwd, deadline)
+                                                                 else {**item, "_skip": True} for item in earlier_open
+                                                                 if item["_number"] not in {entry["number"] for entry in fixed}],
+                                                      cwd, deadline)
+                    fixed.extend(resolved)
                     if earlier_open and sandbox.worktree:  # the reviewer reads the commit, not what the proofs changed
                         ReviewSandbox.reset(sandbox.worktree)
                     text, known = "", []
                     if number > 1:
-                        text, known = self._known(earlier, previous, {entry["number"] for entry in resolved}, key)
+                        text, known = self._known(earlier, previous, {entry["number"] for entry in fixed}, key)
                     answer = reviewer.review_and_prove(requirements_text + text, reviewed.text(), cwd, sandbox.scratch,
                                                        carried=carried, deadline=deadline)
                     left = ReviewSandbox.changed(sandbox.worktree) if sandbox.worktree else []
-                return answer, folder, left, resolved, known
+                return answer, folder, left, known
             except LimitReached:
                 raise
             except (RuntimeError, OSError, subprocess.SubprocessError) as error:
@@ -679,7 +683,15 @@ class EvidenceCommands:
                 raise EvidenceError(tr("ревью {reviewer} не выполнено ({kind}: {error}); повтори review",
                                        reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
 
-        reviewer, (answer, folder, left, resolved, known), switched = ReviewerChoice.run(reviewer, workdir, attempt)
+        reviewer, (answer, folder, left, known), switched = ReviewerChoice.run(reviewer, workdir, attempt)
+        if switched and isinstance(reviewer, ClaudeReviewer) and SandboxSupport.claude():
+            # Codex would have run their proofs: unproven here, they block until fixed or disputed.
+            unproven = [item for item in answer["findings"] if item["priority"] in BLOCKING and not item.get("confirmed")]
+            for item in unproven:
+                item["proof_unchecked"] = True
+            if unproven:
+                reviewer.warnings.append(tr("после перехода P0–P1 блокируют и без запуска: исправь или оспорь с причиной, "
+                                            "review_evidence.py dispute <номер> --reason"))
         for item in answer["findings"]:
             item.setdefault("cwd", folder)  # where its proof ran: a later round reruns it only from there
             if left:
@@ -712,7 +724,7 @@ class EvidenceCommands:
             "disputes": {}, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             # Findings of earlier rounds fixed since (their proofs no longer show the defect): the reviewer did not see
             # them. And what the reviewer was told is known: the next round starts from it.
-            "resolved": resolved if number > 1 else [], "known": known,
+            "resolved": fixed, "known": known,
         }
         path = self.store.put_review(receipt)
         if key:

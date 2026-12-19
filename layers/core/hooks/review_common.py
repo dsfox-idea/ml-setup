@@ -1269,7 +1269,8 @@ class LimitReached(RuntimeError):
     over. A server that is busy for a moment is an ordinary failure."""
 
     # As codex and claude word it, either apostrophe. Only for a program's error message: a review may say the same words.
-    WORDING = re.compile(r"\byou(?:['\u2019]ve)? hit your [^\n\u00b7]{0,60}?(?:limit|budget|spend cap)\b|\bworkspace is out of credits\b"
+    WORDING = re.compile(r"\byou(?:['\u2019]ve| have)? (?:hit|reached) your [^\n\u00b7]{0,60}?(?:limit|budget|spend cap)\b"
+                         r"|\bout of (?:extra usage|(?:usage )?credits)\b"
                          r"|\bquota exceeded\b|\breached its spend limit\b|\bcredit balance (?:is )?too low\b"
                          r"|\bspend limit reached\b|\busage credits ran out\b", re.IGNORECASE)
 
