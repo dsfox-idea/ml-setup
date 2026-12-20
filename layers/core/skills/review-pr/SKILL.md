@@ -9,7 +9,7 @@ allowed-tools: Bash(python3 ~/.claude/hooks/review_pr.py *)
 
 1. Go to the working copy of the PR's repository (a clone for a GitHub PR; the session's working copy for a
    workplace system). A PR the copy does not belong to is refused with both names.
-2. Run `python3 ~/.claude/hooks/review_pr.py <number or link>`; without an argument it reviews the current branch
+2. Run `python3 ~/.claude/hooks/review_pr.py "<number or link>"` (quoted: a bare `#7` is a shell comment); without an argument it reviews the current branch
    from the publication base (commit first). `--requirements <file>` gives the reviewer a ticket text instead of the
    PR description. A review takes minutes: run it in the background and wait for it.
 3. A system without throwaway copies checks the PR out in the working copy itself and puts the previous branch back
