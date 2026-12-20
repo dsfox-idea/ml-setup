@@ -348,6 +348,17 @@ class ModeRulesTest(HermeticTest):
             with self.subTest(path=path):
                 self.assertIn(limit, rule)
 
+    def test_rule_41_names_the_exceptions_for_small_work(self):
+        marks = {"ru": ("документац", "игнорир", "дорог", "обратной связи", "изменённые строки"),
+                 "en": ("documentation", "ignores", "costly", "feedback", "changed lines")}
+        for mode in ("classic", "native"):
+            for language, suffix in (("ru", ".md"), ("en", ".en.md")):
+                text = (REPOSITORY / "layers/core/rules" / f"mode-{mode}{suffix}").read_text(encoding="utf-8")
+                rule = next(line for line in text.splitlines() if line.startswith("41. "))
+                with self.subTest(mode=mode, language=language):
+                    for mark in marks[language]:
+                        self.assertIn(mark, rule)
+
     def test_the_english_mode_rules_carry_the_same_rules(self):
         ids = re.compile(r"^((?:NAT-)?\d+)\. ", re.M)
         for mode in ("classic", "native"):

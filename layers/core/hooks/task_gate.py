@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import re
 import sys
 from pathlib import Path
@@ -140,6 +141,25 @@ def gated_folder(path: Path) -> Path | None:
     return folder
 
 
+PROSE = {".md", ".txt", ".rst"}
+# Files and folders that set how agents behave: a change there is a change of behaviour, whatever its suffix.
+AGENT_FILES = {"CLAUDE.md", "AGENTS.md", "SKILL.md"}
+AGENT_FOLDERS = {"rules", "phases", "phases.en", "skills", "agents", "commands", ".claude", ".codex"}
+
+
+def free_to_edit(path: Path, folder: Path) -> bool:
+    """Small work that needs no spec (rule 41): documentation and text results outside the agents' own files, and
+    files git ignores."""
+    if path.suffix.lower() in PROSE and path.name not in AGENT_FILES and not AGENT_FOLDERS & set(path.parts):
+        return True
+    try:
+        ignored = subprocess.run(["git", "-C", str(folder), "check-ignore", "-q", str(path)],
+                                 capture_output=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return ignored.returncode == 0
+
+
 def refusal(path: Path, run: TaskRun | None) -> str:
     if run is None:
         return tr("Правка {path} остановлена: у задачи нет запуска StateM с утвержденным планом (правило 41). "
@@ -179,7 +199,7 @@ def decide(payload: dict) -> dict | None:
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                "permissionDecisionReason": tr("{path} пишут только review_evidence.py и хуки: квитанции и утверждения человека не правятся вручную.", path=str(path))}}
             folder = gated_folder(path)
-            if folder is None:
+            if folder is None or free_to_edit(path, folder):
                 continue
             run = TaskRun.active(folder)
             if run is None or not run.ready_to_edit():
