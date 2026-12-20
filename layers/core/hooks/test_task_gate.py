@@ -197,6 +197,25 @@ class TaskGateTest(HermeticTest):
         subprocess.run(["git", "init", "-q"], cwd=home_repo, check=True, timeout=30)
         self.assertIsNone(self.edit(home_repo / "CLAUDE.md"))
 
+    def test_prose_outside_the_agents_own_files_needs_no_run(self):
+        for name in ("README.md", "docs/guide.md", "notes.txt", "results/RESULTS.md", "docs/howto.rst"):
+            with self.subTest(name=name):
+                self.assertIsNone(self.edit(self.repo / name))
+        for name in ("CLAUDE.md", "AGENTS.md", "skills/review/SKILL.md", "layers/core/rules/core.md",
+                     "layers/core/phases/build.md", "layers/core/phases.en/build.md", ".claude/commands/x.md",
+                     ".codex/x.md", "agents/reviewer.md", "commands/run.md", "app.py",
+                     # macOS and Windows file systems ignore case: agents.md opens AGENTS.md
+                     "agents.md", "Claude.md", "Skills/x/skill.md", "RULES/core.md"):
+            with self.subTest(name=name):
+                self.assertTrue(self.denied(self.edit(self.repo / name)))
+
+    def test_files_git_ignores_need_no_run(self):
+        (self.repo / ".gitignore").write_text(".cache/\n*.log\n", encoding="utf-8")
+        for name in (".cache/tonight.sh", "run.log"):
+            with self.subTest(name=name):
+                self.assertIsNone(self.edit(self.repo / name))
+        self.assertTrue(self.denied(self.edit(self.repo / "tools/tonight.sh")))
+
     def test_receipts_and_run_records_are_not_edited_by_hand(self):
         run = self.start_run()
         for path in (Path.home() / ".claude" / "review-gate" / "receipts" / "review" / "x.json", run.directory / "approvals.json",
