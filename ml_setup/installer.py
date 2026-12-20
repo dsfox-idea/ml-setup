@@ -626,6 +626,13 @@ class Installer:
         desired = stack.settings("claude")
         if native:
             extra = json.loads((NATIVE / "settings.json").read_text(encoding="utf-8"))
+            repos = self._direct_push_repos()
+            if repos:
+                # The deny patterns cannot name a repository; the auto mode rule can, so only it gets the exception.
+                push = extra["directPush"]
+                extra["autoMode"]["hard_deny"] = [
+                    f"{line}. {push['exception'].format(repos=', '.join(repos))}" if line == push["rule"] else line
+                    for line in extra["autoMode"]["hard_deny"]]
             auto_mode = document.data.get("autoMode") if isinstance(document.data.get("autoMode"), dict) else {}
             for key, lines in extra["autoMode"].items():
                 own = auto_mode.get(key)
@@ -657,6 +664,18 @@ class Installer:
         record.clear()
         record.update(after[2])
         self.journal.save()  # the file is written: the record says so before anything else can stop the run
+
+    def _direct_push_repos(self) -> list[str]:
+        """`direct_push_repos` of the person's hooks.json (the review gate reads the same list): repositories that keep
+        pushing to their default branch. The setup ships no such list."""
+        try:
+            data = json.loads((self.layout.config_dir / "hooks.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        value = data.get("direct_push_repos") if isinstance(data, dict) else None
+        if not isinstance(value, list):
+            return []
+        return sorted({item.strip().lower() for item in value if isinstance(item, str) and item.strip()})
 
     def switch(self, profile: Profile, stack: LayerStack) -> list[str]:
         """The mode alone: the Claude rules block and Claude's settings (hooks, permissions, the setup's plugins on or

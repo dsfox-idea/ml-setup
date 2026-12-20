@@ -91,6 +91,37 @@ class ModeInstallTest(InstallerBase):
         self.install(self.classic)
         self.assertEqual(self.settings()["autoMode"], before)
 
+    def write_direct_push_repos(self, repos: list) -> None:
+        path = self.home / ".config/ml-setup/hooks.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["direct_push_repos"] = repos
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def push_rules(self) -> list[str]:
+        return [line for line in self.settings()["autoMode"]["hard_deny"] if line.startswith(NATIVE_SETTINGS["directPush"]["rule"])]
+
+    def test_the_repositories_of_the_person_that_push_to_main_get_an_exception_in_native_only(self):
+        keep = {"conflict:hooks.json": "keep"}
+        self.install(self.native)
+        self.assertEqual(self.push_rules(), [NATIVE_SETTINGS["directPush"]["rule"]], "no list, no exception")
+        self.write_direct_push_repos(["Acme/Legacy ", "o/r", 7, ""])
+        self.install(self.native, keep)
+        [rule] = self.push_rules()
+        self.assertIn("Exception: the repositories acme/legacy, o/r ", rule)
+        for line in NATIVE_DENY:
+            self.assertIn(line, self.settings()["permissions"]["deny"], "the deny patterns stay")
+        self.write_direct_push_repos(["o/r"])
+        self.install(self.native, keep)
+        [rule] = self.push_rules()
+        self.assertIn("the repositories o/r ", rule)
+        self.assertNotIn("acme/legacy", json.dumps(self.settings()), "the old exception goes")
+        self.install(self.classic, keep)
+        self.assertNotIn("hard_deny", self.settings().get("autoMode", {}))
+
+    def test_the_exception_extends_the_rule_native_settings_deny(self):
+        self.assertIn(NATIVE_SETTINGS["directPush"]["rule"], NATIVE_SETTINGS["autoMode"]["hard_deny"])
+        self.assertIn("{repos}", NATIVE_SETTINGS["directPush"]["exception"])
+
     def test_an_empty_list_of_the_person_means_the_defaults(self):
         settings = json.loads(self.read(".claude/settings.json"))
         settings["autoMode"] = {"soft_deny": []}

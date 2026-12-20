@@ -61,5 +61,9 @@
       "Merging a pull request needs an explicit request from the user",
       "Discarding uncommitted changes (git restore, git checkout of paths, git clean) needs an explicit request from the user"
     ]
+  },
+  "directPush": {
+    "rule": "Pushing to main or master (the default branch) is never done by the agent, even when asked: the user pushes there",
+    "exception": "Exception: the repositories {repos} (direct_push_repos in the ml-setup hooks.json): there the agent commits on the current branch and pushes it straight to the default branch with a bare `git push`, without a PR and without asking"
   }
 }
