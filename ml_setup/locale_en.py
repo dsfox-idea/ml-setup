@@ -19,8 +19,10 @@ ENGLISH = {
     "Пакет обновлен после последней установки: сначала запусти setup.sh, потом mode.":
         "The package changed after the last install: run setup.sh first, then mode.",
     "Режим {mode} уже стоит, ничего не изменено.": "The {mode} mode is already on, nothing changed.",
-    "Режим указывается только с командой mode: setup.sh mode classic|native":
-        "A mode goes only with the mode command: setup.sh mode classic|native",
+    "Укажи режим: setup.sh rules classic|native": "Name the mode: setup.sh rules classic|native",
+    "Укажи режим: setup.sh mode classic|native": "Name the mode: setup.sh mode classic|native",
+    "Режим указывают только команды mode и rules: setup.sh mode|rules classic|native":
+        "Only the mode and rules commands take a mode: setup.sh mode|rules classic|native",
     "Файлов сетапа: {count}; MCP: ": "Setup files: {count}; MCP: ",
     "Сетап вручную не менялся.": "Nobody changed the setup by hand.",
     "План удаления (--dry-run, ничего не изменено):": "Removal plan (--dry-run, nothing changed):",

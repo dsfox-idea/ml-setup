@@ -293,7 +293,12 @@ def parse(arguments: list[str]) -> argparse.Namespace:
 def main(arguments: list[str] | None = None) -> int:
     options = parse(sys.argv[1:] if arguments is None else arguments)
     if (options.command in ("mode", "rules")) != (options.target is not None):
-        print(tr("Режим указывается только с командой mode: setup.sh mode classic|native"), file=sys.stderr)
+        if options.command == "rules":
+            print(tr("Укажи режим: setup.sh rules classic|native"), file=sys.stderr)
+        elif options.command == "mode":
+            print(tr("Укажи режим: setup.sh mode classic|native"), file=sys.stderr)
+        else:
+            print(tr("Режим указывают только команды mode и rules: setup.sh mode|rules classic|native"), file=sys.stderr)
         return EXIT_STOPPED
     Language.use(Language.detect())  # until the saved profile or the question says otherwise
     try:

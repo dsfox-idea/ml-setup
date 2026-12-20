@@ -10,6 +10,7 @@ import io
 import json
 import re
 import shlex
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -234,6 +235,10 @@ class ModeInstallTest(InstallerBase):
         self.assertNotIn("Работа агента", native)
         self.assertIn("All Git operations use the name Ann", native)
 
+    def test_a_codex_only_install_has_no_mode_skill(self):
+        self.install(self.profile(["codex"], workplace=False))
+        self.assertFalse((self.home / ".claude/skills/mode").exists())
+
     def test_the_mode_skill_is_installed_for_claude_with_this_setup_command(self):
         self.install(self.classic)
         skill = self.read(".claude/skills/mode/SKILL.md")
@@ -383,6 +388,11 @@ class ModeRulesTest(HermeticTest):
                                 "the workplace layer points to phase rules")
                 self.assertEqual(native.dangling(known), [])
                 self.assertIn("~/.claude/phases/", native.text, "with no phase hook native reads them itself")
+
+    def test_running_the_rule_references_file_runs_all_its_tests(self):
+        result = subprocess.run([sys.executable, str(REPOSITORY / "tests" / "test_rule_references.py"), "-v"],
+                                capture_output=True, text=True, timeout=300, cwd=REPOSITORY)
+        self.assertIn("test_the_rules_carry_no_outdated_prompting", result.stderr)
 
     def test_no_rules_file_claude_code_would_load_by_itself_below_the_root(self):
         nested = [path for path in REPOSITORY.rglob("CLAUDE.md")
@@ -563,6 +573,12 @@ class ModeCommandTest(InstallerBase):
             self.assertEqual(cli.main(["rules", "native"]), 0)
             console.flush()
         self.assertIn("План до правок", raw.getvalue().decode("utf-8"))
+
+    def test_rules_without_a_mode_names_the_rules_command(self):
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertNotEqual(cli.main(["rules"]), 0)
+        self.assertIn("rules classic|native", err.getvalue())
+        self.assertNotIn("mode classic|native", err.getvalue())
 
     def test_a_dry_run_changes_nothing(self):
         self.setup(self.profile(["claude"], workplace=False))

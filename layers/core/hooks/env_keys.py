@@ -37,10 +37,10 @@ def names(text: str) -> list[str]:
 
 def add(name: str, path: Path) -> int:
     if not NAME.fullmatch(name):
-        print(f"not a key name: {name!r}")
+        print("not a key name: a name is letters, digits and _, not starting with a digit ([A-Za-z_][A-Za-z0-9_]*)")
         return 2
     try:
-        text = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+        text = path.read_text(encoding="utf-8-sig", errors="replace") if path.exists() else ""
     except OSError:
         print(f"no readable file {path}")
         return 1
@@ -66,7 +66,7 @@ def main(arguments: list[str]) -> int:
         return add(arguments[1], Path(arguments[2] if len(arguments) == 3 else ".env"))
     path = Path(arguments[0] if arguments else ".env")
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         print(f"no readable file {path}")
         return 1

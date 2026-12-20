@@ -235,9 +235,6 @@ class RuleReferencesTest(HermeticTest):
             self.assertEqual(references[False], references[True], ru_text.path.name)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class OutdatedPromptingTest(HermeticTest):
     """Prompting habits of older models that Opus 5.5 over-applies (rules audit, #385): capitals, prose that steers
@@ -255,3 +252,6 @@ class OutdatedPromptingTest(HermeticTest):
                 rule = next(line for line in text.splitlines() if line.startswith("24. "))
                 self.assertRegex(rule, r"долго идёт без сообщений|долго идет без сообщений|runs long without a message")
 
+
+if __name__ == "__main__":
+    unittest.main()
