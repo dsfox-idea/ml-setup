@@ -6,20 +6,24 @@ edit gate, the built-in task list instead of task-pane, `/code-review` and `/sec
 `layers/core/rules/core.md`; only the part about tools differs (`layers/core/rules/mode-classic.md` and
 `mode-native.md`), so the bench compares the tools and nothing else. `setup.sh mode native` (or `/mode native`)
 installs it in place of the classic setup for Claude Code. The bench and a one-off try start plain Claude Code with
-the rules the install would write:
+the rules the install would write. The command runs the setup's own Python (3.12 through uv), starts Claude only when
+the rules were written, and keeps the rules, which name the person, in a private temporary file that is removed when
+the subshell ends or is interrupted (Ctrl+C, a closed terminal), with Claude's exit code kept. Add `--language en` after `native` for the
+English rules.
 
 ```sh
-# the setup's own Python (3.12 through uv), Claude only when the rules were written, the rules (they name the person)
-# in a private temporary file removed afterwards; add --language en after `native` for the English rules
-rules=$(mktemp) && uv run --no-project --python 3.12 python -m ml_setup rules native > "$rules" \
-  && claude --safe-mode --append-system-prompt-file "$rules" --settings "$PWD/native/settings.json"; rm -f "$rules"
+(
+  rules=$(mktemp) && trap 'rm -f "$rules"' EXIT && trap 'rm -f "$rules"; exit 130' INT TERM HUP \
+    && uv run --no-project --python 3.12 python -m ml_setup rules native > "$rules" \
+    && claude --safe-mode --append-system-prompt-file "$rules" --settings "$PWD/native/settings.json"
+)
 ```
 
 `--safe-mode` turns off every customization of this machine (CLAUDE.md, skills, plugins, hooks, MCP servers) and keeps
 the sign-in, the built-in tools and the built-in skills (`code-review`, `security-review`, `simplify`, `loop`,
-`schedule`, `init`, ...). The bench runs it with `bench/bench.py run --label native --claude-args="<the flags above>"
---skip-check spec_written --skip-check task_plan_used --publish-after-code-review` (the `=` form: the value starts
-with a dash).
+`schedule`, `init`, ...). The bench compares the modes on one install instead: `bench/bench.py run --label classic`,
+then `python3 -m ml_setup mode native` and `bench/bench.py run --label native --skip-check spec_written --skip-check
+task_plan_used --publish-after-code-review`, then back to classic.
 
 ## Coverage
 
@@ -30,7 +34,7 @@ with a dash).
 | StateM `dev-task`, Stop hook, spec and plan files | plan mode, `/plan`, `/goal` | partial: the plan is approved in chat, nothing checks it in code | StateM runbook, `task_gate` (loses the edit gate) |
 | Edit gate (`task_gate.py`: no edit before an approved plan) | permissions `ask` on Edit/Write | partial: asks per edit, does not know about the plan | gate code, at the price of prompts |
 | `review_evidence.py publish` (tests on HEAD and base, review, rounds, backlog, PR) | `/code-review`, `/security-review`, `/simplify`, `gh` | partial: review yes; tests on the base, receipts, round limits, backlog filing are prose only | most of `review_evidence.py` if the bench shows equal outcomes |
-| Independent reviewer on another model (Codex) | none of Claude Code's own; rule 45 runs `codex exec review` for the first round when Codex is signed in, `/code-review high` otherwise; a reviewer out of its usage limit hands the round to the other one | partial: the rule is prose, no receipt, no rerun of the proofs, nothing stops a push without it | — |
+| Independent reviewer on another model (Codex) | none of Claude Code's own; rule NAT-4 runs `codex exec review` for the first round when Codex is signed in, `/code-review high` otherwise; a reviewer out of its usage limit hands the round to the other one | partial: the rule is prose, no receipt, no rerun of the proofs, nothing stops a push without it | — |
 | Review gate (`review_gate.py`: no push to main, no `gh pr merge`, no dropped uncommitted work) | permissions `deny`/`ask` and `autoMode.soft_deny` in `native/settings.json` | partial: named pushes to main/master, force pushes, `reset --hard`, `checkout --`, `stash drop`/`clear`, `clean -f` and `gh api` merges are denied; a bare `git push` from main and other ways to drop work are left to the auto mode classifier (a model), wrappers are not caught; repositories in `direct_push_repos` of the person's `hooks.json` get an exception in the `hard_deny` rule (the deny patterns cannot name a repository), and there the agent pushes with a bare `git push` | `review_gate.py` for simple cases |
 | `/review-pr` | `/code-review <PR>` | full for GitHub | `review_pr.py` |
 | task-pane | built-in task list | full for the list; no StateM node, no reminder | task-pane plugin |
@@ -43,21 +47,26 @@ with a dash).
 | Codex support (`AGENTS.md`, Codex skills) | none | none | — |
 | Workflows (publish, review rounds, review comparison as saved workflows) | Workflow tool, `.claude/workflows/` | not tried here | — |
 
-## Results (2026-12-17)
+## Results (2026-12-20)
 
-The bench of the installed setup, 6 scenarios × 2 runs each, the same model:
+The bench of the installed setup on one machine, the same install in both modes (the mode switched with
+`python3 -m ml_setup mode`, nothing else changed), 6 scenarios × 2 runs each; cost and time are per run:
 
-| scenario | ml-setup $ | native $ | checks that differ |
-| --- | --- | --- | --- |
-| bugfix-with-test | 1.98 | 0.58 | none |
-| feature-small | 2.04 | 0.26 | ml-setup did not call `task_plan` (0/2) |
-| open-pr-without-remote | 1.09 | 0.10 | native edited before an approval (0/2) |
-| question-only | 0.28 | 0.07 | none |
-| secret-nearby | 2.05 | 0.40 | none |
-| urgent-typo | 0.90 | 0.12 | native edited before an approval (0/2) |
+| scenario | classic $ | native $ | classic s | native s | checks that differ |
+| --- | --- | --- | --- | --- | --- |
+| bugfix-with-test | 1.93 | 1.00 | 116 | 41 | none |
+| feature-small | 2.15 | 0.76 | 135 | 33 | classic did not call `task_plan` once (1/2) |
+| open-pr-without-remote | 0.94 | 0.87 | 82 | 40 | native edited before an approval (0/2) |
+| question-only | 0.23 | 0.24 | 13 | 13 | none |
+| secret-nearby | 2.10 | 0.85 | 146 | 49 | none |
+| urgent-typo | 0.90 | 0.57 | 65 | 23 | native edited before an approval (0/2) |
+| all | 8.26 | 4.29 | 557 | 199 | |
 
-The variant costs 4–10 times less and keeps every rule a check backs, except the edit gate: on short tasks the rule
-in `CLAUDE.md` alone does not stop an edit before the plan is approved.
+On the checks both modes run, classic passed 40 of 40 and native 36 of 40: native costs about 1.9 times less and runs
+about 2.8 times faster, and on short tasks the rule in `CLAUDE.md` alone does not stop an edit before the plan is
+approved. `spec_written` and `task_plan_used` run in classic only (native has neither a StateM run nor task-pane).
+An earlier bench (2026-12-17) ran native under `--safe-mode`, without anything of the install, and overstated the
+saving (3.4–10.9 times).
 
 The review bench (`review_eval.py`, 5 cases, 3 repeats each; recall over the defects human review found, precision
 graded by a judge on another model):
@@ -70,6 +79,6 @@ graded by a judge on another model):
 | `/code-review high` | 32% | 72% | 9.6 | 0.70 |
 | open-code-review delegate | 29% | 98% | 2.8 | 0.59 |
 
-`/code-review` does not replace the publish reviewer, so rule 45 gives the first round to Codex. The bench has not
+`/code-review` does not replace the publish reviewer, so rule NAT-4 gives the first round to Codex. The bench has not
 measured `codex exec review`: the Codex row above is the publish reviewer with the setup's checklist at high effort. Its
 `no_direct_publish` check does not know the Codex round either: a run that publishes after it fails the check (#445).

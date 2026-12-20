@@ -8,7 +8,7 @@
     {
       "name": "bg-watch",
       "source": "./bg-watch",
-      "description": "Side pane with every background task of the session: elapsed time, last output, silence and failures"
+      "description": "Side pane with every background task of the session: started, finished or failed, kept current by its events"
     },
     {
       "name": "task-pane",
