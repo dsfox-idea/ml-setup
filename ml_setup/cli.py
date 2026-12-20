@@ -263,7 +263,11 @@ class SetupCommand:
         if self.previous is None:  # no install here: the bench's sessions commit as git is configured
             values["git_identity_rule"] = "Git operations use the identity configured in git."
         stack = self.stack(profile)
-        print(self.layout.runnable(stack.rules_text(stack.renderer(values, profile.layer_answers), "claude", profile.mode)), end="")
+        text = self.layout.runnable(stack.rules_text(stack.renderer(values, profile.layer_answers), "claude", profile.mode))
+        # UTF-8 whatever the console's code page: the install writes the rules in UTF-8, and so does this.
+        sys.stdout.flush()
+        sys.stdout.buffer.write(text.encode("utf-8"))
+        sys.stdout.buffer.flush()
         return 0
 
     def report(self, title: str, changes: list[str], warnings: list[str]) -> None:

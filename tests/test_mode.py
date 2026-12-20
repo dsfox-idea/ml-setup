@@ -549,9 +549,20 @@ class ModeCommandTest(InstallerBase):
         native = dataclasses.replace(self.profile(["claude"], workplace=False), mode="native")
         self.setup(native)
         block = self.read(".claude/CLAUDE.md").split("\n", 1)[1].rsplit("\n<!--", 1)[0]
-        with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+        raw = io.BytesIO()
+        console = io.TextIOWrapper(raw, encoding="utf-8")
+        with mock.patch("sys.stdout", console):
             self.assertEqual(cli.main(["rules", "native"]), 0)
-        self.assertEqual(out.getvalue().strip(), block.strip())
+        self.assertEqual(raw.getvalue().decode("utf-8").strip(), block.strip())
+
+    def test_the_rules_command_writes_utf8_whatever_the_console_encoding(self):
+        self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), mode="native"))
+        raw = io.BytesIO()
+        console = io.TextIOWrapper(raw, encoding="cp1251")  # a Russian Windows console redirected to a file
+        with mock.patch("sys.stdout", console):
+            self.assertEqual(cli.main(["rules", "native"]), 0)
+            console.flush()
+        self.assertIn("План до правок", raw.getvalue().decode("utf-8"))
 
     def test_a_dry_run_changes_nothing(self):
         self.setup(self.profile(["claude"], workplace=False))
