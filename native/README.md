@@ -8,12 +8,12 @@ edit gate, the built-in task list instead of task-pane, `/code-review` and `/sec
 installs it in place of the classic setup for Claude Code. The bench and a one-off try start plain Claude Code with
 the rules the install would write. The command runs the setup's own Python (3.12 through uv), starts Claude only when
 the rules were written, and keeps the rules, which name the person, in a private temporary file that is removed when
-the subshell ends, interrupted or not, with Claude's exit code kept. Add `--language en` after `native` for the
+the subshell ends or is interrupted (Ctrl+C, a closed terminal), with Claude's exit code kept. Add `--language en` after `native` for the
 English rules.
 
 ```sh
 (
-  rules=$(mktemp) && trap 'rm -f "$rules"' EXIT \
+  rules=$(mktemp) && trap 'rm -f "$rules"' EXIT && trap 'rm -f "$rules"; exit 130' INT TERM HUP \
     && uv run --no-project --python 3.12 python -m ml_setup rules native > "$rules" \
     && claude --safe-mode --append-system-prompt-file "$rules" --settings "$PWD/native/settings.json"
 )
