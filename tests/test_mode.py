@@ -85,9 +85,11 @@ class ModeInstallTest(InstallerBase):
         auto_mode = self.settings()["autoMode"]
         for key in ("hard_deny", "soft_deny"):
             self.assertEqual(auto_mode[key], NATIVE_SETTINGS["autoMode"][key], key)
-        self.assertTrue(any("main" in line for line in auto_mode["hard_deny"]))
-        self.assertTrue(any("Merging" in line for line in auto_mode["soft_deny"]))
-        self.assertTrue(any("uncommitted" in line for line in auto_mode["soft_deny"]))
+        for key in ("hard_deny", "soft_deny"):
+            self.assertEqual(auto_mode[key][0], "$defaults", f"{key} keeps Claude Code's built-in rules")
+        self.assertTrue(any("main" in line and "master" in line for line in auto_mode["hard_deny"]))
+        self.assertTrue(any(line.startswith("Merging a pull request") for line in auto_mode["soft_deny"]))
+        self.assertTrue(any(line.startswith("Discarding uncommitted changes") for line in auto_mode["soft_deny"]))
         self.assertEqual(auto_mode["environment"], ["$defaults", "Source control: my org"])
         self.install(self.classic)
         self.assertEqual(self.settings()["autoMode"], before)
@@ -216,7 +218,8 @@ class ModeInstallTest(InstallerBase):
         for profile in (self.classic, self.native):
             self.install(profile)
             deny = self.settings()["permissions"]["deny"]
-            for rule in ("Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(.env)", "Read(.env.local)"):
+            for rule in ("Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.netrc)", "Read(~/.config/gh/hosts.yml)",
+                         "Read(.env)", "Read(.env.local)", "Read(.env.*.local)", "Read(.env.production)"):
                 self.assertIn(rule, deny, profile.mode)
             self.assertNotIn("Read(.env.example)", deny)
         self.uninstall()
@@ -549,6 +552,15 @@ class ModeCommandTest(InstallerBase):
         self.setup(self.profile(["claude"], workplace=False))
         self.uninstall()
         self.assertEqual(self.ledger.package, "")
+
+    def test_a_ledger_from_before_the_package_digest_asks_for_an_install(self):
+        self.setup(self.profile(["claude"], workplace=False))
+        path = self.layout.config_dir / "ledger.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.pop("package")
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.mode("native"), 1)
+        self.assertEqual(Profile.load(self.layout.config_dir).mode, "classic")
 
     def test_a_file_edited_by_hand_does_not_stop_the_switch(self):
         self.setup(self.profile(["claude"], workplace=False))

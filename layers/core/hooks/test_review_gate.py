@@ -238,6 +238,9 @@ class ReviewGateTest(HermeticTest):
         for command in ("git restore --staged a.py", "git restore -S a.py", "git restore --staged -- a.py", "git clean -n",
                         "git clean --dry-run -d", "git clean -n -d", "git checkout main", "git checkout -b x",
                         "git checkout -b x main", "git checkout --track origin/x", "git checkout -q fix",
+                        "git checkout -B x", "git switch -C y", "git checkout --orphan z", "git checkout --detach",
+                        "git checkout --no-track -b w origin/w", "git switch --guess fix", "git switch --no-guess fix",
+                        "git restore -q --staged a.py",
                         "git switch fix", "git switch -c y", "git stash", "git stash pop", "git stash list",
                         "git checkout main -- a.txt", "git checkout fix a.txt", "git checkout v1.2"):
             with self.subTest(command=command):
