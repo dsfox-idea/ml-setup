@@ -251,6 +251,7 @@ class OutdatedPromptingTest(HermeticTest):
                 self.assertNotIn("delve", text)
                 rule = next(line for line in text.splitlines() if line.startswith("24. "))
                 self.assertRegex(rule, r"долго идёт без сообщений|долго идет без сообщений|runs long without a message")
+                self.assertRegex(rule, r"одна строка о ходе|one line on progress", "the rule says what to do, not only when")
 
 
 if __name__ == "__main__":
