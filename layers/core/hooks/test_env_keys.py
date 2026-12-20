@@ -69,6 +69,19 @@ class EnvKeysTest(HermeticTest):
         result, text = self.add("PORT=80\n", "BAD NAME=x")
         self.assertEqual((result.returncode, text), (2, "PORT=80\n"))
 
+    def test_a_bad_name_is_not_echoed(self):
+        result, _text = self.add("PORT=80\n", "API_TOKEN=s3cret-value")
+        self.assertEqual(result.returncode, 2)
+        self.assertNotIn("s3cret-value", result.stdout + result.stderr)
+        self.assertIn("[A-Za-z_]", result.stdout + result.stderr)
+
+    def test_a_file_with_a_byte_order_mark_keeps_its_first_key(self):
+        result = self.run_on("\ufeffAPI_TOKEN=x\nPORT=80\n")
+        self.assertEqual(result.stdout.split(), ["API_TOKEN", "PORT"])
+        result, text = self.add("\ufeffAPI_TOKEN=x\n", "API_TOKEN")
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(text.count("API_TOKEN"), 1)
+
     def test_a_missing_file_says_so(self):
         result = self.run_on(None)
         self.assertEqual(result.returncode, 1)
