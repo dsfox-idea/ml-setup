@@ -266,16 +266,8 @@ class Installer:
                             tr("изменено {changed}, без изменений {unchanged}", changed=sum(map(is_change, changes)),
                                unchanged=max(self._file_count - sum(map(is_change, changes)), 0)))
 
-    def _native_rules(self, profile: Profile) -> str:
-        """native/CLAUDE.md as the bench runs it, and the person's git identity and address form after it."""
-        suffix = ".en.md" if profile.language == "en" else ".md"
-        rules = (NATIVE / f"CLAUDE{suffix}").read_text(encoding="utf-8").strip()
-        tail = MCP_REPOSITORY / "layers" / "core" / "rules" / f"native-tail{suffix}"
-        return rules + "\n\n" + self._renderer.render(tail.read_text(encoding="utf-8"), f"core/{tail.name}").strip() + "\n"
-
     def _claude_rules(self, profile: Profile, stack: LayerStack) -> str:
-        rules = self._native_rules(profile) if profile.mode == "native" else stack.rules_text(self._renderer, "claude")
-        return self.layout.runnable(rules)
+        return self.layout.runnable(stack.rules_text(self._renderer, "claude", profile.mode))
 
     def _step_rules(self, profile: Profile, stack: LayerStack) -> StepResult:
         rules = {"claude": self._claude_rules(profile, stack), "codex": self.layout.runnable(stack.rules_text(self._renderer, "codex"))}

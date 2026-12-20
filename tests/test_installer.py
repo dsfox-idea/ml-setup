@@ -193,7 +193,8 @@ class InstallerBase(HermeticTest):
                        layer_answers={"sample-workplace": {"login": "ann"}} if workplace else {})
 
     def install(self, profile: Profile, answers: dict | None = None) -> Installer:
-        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(Path(path)) for path in profile.layers]])
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(Path(path)) for path in profile.layers]],
+                           profile.language)  # as cli.SetupCommand.stack builds it
         installer = Installer(self.environment(), self.runner, AnswersPrompter(answers or {}), self.ledger)
         installer.install(profile, stack)
         return installer

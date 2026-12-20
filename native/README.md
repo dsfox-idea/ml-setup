@@ -2,14 +2,17 @@
 
 The same way of working as ml-setup's core, expressed with what Claude Code ships: plan mode instead of StateM and the
 edit gate, the built-in task list instead of task-pane, `/code-review` and `/security-review` instead of
-`review_evidence.py publish`, built-in permissions instead of the review gate hook. `setup.sh mode native` (or
-`/mode native`) installs it in place of the classic setup for Claude Code, with the person's git identity after these
-rules. The bench and a one-off try start plain Claude Code with these files:
+`review_evidence.py publish`, built-in permissions instead of the review gate hook. Both modes share every rule of
+`layers/core/rules/core.md`; only the part about tools differs (`layers/core/rules/mode-classic.md` and
+`mode-native.md`), so the bench compares the tools and nothing else. `setup.sh mode native` (or `/mode native`)
+installs it in place of the classic setup for Claude Code. The bench and a one-off try start plain Claude Code with
+the rules the install would write:
 
 ```sh
-claude --safe-mode \
-  --append-system-prompt-file "$PWD/native/CLAUDE.md" \
-  --settings "$PWD/native/settings.json"
+# the setup's own Python (3.12 through uv), Claude only when the rules were written, the rules (they name the person)
+# in a private temporary file removed afterwards; add --language en after `native` for the English rules
+rules=$(mktemp) && uv run --no-project --python 3.12 python -m ml_setup rules native > "$rules" \
+  && claude --safe-mode --append-system-prompt-file "$rules" --settings "$PWD/native/settings.json"; rm -f "$rules"
 ```
 
 `--safe-mode` turns off every customization of this machine (CLAUDE.md, skills, plugins, hooks, MCP servers) and keeps
