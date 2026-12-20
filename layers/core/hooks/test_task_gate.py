@@ -203,7 +203,9 @@ class TaskGateTest(HermeticTest):
                 self.assertIsNone(self.edit(self.repo / name))
         for name in ("CLAUDE.md", "AGENTS.md", "skills/review/SKILL.md", "layers/core/rules/core.md",
                      "layers/core/phases/build.md", "layers/core/phases.en/build.md", ".claude/commands/x.md",
-                     ".codex/x.md", "agents/reviewer.md", "commands/run.md", "app.py"):
+                     ".codex/x.md", "agents/reviewer.md", "commands/run.md", "app.py",
+                     # macOS and Windows file systems ignore case: agents.md opens AGENTS.md
+                     "agents.md", "Claude.md", "Skills/x/skill.md", "RULES/core.md"):
             with self.subTest(name=name):
                 self.assertTrue(self.denied(self.edit(self.repo / name)))
 

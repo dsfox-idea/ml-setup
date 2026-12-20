@@ -349,8 +349,10 @@ class ModeRulesTest(HermeticTest):
                 self.assertIn(limit, rule)
 
     def test_rule_41_names_the_exceptions_for_small_work(self):
-        marks = {"ru": ("документац", "игнорир", "дорог", "обратной связи", "изменённые строки"),
-                 "en": ("documentation", "ignores", "costly", "feedback", "changed lines")}
+        marks = {"ru": ("документац", "игнорир", "дорог", "спросив меня", "обратной связи", "нового поведения",
+                        "изменённые строки"),
+                 "en": ("documentation", "ignores", "costly", "asking me", "feedback", "no new behaviour",
+                        "changed lines")}
         for mode in ("classic", "native"):
             for language, suffix in (("ru", ".md"), ("en", ".en.md")):
                 text = (REPOSITORY / "layers/core/rules" / f"mode-{mode}{suffix}").read_text(encoding="utf-8")

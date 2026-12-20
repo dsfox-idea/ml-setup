@@ -143,14 +143,16 @@ def gated_folder(path: Path) -> Path | None:
 
 PROSE = {".md", ".txt", ".rst"}
 # Files and folders that set how agents behave: a change there is a change of behaviour, whatever its suffix.
-AGENT_FILES = {"CLAUDE.md", "AGENTS.md", "SKILL.md"}
+# Compared without case: macOS and Windows file systems open agents.md as AGENTS.md.
+AGENT_FILES = {"claude.md", "agents.md", "skill.md"}
 AGENT_FOLDERS = {"rules", "phases", "phases.en", "skills", "agents", "commands", ".claude", ".codex"}
 
 
 def free_to_edit(path: Path, folder: Path) -> bool:
     """Small work that needs no spec (rule 41): documentation and text results outside the agents' own files, and
     files git ignores."""
-    if path.suffix.lower() in PROSE and path.name not in AGENT_FILES and not AGENT_FOLDERS & set(path.parts):
+    parts = {part.casefold() for part in path.parts}
+    if path.suffix.lower() in PROSE and path.name.casefold() not in AGENT_FILES and not AGENT_FOLDERS & parts:
         return True
     try:
         ignored = subprocess.run(["git", "-C", str(folder), "check-ignore", "-q", str(path)],
