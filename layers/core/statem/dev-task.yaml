@@ -3,7 +3,7 @@ initial: spec
 
 # The path of a task that edits a working copy (rules 41, REV-2): spec, plan, build, publish, report.
 # The spec and the plan live in the run's folder; the person approves them once, through a question form headed
-# "План" (answer "Утверждаю") or by writing "утверждаю план": the task_gate hook records the sha256 of both files, and
+# "План" (answer "Утвердить") or by writing "утверждаю план": the task_gate hook records the sha256 of both files, and
 # edits of the working copy wait for it (or for `review_evidence.py no-spec "<why>"`).
 
 nodes:
@@ -19,8 +19,11 @@ nodes:
   plan:
     prompt: |
       Write $STATEM_STATE_DIR/runs/$STATEM_RUN_ID/plan.md from the spec: every step decided (PLAN-3).
-      Show both files and ask once, with a question form headed "План" whose text names runs/<id>/plan.md, with the
-      option "Утверждаю": the answer approves the plan and the spec. Remarks that change the spec: back to spec.
+      Write the full plan as text in chat before every approval, including revisions.
+      Ask once in a form headed "План" or "Plan". Name runs/<id>/plan.md in the question and offer exactly
+      two options "Утвердить" and "Отклонить" (Approve and Reject). Only approval covers the plan and spec.
+      Without a form, show both choices and request "утверждаю план" or "отклоняю план" (approve plan or reject plan).
+      Remarks that change the spec: back to spec.
 
   build:
     prompt: |

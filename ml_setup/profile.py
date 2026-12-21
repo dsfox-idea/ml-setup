@@ -14,7 +14,7 @@ RETIRED_STEPS = ("codex_security",)  # steps the setup no longer has: a saved ch
 ADDRESS_FORMS = ("male", "female", "neutral")
 LANGUAGES = ("ru", "en")
 PERMISSION_MODES = ("auto", "default")
-# classic: the rules, hooks, StateM and plugins of the setup; native: Claude Code's own tooling (native/), Claude only.
+# The original mode field belongs to Claude Code, including in older profiles.
 MODES = ("classic", "native")
 REPOSITORY = Path(__file__).resolve().parent.parent
 
@@ -45,6 +45,7 @@ class Profile:
     # Optional steps the person chose to skip: plugins, logins, gh.
     skipped_steps: list[str] = field(default_factory=list)
     mode: str = "classic"
+    codex_mode: str = "classic"
 
     FILE = "profile.json"
 
@@ -62,7 +63,7 @@ class Profile:
             raise ValueError("name and personal_email are required")
         if self.work_email and "@" not in self.work_email:
             raise ValueError("work_email must be an address or empty")
-        if self.mode not in MODES:
+        if self.mode not in MODES or self.codex_mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}")
         if not set(self.skipped_steps) <= set(SKIPPABLE_STEPS):
             raise ValueError(f"skipped_steps must be a subset of {SKIPPABLE_STEPS}")

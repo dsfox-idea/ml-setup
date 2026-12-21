@@ -219,7 +219,7 @@ class LayerStack:
 
     def rules_text(self, renderer: Renderer, agent: str, mode: str = "classic") -> str:
         """The rules of `agent`. A rules file with the {{mode_rules}} slot gets its layer's rules/mode-<mode>.md
-        there before rendering: the rules both modes share are written once, only the tools part differs."""
+        there before rendering. The core layer uses codex-<mode>.md for Codex."""
         parts = []
         for layer in self.layers:
             relative = layer.rules.get(agent)
@@ -227,7 +227,8 @@ class LayerStack:
                 relative = layer.localized(relative, self.language)
                 text = (layer.root / relative).read_text(encoding="utf-8")
                 if MODE_SLOT in text:
-                    mode_file = layer.localized(f"rules/mode-{mode}.md", self.language)
+                    prefix = "codex" if agent == "codex" and layer.name == "core" else "mode"
+                    mode_file = layer.localized(f"rules/{prefix}-{mode}.md", self.language)
                     text = text.replace(MODE_SLOT, (layer.root / mode_file).read_text(encoding="utf-8").strip())
                 parts.append(renderer.render(text, f"{layer.name}/{relative}").strip())
         return "\n\n".join(parts) + "\n"

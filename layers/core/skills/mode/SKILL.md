@@ -7,9 +7,9 @@ allowed-tools: Bash({{setup_command}} *)
 
 # Switch the setup mode
 
-1. With an argument `classic` or `native`: run `{{setup_command}} mode <argument>`. It changes the rules in
+1. With an argument `classic` or `native`: run `{{setup_command}} mode <argument> --agent claude`. It changes the rules in
    `~/.claude/CLAUDE.md`, the hooks and permissions in `~/.claude/settings.json` and the setup's plugins, and prints
-   what changed. Codex is not affected.
+   what changed. This skill changes only Claude Code. Codex has its own $mode skill.
 2. Without an argument: run `{{setup_command}} status` and say which mode its summary shows.
 3. Retell the report in a few lines. A step that failed is named there with a hint; running the same command
    again finishes the rest.

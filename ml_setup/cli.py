@@ -3,10 +3,9 @@
     setup.sh [install] [--layer PATH]... [--answers FILE] [--dry-run] [--yes]
     setup.sh status
     setup.sh uninstall [--yes]
-    setup.sh mode classic|native [--dry-run]
+    setup.sh mode classic|native [--agent claude|codex] [--dry-run]
 
-`mode` switches Claude Code between the setup's own rules and hooks (classic) and Claude Code's own tooling
-(native/); it changes the Claude rules block and Claude's settings only.
+`mode` switches the selected agent between classic and native. With both installed it defaults to Claude Code.
 
 A second `install` shows the current setup and asks only what to change; it also updates everything from the
 repository. `--answers FILE` answers the questions from JSON (keys as in tests/ci-answers.json).
@@ -27,12 +26,12 @@ from pathlib import Path
 
 from .detect import Environment
 from .i18n import Language, tr
-from .installer import STEP_TITLES, Installer, package_digest
+from .installer import AGENT_TITLES, STEP_TITLES, Installer, package_digest
 from .layers import Layer, LayerError, LayerStack
 from .ledger import Ledger
 from .mcp import McpCatalog
 from .oslayout import OsLayout
-from .profile import LANGUAGES, MODES, Profile
+from .profile import AGENTS, LANGUAGES, MODES, Profile
 from .report import EXIT_DECLINED, EXIT_DONE, EXIT_INTERRUPTED, EXIT_PARTIAL, EXIT_STOPPED, Report
 from .prompter import AnswersPrompter, ConsolePrompter, Prompter
 from .runner import CommandError, CommandRunner
@@ -196,6 +195,11 @@ class SetupCommand:
             self.prompter.show(tr("Сетап на этой машине еще не ставился."))
             return 1
         environment = Environment.detect(self.layout, self.runner)
+        if self.ledger.pending_modes:
+            for agent, target in self.ledger.pending_modes.items():
+                self.prompter.show(tr("Переключение не завершено. Повтори команду mode {mode} --agent {agent}.",
+                                      mode=target, agent=agent))
+            return EXIT_STOPPED
         wizard = Wizard(environment, self.prompter, McpCatalog(), self.previous)
         self.prompter.show(wizard.summary(self.previous))
         installer = Installer(environment, self.runner, self.prompter, self.ledger)
@@ -226,8 +230,9 @@ class SetupCommand:
         if self.previous is None:
             self.prompter.show(tr("Сетап на этой машине еще не ставился."))
             return 1
-        if not self.previous.uses("claude"):
-            self.prompter.show(tr("Режим касается только Claude Code, а в сетапе он не выбран."))
+        agent = self.options.agent or ("claude" if self.previous.uses("claude") else "codex")
+        if not self.previous.uses(agent):
+            self.prompter.show(tr("Агент {agent} не выбран при установке.", agent=AGENT_TITLES[agent]))
             return 1
         profile, target = self.previous, self.options.target
         installer = Installer(Environment.detect(self.layout, self.runner), self.runner, AnswersPrompter({}), self.ledger)
@@ -236,12 +241,19 @@ class SetupCommand:
         if self.ledger.package != package_digest(stack):
             self.prompter.show(tr("Пакет обновлен после последней установки: сначала запусти setup.sh, потом mode."))
             return 1
-        profile.mode = target
+        if agent == "codex":
+            if target == "native":
+                installer.check_policy()
+            profile.codex_mode = target
+        else:
+            profile.mode = target
         if not self.runner.dry_run:
+            self.ledger.pending_modes[agent] = target
+            installer.journal.save()
             profile.save(self.layout.config_dir)
-        # Only the mode changes: the Claude rules block and Claude's settings, the rest as the last install left it.
         try:
-            changes = installer.switch(profile, stack)
+            changes = installer.switch(profile, stack, agent)
+            self.ledger.pending_modes.pop(agent, None)
         finally:
             installer.journal.save()
         if self.runner.dry_run:
@@ -251,19 +263,19 @@ class SetupCommand:
             self.report(tr("Режим {mode} уже стоит, ничего не изменено.", mode=target), changes, installer.warnings)
             return 0
         self.report(tr("Режим {mode}:", mode=target), changes, installer.warnings)
-        self.prompter.show(tr("Режим {mode} вступит в силу в новой сессии Claude Code.", mode=target))
+        self.prompter.show(tr("Режим {mode} вступит в силу в новой сессии {agent}.", mode=target, agent=AGENT_TITLES[agent]))
         return 0
 
     def rules(self) -> int:
-        """Claude's rules of a mode as the install writes them, on stdout: the bench runs native with this text."""
+        """Print the selected agent's rules without installing them."""
         profile = replace(self.previous) if self.previous else Profile(agents=["claude"], name="", personal_email="")
-        profile.mode = self.options.target
+        agent = self.options.agent or ("claude" if profile.uses("claude") else "codex")
         profile.language = self.options.language or profile.language
         values = profile.template_vars()
         if self.previous is None:  # no install here: the bench's sessions commit as git is configured
             values["git_identity_rule"] = "Git operations use the identity configured in git."
         stack = self.stack(profile)
-        text = self.layout.runnable(stack.rules_text(stack.renderer(values, profile.layer_answers), "claude", profile.mode))
+        text = self.layout.runnable(stack.rules_text(stack.renderer(values, profile.layer_answers), agent, self.options.target))
         # UTF-8 whatever the console's code page: the install writes the rules in UTF-8, and so does this.
         sys.stdout.flush()
         sys.stdout.buffer.write(text.encode("utf-8"))
@@ -281,13 +293,17 @@ def parse(arguments: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="setup", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", nargs="?", default="install", choices=("install", "status", "uninstall", "mode", "rules"))
     parser.add_argument("target", nargs="?", choices=MODES, help="mode or rules: classic or native")
+    parser.add_argument("--agent", choices=AGENTS, help="mode or rules: select an agent")
     parser.add_argument("--language", choices=LANGUAGES, help="rules: the language of the printed rules")
     parser.add_argument("--layer", action="append", default=[], help="folder of an extra layer (layer.json)")
     parser.add_argument("--answers", help="JSON file with answers instead of questions")
     parser.add_argument("--dry-run", action="store_true", help="show what would change, change nothing")
     parser.add_argument("--yes", action="store_true", help="do not ask for the final confirmation")
     parser.add_argument("--verbose", action="store_true")
-    return parser.parse_args(arguments)
+    options = parser.parse_args(arguments)
+    if options.agent and options.command not in ("mode", "rules"):
+        parser.error("--agent requires mode or rules")
+    return options
 
 
 def main(arguments: list[str] | None = None) -> int:

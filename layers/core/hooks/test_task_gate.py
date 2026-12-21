@@ -84,6 +84,23 @@ class TaskGateTest(HermeticTest):
         self.assertIsNone(self.edit())
         self.assertIsNone(self.patch())
 
+    def test_no_approval_for_unbound_choices_or_conditional_messages(self):
+        run = self.start_run()
+        (run.directory / "state.json").write_text(json.dumps({"current": "plan"}))
+        for prompt in ("Утвердить", "Approve", "Reject", "Отклонить", "Утверждаю план только после правки",
+                       "approve plan if you fix step 2", "Утверждаю план, но пока ничего не меняй"):
+            self.decide({"hook_event_name": "UserPromptSubmit", "prompt": prompt})
+            self.assertTrue(self.denied(self.patch()), prompt)
+
+    def test_plan_choices(self):
+        for answer in (self.claude_answer, self.codex_answer):
+            shutil.rmtree(self.state, ignore_errors=True)
+            self.start_run()
+            answer("План", "Отклонить")
+            self.assertTrue(self.denied(self.patch()))
+            answer("План", "Утвердить")
+            self.assertIsNone(self.patch())
+
     def test_the_spec_alone_is_approved_no_more(self):
         run = self.start_run()
         self.claude_answer("ТЗ", "Утверждаю")
@@ -93,7 +110,7 @@ class TaskGateTest(HermeticTest):
 
     def test_codex_form_and_the_persons_message_approve_too(self):
         for approve in (lambda: self.codex_answer("План", "Утверждаю"),
-                        lambda: self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "Утверждаю план, поехали"}),
+                        lambda: self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "Утверждаю план"}),
                         lambda: self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "approve plan"})):
             with self.subTest():
                 shutil.rmtree(self.state, ignore_errors=True)

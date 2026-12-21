@@ -17,6 +17,7 @@
     {"from": "skills/use-statem", "to": "codex:skills/use-statem", "requires_agents": ["codex"]},
     {"from": "skills/review-pr", "to": "claude:skills/review-pr"},
     {"from": "skills/review-pr", "to": "codex:skills/review-pr", "requires_agents": ["codex"]},
+    {"from": "skills/codex-mode", "to": "codex:skills/mode", "requires_agents": ["codex"]},
     {"from": "skills/mode", "to": "claude:skills/mode", "requires_agents": ["claude"]},
     {"from": "agents", "to": "claude:agents"}
   ],

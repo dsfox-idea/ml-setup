@@ -50,7 +50,7 @@ def package_digest(stack: LayerStack) -> str:
         for path in sorted(root.rglob("*")):
             if path.is_file() and "__pycache__" not in path.parts:
                 hasher.update(path.as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
-    return hasher.hexdigest()  # the native mode: Claude Code's own tooling instead of the setup's rules and hooks
+    return hasher.hexdigest()
 
 
 MCP_CHANGE = re.compile(r"^(\w+): MCP (\S+) ")
@@ -209,6 +209,7 @@ class Installer:
             raise
         if not self.runner.dry_run:
             self.ledger.package = package_digest(stack)
+            self.ledger.pending_modes.clear()
         return results
 
     def _installing(self, action) -> list[str]:
@@ -247,6 +248,8 @@ class Installer:
     def _step_files(self, profile: Profile, stack: LayerStack) -> StepResult:
         def write() -> None:
             contents = stack.files(self.layout, self._renderer, profile.agents)
+            if profile.uses("codex") and profile.codex_mode == "native":
+                contents[self._policy_path()] = (NATIVE / "codex.rules").read_bytes()
             contents.update(ExternalSkills(self.layout, self.runner, self.ledger, self._tool("git"), journal=self.journal).contents(profile.agents))
             wrapper = self.layout.data_dir / "mcp" / "github_mcp.py"
             contents[wrapper] = (MCP_REPOSITORY / "mcp" / "github_mcp.py").read_bytes()
@@ -270,7 +273,8 @@ class Installer:
         return self.layout.runnable(stack.rules_text(self._renderer, "claude", profile.mode))
 
     def _step_rules(self, profile: Profile, stack: LayerStack) -> StepResult:
-        rules = {"claude": self._claude_rules(profile, stack), "codex": self.layout.runnable(stack.rules_text(self._renderer, "codex"))}
+        rules = {"claude": self._claude_rules(profile, stack),
+                 "codex": self.layout.runnable(stack.rules_text(self._renderer, "codex", profile.codex_mode))}
         return self._result(self._changes_during(lambda: self._blocks(profile, rules)), tr("уже актуальны"))
 
     def _step_settings(self, profile: Profile, stack: LayerStack) -> StepResult:
@@ -589,7 +593,8 @@ class Installer:
             return []  # native: Claude Code's own plan mode and permissions instead of the setup's hooks
         python = self.hook_python.as_posix()
         return [HookEntry(hook.event, hook.matcher, f'"{python}" -X utf8 -I -S "{(directory / hook.script).as_posix()}"', hook.timeout)
-                for _layer, hook in stack.hooks(profile.agents) if hook.agent == agent]
+                for layer, hook in stack.hooks(profile.agents) if hook.agent == agent
+                and not (agent == "codex" and profile.codex_mode == "native" and layer.name == "core")]
 
     @staticmethod
     def _script_paths(entries: list[HookEntry]) -> list[str]:
@@ -677,12 +682,28 @@ class Installer:
             return []
         return sorted({item.strip().lower() for item in value if isinstance(item, str) and item.strip()})
 
-    def switch(self, profile: Profile, stack: LayerStack) -> list[str]:
-        """The mode alone: the Claude rules block and Claude's settings (hooks, permissions, the setup's plugins on or
-        off). Files, Codex, MCP, plugins and programs stay as the last install left them."""
+    def _policy_path(self) -> Path:
+        return self.layout.codex_dir / "rules/ml-setup.rules"
+
+    def check_policy(self) -> None:
+        path = self._policy_path()
+        if path.exists() and path.read_bytes() != (NATIVE / "codex.rules").read_bytes():
+            raise ValueError(tr("В {path} есть свои правила. Перенеси их в отдельный файл .rules и повтори команду.", path=path))
+
+    def switch(self, profile: Profile, stack: LayerStack, agent: str = "claude") -> list[str]:
+        """Change only the selected agent's mode, retaining unrelated settings."""
         self._renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
 
         def apply() -> None:
+            if agent == "codex":
+                rules = stack.rules_text(self._renderer, agent, profile.codex_mode)
+                if profile.codex_mode == "native":
+                    self.writer.write(self._policy_path(), (NATIVE / "codex.rules").read_bytes())
+                else:
+                    self.writer.remove_unowned(set(), only=self._policy_path())
+                self._put_block(agent, self.layout.codex_dir / "AGENTS.md", self.layout.runnable(rules))
+                self._codex_hooks(profile, stack)
+                return
             self._put_block("claude", self.layout.claude_dir / "CLAUDE.md", self._claude_rules(profile, stack))
             self._claude_settings(profile, stack, keep_edits=True)
 
@@ -710,13 +731,27 @@ class Installer:
             return
         document = JsonDocument(self.layout.codex_dir / "hooks.json")
         table = HookTable(document)
+        previous = self.ledger.codex_hooks
+        replaced = list(self.ledger.replaced_hooks.get("codex", []))
         if entries:
-            self._replace_hooks(table, "codex", self.ledger.codex_hooks, entries, stack.superseded())
+            self._replace_hooks(table, "codex", previous, entries, stack.superseded())
         else:
-            table.remove([HookEntry.from_dict(item) for item in self.ledger.codex_hooks])
-            table.restore(self.ledger.replaced_hooks.pop("codex", []))
-        self.ledger.codex_hooks = [entry.as_dict() for entry in entries]
-        if self._save_json(document, tr("хуки Codex"), ChangeKind.UPDATED) and entries:
+            table.remove([HookEntry.from_dict(item) for item in previous])
+            table.restore(replaced)
+            self.ledger.replaced_hooks.pop("codex", None)
+        # Until the atomic write succeeds, recovery must handle either version of hooks.json.
+        desired = [entry.as_dict() for entry in entries]
+        remaining = self.ledger.replaced_hooks.get("codex", [])
+        self.ledger.codex_hooks = previous + [item for item in desired if item not in previous]
+        if replaced:
+            self.ledger.replaced_hooks["codex"] = replaced + [item for item in remaining if item not in replaced]
+        changed = self._save_json(document, tr("хуки Codex"), ChangeKind.UPDATED)
+        self.ledger.codex_hooks = desired
+        if entries:
+            self.ledger.replaced_hooks["codex"] = remaining
+        else:
+            self.ledger.replaced_hooks.pop("codex", None)
+        if changed and entries:
             self.warnings.append(tr("Codex спросит подтверждение для новых хуков при первом запуске: это его защита, так и задумано"))
 
     def _save_json(self, document: JsonDocument, label: str, kind: ChangeKind) -> bool:

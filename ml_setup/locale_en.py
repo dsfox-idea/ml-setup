@@ -11,9 +11,13 @@ ENGLISH = {
         "The last run did not finish{where}: what it did is kept, continuing. To change nothing, press Enter.",
     "Ничего не изменено.": "Nothing changed.",
     "Сетап на этой машине еще не ставился.": "The setup has not been installed on this machine yet.",
-    "Режим {mode} вступит в силу в новой сессии Claude Code.": "The {mode} mode takes effect in a new Claude Code session.",
-    "Режим касается только Claude Code, а в сетапе он не выбран.":
-        "The mode is about Claude Code only, and the setup does not include it.",
+    "Режим {mode} вступит в силу в новой сессии {agent}.": "The {mode} mode takes effect in a new {agent} session.",
+    "Агент {agent} не выбран при установке.": "{agent} was not selected during installation.",
+    "В {path} есть свои правила. Перенеси их в отдельный файл .rules и повтори команду.":
+        "Custom rules in {path}. Move them to a separate .rules file and retry.",
+    "Переключение не завершено. Повтори команду mode {mode} --agent {agent}.":
+        "The switch is incomplete. Retry mode {mode} --agent {agent}.",
+    "  режим Codex: {mode}": "  Codex mode: {mode}",
     "План переключения (--dry-run, ничего не изменено):": "Switch plan (--dry-run, nothing changed):",
     "Режим {mode}:": "The {mode} mode:",
     "Пакет обновлен после последней установки: сначала запусти setup.sh, потом mode.":
