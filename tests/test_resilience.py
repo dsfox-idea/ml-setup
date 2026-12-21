@@ -674,8 +674,14 @@ class DoctorTest(HermeticTest):
                                              (ConsolePrompter(), False, False, False), (AnswersPrompter({}), False, True, False)):
             with self.subTest(prompter=type(prompter).__name__, yes=yes, tty=tty):
                 command.prompter, command.options = prompter, mock.Mock(yes=yes)
-                with mock.patch.object(cli.sys.stdin, "isatty", return_value=tty):
+                with mock.patch.object(cli.sys.stdin, "isatty", return_value=tty), \
+                        mock.patch.object(cli.sys.stdout, "isatty", return_value=True):
                     self.assertEqual(command._terminal(), expected)
+        # Output to a file or a pipe: no finale there, even with a terminal on stdin.
+        command.prompter, command.options = ConsolePrompter(), mock.Mock(yes=False)
+        with mock.patch.object(cli.sys.stdin, "isatty", return_value=True), \
+                mock.patch.object(cli.sys.stdout, "isatty", return_value=False):
+            self.assertFalse(command._terminal())
 
     def test_without_a_claude_sign_in_the_report_asks_for_doctor(self):
         with tempfile.TemporaryDirectory() as directory:

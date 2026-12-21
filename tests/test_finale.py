@@ -113,6 +113,19 @@ class FinaleTest(BrlTest):
         self.assertIn(chr(0x2801) * 10, text)
         self.assertNotIn(chr(0x2801) * 11, text)
 
+    def test_a_window_made_narrower_gets_no_wider_frame(self):
+        path = self.write("a.brl", brl3(brl2(16, 2, 2), brl2(40, 4, 2)))
+        keys = FakeKeys(after=6)
+        widths = iter([80, 80, 20, 20, 20, 20, 20, 20, 20, 20])
+        with mock.patch.object(finale.shutil, "get_terminal_size", side_effect=lambda *args: (next(widths, 20), 30)):
+            out = io.StringIO()
+            self.assertTrue(finale.Finale(path, out, keys, clock=lambda: keys.now, vt=True).run())
+        drawn = [part.split("\r\n")[0].count(chr(0x2801)) + part.split("\r\n")[0].count(chr(0x2802))
+                 for part in out.getvalue().split("\x1b8")[1:-2]]
+        self.assertEqual(drawn[0], 40)
+        self.assertTrue(all(width <= 20 for width in drawn[1:]), drawn)
+        self.assertIn(16, drawn, "the next pass takes the size that fits")
+
     def test_the_text_blinks_slowly(self):
         pressed, text = self.play(None, FakeKeys(after=12))
         self.assertTrue(pressed)

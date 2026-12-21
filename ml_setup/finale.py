@@ -109,22 +109,34 @@ class Finale:
         # The area under the report: reserved by new lines, then drawn over from its first line on.
         out.write("\x1b[?25l" + "\n" * (height - 1) + (f"\x1b[{height - 1}A" if height > 1 else "") + "\r\x1b7")
         try:
-            return self._loop(variant, columns, height)
+            return self._loop(height)
         finally:
             out.write("\x1b8" + "\r\n".join("\x1b[0m\x1b[K" for _ in range(height)) + "\x1b8\x1b[0m\x1b[?25h")
             out.flush()
 
-    def _loop(self, variant: Variant | None, columns: int, height: int) -> bool:
-        start = self.clock()
-        pad = " " * ((columns - variant.width) // 2) if variant else ""
-        stream = self._frames(variant)
-        frame_seconds = float(1 / variant.fps) if variant else BLINK_SECONDS / 4
-        lines: list[str] = []
-        due = start
+    def _loop(self, height: int) -> bool:
+        """Frames and the text in the reserved area. The window is read before every frame: a frame wider than it
+        is not drawn (the text stays alone), and each pass of the animation takes the size anew for the window."""
+        start = due = self.clock()
+        variant, stream = None, iter(())
+        animated = height > 1
         while True:
-            if variant:
-                cells, colors = next(stream)
-                lines = [pad + row for row in self._rows(variant, cells, colors)] + [""]
+            columns = shutil.get_terminal_size((80, 24))[0]
+            frame = None
+            if animated:
+                if variant is not None and variant.width > columns:
+                    variant, stream = None, iter(())
+                frame = next(stream, None)
+                if frame is None:  # the first frame, or a pass over: the size for the window as it is now
+                    variant = self._variant(columns, height - 2)
+                    stream = frames(self.animation, variant) if variant else iter(())
+                    frame = next(stream, None)
+            if frame is not None:
+                pad = " " * ((columns - variant.width) // 2)
+                lines = [pad + row for row in self._rows(variant, *frame)] + [""]
+            else:
+                lines = [""] * (height - 1)
+            frame_seconds = float(1 / variant.fps) if frame is not None else BLINK_SECONDS / 4
             shown = int((self.clock() - start) / BLINK_SECONDS) % 2 == 0
             text = (TEXT.center(columns).rstrip() if shown else "").replace(TEXT, f"\x1b[1;97m{TEXT}\x1b[0m")
             self.out.write("\x1b8" + "\r\n".join(f"{line}\x1b[0m\x1b[K" for line in [*lines, text]))
@@ -133,10 +145,6 @@ class Finale:
             key = self.keys.read(max(due - self.clock(), 0))
             if key is not None:
                 return key != CTRL_C
-
-    def _frames(self, variant: Variant | None):
-        while variant:
-            yield from frames(self.animation, variant)
 
     @staticmethod
     def _rows(variant: Variant, cells: bytes, colors: bytes) -> list[str]:

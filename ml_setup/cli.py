@@ -179,7 +179,8 @@ class SetupCommand:
         return None
 
     def _terminal(self) -> bool:
-        return isinstance(self.prompter, ConsolePrompter) and not self.options.yes and sys.stdin.isatty()
+        return (isinstance(self.prompter, ConsolePrompter) and not self.options.yes and sys.stdin.isatty()
+                and sys.stdout.isatty())
 
     def _open_harness(self, argv: list[str]) -> None:
         """The agent's session in this terminal, in the home folder; the wizard waits for it to end."""
