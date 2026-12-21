@@ -146,7 +146,7 @@ Existing profiles keep their Claude Code mode and start Codex in classic.
 | Claude Code | Phase hooks, StateM, edit and review gates, task-pane and bg-watch | Plan mode, task list, review and permissions from `native/settings.json`. See [the Claude Code comparison](native/README.md). |
 
 Both agents should write the full plan in chat before each approval and offer **Approve** and **Reject**.
-If a form is unavailable, reply `approve plan` or `reject plan`. Classic checks approval through hooks.
+If the client cannot record a form answer against the plan, reply `approve plan` or `reject plan`. Classic checks approval through hooks.
 Native relies on the agent following the instructions. Shared StateM files under `~/.claude` do not require Claude Code.
 
 Codex native removes the core classic hooks and adds `rules/ml-setup.rules` under the Codex home.

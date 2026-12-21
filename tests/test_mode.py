@@ -476,7 +476,6 @@ class ModeCommandTest(InstallerBase):
     def test_codex_switch_recovers_and_restores_foreign_files(self):
         policy = self.home / ".codex/rules/ml-setup.rules"
         policy.parent.mkdir(parents=True)
-        policy.write_text("# existing policy")
         self.setup(self.profile(["codex"], workplace=True))
         write = Journal.write_text
 
@@ -493,8 +492,32 @@ class ModeCommandTest(InstallerBase):
         self.assertIn("prefix_rule", policy.read_text())
         self.ledger = Ledger.load(self.layout.config_dir)
         self.uninstall()
-        self.assertEqual(policy.read_text(), "# existing policy")
+        self.assertFalse(policy.exists())
         self.assertFalse((self.home / ".codex/skills/mode").exists())
+
+    def test_codex_native_keeps_custom_denials(self):
+        self.setup(self.profile(["codex"], workplace=False))
+        self.assertEqual(self.mode("native"), 0)
+        policy = self.home / ".codex/rules/ml-setup.rules"
+        custom = policy.read_text() + 'prefix_rule(pattern = ["custom"], decision = "forbidden")'
+        policy.write_text(custom)
+        self.assertNotEqual(self.mode("native"), 0)
+        self.assertEqual(policy.read_text(), custom)
+        self.assertEqual(self.mode("classic"), 0)
+        self.assertNotEqual(self.mode("native"), 0)
+        self.assertEqual(Profile.load(self.layout.config_dir).codex_mode, "classic")
+        self.assertEqual(policy.read_text(), custom)
+
+    def test_status_reports_an_incomplete_switch_until_the_retry(self):
+        self.setup(self.profile(["codex"], workplace=False))
+        self.assertEqual(self.mode("native"), 0)
+        with mock.patch.object(Journal, "write_text", side_effect=KeyboardInterrupt):
+            self.assertNotEqual(self.mode("classic"), 0)
+        with mock.patch.object(cli.ConsolePrompter, "show") as show:
+            self.assertNotEqual(cli.main(["status"]), 0)
+            self.assertIn("mode classic --agent codex", str(show.call_args_list))
+            self.assertEqual(self.mode("classic"), 0)
+            self.assertEqual(cli.main(["status"]), 0)
 
     def test_old_profile_keeps_claude_mode_and_defaults_codex_to_classic(self):
         self.setup(dataclasses.replace(self.profile(["claude", "codex"], workplace=False), mode="native"))

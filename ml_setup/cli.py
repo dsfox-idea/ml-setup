@@ -195,6 +195,11 @@ class SetupCommand:
             self.prompter.show(tr("Сетап на этой машине еще не ставился."))
             return 1
         environment = Environment.detect(self.layout, self.runner)
+        if self.ledger.pending_modes:
+            for agent, target in self.ledger.pending_modes.items():
+                self.prompter.show(tr("Переключение не завершено. Повтори команду mode {mode} --agent {agent}.",
+                                      mode=target, agent=agent))
+            return EXIT_STOPPED
         wizard = Wizard(environment, self.prompter, McpCatalog(), self.previous)
         self.prompter.show(wizard.summary(self.previous))
         installer = Installer(environment, self.runner, self.prompter, self.ledger)
@@ -237,13 +242,18 @@ class SetupCommand:
             self.prompter.show(tr("Пакет обновлен после последней установки: сначала запусти setup.sh, потом mode."))
             return 1
         if agent == "codex":
+            if target == "native":
+                installer.check_policy()
             profile.codex_mode = target
         else:
             profile.mode = target
         if not self.runner.dry_run:
+            self.ledger.pending_modes[agent] = target
+            installer.journal.save()
             profile.save(self.layout.config_dir)
         try:
             changes = installer.switch(profile, stack, agent)
+            self.ledger.pending_modes.pop(agent, None)
         finally:
             installer.journal.save()
         if self.runner.dry_run:

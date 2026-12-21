@@ -4,7 +4,7 @@ of a working copy.
 Events:
 - PostToolUse AskUserQuestion (Claude) / request_user_input (Codex): the answer "Утвердить" / "Approve" to a question
   headed "План" / "Plan" records one approval of plan.md and spec.md of the StateM run: the person approves once.
-- UserPromptSubmit: the person's own message that starts with "утверждаю план" / "approve plan" does the same; a
+- UserPromptSubmit: the person's own exact message "утверждаю план" / "approve plan" does the same; a
   question form is not offered in every Codex mode.
 - PreToolUse Edit/Write/NotebookEdit (Claude) / apply_patch (Codex): editing a file inside a git or workplace working
   copy needs the approval of the active run with both files unchanged since, or the agent's recorded statement that
@@ -30,10 +30,8 @@ from task_run import ProjectState, TaskRun  # noqa: E402
 
 # The question header and the answer that approve, in either language (a form may be asked in either).
 HEADERS = tuple(word.casefold() for word in both("План"))
-APPROVE_WORDS = tuple(word.casefold() for word in both("Утверждаю"))
-APPROVE_LABELS = frozenset(word.casefold() for word in both("Утвердить"))
-PROMPT = re.compile(r"^\s*(?:" + "|".join(map(re.escape, APPROVE_WORDS)) + r")d?\s+(?:" + "|".join(map(re.escape, HEADERS)) + r")(?!\w)",
-                    re.IGNORECASE)
+APPROVE_LABELS = frozenset(word.casefold() for word in (*both("Утверждаю"), *both("Утвердить")))
+APPROVE_MESSAGES = both("утверждаю план")
 PATCH_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$", re.MULTILINE)
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"}
 QUESTION_TOOLS = {"AskUserQuestion", "request_user_input"}
@@ -47,7 +45,7 @@ def approval_header(header: str) -> bool:
 def approves(answer: str) -> bool:
     """Only the approving option itself: a free answer that starts with it may approve a part and ask to change the rest."""
     label = re.sub(r"\s*\(recommended\)\s*$", "", answer.strip(), flags=re.IGNORECASE)  # the form's own mark only
-    return label.casefold() in APPROVE_WORDS or label.casefold() in APPROVE_LABELS
+    return label.casefold() in APPROVE_LABELS
 
 
 def _loaded(value):
@@ -184,13 +182,8 @@ def decide(payload: dict) -> dict | None:
     tool = payload.get("tool_name") or ""
     if event == "UserPromptSubmit":
         prompt = str(payload.get("prompt") or "").strip()
-        if PROMPT.match(prompt):
+        if prompt.casefold() in APPROVE_MESSAGES:
             return {"systemMessage": record(TaskRun.active(cwd), "message")}
-        # Some clients deliver the selected label as a separate user turn.
-        if prompt.casefold() in APPROVE_LABELS:
-            run = TaskRun.active(cwd)
-            if run and run.awaiting_plan():
-                return {"systemMessage": record(run, "message")}
         return None
     if event == "PostToolUse" and tool in QUESTION_TOOLS:
         notes = []

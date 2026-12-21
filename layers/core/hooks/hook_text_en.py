@@ -9,6 +9,7 @@ ENGLISH = {
     "План": "Plan",
     "Утверждаю": "Approve",
     "Утвердить": "Approve",
+    "утверждаю план": "approve plan",
     'план и ТЗ утверждены человеком':
         'the plan and the spec approved by the person',
     'утверждение плана не записано: нет активного запуска StateM (statem start ~/.claude/statem/dev-task.yaml --run-id <задача>)':

@@ -209,6 +209,7 @@ class Installer:
             raise
         if not self.runner.dry_run:
             self.ledger.package = package_digest(stack)
+            self.ledger.pending_modes.clear()
         return results
 
     def _installing(self, action) -> list[str]:
@@ -683,6 +684,11 @@ class Installer:
 
     def _policy_path(self) -> Path:
         return self.layout.codex_dir / "rules/ml-setup.rules"
+
+    def check_policy(self) -> None:
+        path = self._policy_path()
+        if path.exists() and path.read_bytes() != (NATIVE / "codex.rules").read_bytes():
+            raise ValueError(tr("В {path} есть свои правила. Перенеси их в отдельный файл .rules и повтори команду.", path=path))
 
     def switch(self, profile: Profile, stack: LayerStack, agent: str = "claude") -> list[str]:
         """Change only the selected agent's mode, retaining unrelated settings."""
