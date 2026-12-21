@@ -246,17 +246,26 @@ def stated_reason(store: "ReceiptStore", head: str) -> str:
 
 
 class ReviewerChoice:
-    """One Codex with the setup's checklist when Codex is installed and signed in, otherwise a fresh headless Claude
-    with the same checklist.
+    """The reviewer comes from the other harness than the one that wrote the code, when that one is there: a command
+    run by Codex (CODEX_THREAD_ID without CLAUDECODE) is reviewed by a fresh headless Claude; one run by Claude Code,
+    or by an unknown author (a person's terminal, one harness inside the other), by Codex when it is installed and
+    signed in. Either way the other one reviews when the first is missing, with the same checklist.
 
     A reviewer that fails during the review is an error to retry, never a silent switch to the other one. Only a used-up
     limit hands the review over, and the person is told (`run`)."""
 
     @staticmethod
-    def make(workdir: Path, repository: "Repository | None" = None, diff_base: str | None = None):
+    def codex_wrote() -> bool:
+        return bool(os.environ.get("CODEX_THREAD_ID")) and not os.environ.get("CLAUDECODE")
+
+    @classmethod
+    def make(cls, workdir: Path, repository: "Repository | None" = None, diff_base: str | None = None):
+        claude = shutil.which("claude")
+        if claude and cls.codex_wrote():
+            return ClaudeReviewer(workdir)
         if CodexReviewer.available():
             return CodexReviewer(workdir, ReviewPrompt.from_checklist())
-        if shutil.which("claude"):
+        if claude:
             return ClaudeReviewer(workdir)
         raise EvidenceError("no reviewer: Codex is not installed or not signed in (codex login), and claude is not on PATH")
 
@@ -684,7 +693,7 @@ class EvidenceCommands:
                                        reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
 
         reviewer, (answer, folder, left, known), switched = ReviewerChoice.run(reviewer, workdir, attempt)
-        if switched and isinstance(reviewer, ClaudeReviewer) and SandboxSupport.claude():
+        if (switched or ReviewerChoice.codex_wrote()) and isinstance(reviewer, ClaudeReviewer) and SandboxSupport.claude():
             # Codex would have run their proofs: unproven here, they block until fixed or disputed.
             unproven = [item for item in answer["findings"] if item["priority"] in BLOCKING and not item.get("confirmed")]
             for item in unproven:

@@ -1612,6 +1612,16 @@ class PublishTest(HermeticTest):
         self.output = out.getvalue()
         return code
 
+    def test_claude_without_its_sandbox_on_codex_code_blocks_on_unproven_blockers(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        found = ({"completed": True, "summary": "bad", "findings": [finding("P1", title="division by zero")]}, 0)
+        with mock.patch.dict(os.environ, {"CODEX_THREAD_ID": "t"}), \
+                mock.patch.object(review_common.SandboxSupport, "claude", return_value="no sandbox"), \
+                mock.patch.object(review_common.HeadlessClaude, "ask", lambda *args, **kwargs: found), \
+                mock.patch.object(review_evidence.ReviewerChoice, "make", lambda *args, **kwargs: review_common.ClaudeReviewer(self.work)):
+            self.assertNotEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.published, [], "an unproven P1 of Claude without its sandbox is no reason to publish")
+
     def test_a_change_with_its_test_and_a_clean_review_is_published(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         self.answers.append({"completed": True, "summary": "ok", "findings": [finding("P2", title="a nicety")]})
