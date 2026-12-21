@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# A release: the suites run in the Windows VM on origin/main's commit, and only when they pass is the commit tagged
+# vX.Y.Z and the tag pushed. The setup scripts install the newest such tag.
+#
+#   .githooks/release vX.Y.Z
+#
+# The VM is VERIFY_WINDOWS or `git config verify.windows` (<user>@<host>), as for windows-check.
+set -euo pipefail
+
+say() { printf '%s\n' "release: $*" >&2; }
+
+version=${1:-}
+[[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { say "usage: .githooks/release vX.Y.Z"; exit 2; }
+repository=$(git rev-parse --show-toplevel)
+cd "$repository"
+git fetch --quiet --tags origin || { say "could not fetch origin"; exit 1; }
+if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+  say "$version exists"
+  exit 1
+fi
+latest=$(git tag -l 'v[0-9]*' --sort=-v:refname | head -n 1)
+if [[ -n "$latest" && "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)" != "$version" ]]; then
+  say "$version is not newer than $latest"
+  exit 1
+fi
+[[ -z "$(git status --porcelain)" ]] || { say "the working copy has changes: commit or put them aside first"; exit 1; }
+commit=$(git rev-parse HEAD)
+[[ "$commit" == "$(git rev-parse origin/main)" ]] || { say "HEAD is not origin/main: release the commit main has"; exit 1; }
+VERIFY_WINDOWS=${VERIFY_WINDOWS:-$(git config --get verify.windows || true)}
+[[ -n "$VERIFY_WINDOWS" ]] || { say "no Windows VM: set VERIFY_WINDOWS or git config verify.windows <user>@<host>"; exit 1; }
+export VERIFY_WINDOWS
+
+say "the suites run in the Windows VM on ${commit:0:10}; this takes about ten minutes"
+"$repository/.githooks/windows-check" --run "$commit" || true
+if ! "$repository/.githooks/windows-check" --passed "$commit"; then
+  say "no tag: the Windows suites did not pass on ${commit:0:10} (the status \"windows\" on GitHub says why; log in /tmp/verify-ml-setup)"
+  exit 1
+fi
+git tag -a "$version" -m "$version" "$commit"
+git push origin "refs/tags/$version"
+say "$version is on origin: the setup scripts install it"

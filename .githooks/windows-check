@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# The Windows check of a pushed commit, in the background: the push does not wait for the VM. The run puts the suites
-# through the Windows VM (windows.sh unit) and sets the commit status "windows" on GitHub, which main requires before
-# a merge.
+# The Windows check of a commit: the run puts the suites through the Windows VM (windows.sh unit) and sets the commit
+# status "windows" on GitHub. The suites run for a release (.githooks/release); a push only marks its commits (--skip),
+# since main requires the status before a merge.
 #
 #   .githooks/windows-check <commit>                               check it in the background and return
-#   .githooks/windows-check --skip <commit>                        in the background: success, nothing to check
+#   .githooks/windows-check --run <commit>                         check it now, waiting for the result
+#   .githooks/windows-check --passed <commit>                      exit 0 when a run passed on the commit
+#   .githooks/windows-check --skip <commit>                        in the background: success, nothing run
 #   .githooks/windows-check --status <commit> <state> <description>  set the status now
 #
 # The pre-push hook calls it before the commit reaches GitHub, which takes no status for a commit it does not have:
@@ -127,9 +129,13 @@ background() {  # background <mode> <commit>: GitHub must be in reach now, so th
 case "${1:-}" in
   --status) status "${2:?commit}" "${3:?state}" "${4:?description}" ;;
   --skip) background --skip-run "${2:?commit}" || true ;;
-  --skip-run) arrived "${2:?commit}" && status "$2" success "Does not touch what differs on Windows" ;;
+  --skip-run) arrived "${2:?commit}" && status "$2" success "Windows suites run for a release tag" ;;
+  --passed)  # the newest result of a run in the VM, past the marks of pushes and the pending ones, is a pass
+    latest=$(gh api --paginate "repos/$(repository_slug)/commits/${2:?commit}/statuses" \
+      --jq '.[] | select(.context == "windows" and .state != "pending" and .description != "Windows suites run for a release tag") | "\(.state) \(.description)"' 2>/dev/null | head -n 1)
+    [[ "$latest" == "success The suites pass on Windows" ]] ;;
   --run) run "${2:?commit}" ;;
-  ""|-*) printf '%s\n' "usage: windows-check <commit> | --skip <commit> | --status <commit> <state> <description>" >&2; exit 2 ;;
+  ""|-*) printf '%s\n' "usage: windows-check <commit> | --run <commit> | --passed <commit> | --skip <commit> | --status <commit> <state> <description>" >&2; exit 2 ;;
   *)
     commit=$(git rev-parse --verify "$1^{commit}") || exit 2
     background --run "$commit" || exit 0

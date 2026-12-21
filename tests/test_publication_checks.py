@@ -136,6 +136,10 @@ FAKE_GH = """#!/bin/bash
 [[ -n "${FAKE_GH_POST_FAIL:-}" && "$*" == "api -X POST"* ]] && exit 1
 case "$*" in
   "repo view"*) echo o/r ;;
+  "api --paginate repos/o/r/commits/"*"/statuses"*)  # newest first, as GitHub lists them; the --jq filter applied
+    commit=${3#repos/o/r/commits/}; commit=${commit%/statuses}
+    grep "^$commit " "{log}" 2>/dev/null | sed '1!G;h;$!d' | cut -d' ' -f2- \
+      | grep -v -e '^pending ' -e '^success Windows suites run for a release tag$' ;;
   "api -X POST repos/o/r/statuses/"*)
     commit=${4#repos/o/r/statuses/}
     for argument in "$@"; do
@@ -157,9 +161,10 @@ echo "unit wizard 0"; echo "unit hooks 0"
 
 
 @unittest.skipIf(os.name == "nt", "the hook is a bash script with fake programs")
-class WindowsStepTest(PrePushFixture):
-    """A push that changes hooks, the wizard or the setup scripts starts the suites in the Windows VM in the background
-    and goes on; the commit status "windows" carries the result. Other pushes get a passing status at once."""
+class WindowsFixture(PrePushFixture):
+    """A push never waits for the Windows VM: every pushed commit gets a passing status "windows" at once, and the
+    suites run in the VM only for a release tag (.githooks/release, which runs windows-check). A v-tag reaches GitHub
+    only on a commit with a passing run."""
 
     def setUp(self):
         super().setUp()
@@ -203,6 +208,12 @@ class WindowsStepTest(PrePushFixture):
                                    "PATH": self.path, **self.environment, **environment},
                               capture_output=True, text=True, timeout=120)
 
+    def check(self, *arguments: str, **environment) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(self.repo / ".githooks" / "windows-check"), *arguments], cwd=self.repo,
+                              env={**{key: value for key, value in os.environ.items() if key != "VERIFY_WINDOWS"},
+                                   "PATH": self.path, **self.environment, **environment},
+                              capture_output=True, text=True, timeout=120)
+
     def statuses(self, commit: str) -> list[str]:
         lines = self.gh_log.read_text().splitlines() if self.gh_log.exists() else []
         return [line.split(" ", 2)[1] + " " + line.split(" ", 2)[2] for line in lines if line.startswith(commit)]
@@ -220,38 +231,85 @@ class WindowsStepTest(PrePushFixture):
     def vm_runs(self) -> list[str]:
         return self.vm_log.read_text().splitlines() if self.vm_log.exists() else []
 
-    def test_a_hook_change_is_checked_in_the_background_and_the_push_does_not_wait(self):
+@unittest.skipIf(os.name == "nt", "the hook is a bash script with fake programs")
+class WindowsStepTest(WindowsFixture):
+    def test_a_push_of_any_change_passes_at_once_without_the_vm(self):
         self.change("layers/core/hooks/new_hook.py")
         started = time.time()
         result = self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_VM_SLEEP="3")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertLess(time.time() - started, 3, "the push waited for the VM")
+        self.assertEqual(self.final(self.head), "success Windows suites run for a release tag")
+        self.assertEqual(self.vm_runs(), [])
+        self.assertNotIn("Warning", result.stderr)
+
+    def test_every_pushed_revision_gets_its_own_status(self):
+        self.change("setup.ps1")
+        first = self.head
+        self.git("checkout", "-q", "-b", "docs", self.base)
+        self.change("docs/notes.md")
+        refs = (f"refs/heads/feature {first} refs/heads/feature {self.base}\n"
+                f"refs/heads/docs {self.head} refs/heads/docs {self.base}\n")
+        self.assertEqual(self.push_change(refs=refs).returncode, 0)
+        for commit in (first, self.head):
+            self.assertEqual(self.final(commit), "success Windows suites run for a release tag")
+
+    def test_github_out_of_reach_does_not_stop_the_push(self):
+        self.change("setup.ps1")
+        result = self.push_change(FAKE_GH_FAIL="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_release_tag_goes_only_onto_a_commit_with_a_passing_windows_run(self):
+        self.change("setup.ps1")
+        self.git("tag", "-a", "v0.2.0", "-m", "v0.2.0")
+        tag = self.git("rev-parse", "v0.2.0").strip()
+        refs = f"refs/tags/v0.2.0 {tag} refs/tags/v0.2.0 {'0' * 40}\n"
+        refused = self.push_change(refs=refs)
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertIn(".githooks/release", refused.stderr)
+        self.check("--status", self.head, "success", "Windows suites run for a release tag")
+        self.assertEqual(self.push_change(refs=refs).returncode, 1, "a skipped status is no Windows run")
+        self.check("--run", self.head, VERIFY_WINDOWS="fox@vm")
+        allowed = self.push_change(refs=refs)
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertEqual(self.statuses(self.head)[-1], "success The suites pass on Windows", "the tag push sets no status")
+        self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", FAKE_VM_EXIT="1")
+        self.assertEqual(self.push_change(refs=refs).returncode, 1, "a later failing run wins over an earlier pass")
+
+    # windows-check itself: the release runs it on the commit it tags.
+    def test_a_check_runs_in_the_background_and_sets_the_result(self):
+        self.change("layers/core/hooks/new_hook.py")
+        started = time.time()
+        result = self.check(self.head, VERIFY_WINDOWS="fox@vm", FAKE_VM_SLEEP="3")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLess(time.time() - started, 3)
         self.assertIn("background", result.stderr)
         self.assertEqual(self.final(self.head), "success The suites pass on Windows")
         self.assertEqual(self.statuses(self.head)[:2], ["pending Waiting for the Windows VM", "pending Running the suites in the Windows VM"])
         self.assertEqual(self.vm_runs(), [f"unit {self.head}", f"end {self.head}"])
+        self.assertEqual(self.check("--passed", self.head).returncode, 0)
 
-    def test_failing_windows_suites_fail_the_status_not_the_push(self):
+    def test_failing_windows_suites_fail_the_status(self):
         self.change("ml_setup/x.py")
-        result = self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_VM_EXIT="1")
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", FAKE_VM_EXIT="1")
         self.assertEqual(self.final(self.head), "failure The suites fail on Windows: hooks")
+        self.assertEqual(self.check("--passed", self.head).returncode, 1)
 
     def test_a_vm_that_is_off_is_started_and_one_that_never_answers_is_an_error(self):
         self.change("setup.ps1")
-        self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_SSH="255")
+        self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", FAKE_SSH="255")
         self.assertIn("did not answer", self.final(self.head))
         self.assertEqual(self.open_log.read_text().split(), ["utm://start?name=win-verify"])
         self.change("setup.sh")
-        self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_SSH="255", FAKE_VM_BOOTS="1")
+        self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", FAKE_SSH="255", FAKE_VM_BOOTS="1")
         self.assertEqual(self.final(self.head), "success The suites pass on Windows")
 
     def test_runs_wait_their_turn_on_the_vm_and_each_commit_gets_its_result(self):
         self.change("setup.ps1")
         first = self.head
-        self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_VM_SLEEP="2")
+        self.check(first, VERIFY_WINDOWS="fox@vm", FAKE_VM_SLEEP="2")
         self.change("setup.sh")
-        self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_VM_SLEEP="2")
+        self.check(self.head, VERIFY_WINDOWS="fox@vm", FAKE_VM_SLEEP="2")
         self.assertEqual(self.final(first), "success The suites pass on Windows")
         self.assertEqual(self.final(self.head), "success The suites pass on Windows")
         runs = self.vm_runs()
@@ -259,61 +317,88 @@ class WindowsStepTest(PrePushFixture):
         for start in (0, 2):  # one run ends before the next starts
             self.assertEqual(runs[start].split()[1], runs[start + 1].split()[1], runs)
 
-    def test_a_docs_commit_after_a_windows_change_on_the_branch_is_checked(self):
-        self.change("setup.ps1")
-        self.change("docs/notes.md")
-        self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_VM_EXIT="1")
-        self.assertEqual(self.final(self.head), "failure The suites fail on Windows: hooks")
-
     def test_suites_that_never_started_are_an_error_not_a_failure(self):
         self.change("setup.ps1")
-        self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_VM_LOST="1")
+        self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", FAKE_VM_LOST="1")
         self.assertTrue(self.final(self.head).startswith("error The suites did not start"), self.statuses(self.head))
 
     def test_a_result_github_did_not_take_is_said_in_the_notification(self):
         self.change("setup.ps1")
-        self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_GH_POST_FAIL="1")
-        notes = self.temp / "notes.log"
-        deadline = time.time() + 30
-        while not (notes.exists() and notes.read_text()) and time.time() < deadline:
-            time.sleep(0.2)
-        self.assertIn("did not reach GitHub", notes.read_text())
+        self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", FAKE_GH_POST_FAIL="1")
+        self.assertIn("did not reach GitHub", (self.temp / "notes.log").read_text())
 
-    def test_without_a_vm_it_warns_and_sets_no_status(self):
-        self.change("setup.ps1")
-        result = self.push_change()
+
+@unittest.skipIf(os.name == "nt", "the release is a bash script with fake programs")
+class ReleaseTest(WindowsFixture):
+    """.githooks/release vX.Y.Z tags origin/main's commit and pushes the tag only after the suites pass in the VM."""
+
+    def setUp(self):
+        super().setUp()
+        self.origin = self.temp / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(self.origin)], check=True, timeout=60)
+        self.git("config", "user.name", "T")  # the release tags with the clone's identity
+        self.git("config", "user.email", "t@example.org")
+        self.git("remote", "add", "origin", str(self.origin))
+        self.git("push", "-q", "origin", "HEAD:refs/heads/main")
+        self.git("fetch", "-q", "origin")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+    def release(self, version: str = "v0.2.0", **environment) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(self.repo / ".githooks" / "release"), version], cwd=self.repo,
+                              env={**{key: value for key, value in os.environ.items() if key != "VERIFY_WINDOWS"},
+                                   "PATH": self.path, **self.environment, **environment},
+                              capture_output=True, text=True, timeout=120)
+
+    def remote_tags(self) -> list[str]:
+        return subprocess.run(["git", f"--git-dir={self.origin}", "tag"], capture_output=True, text=True, check=True,
+                              timeout=60).stdout.split()
+
+    def test_passing_suites_tag_the_commit_and_push_the_tag(self):
+        result = self.release(VERIFY_WINDOWS="fox@vm")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Warning", result.stderr)
-        time.sleep(1)
-        self.assertEqual(self.statuses(self.head), [])
+        self.assertEqual(self.remote_tags(), ["v0.2.0"])
+        self.assertEqual(self.git("rev-parse", "v0.2.0^{commit}").strip(), self.head)
+        self.assertEqual(self.git("cat-file", "-t", "v0.2.0").strip(), "tag", "an annotated tag")
+        self.assertEqual(self.vm_runs(), [f"unit {self.head}", f"end {self.head}"])
+
+    def test_failing_suites_leave_no_tag(self):
+        result = self.release(VERIFY_WINDOWS="fox@vm", FAKE_VM_EXIT="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("no tag", result.stderr)
+        self.assertEqual((self.git("tag").split(), self.remote_tags()), ([], []))
+
+    def test_an_earlier_pass_does_not_count_when_the_release_run_fails(self):
+        self.check("--run", self.head, VERIFY_WINDOWS="fox@vm")
+        result = self.release(VERIFY_WINDOWS="fox@vm", FAKE_VM_EXIT="1")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.remote_tags(), [])
+
+    def test_refusals_before_the_vm(self):
+        cases = {"0.2": "usage", "v0.2.0-rc1": "usage"}
+        for version, said in cases.items():
+            with self.subTest(version=version):
+                result = self.release(version, VERIFY_WINDOWS="fox@vm")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(said, result.stderr)
+        self.assertIn("no Windows VM", self.release().stderr)
+        self.git("tag", "-a", "v0.3.0", "-m", "v0.3.0")
+        self.git("push", "-q", "origin", "v0.3.0")
+        self.assertIn("not newer than v0.3.0", self.release("v0.2.0", VERIFY_WINDOWS="fox@vm").stderr)
+        self.assertIn("exists", self.release("v0.3.0", VERIFY_WINDOWS="fox@vm").stderr)
+        (self.repo / "dirty.txt").write_text("x\n")
+        self.assertIn("changes", self.release("v0.4.0", VERIFY_WINDOWS="fox@vm").stderr)
+        (self.repo / "dirty.txt").unlink()
+        self.change("docs/local.md")  # a commit origin/main does not have
+        self.assertIn("origin/main", self.release("v0.4.0", VERIFY_WINDOWS="fox@vm").stderr)
         self.assertEqual(self.vm_runs(), [])
+        self.assertEqual(self.remote_tags(), ["v0.3.0"])
 
-    def test_github_out_of_reach_does_not_stop_the_push(self):
-        self.change("setup.ps1")
-        result = self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_GH_FAIL="1")
+    def test_versions_compare_by_number(self):
+        self.git("tag", "-a", "v0.9.0", "-m", "v0.9.0")
+        self.git("push", "-q", "origin", "v0.9.0")
+        result = self.release("v0.10.0", VERIFY_WINDOWS="fox@vm")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("gh does not see the GitHub repository", result.stderr)
-        self.assertNotIn("checked in the background", result.stderr)
-
-    def test_other_changes_pass_at_once_without_the_vm(self):
-        self.change("docs/notes.md")
-        result = self.push_change(VERIFY_WINDOWS="fox@vm")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.final(self.head), "success Does not touch what differs on Windows")
-        self.assertEqual(self.vm_runs(), [])
-        self.assertNotIn("Warning", result.stderr)
-
-    def test_every_pushed_revision_gets_its_own_status(self):
-        self.change("setup.ps1")
-        windows_change = self.head
-        self.git("checkout", "-q", "-b", "docs", self.base)
-        self.change("docs/notes.md")
-        refs = (f"refs/heads/feature {windows_change} refs/heads/feature {self.base}\n"
-                f"refs/heads/docs {self.head} refs/heads/docs {self.base}\n")
-        result = self.push_change(refs=refs, VERIFY_WINDOWS="fox@vm", FAKE_VM_EXIT="1")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.final(windows_change), "failure The suites fail on Windows: hooks")
-        self.assertEqual(self.final(self.head), "success Does not touch what differs on Windows")
+        self.assertEqual(sorted(self.remote_tags()), ["v0.10.0", "v0.9.0"])
 
 
 if __name__ == "__main__":
