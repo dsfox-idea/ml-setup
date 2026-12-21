@@ -662,6 +662,22 @@ class ReviewerTest(HermeticTest):
             with self.assertRaises(review_evidence.EvidenceError):
                 review_evidence.ReviewerChoice.make(Path("/tmp"))
 
+    def test_the_reviewer_comes_from_the_other_harness_than_the_author(self):
+        which = {"claude": "/usr/bin/claude"}
+        cases = (({"CODEX_THREAD_ID": "t"}, True, review_common.ClaudeReviewer),
+                 ({"CLAUDECODE": "1"}, True, review_common.CodexReviewer),
+                 ({"CODEX_THREAD_ID": "t", "CLAUDECODE": "1"}, True, review_common.CodexReviewer),
+                 ({}, True, review_common.CodexReviewer),
+                 ({"CODEX_THREAD_ID": "t"}, False, review_common.CodexReviewer))
+        with mock.patch.object(review_evidence.shutil, "which", lambda name: which.get(name)), \
+                mock.patch.object(review_common.CodexReviewer, "available", return_value=True):
+            for env, has_claude, expected in cases:
+                with self.subTest(env=env, has_claude=has_claude), mock.patch.dict(os.environ, env):
+                    which["claude"] = "/usr/bin/claude" if has_claude else None
+                    reviewer = review_evidence.ReviewerChoice.make(Path("/tmp"))
+                    self.assertIsInstance(reviewer, expected)
+                    self.assertEqual(reviewer.prompt.checklist, review_common.ReviewPrompt.from_checklist().checklist)
+
     def test_after_a_limit_the_other_reviewer_takes_over(self):
         which = {"claude": "/usr/bin/claude"}
         with mock.patch.object(review_evidence.shutil, "which", lambda name: which.get(name)), \

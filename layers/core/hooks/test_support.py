@@ -31,7 +31,7 @@ HOME_VARIABLES = ("HOME", "USERPROFILE")
 FOLDER_VARIABLES = {"APPDATA": "AppData/Roaming", "LOCALAPPDATA": "AppData/Local", "XDG_CONFIG_HOME": ".config",
                     "XDG_DATA_HOME": ".local/share", "XDG_STATE_HOME": ".local/state", "XDG_CACHE_HOME": ".cache",
                     "CODEX_HOME": ".codex"}
-INHERITED = ("REVIEW_CHILD", "CLAUDE_CODE_ENTRYPOINT", "CLAUDECODE", "STATEM_STATE_DIR", "STATEM_RUN_ID")
+INHERITED = ("REVIEW_CHILD", "CLAUDE_CODE_ENTRYPOINT", "CLAUDECODE", "CODEX_THREAD_ID", "STATEM_STATE_DIR", "STATEM_RUN_ID")
 
 
 class HermeticTest(unittest.TestCase):
