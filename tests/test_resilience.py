@@ -577,19 +577,28 @@ class DoctorTest(HermeticTest):
 
     ANSWERS = {"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", "github": "skip", "optional_mcp": []}
 
-    def run_cli(self, home: Path, terminal: bool = False, environment=None) -> tuple[int, FaultyRunner, str]:
+    def run_cli(self, home: Path, terminal: bool = False, environment=None, key: bool = True) -> tuple[int, FaultyRunner, str]:
         from ml_setup import cli
         answers_file = home / "answers.json"
         answers_file.write_text(json.dumps(self.ANSWERS), encoding="utf-8")
         environment = environment or InstallerBase.environment(mock.Mock(layout=OsLayout(home, "linux")))
         runner = FaultyRunner(home)
         shown = []
-        self.sessions = []
-        sessions = self.sessions
+        self.sessions, self.finales = [], []
+        sessions, finales = self.sessions, self.finales
+
+        class Finale:  # the finale under the report: a key pressed (True) or Ctrl+C (False)
+            def __init__(self, animation):
+                finales.append(animation)
+
+            def run(self):
+                return key
 
         class Session:
             def __init__(self, argv, **kwargs):
                 sessions.append(list(argv))
+                self.cwd = kwargs.get("cwd")
+                assert self.cwd == home, self.cwd
 
             def wait(self):
                 return 0
@@ -599,6 +608,7 @@ class DoctorTest(HermeticTest):
                 mock.patch.object(cli, "CommandRunner", lambda dry_run=False: runner), \
                 mock.patch.object(cli.SetupCommand, "_terminal", lambda self: terminal), \
                 mock.patch.object(cli.subprocess, "Popen", Session), \
+                mock.patch.object(cli, "Finale", Finale), \
                 mock.patch("ml_setup.toolchain.shutil.which",
                            lambda name, path=None: "/usr/bin/github-mcp-server" if name == "github-mcp-server" else None), \
                 mock.patch("builtins.print", lambda *args, **kwargs: shown.append(" ".join(map(str, args)))):
@@ -614,10 +624,36 @@ class DoctorTest(HermeticTest):
             code, runner, output = self.run_cli(home, terminal=True)
             self.assertEqual(code, EXIT_DONE)
             self.assertEqual(self.doctor_runs(runner), 1)
-            self.assertIn("Сейчас откроется Claude Code с /doctor", output)
+            self.assertIn("После нажатия клавиши откроется Claude Code с /doctor", output)
             code, runner, output = self.run_cli(home, terminal=True)
             self.assertEqual(self.doctor_runs(runner), 0)
             self.assertNotIn("/doctor", output)
+            self.assertEqual([argv[1:] for argv in self.sessions], [[]], "a rerun opens the agent without /doctor")
+
+    def test_ctrl_c_in_the_finale_opens_no_agent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            code, _runner, _output = self.run_cli(Path(directory), terminal=True, key=False)
+            self.assertEqual(code, EXIT_DONE)
+            self.assertEqual((len(self.finales), self.sessions), (1, []))
+
+    def test_without_a_terminal_there_is_no_finale(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.run_cli(Path(directory), terminal=False)
+            self.assertEqual((self.finales, self.sessions), ([], []))
+
+    def test_codex_opens_when_claude_cannot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            environment = InstallerBase.environment(mock.Mock(layout=OsLayout(home, "linux")))
+            environment.claude = dataclasses.replace(environment.claude, logged_in=False)
+            previous = self.ANSWERS
+            self.ANSWERS = {**previous, "agents": ["claude", "codex"]}
+            try:
+                self.run_cli(home, terminal=True, environment=environment)
+            finally:
+                self.ANSWERS = previous
+            self.assertEqual([Path(argv[0]).name for argv in self.sessions], ["codex"])
+            self.assertEqual(self.sessions[0][1:], [])
 
     def test_doctor_does_not_come_back_after_a_stopped_update(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -638,8 +674,14 @@ class DoctorTest(HermeticTest):
                                              (ConsolePrompter(), False, False, False), (AnswersPrompter({}), False, True, False)):
             with self.subTest(prompter=type(prompter).__name__, yes=yes, tty=tty):
                 command.prompter, command.options = prompter, mock.Mock(yes=yes)
-                with mock.patch.object(cli.sys.stdin, "isatty", return_value=tty):
+                with mock.patch.object(cli.sys.stdin, "isatty", return_value=tty), \
+                        mock.patch.object(cli.sys.stdout, "isatty", return_value=True):
                     self.assertEqual(command._terminal(), expected)
+        # Output to a file or a pipe: no finale there, even with a terminal on stdin.
+        command.prompter, command.options = ConsolePrompter(), mock.Mock(yes=False)
+        with mock.patch.object(cli.sys.stdin, "isatty", return_value=True), \
+                mock.patch.object(cli.sys.stdout, "isatty", return_value=False):
+            self.assertFalse(command._terminal())
 
     def test_without_a_claude_sign_in_the_report_asks_for_doctor(self):
         with tempfile.TemporaryDirectory() as directory:

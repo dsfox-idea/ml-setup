@@ -3,8 +3,8 @@ every Russian text of ml_setup here, with the same {fields}."""
 
 ENGLISH = {
     # cli
-    "\nОткрываю Claude Code с /doctor. Выход из сессии — /exit или Ctrl+D.":
-        "\nOpening Claude Code with /doctor. Leave the session with /exit or Ctrl+D.",
+    "После нажатия клавиши откроется Claude Code с /doctor": "Claude Code opens with /doctor once you press a key",
+    "Агент не запустился; запусти сам: {command}": "The agent did not start; run it yourself: {command}",
     "Сетап убран.": "The setup is removed.",
     " на шаге «{step}»": " at the step \"{step}\"",
     "Прошлый запуск не дошел до конца{where}: сделанное сохранено, продолжаю. Ничего не меняй — Enter.":
@@ -42,12 +42,10 @@ ENGLISH = {
     ": разовая проверка установки и чистка лишнего (неиспользуемые MCP, плагины, скиллы, дубли в инструкциях)":
         ": a one-time check of the installation and cleanup of what is not needed (unused MCP servers, plugins, "
         "skills, duplicates in the instructions)",
-    "Claude Code не запустился; запусти сам: claude /doctor": "Claude Code did not start; run it yourself: claude /doctor",
     "Ручные правки сетапа:\n  ": "Changes made to the setup by hand:\n  ",
     "Убрать сетап: правила, хуки, настройки, MCP и плагины, которые ставил визард? Твои файлы и правки останутся.":
         "Remove the setup: the rules, hooks, settings, MCP servers and plugins the wizard installed? "
         "Your own files and edits stay.",
-    "Сейчас откроется Claude Code с /doctor": "Claude Code opens now with /doctor",
     "Запусти Claude Code и набери /doctor": "Start Claude Code and type /doctor",
     "нет": "none",
     # detect
