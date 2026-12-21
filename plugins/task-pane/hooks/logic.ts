@@ -1,8 +1,10 @@
 import type { Clock, StatemRun, Step, StepStatus, Tracker } from '../types'
 
 export const STATUSES: readonly StepStatus[] = ['pending', 'in_progress', 'done', 'blocked', 'skipped']
-// Tool calls without a change of the list before Claude is reminded of it.
+// Tool calls without a change of the list before Claude is reminded of it, once a file was edited or a commit made.
 export const REMIND_AFTER = 15
+// Tools that edit files: work after which a step may have finished.
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'apply_patch'])
 const MAX_TITLE = 120
 
 type Loose = Record<string, unknown>
@@ -243,24 +245,33 @@ export class StatemProbe {
 export class Nudge {
   static readonly GIT_OPTIONS_WITH_VALUE = ['-C', '-c', '--git-dir', '--work-tree', '--namespace']
 
-  /** Whether the line runs a command after which a step has often just finished. */
+  /** Whether the line runs a StateM step or publishes a PR: a step has often just finished. */
   static milestone(command: string): boolean {
     return ShellWords.commands(command).some(words => {
       const program = words[0]
-      if (program === 'git') {
-        const [sub] = ShellWords.subcommand(words, Nudge.GIT_OPTIONS_WITH_VALUE)
-        return sub === 'commit' || sub === 'push'
-      }
       if (program === 'gh') {
         const [noun, verb] = ShellWords.subcommand(words, ['-R', '--repo'])
         return noun === 'pr' && ['create', 'merge', 'ready'].includes(verb ?? '')
       }
+      const script = words.findIndex(word => word.endsWith('review_evidence.py'))
+      if (script >= 0) return ['publish', 'merge'].includes(words[script + 1] ?? '')
       return program === 'statem' && words[1] === 'goto'
     })
   }
 
+  /** Whether the line makes a commit. */
+  static commits(command: string): boolean {
+    return ShellWords.commands(command).some(words =>
+      words[0] === 'git' && ShellWords.subcommand(words, Nudge.GIT_OPTIONS_WITH_VALUE)[0] === 'commit')
+  }
+
+  /** Whether a tool call did work after which the list may be stale: a file edit or a commit. */
+  static worked(tool: string, command?: string): boolean {
+    return EDIT_TOOLS.has(tool) || (command !== undefined && Nudge.commits(command))
+  }
+
   static initial(): Tracker {
-    return { sinceUpdate: 0, planExited: false }
+    return { sinceUpdate: 0, planExited: false, worked: false }
   }
 
   /** The reminder due after a tool call, if any; `command` is a Bash call's command. */
@@ -271,8 +282,8 @@ export class Nudge {
         : undefined
     }
     if (plan.open.length === 0) return undefined
-    if (command !== undefined && Nudge.milestone(command)) return plan.reminder('A commit, push, PR or StateM step just ran.')
-    if (tracker.sinceUpdate >= REMIND_AFTER) return plan.reminder(`The list has not changed for ${tracker.sinceUpdate} tool calls.`)
+    if (command !== undefined && Nudge.milestone(command)) return plan.reminder('A StateM step or a PR publication just ran.')
+    if (tracker.worked && tracker.sinceUpdate >= REMIND_AFTER) return plan.reminder(`The list has not changed for ${tracker.sinceUpdate} tool calls.`)
     return undefined
   }
 }

@@ -19,7 +19,7 @@ stronger wording.
 | Before a PR is published: tests on HEAD, a test that fails on the base, an independent review | `review_evidence.py publish`; `test_review_proof.py::PublishTest` |
 | A Bash permission rule has its PowerShell twin: without one Claude Code on Windows turns the PowerShell tool off | `tests/test_mode.py::NativePermissionsTest` |
 | Shell commands are read with `review_common.ShellCommand` only | `layers/core/hooks/test_one_shell_parser.py` |
-| The task-pane list stays current: Claude is reminded after 15 tool calls without a change, after a commit, push, PR or StateM step, and once after an approved plan (BUILD-8) | `plugins/task-pane/hooks/logic.ts` (`Nudge`); `claude plugin test plugins/task-pane` |
+| The task-pane list stays current: Claude is reminded after 15 tool calls without a change once a file was edited or a commit made, after a StateM step or a PR publication, and once after an approved plan; a subagent's calls neither count nor remind (BUILD-8) | `plugins/task-pane/hooks/logic.ts` (`Nudge`); `claude plugin test plugins/task-pane` |
 | No backtick inside a double-quoted interpreter script | `layers/core/hooks/shell_quoting.py` |
 | Every Russian text of the hooks has an English one with the same fields; marks the hooks search for are found in either language | `layers/core/hooks/test_hook_text.py` |
 | `docs/pipeline.html` draws the path of a task: every hook of the core layer, every node of the dev-task runbook, every `review_evidence.py` command and the flow's constants, in Russian and English | `tests/test_pipeline_page.py` |

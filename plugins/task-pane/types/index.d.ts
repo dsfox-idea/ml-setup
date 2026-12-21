@@ -12,6 +12,8 @@ export type Tracker = {
   sinceUpdate: number
   // Plan mode ended and no step list has come since.
   planExited: boolean
+  // A file was edited or a commit made since then: only then can the list be stale.
+  worked: boolean
 }
 
 declare module 'claude-code' {
