@@ -206,6 +206,7 @@ ENGLISH = {
     "\nУже известно — не сообщай это снова:\n{listed}": "\nAlready known: do not report these again:\n{listed}",
     "исправлена после круга {round}, ревьюер ее не видел: {priority} {file} — {title}":
         "fixed after round {round}, not shown to the reviewer: {priority} {file} — {title}",
+    "в наборе нет изменённых тестов: на базе он не запускался": "the suite has no changed tests: it did not run on the base",
     "тесты не прогонялись на коде базы (квитанция старше этой проверки): запусти test снова":
         "the tests did not run on the base's code (the receipt is older than this check): run test again",
     "на ревью Claude не осталось времени ({left} с до срока)": "no time left for the Claude review ({left} s to the deadline)",
