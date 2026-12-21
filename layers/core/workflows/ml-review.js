@@ -10,6 +10,8 @@ export const meta = {
 }
 
 // args: { base?: 'main', spec?: 'path to the task spec or PR description' }
+// Returns { complete, base, findings, refuted }: complete is false when any step did not finish (a skipped agent, an
+// API error) — then the review proves nothing, and ml-publish stops.
 const base = (args && args.base) || 'main'
 const spec = (args && args.spec) || ''
 
@@ -60,9 +62,8 @@ const scope = await agent(
   `there is no origin/${base}). Return that commit, the files the branch changes from it, and a short summary of ` +
   'the change. Read only; change nothing.',
   { phase: 'Scope', schema: SCOPE, effort: 'low' })
-if (!scope || !scope.files.length) {
-  return { base: scope ? scope.base : '', findings: [], note: `no change against ${base}` }
-}
+if (!scope) return { complete: false, base: '', findings: [], note: 'the diff could not be taken' }
+if (!scope.files.length) return { complete: true, base: scope.base, findings: [], note: `no change against ${base}` }
 
 const context = `The change: \`git diff ${scope.base}...HEAD\` (files: ${scope.files.join(', ')}). ` +
   `Summary: ${scope.summary}` + (spec ? ` The requirements are in ${spec}; check the change against them.` : '')
@@ -84,16 +85,11 @@ reviewers.push(() => agent(
   'start no other reviewer and no review skill" -o <a file outside the repository>`, read that file and return ' +
   'its findings in the schema (priority as it says, P2 when it says none). Change nothing in the repository.',
   { phase: 'Review', label: 'review:codex', schema: FINDINGS, effort: 'low' }))
-const found = (await parallel(reviewers)).filter(Boolean).flatMap(result => result.findings)
-
-// The same defect from two reviewers is one finding: same file, lines close together, the higher priority kept.
-const merged = []
-for (const finding of found) {
-  const twin = merged.find(other => other.file === finding.file && Math.abs(other.line - finding.line) <= 3)
-  if (!twin) merged.push({ ...finding })
-  else if (finding.priority < twin.priority) Object.assign(twin, finding)
-}
-log(`${found.length} findings from ${reviewers.length} reviewers, ${merged.length} after merging repeats`)
+const answers = await parallel(reviewers)
+// Every reviewer must answer; the Codex one answers with no findings when Codex is not there.
+const missing = answers.filter(answer => !answer).length
+const merged = answers.filter(Boolean).flatMap(result => result.findings)
+log(`${merged.length} findings from ${reviewers.length - missing} of ${reviewers.length} reviewers`)
 
 phase('Verify')
 const verified = await pipeline(merged, finding => parallel([0, 1, 2].map(index => () => agent(
@@ -102,10 +98,16 @@ const verified = await pipeline(merged, finding => parallel([0, 1, 2].map(index 
   `— ${finding.title}. ${finding.body}` + (finding.proof ? `\nProof given: ${finding.proof}` : '') +
   '\nRead the code and run what you need. Default to refuted=true when you cannot confirm it. Change nothing.',
   { phase: 'Verify', label: `verify:${finding.file}:${finding.line}`, schema: VERDICT })))
-  .then(votes => ({ ...finding, upheld: votes.filter(Boolean).filter(vote => !vote.refuted).length >= 2 })))
+  .then(votes => {
+    const cast = votes.filter(Boolean)
+    // Fewer than two votes decide nothing: the finding stays, marked unverified.
+    return { ...finding, upheld: cast.length < 2 || cast.filter(vote => !vote.refuted).length >= 2,
+      unverified: cast.length < 2 }
+  }))
 
 const findings = verified.filter(Boolean).filter(finding => finding.upheld)
   .sort((left, right) => left.priority.localeCompare(right.priority))
   .map(({ upheld, ...finding }) => finding)
 log(`${findings.length} of ${merged.length} findings upheld`)
-return { base: scope.base, findings, refuted: merged.length - findings.length }
+const complete = missing === 0 && verified.filter(Boolean).length === merged.length
+return { complete, base: scope.base, findings, refuted: merged.length - findings.length }

@@ -61,6 +61,79 @@ class WorkflowScriptTest(HermeticTest):
         self.assertIn("Do not merge the PR", text)
         self.assertNotIn("gh pr merge", text)
 
+# Runs a workflow script under node with fake globals: `answer(prompt, options)` plays every agent, `review` plays the
+# nested ml-review. Prints the script's result as JSON.
+RUN = """
+const fs = require('fs');
+const [file, answerSource, reviewSource, argsJson] = process.argv.slice(1);
+const text = fs.readFileSync(file, 'utf8').replace(/^export const meta = \\{[\\s\\S]*?\\n\\}\\n/, '');
+const answer = eval('(' + answerSource + ')');
+const review = eval('(' + reviewSource + ')');
+const prompts = [];
+const agent = async (prompt, options) => { prompts.push(prompt); return answer(prompt, options || {}); };
+const parallel = thunks => Promise.all(thunks.map(thunk => thunk().catch(() => null)));
+const pipeline = (items, ...stages) => Promise.all(items.map(async (item, index) => {
+  let value = item; for (const stage of stages) value = await stage(value, item, index); return value; }));
+const AsyncFunction = (async () => {}).constructor;
+const run = new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'workflow', 'args', 'budget', text);
+run(agent, parallel, pipeline, () => {}, () => {}, async () => review, JSON.parse(argsJson), {})
+  .then(result => console.log(JSON.stringify({result, prompts})));
+"""
+SCOPE = "{base: 'abc', files: ['a.py'], summary: 'edit'}"
+
+
+@unittest.skipUnless(shutil.which("node"), "node runs the scripts")
+class WorkflowBehaviourTest(HermeticTest):
+    real_programs = ("node",)
+
+    def run_script(self, name: str, answer: str, review: str = "null", args: dict | None = None) -> dict:
+        result = subprocess.run(["node", "-e", RUN, str(WORKFLOWS / f"{name}.js"), answer, review, json.dumps(args or {})],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_a_reviewer_that_does_not_answer_leaves_the_review_incomplete(self):
+        answer = f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.label === 'review:security' ? null : {{findings: []}}"
+        self.assertFalse(self.run_script("ml-review", answer)["result"]["complete"])
+        complete = f"(p, o) => o.phase === 'Scope' ? {SCOPE} : {{findings: []}}"
+        self.assertTrue(self.run_script("ml-review", complete)["result"]["complete"])
+
+    def test_findings_on_neighbouring_lines_are_checked_apart(self):
+        answer = (f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.phase === 'Review' ? (o.label === 'review:correctness' ? "
+                  "{findings: [{priority: 'P1', file: 'a.py', line: 10, title: 'false alarm', body: 'x'}, "
+                  "{priority: 'P1', file: 'a.py', line: 11, title: 'lost data', body: 'y'}]} : {findings: []}) : "
+                  "{refuted: p.includes('false alarm'), reason: 'checked'}")
+        titles = [finding["title"] for finding in self.run_script("ml-review", answer)["result"]["findings"]]
+        self.assertEqual(titles, ["lost data"])
+
+    PUBLISH_ARGS = {"tests": ["make test"], "title": "T", "description": "/tmp/d.md"}
+    HEAD = "{branch: 'feature', commit: 'c0ffee', clean: true}"
+
+    def publish_answer(self) -> str:
+        return (f"(p, o) => o.phase === 'Scope' ? {self.HEAD} : o.phase === 'Tests' ? "
+                "{passed: true, caught: true, applies: true, output: 'ok'} : {url: 'https://x/pull/1'}")
+
+    def test_publish_stops_when_the_review_did_not_finish(self):
+        result = self.run_script("ml-publish", self.publish_answer(), "{complete: false, findings: []}", self.PUBLISH_ARGS)
+        self.assertFalse(result["result"]["published"])
+        self.assertIn("did not finish", result["result"]["stop"])
+
+    def test_publish_pushes_the_reviewed_commit_and_updates_an_open_pr(self):
+        review = "{complete: true, findings: [{priority: 'P2', file: 'a.py', line: 3, title: 'nicety', body: 'z'}]}"
+        result = self.run_script("ml-publish", self.publish_answer(), review, self.PUBLISH_ARGS)
+        self.assertTrue(result["result"]["published"])
+        push = result["prompts"][-1]
+        self.assertIn("git push -u origin c0ffee:refs/heads/feature", push)
+        self.assertIn("HEAD is still c0ffee", push)
+        self.assertIn("gh pr edit", push)
+        self.assertIn("- P2 a.py:3 nicety", push)
+
+    def test_publish_refuses_a_dirty_copy_or_the_main_branch(self):
+        for head in ("{branch: 'feature', commit: 'c', clean: false}", "{branch: 'main', commit: 'c', clean: true}"):
+            with self.subTest(head=head):
+                answer = f"(p, o) => o.phase === 'Scope' ? {head} : {{passed: true}}"
+                self.assertFalse(self.run_script("ml-publish", answer, "null", self.PUBLISH_ARGS)["result"]["published"])
+
 
 class WorkflowInstallTest(InstallerBase):
     def setUp(self):

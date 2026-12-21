@@ -3,6 +3,7 @@ export const meta = {
   description: 'Publish the branch: tests on HEAD, a test that fails on the main branch, ml-review, then push and a PR',
   whenToUse: 'Before git push and gh pr create in the native mode of ml-setup (rule NAT-4)',
   phases: [
+    { title: 'Scope', detail: 'the branch and the commit to publish' },
     { title: 'Tests', detail: 'the suites on HEAD, the changed tests on the main branch' },
     { title: 'Review', detail: 'the ml-review workflow' },
     { title: 'Publish', detail: 'push of the working branch and a PR, no merge' },
@@ -36,10 +37,25 @@ const CATCH = {
   },
   required: ['caught', 'applies', 'output'],
 }
+const HEAD = {
+  type: 'object',
+  properties: { branch: { type: 'string' }, commit: { type: 'string' }, clean: { type: 'boolean' } },
+  required: ['branch', 'commit', 'clean'],
+}
 const PR = {
   type: 'object',
   properties: { url: { type: 'string' }, error: { type: 'string' } },
   required: ['url'],
+}
+
+phase('Scope')
+// The commit tested and reviewed is the commit pushed: a later commit stops the publication.
+const head = await agent('In the current git repository, return the current branch, the full HEAD commit and whether ' +
+  'the working copy is clean (`git status --porcelain` empty). Change nothing.', { phase: 'Scope', schema: HEAD, effort: 'low' })
+if (!head) return { published: false, stop: 'the branch could not be read' }
+if (!head.clean) return { published: false, stop: 'the working copy has changes: commit them first' }
+if ([base, 'master', 'main'].includes(head.branch)) {
+  return { published: false, stop: `HEAD is on ${head.branch}: publish from a working branch` }
 }
 
 phase('Tests')
@@ -70,7 +86,11 @@ if (!options.unchanged) {
 
 phase('Review')
 const review = await workflow('ml-review', { base, spec: options.description })
-const findings = (review && review.findings) || []
+if (!review || !review.complete) {
+  return { published: false, stop: 'the review did not finish (an agent was skipped or failed): run ml-publish again',
+    findings: (review && review.findings) || [] }
+}
+const findings = review.findings
 const blockers = findings.filter(finding => finding.priority === 'P0' || finding.priority === 'P1')
 if (blockers.length && round < 2) {
   return { published: false, stop: `round ${round}: confirmed P0-P1 — fix them, commit and run ml-publish again ` +
@@ -81,12 +101,14 @@ log(blockers.length ? `round ${round}: ${blockers.length} P0-P1 left; they go in
 phase('Publish')
 const followUps = findings.map(finding => `- ${finding.priority} ${finding.file}:${finding.line} ${finding.title}`)
 const pr = await agent(
-  `Publish the current branch. It must not be ${base} or master; if it is, return an error and do nothing. Push it ` +
-  '(`git push -u origin HEAD`, no force). If a PR for this branch is open, the push updates it: return its URL. ' +
-  `Otherwise run \`gh pr create --base ${base} --title <title> --body-file <file>\` with the title ` +
-  `${JSON.stringify(options.title)} and a body made of the file ${options.description}` +
+  `Publish the commit ${head.commit} of the branch ${head.branch}. First check that HEAD is still ${head.commit}; if it ` +
+  'is not, return an error and do nothing. Push exactly that commit ' +
+  `(\`git push -u origin ${head.commit}:refs/heads/${head.branch}\`, no force). Write the PR body to a file outside ` +
+  `the repository: the text of ${options.description}` +
   (followUps.length ? ` followed by a section "## Follow-ups" with these lines:\n${followUps.join('\n')}\n` : '. ') +
-  'Do not merge the PR.',
+  `If a PR for the branch is open, replace its body with that file (\`gh pr edit <number> --body-file <file>\`) and ` +
+  `return its URL; otherwise run \`gh pr create --base ${base} --head ${head.branch} --title ` +
+  `${JSON.stringify(options.title)} --body-file <file>\`. Do not merge the PR.`,
   { phase: 'Publish', label: 'publish', schema: PR, effort: 'low' })
 return { published: Boolean(pr && pr.url && !pr.error), url: pr ? pr.url : '', error: pr ? pr.error || '' : 'no answer',
   findings }
