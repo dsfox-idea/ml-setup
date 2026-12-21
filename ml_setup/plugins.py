@@ -24,9 +24,12 @@ class PluginInstaller:
     """Plugins the person already had are taken over and never removed; removal never stops the setup."""
 
     def __init__(self, environment: Environment, runner: CommandRunner, ledger: Ledger, journal: Journal | None = None,
-                 own: bool = True):
+                 own: bool = True, detect_languages: bool = True):
         self.journal = journal or Journal(ledger, None, runner.dry_run)
         self.own = own  # this repository's plugins (task-pane, bg-watch); the native mode goes without them
+        # A mode switch keeps the language plugins on record: the PATH of the Claude Code that switches may lack
+        # the servers the install saw. The install decides them by PATH.
+        self.detect_languages = detect_languages
         self.environment, self.runner, self.ledger = environment, runner, ledger
         self.changes: list[str] = []
         self.warnings: list[str] = []
@@ -36,7 +39,10 @@ class PluginInstaller:
 
     def desired(self) -> list[str]:
         plugins = [f"{name}@{MARKETPLACE}" for name in self._marketplace_plugins()] if self.own else []
-        plugins += [f"{plugin}@{OFFICIAL}" for plugin, binary in LANGUAGE_SERVERS.items() if self.runner.which(binary)]
+        if self.detect_languages:
+            plugins += [f"{plugin}@{OFFICIAL}" for plugin, binary in LANGUAGE_SERVERS.items() if self.runner.which(binary)]
+        else:
+            plugins += [plugin for plugin in self.ledger.plugins if plugin.endswith(f"@{OFFICIAL}")]
         return plugins
 
     @staticmethod
