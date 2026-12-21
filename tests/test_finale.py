@@ -126,6 +126,15 @@ class FinaleTest(BrlTest):
             self.assertEqual(len(draw), 6, "every line of the area is drawn over")
             self.assertFalse([line for line in draw if any("\u2800" <= char <= "\u28ff" for char in line)], draw)
 
+    def test_the_text_keeps_to_the_window_as_it_is_now(self):
+        keys = FakeKeys(after=5)
+        with mock.patch.object(finale.shutil, "get_terminal_size", side_effect=lambda *args: (40 if keys.reads else 80, 30)):
+            out = io.StringIO()
+            finale.Finale(None, out, keys, clock=lambda: keys.now, vt=True).run()
+        for draw in out.getvalue().split("\x1b8")[2:-2]:
+            plain = draw.replace("\x1b[1;97m", "").replace("\x1b[0m", "").replace("\x1b[K", "")
+            self.assertLessEqual(len(plain), 40, plain)
+
     def test_the_text_blinks_slowly(self):
         pressed, text = self.play(None, FakeKeys(after=12))
         self.assertTrue(pressed)

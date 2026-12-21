@@ -122,7 +122,8 @@ class Finale:
         pad = " " * ((columns - variant.width) // 2) if variant else ""
         stream = iter(())
         while True:
-            if variant is not None and shutil.get_terminal_size((80, 24)) != size:
+            current = shutil.get_terminal_size((80, 24))
+            if variant is not None and current != size:
                 variant = None
             frame = None
             if variant is not None:
@@ -136,7 +137,7 @@ class Finale:
                 lines = [""] * (height - 1)
             frame_seconds = float(1 / variant.fps) if frame is not None else BLINK_SECONDS / 4
             shown = int((self.clock() - start) / BLINK_SECONDS) % 2 == 0
-            text = (TEXT.center(columns).rstrip() if shown else "").replace(TEXT, f"\x1b[1;97m{TEXT}\x1b[0m")
+            text = (TEXT.center(current[0]).rstrip() if shown else "").replace(TEXT, f"\x1b[1;97m{TEXT}\x1b[0m")
             self.out.write("\x1b8" + "\r\n".join(f"{line}\x1b[0m\x1b[K" for line in [*lines, text]))
             self.out.flush()
             due += frame_seconds
