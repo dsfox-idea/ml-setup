@@ -44,7 +44,9 @@ irm https://raw.githubusercontent.com/dsfox-idea/ml-setup/main/setup.ps1 | iex
 Started this way, the launcher clones the repository into `~/ml-setup` (git is needed for that) and runs the
 setup from there; later runs use `~/ml-setup/setup.sh` or `setup.ps1`. `setup.sh` / `setup.ps1` install
 [uv](https://docs.astral.sh/uv/) when it is missing (it brings Python 3.12 for the wizard and the hooks),
-update the checkout with `git pull --ff-only` and start the wizard.
+update the checkout and start the wizard. `~/ml-setup` follows the stable channel: the newest release tag `vX.Y.Z`,
+a version that passed the suites on Windows, and a later run moves it to a newer release, never back. To follow
+`main` instead: `git -C ~/ml-setup config ml-setup.channel main`. A clone of your own on a branch pulls that branch.
 
 The wizard:
 
@@ -214,10 +216,11 @@ Changes are verified locally with the `verify-ml-setup` skill (`.claude/skills/v
 and a dry run on macOS, and in a Linux VM, for a fresh user each time, an install with the network closed off
 that must stop with a report, the install that continues it, a rerun that must change nothing, `status` and
 `uninstall`. On Windows the same runs in a Windows VM over SSH (its `scripts/windows.sh`: both suites, a hook
-started as the setup registers it, the install). A push that changes hooks, the wizard or the setup scripts does not wait for that VM: `.githooks/windows-check`
-starts the suites there in the background (and the VM itself, `git config verify.windowsVm`, UTM), and the commit
-status `windows` on GitHub shows the result; main requires it before a merge. Rerun it with
-`.githooks/windows-check <commit>`. `tests/test_resilience.py`
+started as the setup registers it, the install). That VM runs for a release only: `.githooks/release vX.Y.Z` puts
+the suites through it on `origin/main`'s commit (starting the VM itself, `git config verify.windowsVm`, UTM) and tags
+and pushes the version only when they pass; the pre-push hook refuses a `v` tag on a commit without such a run. A
+push of anything else gets the commit status `windows`, which main requires before a merge, at once.
+`.githooks/windows-check <commit>` runs the suites on any commit by hand. `tests/test_resilience.py`
 makes every external command of a full install fail, hang or get Ctrl+C in turn and checks that a rerun brings
 the machine to the same state as an install that never failed. Codex, signed-in agents, the GitHub MCP server and the answers to conflicts are covered by the
 scenario tests with a simulated command line, not by a real install.
