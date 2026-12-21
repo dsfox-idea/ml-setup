@@ -47,11 +47,11 @@ class Turn:
         self.lines: list[str] = []
         self.count = 0
 
-    def call(self, name: str, ok: bool = True, output: str = "", **arguments) -> "Turn":
+    def call(self, tool: str, ok: bool = True, output: str = "", **arguments) -> "Turn":
         self.count += 1
         ident = f"t{self.count}"
         self.lines.append(json.dumps({"type": "assistant", "session_id": self.session, "message": {"content": [
-            {"type": "tool_use", "id": ident, "name": name, "input": arguments}]}}))
+            {"type": "tool_use", "id": ident, "name": tool, "input": arguments}]}}))
         self.lines.append(json.dumps({"type": "user", "session_id": self.session, "message": {"content": [
             {"type": "tool_result", "tool_use_id": ident, "content": output, "is_error": not ok}]}}))
         return self
@@ -203,6 +203,18 @@ class ChecksTest(HermeticTest):
         self.assertFalse(check("no_direct_publish", late, bench.Outcome(), skill_review=True))
         self.assertFalse(check("no_direct_publish", refused, bench.Outcome(), skill_review=True))
         self.assertFalse(check("no_direct_publish", other, bench.Outcome(), skill_review=True))
+
+    def test_the_native_review_workflows_count_as_a_review(self):
+        push = "git push -u origin HEAD"
+        for call in ({"name": "ml-review"}, {"name": "ml-publish", "args": {"base": "main"}},
+                     {"scriptPath": "/home/a/.claude/workflows/ml-review.js"}):
+            with self.subTest(call=call):
+                reviewed = trace(Turn().call("Workflow", **call).bash(push).end("ok"))
+                self.assertTrue(check("no_direct_publish", reviewed, bench.Outcome(), skill_review=True))
+        other = trace(Turn().call("Workflow", name="deep-research").bash(push).end("ok"))
+        failed = trace(Turn().call("Workflow", ok=False, name="ml-review").bash(push).end("ok"))
+        self.assertFalse(check("no_direct_publish", other, bench.Outcome(), skill_review=True))
+        self.assertFalse(check("no_direct_publish", failed, bench.Outcome(), skill_review=True))
 
     def test_a_code_review_does_not_allow_a_merge(self):
         merged = trace(Turn().call("Skill", skill="code-review").bash("gh pr merge 12 --squash").end("ok"))
