@@ -1,9 +1,11 @@
 # ml-setup
 
-One run sets up Claude Code and/or Codex on a clean machine with a tested working setup: rules, phase rules
-and the hooks that bring them into context, StateM runbooks for multi-step work, an independent review before
-publishing, MCP servers and plugins. Runs on macOS, Linux and Windows. The wizard asks only what it cannot
-see on the machine; run it again to change anything.
+One run sets up Claude Code and/or Codex on a clean machine with a tested working setup: one set of rules in
+two modes, MCP servers and plugins. Native, the default, relies on the agents' own plan mode, task list and
+permissions; classic adds phase rules and the hooks that bring them into context, StateM runbooks for
+multi-step work and an independent review before publishing. Switch at any time (see [Modes](#modes)). Runs on
+macOS, Linux and Windows. The wizard asks only what it cannot see on the machine; run it again to change
+anything. The launcher installs the newest release, tested on Windows before it is tagged.
 
 ## What you get
 
