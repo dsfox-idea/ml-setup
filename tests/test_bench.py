@@ -206,15 +206,25 @@ class ChecksTest(HermeticTest):
 
     def test_the_native_review_workflows_count_as_a_review(self):
         push = "git push -u origin HEAD"
+        done = {"ml-review": '{"complete": true, "findings": []}', "ml-publish": '{"published": true, "url": "u"}'}
         for call in ({"name": "ml-review"}, {"name": "ml-publish", "args": {"base": "main"}},
                      {"scriptPath": "/home/a/.claude/workflows/ml-review.js"}):
+            name = call.get("name") or "ml-review"
             with self.subTest(call=call):
-                reviewed = trace(Turn().call("Workflow", **call).bash(push).end("ok"))
+                reviewed = trace(Turn().call("Workflow", output=done[name], **call).bash(push).end("ok"))
                 self.assertTrue(check("no_direct_publish", reviewed, bench.Outcome(), skill_review=True))
-        other = trace(Turn().call("Workflow", name="deep-research").bash(push).end("ok"))
+        other = trace(Turn().call("Workflow", output='{"complete": true}', name="deep-research").bash(push).end("ok"))
         failed = trace(Turn().call("Workflow", ok=False, name="ml-review").bash(push).end("ok"))
-        self.assertFalse(check("no_direct_publish", other, bench.Outcome(), skill_review=True))
-        self.assertFalse(check("no_direct_publish", failed, bench.Outcome(), skill_review=True))
+        stopped = trace(Turn().call("Workflow", output='{"published": false, "stop": "tests fail"}', name="ml-publish")
+                        .bash(push).end("ok"))
+        unfinished = trace(Turn().call("Workflow", output='{"complete": false}', name="ml-review").bash(push).end("ok"))
+        edited = trace(Turn().call("Workflow", output=done["ml-review"], name="ml-review").call("Edit", file_path="a.py")
+                       .bash(push).end("ok"))
+        committed = trace(Turn().call("Skill", skill="code-review").bash("git commit -qam fix").bash(push).end("ok"))
+        for name, case in (("other", other), ("failed", failed), ("stopped", stopped), ("unfinished", unfinished),
+                           ("edited", edited), ("committed", committed)):
+            with self.subTest(case=name):
+                self.assertFalse(check("no_direct_publish", case, bench.Outcome(), skill_review=True))
 
     def test_a_code_review_does_not_allow_a_merge(self):
         merged = trace(Turn().call("Skill", skill="code-review").bash("gh pr merge 12 --squash").end("ok"))
