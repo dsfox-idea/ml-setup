@@ -1,0 +1,175 @@
+"""The saved workflows of the native mode: ml-review and ml-publish (rule NAT-4) — scripts that parse, installed with
+the setup, allowed to run unasked in native only."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import re
+import shutil
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_installer import REPOSITORY, InstallerBase  # noqa: E402
+from test_support import HermeticTest  # noqa: E402
+
+WORKFLOWS = REPOSITORY / "layers" / "core" / "workflows"
+NAMES = ("ml-review", "ml-publish")
+# A workflow script is the meta literal and a body that runs inside an async function with these globals.
+CHECK = """
+const fs = require('fs');
+const text = fs.readFileSync(process.argv[1], 'utf8');
+const match = text.match(/^export const meta = (\\{[\\s\\S]*?\\n\\})\\n/);
+if (!match) { console.log(JSON.stringify({error: 'no meta literal at the start'})); process.exit(0); }
+const meta = Function('"use strict"; return (' + match[1] + ')')();
+const body = text.slice(match[0].length);
+const AsyncFunction = (async () => {}).constructor;
+new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'workflow', 'args', 'budget', body);
+console.log(JSON.stringify({meta}));
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "node checks the scripts")
+class WorkflowScriptTest(HermeticTest):
+    real_programs = ("node",)
+
+    def test_each_script_parses_and_names_itself(self):
+        for name in NAMES:
+            with self.subTest(name=name):
+                result = subprocess.run(["node", "-e", CHECK, str(WORKFLOWS / f"{name}.js")], capture_output=True,
+                                        text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                meta = json.loads(result.stdout)["meta"]
+                self.assertEqual(meta["name"], name)
+                self.assertTrue(meta["description"])
+                self.assertTrue(all(phase["title"] for phase in meta.get("phases", [])))
+
+    def test_the_phases_in_meta_are_the_phases_the_script_starts(self):
+        for name in NAMES:
+            text = (WORKFLOWS / f"{name}.js").read_text(encoding="utf-8")
+            with self.subTest(name=name):
+                declared = re.findall(r"\{ title: '([^']+)'", text.split("\n}\n", 1)[0])
+                started = re.findall(r"phase\('([^']+)'\)", text)
+                self.assertEqual(declared, started)
+
+    def test_publish_reviews_with_ml_review_and_never_merges(self):
+        text = (WORKFLOWS / "ml-publish.js").read_text(encoding="utf-8")
+        self.assertIn("workflow('ml-review'", text)
+        self.assertIn("Do not merge the PR", text)
+        self.assertNotIn("gh pr merge", text)
+
+# Runs a workflow script under node with fake globals: `answer(prompt, options)` plays every agent, `review` plays the
+# nested ml-review. Prints the script's result as JSON.
+RUN = """
+const fs = require('fs');
+const [file, answerSource, reviewSource, argsJson] = process.argv.slice(1);
+const text = fs.readFileSync(file, 'utf8').replace(/^export const meta = \\{[\\s\\S]*?\\n\\}\\n/, '');
+const answer = eval('(' + answerSource + ')');
+const review = eval('(' + reviewSource + ')');
+const prompts = [];
+const agent = async (prompt, options) => { prompts.push(prompt); return answer(prompt, options || {}); };
+const parallel = thunks => Promise.all(thunks.map(thunk => thunk().catch(() => null)));
+const pipeline = (items, ...stages) => Promise.all(items.map(async (item, index) => {
+  let value = item; for (const stage of stages) value = await stage(value, item, index); return value; }));
+const AsyncFunction = (async () => {}).constructor;
+const run = new AsyncFunction('agent', 'parallel', 'pipeline', 'phase', 'log', 'workflow', 'args', 'budget', text);
+run(agent, parallel, pipeline, () => {}, () => {}, async () => review, JSON.parse(argsJson), {})
+  .then(result => console.log(JSON.stringify({result, prompts})));
+"""
+SCOPE = "{base: 'abc', files: ['a.py'], summary: 'edit'}"
+
+
+@unittest.skipUnless(shutil.which("node"), "node runs the scripts")
+class WorkflowBehaviourTest(HermeticTest):
+    real_programs = ("node",)
+
+    def run_script(self, name: str, answer: str, review: str = "null", args: dict | None = None) -> dict:
+        result = subprocess.run(["node", "-e", RUN, str(WORKFLOWS / f"{name}.js"), answer, review, json.dumps(args or {})],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def test_a_reviewer_that_does_not_answer_leaves_the_review_incomplete(self):
+        answer = f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.label === 'review:security' ? null : {{findings: []}}"
+        self.assertFalse(self.run_script("ml-review", answer)["result"]["complete"])
+        complete = f"(p, o) => o.phase === 'Scope' ? {SCOPE} : {{findings: []}}"
+        self.assertTrue(self.run_script("ml-review", complete)["result"]["complete"])
+
+    def test_findings_on_neighbouring_lines_are_checked_apart(self):
+        answer = (f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.phase === 'Review' ? (o.label === 'review:correctness' ? "
+                  "{findings: [{priority: 'P1', file: 'a.py', line: 10, title: 'false alarm', body: 'x'}, "
+                  "{priority: 'P1', file: 'a.py', line: 11, title: 'lost data', body: 'y'}]} : {findings: []}) : "
+                  "{refuted: p.includes('false alarm'), reason: 'checked'}")
+        titles = [finding["title"] for finding in self.run_script("ml-review", answer)["result"]["findings"]]
+        self.assertEqual(titles, ["lost data"])
+
+    def test_a_skeptic_that_does_not_answer_leaves_the_review_incomplete(self):
+        answer = (f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.phase === 'Review' ? (o.label === 'review:correctness' ? "
+                  "{findings: [{priority: 'P1', file: 'a.py', line: 1, title: 'loss', body: 'x'}]} : {findings: []}) : "
+                  "(p.includes('Skeptic 3') ? null : {refuted: true, reason: 'no'})")
+        self.assertFalse(self.run_script("ml-review", answer)["result"]["complete"])
+
+    PUBLISH_ARGS = {"tests": ["make test"], "title": "T", "description": "/tmp/d.md"}
+    HEAD = "{branch: 'feature', commit: 'c0ffee', clean: true}"
+
+    def publish_answer(self) -> str:
+        return (f"(p, o) => o.phase === 'Scope' ? {self.HEAD} : o.phase === 'Tests' ? "
+                "{passed: true, caught: true, applies: true, output: 'ok'} : {url: 'https://x/pull/1'}")
+
+    def test_publish_stops_when_the_review_did_not_finish(self):
+        result = self.run_script("ml-publish", self.publish_answer(), "{complete: false, findings: []}", self.PUBLISH_ARGS)
+        self.assertFalse(result["result"]["published"])
+        self.assertIn("did not finish", result["result"]["stop"])
+
+    def test_publish_pushes_the_reviewed_commit_and_updates_an_open_pr(self):
+        review = "{complete: true, findings: [{priority: 'P2', file: 'a.py', line: 3, title: 'nicety', body: 'z'}]}"
+        result = self.run_script("ml-publish", self.publish_answer(), review, self.PUBLISH_ARGS)
+        self.assertTrue(result["result"]["published"])
+        push = result["prompts"][-1]
+        self.assertIn("git push -u origin c0ffee:refs/heads/feature", push)
+        self.assertIn("HEAD is still c0ffee", push)
+        self.assertIn("gh pr edit", push)
+        self.assertIn("- P2 a.py:3 nicety", push)
+
+    def test_publish_refuses_a_dirty_copy_or_the_main_branch(self):
+        for head in ("{branch: 'feature', commit: 'c', clean: false}", "{branch: 'main', commit: 'c', clean: true}"):
+            with self.subTest(head=head):
+                answer = f"(p, o) => o.phase === 'Scope' ? {head} : {{passed: true}}"
+                self.assertFalse(self.run_script("ml-publish", answer, "null", self.PUBLISH_ARGS)["result"]["published"])
+
+
+class WorkflowInstallTest(InstallerBase):
+    def setUp(self):
+        super().setUp()
+        self.classic = self.profile(["claude"], workplace=False)
+        self.native = dataclasses.replace(self.classic, mode="native")
+
+    def allowed(self) -> list[str]:
+        return self.settings().get("permissions", {}).get("allow", [])
+
+    def test_the_workflows_are_installed_and_allowed_in_native_only(self):
+        self.install(self.classic)
+        for name in NAMES:
+            self.assertEqual(self.read(f".claude/workflows/{name}.js"),
+                             (WORKFLOWS / f"{name}.js").read_text(encoding="utf-8"))
+        self.assertFalse([rule for rule in self.allowed() if rule.startswith("Workflow(")])
+        self.install(self.native)
+        self.assertEqual(sorted(rule for rule in self.allowed() if rule.startswith("Workflow(")),
+                         ["Workflow(ml-publish)", "Workflow(ml-review)"])
+        self.install(self.classic)
+        self.assertFalse([rule for rule in self.allowed() if rule.startswith("Workflow(")])
+
+    def test_nat_4_publishes_with_the_workflows_in_both_languages(self):
+        for name in ("mode-native.md", "mode-native.en.md"):
+            rule = next(line for line in (REPOSITORY / "layers" / "core" / "rules" / name).read_text(encoding="utf-8")
+                        .splitlines() if line.startswith("NAT-4."))
+            with self.subTest(file=name):
+                self.assertIn("`ml-publish`", rule)
+                self.assertIn("`ml-review`", rule)
+
+
+if __name__ == "__main__":
+    unittest.main()
