@@ -201,6 +201,21 @@ test('the pane shows the steps left, the run, and a reminder reaches Claude', as
   expect(String((refused as { deny?: string }).deny)).toMatch(/no title/)
 })
 
+test('a commit counts as work even when the rest of its line fails', async ($, on) => {
+  engine(on)
+  on('tool.call', (_, e) => String((e as { command?: string }).command).includes('commit')
+    ? { result: {}, isError: true, text: '[feature abc1234] step\nfatal: failed to push' }
+    : { result: {}, text: 'ok' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: TOOL, steps: STEPS } as never)
+  await $.tool.call({ tool: 'Bash', command: 'git commit -m step && git push' } as never)
+  const contexts: string[] = []
+  for (let index = 1; index < REMIND_AFTER; index++) {
+    contexts.push(...(((await $.tool.call({ tool: 'Bash', command: 'ls' } as never)) as never as { context?: readonly string[] }).context ?? []))
+  }
+  expect(contexts.join(' ')).toMatch(/has not changed for 15 tool calls/)
+})
+
 test('finished rows stay in list order, dimmed and struck through', async ($, on) => {
   engine(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
