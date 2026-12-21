@@ -18,6 +18,21 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 # The wizard of the test repository: says which version of it runs.
 MAIN = "import pathlib\nprint('usage', (pathlib.Path(__file__).parent.parent / 'VERSION').read_text().strip())\n"
 
+# A launcher from before the channel: it only pulls its branch.
+OLD_SH = """#!/usr/bin/env sh
+set -eu
+repo=$(cd "$(dirname "$0")" && pwd)
+git -C "$repo" pull --ff-only --quiet || true
+cd "$repo"
+exec uv run --no-project --python 3.12 python -m ml_setup "$@"
+"""
+OLD_PS1 = """$repo = Split-Path -Parent $MyInvocation.MyCommand.Path
+git -C $repo pull --ff-only --quiet *> $null
+Set-Location $repo
+uv run --no-project --python 3.12 python -m ml_setup @args
+exit $LASTEXITCODE
+"""
+
 
 @unittest.skipUnless(shutil.which("git") and shutil.which("uv"), "needs git and uv")
 class StandaloneLauncherTest(HermeticTest):
@@ -72,17 +87,17 @@ class StandaloneLauncherTest(HermeticTest):
         return result.stdout.decode(errors="replace")
 
     def test_a_downloaded_launcher_clones_the_newest_release_and_starts_its_wizard(self):
-        self.commit("v0.1.0", tag=True)
         self.commit("v0.2.0", tag=True)
+        self.commit("v0.3.0", tag=True)
         self.commit("main-2")  # main runs ahead of the release
         launcher = self.launcher()
-        self.assertIn("usage v0.2.0", self.run_launcher(self.command(launcher)))
+        self.assertIn("usage v0.3.0", self.run_launcher(self.command(launcher)))
         self.assertEqual(self.git(self.clone, "config", "--get", "ml-setup.channel"), "stable")
         # The second run updates to a newer release, and only to a release.
-        self.commit("v0.3.0", tag=True)
+        self.commit("v0.4.0", tag=True)
         self.commit("main-3")
-        self.assertIn("usage v0.3.0", self.run_launcher(self.command(launcher)))
-        self.assertIn("usage v0.3.0", self.run_launcher(self.command(self.clone / launcher.name)))
+        self.assertIn("usage v0.4.0", self.run_launcher(self.command(launcher)))
+        self.assertIn("usage v0.4.0", self.run_launcher(self.command(self.clone / launcher.name)))
 
     def test_without_a_release_the_clone_stays_on_main(self):
         self.assertIn("usage main-1", self.run_launcher(self.command(self.launcher())))
@@ -90,18 +105,18 @@ class StandaloneLauncherTest(HermeticTest):
         self.assertIn("usage main-2", self.run_launcher(self.command(self.launcher())))
 
     def test_a_copy_installed_from_main_moves_to_the_next_release_and_never_back(self):
-        self.commit("v0.1.0", tag=True)
+        self.commit("v0.2.0", tag=True)
         self.commit("main-2")
         self.git(self.work, "clone", "-q", str(self.origin), str(self.clone))  # an install made before the channel
         script = self.clone / self.launcher().name
-        self.assertIn("usage main-2", self.run_launcher(self.command(script)), "v0.1.0 is older: no step back")
+        self.assertIn("usage main-2", self.run_launcher(self.command(script)), "v0.2.0 is older: no step back")
         self.assertEqual(self.git(self.clone, "config", "--get", "ml-setup.channel"), "stable")
-        self.commit("v0.2.0", tag=True)
+        self.commit("v0.3.0", tag=True)
         self.commit("main-3")
-        self.assertIn("usage v0.2.0", self.run_launcher(self.command(script)))
+        self.assertIn("usage v0.3.0", self.run_launcher(self.command(script)))
 
     def test_the_main_channel_and_a_developer_copy_pull_their_branch(self):
-        self.commit("v0.1.0", tag=True)
+        self.commit("v0.2.0", tag=True)
         self.git(self.work, "clone", "-q", str(self.origin), str(self.clone))
         self.git(self.clone, "config", "ml-setup.channel", "main")
         developer = self.work / "dev" / "ml-setup"
@@ -113,11 +128,45 @@ class StandaloneLauncherTest(HermeticTest):
         self.assertEqual(subprocess.run(["git", "-C", str(developer), "config", "--get", "ml-setup.channel"],
                                         capture_output=True, timeout=60).returncode, 1, "a developer copy gets no channel")
 
+    def test_v0_1_0_predates_the_channel_and_is_never_installed(self):
+        self.commit("v0.1.0", tag=True)
+        self.commit("main-2")
+        self.assertIn("usage main-2", self.run_launcher(self.command(self.launcher())))
+
+    def test_an_old_copy_is_moved_forward_by_a_new_launcher_before_its_own_script_runs(self):
+        old = (OLD_PS1 if sys.platform == "win32" else OLD_SH).encode()
+        current = (self.origin / self.launcher().name).read_bytes()
+        (self.origin / self.launcher().name).write_bytes(old)
+        self.commit("old-main")
+        self.git(self.work, "clone", "-q", str(self.origin), str(self.clone))  # installed before this change
+        (self.origin / self.launcher().name).write_bytes(current)
+        self.commit("v0.3.0", tag=True)
+        self.commit("main-3")
+        self.assertIn("usage v0.3.0", self.run_launcher(self.command(self.launcher())))
+
+    def test_the_main_channel_takes_a_release_copy_back_onto_main(self):
+        self.commit("v0.3.0", tag=True)
+        self.run_launcher(self.command(self.launcher()))
+        self.git(self.clone, "config", "ml-setup.channel", "main")
+        self.commit("main-3")
+        self.assertIn("usage main-3", self.run_launcher(self.command(self.clone / self.launcher().name)))
+        self.assertEqual(self.git(self.clone, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+
+    def test_a_copy_with_local_changes_stays_at_its_version(self):
+        self.commit("v0.3.0", tag=True)
+        launcher = self.launcher()
+        self.run_launcher(self.command(launcher))
+        (self.clone / "ml_setup" / "__init__.py").write_text("local = True\n")
+        self.commit("v0.4.0", tag=True)
+        output = self.run_launcher(self.command(self.clone / launcher.name))
+        self.assertIn("usage v0.3.0", output)
+        self.assertIn("local changes", output)
+
     @unittest.skipIf(sys.platform == "win32", "sh only")
     def test_the_launcher_piped_into_sh_works(self):
-        self.commit("v0.1.0", tag=True)
+        self.commit("v0.2.0", tag=True)
         script = (REPOSITORY / "setup.sh").read_bytes()
-        self.assertIn("usage v0.1.0", self.run_launcher(["sh", "-s", "--", "--help"], stdin=script))
+        self.assertIn("usage v0.2.0", self.run_launcher(["sh", "-s", "--", "--help"], stdin=script))
 
 
 if __name__ == "__main__":

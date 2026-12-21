@@ -7,7 +7,50 @@ set -eu
 repo=$(cd "$(dirname "$0")" && pwd)
 
 newest_release() {  # newest_release <checkout>: the newest vX.Y.Z tag, empty without one
-  git -C "$1" tag -l 'v[0-9]*' --sort=-v:refname | head -n 1
+  # v0.1.0 predates the channel: installed, it could never update itself again.
+  git -C "$1" tag -l 'v[0-9]*' --sort=-v:refname | grep -v '^v0\.[01]\.' | head -n 1 || true
+}
+
+pull_branch() {  # pull_branch <checkout>
+  if git -C "$1" rev-parse --abbrev-ref '@{upstream}' >/dev/null 2>&1; then
+    git -C "$1" pull --ff-only --quiet || echo "Could not update the setup repository; continuing with the local copy."
+  fi
+}
+
+update_checkout() {  # update_checkout <checkout>: to the newest release (stable), main's tip (main) or its branch
+  checkout=$1
+  channel=$(git -C "$checkout" config --get ml-setup.channel || true)
+  # A copy the launcher made before the channel existed follows it from now on.
+  if [ -z "$channel" ] && [ "$checkout" = "$(cd "${ML_SETUP_HOME:-$HOME/ml-setup}" 2>/dev/null && pwd)" ]; then
+    channel=stable
+    git -C "$checkout" config ml-setup.channel stable
+  fi
+  case "$channel" in
+    stable)
+      if ! git -C "$checkout" fetch --quiet --tags origin; then
+        echo "Could not update the setup repository; continuing with the local copy."
+        return 0
+      fi
+      release=$(newest_release "$checkout")
+      if [ -z "$release" ]; then
+        pull_branch "$checkout"
+      elif [ -n "$(git -C "$checkout" status --porcelain)" ]; then
+        echo "The setup copy has local changes; it stays at its version."
+      # Forward only: a copy already past the newest release waits for the next one.
+      elif git -C "$checkout" merge-base --is-ancestor HEAD "$release" \
+          && [ "$(git -C "$checkout" rev-parse HEAD)" != "$(git -C "$checkout" rev-parse "$release^{commit}")" ]; then
+        git -C "$checkout" checkout --quiet --detach "$release" \
+          || echo "Could not move the setup to $release; continuing with the local copy."
+      fi
+      ;;
+    main)
+      # From a release (a detached HEAD) back onto the branch.
+      git -C "$checkout" symbolic-ref -q HEAD >/dev/null || git -C "$checkout" checkout --quiet main \
+        || echo "Could not move the setup to main; continuing with the local copy."
+      pull_branch "$checkout"
+      ;;
+    *) pull_branch "$checkout" ;;
+  esac
 }
 
 if [ ! -d "$repo/ml_setup" ]; then
@@ -22,6 +65,9 @@ if [ ! -d "$repo/ml_setup" ]; then
     git -C "$target" config ml-setup.channel stable
     release=$(newest_release "$target")
     [ -z "$release" ] || git -C "$target" checkout --quiet --detach "$release"
+  elif [ -d "$target/.git" ] && git --version >/dev/null 2>&1; then
+    # Before its own script runs: an older copy's script may not know the channel yet.
+    update_checkout "$(cd "$target" && pwd)"
   fi
   # Piped into sh, standard input is this script: the wizard reads its answers from the terminal instead.
   if [ ! -t 0 ] && (: </dev/tty) 2>/dev/null; then
@@ -40,30 +86,7 @@ if ! command -v uv >/dev/null 2>&1; then
 fi
 
 if [ -d "$repo/.git" ] && command -v git >/dev/null 2>&1; then
-  channel=$(git -C "$repo" config --get ml-setup.channel || true)
-  # A copy the launcher made before the channel existed follows it from now on.
-  if [ -z "$channel" ] && [ "$repo" = "$(cd "${ML_SETUP_HOME:-$HOME/ml-setup}" 2>/dev/null && pwd)" ]; then
-    channel=stable
-    git -C "$repo" config ml-setup.channel stable
-  fi
-  release=""
-  if [ "$channel" = stable ]; then
-    if git -C "$repo" fetch --quiet --tags origin; then
-      release=$(newest_release "$repo")
-    else
-      echo "Could not update the setup repository; continuing with the local copy."
-    fi
-  fi
-  if [ -n "$release" ]; then
-    # Forward only: a copy already past the newest release waits for the next one.
-    if git -C "$repo" merge-base --is-ancestor HEAD "$release" && [ "$(git -C "$repo" rev-parse HEAD)" != "$(git -C "$repo" rev-parse "$release^{commit}")" ]; then
-      git -C "$repo" checkout --quiet --detach "$release" || echo "Could not move the setup to $release; continuing with the local copy."
-    fi
-  elif [ "$channel" != stable ] || [ -z "$(newest_release "$repo")" ]; then
-    if git -C "$repo" rev-parse --abbrev-ref '@{upstream}' >/dev/null 2>&1; then
-      git -C "$repo" pull --ff-only --quiet || echo "Could not update the setup repository; continuing with the local copy."
-    fi
-  fi
+  update_checkout "$repo"
 fi
 
 cd "$repo"

@@ -130,10 +130,10 @@ case "${1:-}" in
   --status) status "${2:?commit}" "${3:?state}" "${4:?description}" ;;
   --skip) background --skip-run "${2:?commit}" || true ;;
   --skip-run) arrived "${2:?commit}" && status "$2" success "Windows suites run for a release tag" ;;
-  --passed)
-    passed=$(gh api "repos/$(repository_slug)/commits/${2:?commit}/statuses" \
-      --jq '[.[] | select(.context == "windows" and .state == "success" and .description == "The suites pass on Windows")] | length' 2>/dev/null)
-    [[ "${passed:-0}" -gt 0 ]] ;;
+  --passed)  # the newest result of a run in the VM, past the marks of pushes and the pending ones, is a pass
+    latest=$(gh api --paginate "repos/$(repository_slug)/commits/${2:?commit}/statuses" \
+      --jq '.[] | select(.context == "windows" and .state != "pending" and .description != "Windows suites run for a release tag") | "\(.state) \(.description)"' 2>/dev/null | head -n 1)
+    [[ "$latest" == "success The suites pass on Windows" ]] ;;
   --run) run "${2:?commit}" ;;
   ""|-*) printf '%s\n' "usage: windows-check <commit> | --run <commit> | --passed <commit> | --skip <commit> | --status <commit> <state> <description>" >&2; exit 2 ;;
   *)

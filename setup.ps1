@@ -3,27 +3,91 @@
 #   runs in the caller's session, so it neither changes $ErrorActionPreference nor calls exit.
 #   That clone follows the stable channel: the newest release tag vX.Y.Z, the version that passed the Windows suites
 #   (git -C ~\ml-setup config ml-setup.channel main follows main instead). Any other copy pulls its branch.
+
+function Get-MlSetupRelease([string]$checkout) {
+    # The newest vX.Y.Z tag; v0.1.0 predates the channel: installed, it could never update itself again.
+    git -C $checkout tag -l 'v[0-9]*' --sort=-v:refname | Where-Object { $_ -notmatch '^v0\.[01]\.' } | Select-Object -First 1
+}
+
+function Update-MlSetupBranch([string]$checkout) {
+    git -C $checkout rev-parse --abbrev-ref '@{upstream}' *> $null
+    if ($LASTEXITCODE -eq 0) {
+        git -C $checkout pull --ff-only --quiet *> $null
+        if ($LASTEXITCODE -ne 0) { Write-Host "Could not update the setup repository; continuing with the local copy." }
+    }
+}
+
+function Update-MlSetup([string]$checkout) {
+    # To the newest release (stable), main's tip (main) or its own branch. git writes to stderr; under "Stop"
+    # Windows PowerShell 5.1 would turn that into a terminating error.
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $channel = git -C $checkout config --get ml-setup.channel
+    # A copy the launcher made before the channel existed follows it from now on.
+    $launcherCopy = if ($env:ML_SETUP_HOME) { $env:ML_SETUP_HOME } else { Join-Path $HOME "ml-setup" }
+    if (-not $channel -and (Test-Path $launcherCopy) -and
+            ((Resolve-Path $launcherCopy).Path.TrimEnd('\') -eq (Resolve-Path $checkout).Path.TrimEnd('\'))) {
+        $channel = "stable"
+        git -C $checkout config ml-setup.channel stable
+    }
+    if ($channel -eq "stable") {
+        git -C $checkout fetch --quiet --tags origin *> $null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Could not update the setup repository; continuing with the local copy."
+        } else {
+            $release = Get-MlSetupRelease $checkout
+            if (-not $release) {
+                Update-MlSetupBranch $checkout
+            } elseif (git -C $checkout status --porcelain) {
+                Write-Host "The setup copy has local changes; it stays at its version."
+            } else {
+                # Forward only: a copy already past the newest release waits for the next one.
+                git -C $checkout merge-base --is-ancestor HEAD $release *> $null
+                if ($LASTEXITCODE -eq 0 -and (git -C $checkout rev-parse HEAD) -ne (git -C $checkout rev-parse "$release^{commit}")) {
+                    git -C $checkout checkout --quiet --detach $release *> $null
+                    if ($LASTEXITCODE -ne 0) { Write-Host "Could not move the setup to $release; continuing with the local copy." }
+                }
+            }
+        }
+    } elseif ($channel -eq "main") {
+        # From a release (a detached HEAD) back onto the branch.
+        git -C $checkout symbolic-ref -q HEAD *> $null
+        if ($LASTEXITCODE -ne 0) {
+            git -C $checkout checkout --quiet main *> $null
+            if ($LASTEXITCODE -ne 0) { Write-Host "Could not move the setup to main; continuing with the local copy." }
+        }
+        Update-MlSetupBranch $checkout
+    } else {
+        Update-MlSetupBranch $checkout
+    }
+    $ErrorActionPreference = $previous
+}
+
 $self = $MyInvocation.MyCommand.Path
 if (-not $self -or -not (Test-Path (Join-Path (Split-Path -Parent $self) "ml_setup"))) {
     $target = if ($env:ML_SETUP_HOME) { $env:ML_SETUP_HOME } else { Join-Path $HOME "ml-setup" }
     $url = if ($env:ML_SETUP_URL) { $env:ML_SETUP_URL } else { "https://github.com/dsfox-idea/ml-setup.git" }
     $ready = Test-Path (Join-Path $target "ml_setup")
-    if (-not $ready -and -not (Get-Command git -ErrorAction SilentlyContinue)) {
-        Write-Host "The setup needs git. Install it (winget install --id Git.Git -e) and run this command again."
-    } else {
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
         if (-not $ready) {
-            Write-Host "Downloading the setup into $target..."
-            git clone --quiet $url $target
-            if ($LASTEXITCODE -eq 0) {
-                git -C $target config ml-setup.channel stable
-                $release = git -C $target tag -l 'v[0-9]*' --sort=-v:refname | Select-Object -First 1
-                if ($release) { git -C $target checkout --quiet --detach $release *> $null }
-            }
+            Write-Host "The setup needs git. Install it (winget install --id Git.Git -e) and run this command again."
+            return
         }
-        if ($LASTEXITCODE -eq 0 -or $ready) {
-            powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $target "setup.ps1") @args
+    } elseif (-not $ready) {
+        Write-Host "Downloading the setup into $target..."
+        git clone --quiet $url $target
+        if ($LASTEXITCODE -ne 0) { return }
+        git -C $target config ml-setup.channel stable
+        $release = Get-MlSetupRelease $target
+        if ($release) {
+            git -C $target checkout --quiet --detach $release *> $null
+            if ($LASTEXITCODE -ne 0) { Write-Host "Could not move the setup to $release; it runs from main." }
         }
+    } elseif (Test-Path (Join-Path $target ".git")) {
+        # Before its own script runs: an older copy's script may not know the channel yet.
+        Update-MlSetup $target
     }
+    powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $target "setup.ps1") @args
     return
 }
 
@@ -40,41 +104,7 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 }
 
 if ((Test-Path (Join-Path $repo ".git")) -and (Get-Command git -ErrorAction SilentlyContinue)) {
-    # git writes "no upstream" to stderr; under "Stop" Windows PowerShell 5.1 would turn that into a terminating error.
-    $ErrorActionPreference = "Continue"
-    $channel = git -C $repo config --get ml-setup.channel
-    # A copy the launcher made before the channel existed follows it from now on.
-    $home_copy = if ($env:ML_SETUP_HOME) { $env:ML_SETUP_HOME } else { Join-Path $HOME "ml-setup" }
-    if (-not $channel -and (Test-Path $home_copy) -and ((Resolve-Path $home_copy).Path.TrimEnd('\') -eq (Resolve-Path $repo).Path.TrimEnd('\'))) {
-        $channel = "stable"
-        git -C $repo config ml-setup.channel stable
-    }
-    $release = $null
-    if ($channel -eq "stable") {
-        git -C $repo fetch --quiet --tags origin *> $null
-        if ($LASTEXITCODE -eq 0) {
-            $release = git -C $repo tag -l 'v[0-9]*' --sort=-v:refname | Select-Object -First 1
-        } else {
-            Write-Host "Could not update the setup repository; continuing with the local copy."
-        }
-    }
-    $local_release = git -C $repo tag -l 'v[0-9]*' --sort=-v:refname | Select-Object -First 1
-    if ($release) {
-        # Forward only: a copy already past the newest release waits for the next one.
-        git -C $repo merge-base --is-ancestor HEAD $release *> $null
-        $forward = $LASTEXITCODE -eq 0
-        if ($forward -and (git -C $repo rev-parse HEAD) -ne (git -C $repo rev-parse "$release^{commit}")) {
-            git -C $repo checkout --quiet --detach $release *> $null
-            if ($LASTEXITCODE -ne 0) { Write-Host "Could not move the setup to $release; continuing with the local copy." }
-        }
-    } elseif ($channel -ne "stable" -or -not $local_release) {
-        git -C $repo rev-parse --abbrev-ref '@{upstream}' *> $null
-        if ($LASTEXITCODE -eq 0) {
-            git -C $repo pull --ff-only --quiet *> $null
-            if ($LASTEXITCODE -ne 0) { Write-Host "Could not update the setup repository; continuing with the local copy." }
-        }
-    }
-    $ErrorActionPreference = "Stop"
+    Update-MlSetup $repo
 }
 
 Set-Location $repo

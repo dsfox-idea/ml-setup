@@ -136,9 +136,10 @@ FAKE_GH = """#!/bin/bash
 [[ -n "${FAKE_GH_POST_FAIL:-}" && "$*" == "api -X POST"* ]] && exit 1
 case "$*" in
   "repo view"*) echo o/r ;;
-  "api repos/o/r/commits/"*"/statuses"*)
-    commit=${2#repos/o/r/commits/}; commit=${commit%/statuses}
-    grep -c "^$commit success The suites pass on Windows$" "{log}" 2>/dev/null || echo 0 ;;
+  "api --paginate repos/o/r/commits/"*"/statuses"*)  # newest first, as GitHub lists them; the --jq filter applied
+    commit=${3#repos/o/r/commits/}; commit=${commit%/statuses}
+    grep "^$commit " "{log}" 2>/dev/null | sed '1!G;h;$!d' | cut -d' ' -f2- \
+      | grep -v -e '^pending ' -e '^success Windows suites run for a release tag$' ;;
   "api -X POST repos/o/r/statuses/"*)
     commit=${4#repos/o/r/statuses/}
     for argument in "$@"; do
@@ -272,6 +273,8 @@ class WindowsStepTest(WindowsFixture):
         allowed = self.push_change(refs=refs)
         self.assertEqual(allowed.returncode, 0, allowed.stderr)
         self.assertEqual(self.statuses(self.head)[-1], "success The suites pass on Windows", "the tag push sets no status")
+        self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", FAKE_VM_EXIT="1")
+        self.assertEqual(self.push_change(refs=refs).returncode, 1, "a later failing run wins over an earlier pass")
 
     # windows-check itself: the release runs it on the commit it tags.
     def test_a_check_runs_in_the_background_and_sets_the_result(self):
@@ -363,6 +366,12 @@ class ReleaseTest(WindowsFixture):
         self.assertEqual(result.returncode, 1)
         self.assertIn("no tag", result.stderr)
         self.assertEqual((self.git("tag").split(), self.remote_tags()), ([], []))
+
+    def test_an_earlier_pass_does_not_count_when_the_release_run_fails(self):
+        self.check("--run", self.head, VERIFY_WINDOWS="fox@vm")
+        result = self.release(VERIFY_WINDOWS="fox@vm", FAKE_VM_EXIT="1")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.remote_tags(), [])
 
     def test_refusals_before_the_vm(self):
         cases = {"0.2": "usage", "v0.2.0-rc1": "usage"}
