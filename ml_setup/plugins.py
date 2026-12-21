@@ -24,9 +24,12 @@ class PluginInstaller:
     """Plugins the person already had are taken over and never removed; removal never stops the setup."""
 
     def __init__(self, environment: Environment, runner: CommandRunner, ledger: Ledger, journal: Journal | None = None,
-                 own: bool = True):
+                 own: bool = True, detect_languages: bool = True):
         self.journal = journal or Journal(ledger, None, runner.dry_run)
         self.own = own  # this repository's plugins (task-pane, bg-watch); the native mode goes without them
+        # A mode switch leaves the language plugins alone, neither installed nor removed: the PATH of the Claude Code
+        # that switches may lack the servers the install saw. The install decides them by PATH.
+        self.detect_languages = detect_languages
         self.environment, self.runner, self.ledger = environment, runner, ledger
         self.changes: list[str] = []
         self.warnings: list[str] = []
@@ -36,7 +39,8 @@ class PluginInstaller:
 
     def desired(self) -> list[str]:
         plugins = [f"{name}@{MARKETPLACE}" for name in self._marketplace_plugins()] if self.own else []
-        plugins += [f"{plugin}@{OFFICIAL}" for plugin, binary in LANGUAGE_SERVERS.items() if self.runner.which(binary)]
+        if self.detect_languages:
+            plugins += [f"{plugin}@{OFFICIAL}" for plugin, binary in LANGUAGE_SERVERS.items() if self.runner.which(binary)]
         return plugins
 
     @staticmethod
@@ -101,6 +105,8 @@ class PluginInstaller:
         installed = self._installed()
         # The native mode turns this repository's plugins off in settings.json; they stay installed and on record.
         kept = set() if self.own else {plugin for plugin in self.ledger.plugins if plugin.endswith(f"@{MARKETPLACE}")}
+        if not self.detect_languages:
+            kept |= {plugin for plugin in self.ledger.plugins if plugin.endswith(f"@{OFFICIAL}")}
         for plugin in [plugin for plugin in self.ledger.plugins if plugin not in desired and plugin not in kept]:
             if plugin in installed and plugin not in self.ledger.plugins_adopted:
                 if not self._try([self._claude(), "plugin", "uninstall", plugin], tr("удалить плагин {plugin}", plugin=plugin)):

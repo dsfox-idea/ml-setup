@@ -481,6 +481,28 @@ class ModeCommandTest(InstallerBase):
         self.assertTrue(enabled.get("task-pane@ml-setup") is not False and "task-pane@ml-setup" in self.ledger_now().plugins,
                         enabled)
 
+    def test_classic_keeps_the_language_plugins_a_shell_without_their_server_does_not_see(self):
+        self.runner.which = lambda name: "/usr/bin/gopls" if name == "gopls" else None
+        self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), mode="native"))
+        gopls = "gopls-lsp@claude-plugins-official"
+        self.assertIn(gopls, self.ledger_now().plugins)
+        self.runner.which = lambda name: None  # the Claude Code that switches has no gopls on PATH
+        self.runner.commands.clear()
+        self.assertEqual(self.mode("classic"), 0)
+        self.assertFalse([argv for argv in self.runner.commands if "uninstall" in argv], self.runner.commands)
+        self.assertIn(gopls, self.ledger_now().plugins)
+        self.assertIn("task-pane@ml-setup", self.ledger_now().plugins)
+
+    def test_classic_does_not_bring_back_a_language_plugin_the_person_removed(self):
+        self.runner.which = lambda name: "/usr/bin/gopls" if name == "gopls" else None
+        self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), mode="native"))
+        gopls = "gopls-lsp@claude-plugins-official"
+        self.runner.run(["claude", "plugin", "uninstall", gopls])  # the person's own uninstall
+        self.runner.which = lambda name: None
+        self.runner.commands.clear()
+        self.assertEqual(self.mode("classic"), 0)
+        self.assertFalse([argv for argv in self.runner.commands if gopls in argv], self.runner.commands)
+
     def ledger_now(self):
         return cli.Ledger.load(self.layout.config_dir)
 
