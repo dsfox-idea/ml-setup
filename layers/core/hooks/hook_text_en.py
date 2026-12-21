@@ -2,11 +2,13 @@
 
 ENGLISH = {
     # task_gate, task_run and the task commands of review_evidence
-    'Правка {path} остановлена: в запуске {run} не утвержден план (или spec.md или plan.md изменен после утверждения). Напиши полный план в чате и спроси одной формой: заголовок «План», путь runs/<id>/plan.md в тексте вопроса, варианты «Утвердить» и «Отклонить». Правка без смены поведения: review_evidence.py no-spec "<почему>".':
-        'Editing {path} stopped: in the run {run} the plan is not approved (or spec.md or plan.md changed after the approval). Write the full plan in chat and ask with one form: header «Plan», the path runs/<id>/plan.md in the question, options «Approve» and «Reject». A change that keeps behaviour: review_evidence.py no-spec "<why>".',
-    'Правка {path} остановлена: у задачи нет запуска StateM с утвержденным планом (правило 41). Начни запуск: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог spec.md и plan.md и получи одно утверждение обоих: вопрос формой с заголовком «План», путем runs/<id>/plan.md в тексте и вариантами «Утвердить» и «Отклонить», либо сообщение человека «утверждаю план». Правка без смены поведения: review_evidence.py no-spec "<почему>" (после statem start).':
-        'Editing {path} stopped: the task has no StateM run with an approved plan (rule 41). Start a run: statem start ~/.claude/statem/dev-task.yaml --run-id <task>, write spec.md and plan.md in its folder and get one approval of both: a question form headed «Plan», with the path runs/<id>/plan.md in it and the options «Approve» and «Reject», or the person\'s message «approve plan». A change that keeps behaviour: review_evidence.py no-spec "<why>" (after statem start).',
+    'Правка {path} остановлена: в запуске {run} не утвержден план (или spec.md или plan.md изменен после утверждения). Покажи полный план и запроси утверждение по правилу 41 с путем runs/<id>/plan.md. Правка без смены поведения: review_evidence.py no-spec "<почему>".':
+        'Editing {path} stopped: in the run {run} the plan is not approved (or spec.md or plan.md changed after the approval). Show the full plan and request approval under rule 41 with the path runs/<id>/plan.md. A change that keeps behaviour: review_evidence.py no-spec "<why>".',
+    'Правка {path} остановлена: у задачи нет запуска StateM с утвержденным планом (правило 41). Начни запуск: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог spec.md и plan.md и запроси утверждение обоих по правилу 41. Правка без смены поведения: review_evidence.py no-spec "<почему>" (после statem start).':
+        'Editing {path} stopped: the task has no StateM run with an approved plan (rule 41). Start a run: statem start ~/.claude/statem/dev-task.yaml --run-id <task>, write spec.md and plan.md in its folder and request approval of both under rule 41. A change that keeps behaviour: review_evidence.py no-spec "<why>" (after statem start).',
     "План": "Plan",
+    "Утвердить? (y/yes) / Отклонить (n/no)": "Approve? (y/yes) / Reject (n/no)",
+    "План или ТЗ изменились. Покажи план заново и запроси утверждение.": "The plan or spec changed. Show the plan again and ask for approval.",
     "Утверждаю": "Approve",
     "Утвердить": "Approve",
     "утверждаю план": "approve plan",

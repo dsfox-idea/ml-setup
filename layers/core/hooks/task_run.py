@@ -106,13 +106,15 @@ class TaskRun:
         temporary.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(temporary, target)
 
-    def approve(self, source: str) -> str | None:
+    def approve(self, source: str, expected: dict | None = None) -> str | None:
         """Records the person's one approval of the plan together with the spec it builds on, both as they are now.
         Returns the name of a missing or empty file, then nothing is recorded; None when both are recorded."""
         digests = {kind: self.digest(kind) for kind in self.FILES}
         missing = [self.FILES[kind] for kind, digest in digests.items() if digest is None]
         if missing:
             return ", ".join(missing)
+        if expected is not None and digests != expected:
+            return ", ".join(name for kind, name in self.FILES.items() if digests[kind] != expected.get(kind))
         at = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         approvals = self._read(self.APPROVALS)
         for kind, digest in digests.items():

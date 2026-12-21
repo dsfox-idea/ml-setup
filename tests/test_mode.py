@@ -372,6 +372,12 @@ class ModeRulesTest(HermeticTest):
                         rule = next(line for line in text.splitlines() if line.startswith("41. "))
                         for word in words:
                             self.assertIn(word, rule)
+                        if agent == "codex":
+                            self.assertIn("итоговом сообщении" if language == "ru" else "final chat response", rule)
+                            self.assertIn("Утвердить? (y/yes) / Отклонить (n/no)" if language == "ru"
+                                          else "Approve? (y/yes) / Reject (n/no)", rule)
+                        else:
+                            self.assertNotIn("y/yes", rule)
 
     def test_the_english_mode_rules_carry_the_same_rules(self):
         ids = re.compile(r"^((?:NAT-)?\d+)\. ", re.M)
@@ -454,6 +460,7 @@ class ModeCommandTest(InstallerBase):
         classic = self.read(".codex/AGENTS.md")
         hooks = json.loads(self.read(".codex/hooks.json"))
         self.assertIn("task_gate.py", str(hooks))
+        self.assertIn("task_gate.py", str(hooks["hooks"]["Stop"]))
         with mock.patch.object(self.runner, "dry_run", True):
             self.assertEqual(self.mode("native", "--dry-run"), 0)
         self.assertEqual(self.read(".codex/AGENTS.md"), classic)
