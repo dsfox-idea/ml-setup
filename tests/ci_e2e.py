@@ -98,7 +98,7 @@ def check_installed(agents: list[str]) -> None:
         assert not any("phase_context.py" in command for command in hook_commands(settings)), "Claude hooks without Claude"
     if "codex" in agents:
         assert {"context7", "playwright", "chrome-devtools", "excalidraw"} <= codex_servers(), f"Codex MCP: {codex_servers()}"
-        for skill in ("use-statem", *CATALOG_SKILLS):
+        for skill in ("use-statem", "mode", *CATALOG_SKILLS):
             assert (CODEX / "skills" / skill / "SKILL.md").is_file(), f"Codex skill {skill} missing"
         for entry in CATALOG:  # a folder of a larger repository carries that repository's license
             if entry.get("license"):
@@ -119,7 +119,7 @@ def check_removed() -> None:
     assert MARKER not in text(CODEX / "AGENTS.md"), "Codex rules block left after uninstall"
     assert not (HOME / ".claude" / "phases" / "plan.md").exists(), "phase files left after uninstall"
     assert not {"context7", "playwright"} & codex_servers(), f"Codex MCP left after uninstall: {codex_servers()}"
-    for skill in ("use-statem", *CATALOG_SKILLS):
+    for skill in ("use-statem", "mode", *CATALOG_SKILLS):
         assert not any(path.is_file() for path in (CODEX / "skills" / skill).rglob("*")), f"Codex skill {skill} left after uninstall"
 
 
@@ -146,6 +146,16 @@ def main() -> int:
     assert says("nothing changed") in second, "the second run changed something"
     status = wizard("status")
     assert says("no hand edits") in status, "status reports hand edits right after an install"
+    if "codex" in agents:
+        classic = text(CODEX / "AGENTS.md")
+        wizard("mode", "native", "--agent", "codex")
+        assert "codex review" in text(CODEX / "AGENTS.md")
+        assert (CODEX / "rules/ml-setup.rules").is_file()
+        assert not any("task_gate.py" in command for command in hook_commands(CODEX / "hooks.json"))
+        wizard("mode", "classic", "--agent", "codex")
+        assert text(CODEX / "AGENTS.md") == classic
+        assert not (CODEX / "rules/ml-setup.rules").exists()
+        check_installed(agents)
     wizard("uninstall", "--yes")
     check_removed()
     print(f"ci_e2e ({', '.join(agents)}): ok")

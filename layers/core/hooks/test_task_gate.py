@@ -84,6 +84,27 @@ class TaskGateTest(HermeticTest):
         self.assertIsNone(self.edit())
         self.assertIsNone(self.patch())
 
+    def test_choice_sent_as_a_message_only_applies_at_the_plan_step(self):
+        run = self.start_run()
+        submit = {"hook_event_name": "UserPromptSubmit", "prompt": "Утвердить"}
+        self.decide(submit)
+        self.assertTrue(self.denied(self.patch()))
+        (run.directory / "state.json").write_text(json.dumps({"current": "plan"}))
+        for answer in ("Отклонить", "Утвердить, но поменяй цель"):
+            self.decide({**submit, "prompt": answer})
+            self.assertTrue(self.denied(self.patch()))
+        self.decide(submit)
+        self.assertIsNone(self.patch())
+
+    def test_plan_choices(self):
+        for answer in (self.claude_answer, self.codex_answer):
+            shutil.rmtree(self.state, ignore_errors=True)
+            self.start_run()
+            answer("План", "Отклонить")
+            self.assertTrue(self.denied(self.patch()))
+            answer("План", "Утвердить")
+            self.assertIsNone(self.patch())
+
     def test_the_spec_alone_is_approved_no_more(self):
         run = self.start_run()
         self.claude_answer("ТЗ", "Утверждаю")

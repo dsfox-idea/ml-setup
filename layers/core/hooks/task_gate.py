@@ -2,7 +2,7 @@
 of a working copy.
 
 Events:
-- PostToolUse AskUserQuestion (Claude) / request_user_input (Codex): the answer "Утверждаю" / "Approve" to a question
+- PostToolUse AskUserQuestion (Claude) / request_user_input (Codex): the answer "Утвердить" / "Approve" to a question
   headed "План" / "Plan" records one approval of plan.md and spec.md of the StateM run: the person approves once.
 - UserPromptSubmit: the person's own message that starts with "утверждаю план" / "approve plan" does the same; a
   question form is not offered in every Codex mode.
@@ -31,6 +31,7 @@ from task_run import ProjectState, TaskRun  # noqa: E402
 # The question header and the answer that approve, in either language (a form may be asked in either).
 HEADERS = tuple(word.casefold() for word in both("План"))
 APPROVE_WORDS = tuple(word.casefold() for word in both("Утверждаю"))
+APPROVE_LABELS = frozenset(word.casefold() for word in both("Утвердить"))
 PROMPT = re.compile(r"^\s*(?:" + "|".join(map(re.escape, APPROVE_WORDS)) + r")d?\s+(?:" + "|".join(map(re.escape, HEADERS)) + r")(?!\w)",
                     re.IGNORECASE)
 PATCH_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$", re.MULTILINE)
@@ -46,7 +47,7 @@ def approval_header(header: str) -> bool:
 def approves(answer: str) -> bool:
     """Only the approving option itself: a free answer that starts with it may approve a part and ask to change the rest."""
     label = re.sub(r"\s*\(recommended\)\s*$", "", answer.strip(), flags=re.IGNORECASE)  # the form's own mark only
-    return label.casefold() in APPROVE_WORDS
+    return label.casefold() in APPROVE_WORDS or label.casefold() in APPROVE_LABELS
 
 
 def _loaded(value):
@@ -167,12 +168,12 @@ def refusal(path: Path, run: TaskRun | None) -> str:
         return tr("Правка {path} остановлена: у задачи нет запуска StateM с утвержденным планом (правило 41). "
                   "Начни запуск: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог "
                   "spec.md и plan.md и получи одно утверждение обоих: вопрос формой с заголовком «План», путем "
-                  "runs/<id>/plan.md в тексте и вариантом «Утверждаю», либо сообщение человека «утверждаю план». "
+                  "runs/<id>/plan.md в тексте и вариантами «Утвердить» и «Отклонить», либо сообщение человека «утверждаю план». "
                   "Правка без смены поведения: "
                   "review_evidence.py no-spec \"<почему>\" (после statem start).", path=str(path))
     return tr("Правка {path} остановлена: в запуске {run} не утвержден план (или spec.md или plan.md изменен после "
-              "утверждения). Покажи оба файла человеку и спроси одной формой: заголовок «План», путь runs/<id>/plan.md "
-              "в тексте вопроса, вариант «Утверждаю». "
+              "утверждения). Напиши полный план в чате и спроси одной формой: заголовок «План», путь runs/<id>/plan.md "
+              "в тексте вопроса, варианты «Утвердить» и «Отклонить». "
               "Правка без смены поведения: review_evidence.py no-spec \"<почему>\".",
               path=str(path), run=str(run.directory))
 
@@ -182,14 +183,19 @@ def decide(payload: dict) -> dict | None:
     event = payload.get("hook_event_name") or ""
     tool = payload.get("tool_name") or ""
     if event == "UserPromptSubmit":
-        match = PROMPT.match(str(payload.get("prompt") or ""))
-        if not match:
-            return None
-        return {"systemMessage": record(TaskRun.active(cwd), "message")}
+        prompt = str(payload.get("prompt") or "").strip()
+        if PROMPT.match(prompt):
+            return {"systemMessage": record(TaskRun.active(cwd), "message")}
+        # Some clients deliver the selected label as a separate user turn.
+        if prompt.casefold() in APPROVE_LABELS:
+            run = TaskRun.active(cwd)
+            if run and run.awaiting_plan():
+                return {"systemMessage": record(run, "message")}
+        return None
     if event == "PostToolUse" and tool in QUESTION_TOOLS:
         notes = []
         for header, question, answers in answers_of(payload):
-            if approval_header(header) and any(approves(answer) for answer in answers):
+            if approval_header(header) and len(answers) == 1 and approves(answers[0]):
                 run, why = run_for(question, cwd)
                 notes.append(why or record(run, tool))
         return {"systemMessage": "; ".join(notes)} if notes else None

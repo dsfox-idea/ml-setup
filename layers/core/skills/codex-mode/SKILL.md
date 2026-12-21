@@ -1,0 +1,9 @@
+---
+name: mode
+description: Show or switch the Codex setup mode. Use for $mode, $mode native or $mode classic.
+---
+
+With no argument, run `{{setup_command}} status` and report the Codex mode.
+For classic or native run `{{setup_command}} mode <mode> --agent codex`.
+Report any failure and the suggested recovery. After success, start a new Codex
+session to load the rules. Leave hook trust decisions to the user.

@@ -1,5 +1,4 @@
-"""The two modes of the setup for Claude Code: classic (rules, hooks, StateM, plugins) and native (Claude Code's
-own tooling, native/), switched by `setup.sh mode` and the /mode skill."""
+"""Classic and native modes, switched independently for Claude Code and Codex."""
 
 from __future__ import annotations
 
@@ -238,7 +237,7 @@ class ModeInstallTest(InstallerBase):
         self.assertNotIn("Работа агента", native)
         self.assertIn("All Git operations use the name Ann", native)
 
-    def test_a_codex_only_install_has_no_mode_skill(self):
+    def test_a_codex_only_install_has_its_own_mode_skill(self):
         self.install(self.profile(["codex"], workplace=False))
         self.assertFalse((self.home / ".claude/skills/mode").exists())
 
@@ -247,7 +246,7 @@ class ModeInstallTest(InstallerBase):
         skill = self.read(".claude/skills/mode/SKILL.md")
         self.assertIn(profile_module.setup_command(), skill)
         self.assertNotIn("{{", skill)
-        self.assertFalse((self.home / ".codex/skills/mode").exists())
+        self.assertIn("--agent codex", self.read(".codex/skills/mode/SKILL.md"))
 
 
 class SetupCommandTest(HermeticTest):
@@ -343,16 +342,16 @@ class ModeRulesTest(HermeticTest):
                 for part in (limit, both, "PushNotification"):
                     self.assertIn(part, rule)
         for path, limit in (("layers/core/phases/review.md", "лимит"), ("layers/core/phases.en/review.md", "limit"),
-                            ("layers/core/rules/codex.md", "лимит"), ("layers/core/rules/codex.en.md", "limit")):
+                            ("layers/core/rules/codex-classic.md", "лимит"), ("layers/core/rules/codex-classic.en.md", "limit")):
             rule = next(line for line in (REPOSITORY / path).read_text(encoding="utf-8").splitlines() if line.startswith("REV-2. "))
             with self.subTest(path=path):
                 self.assertIn(limit, rule)
 
     def test_rule_41_names_the_exceptions_for_small_work(self):
         marks = {"ru": ("документац", "игнорир", "дорог", "спросив меня", "обратной связи", "нового поведения",
-                        "изменённые строки"),
+                        "Утвердить", "Отклонить", "полный план"),
                  "en": ("documentation", "ignores", "costly", "asking me", "feedback", "no new behaviour",
-                        "changed lines")}
+                        "Approve", "Reject", "full plan")}
         for mode in ("classic", "native"):
             for language, suffix in (("ru", ".md"), ("en", ".en.md")):
                 text = (REPOSITORY / "layers/core/rules" / f"mode-{mode}{suffix}").read_text(encoding="utf-8")
@@ -360,6 +359,19 @@ class ModeRulesTest(HermeticTest):
                 with self.subTest(mode=mode, language=language):
                     for mark in marks[language]:
                         self.assertIn(mark, rule)
+
+    def test_all_installed_modes_offer_both_choices_after_the_full_plan(self):
+        for language, words in (("ru", ("полный план", "Утвердить", "Отклонить")),
+                                ("en", ("full plan", "Approve", "Reject"))):
+            profile = Profile(language=language)
+            stack = LayerStack([Layer.load(REPOSITORY / "layers/core")], language)
+            for agent in ("claude", "codex"):
+                for mode in ("classic", "native"):
+                    with self.subTest(language=language, agent=agent, mode=mode):
+                        text = stack.rules_text(stack.renderer(profile.template_vars(), {}), agent, mode)
+                        rule = next(line for line in text.splitlines() if line.startswith("41. "))
+                        for word in words:
+                            self.assertIn(word, rule)
 
     def test_the_english_mode_rules_carry_the_same_rules(self):
         ids = re.compile(r"^((?:NAT-)?\d+)\. ", re.M)
@@ -434,6 +446,72 @@ class ModeCommandTest(InstallerBase):
     def mode(self, *arguments: str) -> int:
         with mock.patch("builtins.print"), mock.patch.object(cli.ConsolePrompter, "show"):
             return cli.main(["mode", *arguments])
+
+    def test_codex_switch_round_trip(self):
+        self.setup(self.profile(["codex"], workplace=False))
+        self.assertIn("--agent codex", self.read(".codex/skills/mode/SKILL.md"))
+        policy = self.home / ".codex/rules/ml-setup.rules"
+        classic = self.read(".codex/AGENTS.md")
+        hooks = json.loads(self.read(".codex/hooks.json"))
+        self.assertIn("task_gate.py", str(hooks))
+        with mock.patch.object(self.runner, "dry_run", True):
+            self.assertEqual(self.mode("native", "--dry-run"), 0)
+        self.assertEqual(self.read(".codex/AGENTS.md"), classic)
+        self.assertFalse(policy.exists())
+        for _ in range(2):
+            self.assertEqual(self.mode("native"), 0)
+            rules = self.read(".codex/AGENTS.md")
+            self.assertIn("codex review", rules)
+            self.assertNotIn("StateM", rules)
+            self.assertNotIn("task_gate.py", self.read(".codex/hooks.json"))
+            self.assertTrue(policy.is_file())
+        self.ledger = Ledger.load(self.layout.config_dir)
+        self.setup(Profile.load(self.layout.config_dir))
+        self.assertEqual(self.read(".codex/AGENTS.md"), rules)
+        self.assertEqual(self.mode("classic"), 0)
+        self.assertFalse(policy.exists())
+        self.assertEqual(self.read(".codex/AGENTS.md"), classic)
+        self.assertEqual(json.loads(self.read(".codex/hooks.json")), hooks)
+
+    def test_codex_switch_recovers_and_restores_foreign_files(self):
+        policy = self.home / ".codex/rules/ml-setup.rules"
+        policy.parent.mkdir(parents=True)
+        policy.write_text("# existing policy")
+        self.setup(self.profile(["codex"], workplace=True))
+        write = Journal.write_text
+
+        def interrupt(journal, path, text):
+            if path.name == "hooks.json":
+                raise KeyboardInterrupt
+            write(journal, path, text)
+
+        with mock.patch.object(Journal, "write_text", interrupt):
+            self.assertNotEqual(self.mode("native"), 0)
+        self.assertEqual(self.mode("native"), 0)
+        self.assertIn("PUB-4.", self.read(".codex/AGENTS.md"))
+        self.assertNotIn("review_gate.py", self.read(".codex/hooks.json"))
+        self.assertIn("prefix_rule", policy.read_text())
+        self.ledger = Ledger.load(self.layout.config_dir)
+        self.uninstall()
+        self.assertEqual(policy.read_text(), "# existing policy")
+        self.assertFalse((self.home / ".codex/skills/mode").exists())
+
+    def test_old_profile_keeps_claude_mode_and_defaults_codex_to_classic(self):
+        self.setup(dataclasses.replace(self.profile(["claude", "codex"], workplace=False), mode="native"))
+        path = self.layout.config_dir / Profile.FILE
+        data = json.loads(path.read_text())
+        del data["codex_mode"]
+        path.write_text(json.dumps(data))
+        loaded = Profile.load(self.layout.config_dir)
+        self.assertEqual((loaded.mode, loaded.codex_mode), ("native", "classic"))
+
+    def test_codex_switch_keeps_claude_intact(self):
+        self.setup(self.profile(["claude", "codex"], workplace=False))
+        paths = (".claude/CLAUDE.md", ".claude/settings.json")
+        before = [self.read(path) for path in paths]
+        self.assertEqual(self.mode("native", "--agent", "codex"), 0)
+        self.assertEqual([self.read(path) for path in paths], before)
+        self.assertEqual(Profile.load(self.layout.config_dir).codex_mode, "native")
 
     def test_the_command_takes_only_the_two_modes(self):
         self.assertEqual(cli.parse(["mode", "native"]).target, "native")

@@ -135,7 +135,7 @@ class FileWriter:
         self.ledger.files[name] = digest(data)
         self.journal.done(path)
 
-    def remove_unowned(self, keep: set[Path]) -> None:
+    def remove_unowned(self, keep: set[Path], *, only: Path | None = None) -> None:
         """Files a former run wrote that no layer writes now.
 
         Taken-over files stay. Our unchanged files go, or give way to the person's file they replaced.
@@ -145,7 +145,7 @@ class FileWriter:
         removed: list[Path] = []
         for name in [*self.ledger.files, *(name for name in self.ledger.pending if name not in self.ledger.files)]:
             path = Path(name)
-            if path in keep:
+            if path in keep or (only is not None and path != only):
                 continue
             backup = self.ledger.replaced_files.get(name)
             if name in self.ledger.adopted_files:

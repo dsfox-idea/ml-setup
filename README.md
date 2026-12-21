@@ -125,24 +125,37 @@ Answers, the record of what was installed, backups and `setup.log` live in `~/.c
 
 ## Modes
 
-Claude Code runs in one of two modes; Codex always gets the classic setup. A new install is classic.
-
-| | classic | native |
-| --- | --- | --- |
-| Rules in `~/.claude/CLAUDE.md` | the shared rules and the classic tools part (StateM, phase rules) | the same shared rules and the native tools part: plan mode, the built-in task list, a review before a push |
-| Hooks | edit gate, review gate, phase rules, StateM | none of the setup's |
-| Permissions | the setup's | plus `native/settings.json`: no push naming main or master, no force push, a question before `gh pr merge`; a bare `git push` from main is not caught |
-| task-pane, bg-watch | on | off (`enabledPlugins`); classic puts back the state they had |
-
-Switch with `/mode classic` or `/mode native` in Claude Code, or in a terminal:
+Each agent starts in classic. In Claude Code use `/mode native`, in Codex use `$mode native`.
+Replace `native` with `classic` to switch back. Omit the argument to see the current mode.
+Open a new session after switching. Codex may ask you to trust hooks when returning to classic.
 
 ```sh
-~/ml-setup/setup.sh mode native   # or classic; changes the Claude rules block and Claude settings only
+~/ml-setup/setup.sh status
+~/ml-setup/setup.sh mode native                # sole agent, or Claude Code when both are installed
+~/ml-setup/setup.sh mode native --agent codex
+~/ml-setup/setup.sh rules native --agent codex # preview the rules
+~/ml-setup/setup.sh mode classic --agent codex
 ```
 
-The new mode takes effect in a new Claude Code session. `native/README.md` compares the two on the bench.
+On Windows use `setup.ps1` with the same arguments. Reinstall after updating the package.
+Existing profiles keep their Claude Code mode and start Codex in classic.
 
-With Codex signed in, both modes have it review your changes: the diff and any file of the repository it opens go to OpenAI
+| Agent | classic | native |
+| --- | --- | --- |
+| Codex | Phase rules in AGENTS.md, StateM, edit and review gates | Plan mode, progress in the built-in plan when available, `/review` or `codex review`, command rules |
+| Claude Code | Phase hooks, StateM, edit and review gates, task-pane and bg-watch | Plan mode, task list, review and permissions from `native/settings.json`. See [the Claude Code comparison](native/README.md). |
+
+Both agents should write the full plan in chat before each approval and offer **Approve** and **Reject**.
+If a form is unavailable, reply `approve plan` or `reject plan`. Classic checks approval through hooks.
+Native relies on the agent following the instructions. Shared StateM files under `~/.claude` do not require Claude Code.
+
+Codex native removes the core classic hooks and adds `rules/ml-setup.rules` under the Codex home.
+The policy requests a decision for `git push` and `gh pr merge` and forbids common explicit pushes to
+main and master on origin and force flags. Prefix rules cannot infer the current branch or cover every
+command spelling. Enforcement depends on the client's sandbox and approval policy. The installer leaves
+those settings alone. The mode switch preserves other layers and the other agent's settings.
+
+In Claude Code with Codex signed in, both modes have it review your changes: the diff and any file of the repository it opens go to OpenAI
 through your Codex account. In native mode rule NAT-4 gives the agent this permission for every repository. To keep your code
 from OpenAI there, write `Do not send code to Codex: review with /code-review only.` in your own part of `~/.claude/CLAUDE.md`,
 outside the setup's block.

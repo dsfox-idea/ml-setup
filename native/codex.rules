@@ -1,0 +1,5 @@
+# Other remotes, refspecs and option orders require a decision too.
+prefix_rule(pattern = ["git", "push"], decision = "prompt")
+prefix_rule(pattern = ["git", "push", ["-f", "--force", "--force-with-lease"]], decision = "forbidden")
+prefix_rule(pattern = ["git", "push", "origin", ["main", "master", "HEAD:main", "HEAD:master", "-f", "--force", "--force-with-lease"]], decision = "forbidden")
+prefix_rule(pattern = ["gh", "pr", "merge"], decision = "prompt")

@@ -106,6 +106,9 @@ class TaskRun:
         temporary.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
         os.replace(temporary, target)
 
+    def awaiting_plan(self) -> bool:
+        return self._read("state.json").get("current") == "plan"
+
     def approve(self, source: str) -> str | None:
         """Records the person's one approval of the plan together with the spec it builds on, both as they are now.
         Returns the name of a missing or empty file, then nothing is recorded; None when both are recorded."""
