@@ -106,10 +106,12 @@ back; `uninstall` puts it back, with those blocks as the tools keep them by then
 overwritten silently: you choose to replace it (the old one goes to a backup), keep yours, or see the difference
 first. `uninstall` puts back the files, hooks and settings values that were there before the setup.
 
-After the first install the wizard opens Claude Code in the same terminal with `/doctor`: a one-time check-up of
-the installation and a cleanup of what the machine carried from before (unused MCP servers, plugins and skills,
-duplicated instructions). `/doctor` can only be started by a person, so without a terminal (an answers file,
-`--yes`) or before signing in to Claude Code the report asks you to run it.
+An install at the terminal that gets through ends under its report with a slowly blinking "press any key", under
+an animation when a layer gives one. Any key ends the wizard and starts the agent in your home folder: Claude Code
+(after the first install with `/doctor`: a one-time check-up of the installation and a cleanup of what the machine
+carried from before, such as unused MCP servers, plugins and skills, duplicated instructions), or Codex when Claude
+Code is not chosen or not signed in. Ctrl+C ends the wizard without the agent. Without a terminal (an answers file,
+`--yes`) or before signing in to Claude Code the report asks you to run `/doctor`.
 
 Claude Code sessions that are open during the install pick up the hooks at once: in the classic mode their next edit
 of a working copy waits for an approved plan. Finish or close them first.
@@ -187,7 +189,9 @@ the core's phase rules), and the hooks read the layer's settings from `hooks.jso
 A layer's Codex rules must contain its phase rules inline, since Codex has no phase hook. A layer can ask its
 own questions (`questions` in `layer.json`). A question with `"list": true` takes comma-separated values: a list
 item in `hook_config` that is exactly its placeholder (`"{{roots}}"`) becomes one item per value, and in
-text the first value stands for it.
+text the first value stands for it. `finale` names a `.brl` braille animation inside the layer (BRL2, or BRL3 with
+several sizes: the format is described in `ml_setup/brl.py`) that plays under the report
+at the end of an install; the last layer that gives one wins.
 
 `layers/pstack` is an optional layer in this repository: four engineering skills for Claude Code adapted from
 pstack (Lauren Tan's skills from cursor/plugins, mirrored at [backnotprop/pstack](https://github.com/backnotprop/pstack); MIT,

@@ -27,6 +27,7 @@ from pathlib import Path
 from .detect import Environment
 from .i18n import Language, tr
 from .installer import AGENT_TITLES, STEP_TITLES, Installer, package_digest
+from .finale import Finale
 from .layers import Layer, LayerError, LayerStack
 from .ledger import Ledger
 from .mcp import McpCatalog
@@ -151,38 +152,49 @@ class SetupCommand:
             self.ledger.last_run = {"status": status, "step": stopped.step.key if stopped else ""}
             self.ledger.completed = self.ledger.completed or status in ("done", "partial")
             self.ledger.save(self.layout.config_dir)
-        doctor = (not completed_before and profile.uses("claude") and not self.runner.dry_run
-                  and report.exit_code in (EXIT_DONE, EXIT_PARTIAL))
-        opens = doctor and self._terminal() and environment.claude.logged_in and environment.has("claude")
+        succeeded = not self.runner.dry_run and report.exit_code in (EXIT_DONE, EXIT_PARTIAL)
+        doctor = not completed_before and profile.uses("claude") and succeeded
+        # At the terminal a key under the report starts the agent in the home folder: Claude Code (with /doctor
+        # after the first install), or Codex without it.
+        harness = self._harness(environment, profile, doctor) if succeeded and self._terminal() else None
         if doctor:
+            opens = bool(harness) and harness[0] == environment.tools.get("claude")
             installer.warnings.append(
-                tr("Сейчас откроется Claude Code с /doctor" if opens else "Запусти Claude Code и набери /doctor")
+                tr("После нажатия клавиши откроется Claude Code с /doctor" if opens else "Запусти Claude Code и набери /doctor")
                 + tr(": разовая проверка установки и чистка лишнего (неиспользуемые MCP, плагины, скиллы, дубли в инструкциях)"))
             report = Report(results, self.log_path, stopped, self.runner.dry_run, self.runner.planned, installer.warnings)
         report.log_changes()
         self.prompter.show(report.text())
-        if opens:
-            self._open_doctor(environment)
+        if harness and Finale(stack.finale()).run():
+            self._open_harness(harness)
         return report.exit_code
+
+    @staticmethod
+    def _harness(environment: Environment, profile, doctor: bool) -> list[str] | None:
+        """The agent a key starts: Claude Code when chosen, installed and signed in, otherwise Codex so."""
+        if profile.uses("claude") and environment.has("claude") and environment.claude.logged_in:
+            return [environment.tools["claude"], *(["/doctor"] if doctor else [])]
+        if profile.uses("codex") and environment.has("codex") and environment.codex.logged_in:
+            return [environment.tools["codex"]]
+        return None
 
     def _terminal(self) -> bool:
         return isinstance(self.prompter, ConsolePrompter) and not self.options.yes and sys.stdin.isatty()
 
-    def _open_doctor(self, environment: Environment) -> None:
-        """After the first install: a Claude Code session in this terminal that starts with /doctor."""
-        self.prompter.show(tr("\nОткрываю Claude Code с /doctor. Выход из сессии — /exit или Ctrl+D."))
-        argv = [environment.tools["claude"], "/doctor"]
+    def _open_harness(self, argv: list[str]) -> None:
+        """The agent's session in this terminal, in the home folder; the wizard waits for it to end."""
         log.info("run: %s (interactive)", " ".join(argv))
         try:
             session = subprocess.Popen(argv, cwd=self.layout.home)
         except OSError as error:
-            log.info("doctor session: %s", error)
-            self.prompter.show(tr("Claude Code не запустился; запусти сам: claude /doctor"))
+            log.info("agent session: %s", error)
+            self.prompter.show(tr("Агент не запустился; запусти сам: {command}",
+                                  command=" ".join([Path(argv[0]).stem, *argv[1:]])))
             return
         # Ctrl+C in the session belongs to Claude Code (it stops a reply there); the wizard only waits.
         previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
-            session.wait()  # waits for a person: the /doctor session ends when they leave it
+            session.wait()  # waits for a person: the session ends when they leave it
         finally:
             signal.signal(signal.SIGINT, previous)
 

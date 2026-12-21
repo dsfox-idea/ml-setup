@@ -94,6 +94,8 @@ class Layer:
     hook_config: dict = field(default_factory=dict)
     # Scripts of hooks this layer's hooks replace (installed by hand before): taken out on install, back on uninstall.
     supersedes: list[str] = field(default_factory=list)
+    # A .brl animation inside the layer, shown under the report at the end of an install at the terminal.
+    finale: str = ""
 
     MANIFEST = "layer.json"
 
@@ -106,7 +108,7 @@ class Layer:
             data = json.loads(manifest.read_text(encoding="utf-8"))
         except ValueError as error:
             raise LayerError(f"{manifest}: {error}") from error
-        known = {"name", "vars", "questions", "rules", "files", "hooks", "settings", "hook_config", "supersedes"}
+        known = {"name", "vars", "questions", "rules", "files", "hooks", "settings", "hook_config", "supersedes", "finale"}
         unknown = sorted(set(data) - known)
         if unknown or not isinstance(data.get("name"), str):
             raise LayerError(f"{manifest}: needs a name; unknown keys {unknown}")
@@ -122,6 +124,7 @@ class Layer:
             rules=cls._rules(data.get("rules")), files=list(data.get("files", [])), hooks=hooks,
             settings=dict(data.get("settings", {})), hook_config=dict(data.get("hook_config", {})),
             supersedes=[str(name) for name in data.get("supersedes", [])],
+            finale=str(data.get("finale", "")),
         )
         layer._check_paths()
         return layer
@@ -151,6 +154,10 @@ class Layer:
         for entry in self.files:
             if not (self.root / entry.get("from", "")).exists() or not entry.get("to"):
                 raise LayerError(f"layer {self.name}: bad file entry {entry}")
+        if self.finale:
+            path = (self.root / self.finale).resolve()
+            if not path.is_relative_to(self.root) or not path.is_file():
+                raise LayerError(f"layer {self.name}: finale {self.finale} is not a file inside the layer")
         for hook in self.hooks:
             hook_dir = "hooks"
             if not (self.root / hook_dir / hook.script).is_file():
@@ -196,6 +203,11 @@ class LayerStack:
         if len(set(names)) != len(names):
             raise LayerError(f"layer names repeat: {names}")
         self.layers, self.language = layers, language
+
+    def finale(self) -> Path | None:
+        """The animation of the last layer that gives one."""
+        given = [layer.root / layer.finale for layer in self.layers if layer.finale]
+        return given[-1] if given else None
 
     def renderer(self, profile_vars: dict[str, str], answers: dict[str, dict[str, str]]) -> Renderer:
         values = dict(profile_vars)
