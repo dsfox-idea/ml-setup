@@ -249,7 +249,8 @@ class ReviewerChoice:
     """The reviewer comes from the other harness than the one that wrote the code, when that one is there: a command
     run by Codex (CODEX_THREAD_ID without CLAUDECODE) is reviewed by a fresh headless Claude; one run by Claude Code,
     or by an unknown author (a person's terminal, one harness inside the other), by Codex when it is installed and
-    signed in. Either way the other one reviews when the first is missing, with the same checklist.
+    signed in. Either way the other one reviews when the first is missing, with the same checklist; Claude without its
+    command sandbox (Windows, Linux without bubblewrap) does not review Codex's code while Codex is there.
 
     A reviewer that fails during the review is an error to retry, never a silent switch to the other one. Only a used-up
     limit hands the review over, and the person is told (`run`)."""
@@ -261,7 +262,8 @@ class ReviewerChoice:
     @classmethod
     def make(cls, workdir: Path, repository: "Repository | None" = None, diff_base: str | None = None):
         claude = shutil.which("claude")
-        if claude and cls.codex_wrote():
+        # Without its sandbox Claude cannot run the proofs of its findings, and then Codex, which can, reviews.
+        if claude and cls.codex_wrote() and not SandboxSupport.claude():
             return ClaudeReviewer(workdir)
         if CodexReviewer.available():
             return CodexReviewer(workdir, ReviewPrompt.from_checklist())
