@@ -4,8 +4,8 @@ of a working copy.
 Events:
 - PostToolUse AskUserQuestion (Claude) / request_user_input (Codex): the answer "Утвердить" / "Approve" to a question
   headed "План" / "Plan" records one approval of plan.md and spec.md of the StateM run: the person approves once.
-- UserPromptSubmit: the person's own exact message "утверждаю план" / "approve plan" does the same; a
-  question form is not offered in every Codex mode.
+- Stop (Codex): remember the final plan question for one reply in the same session.
+- UserPromptSubmit: accept y/yes for that question or the explicit "утверждаю план" / "approve plan".
 - PreToolUse Edit/Write/NotebookEdit (Claude) / apply_patch (Codex): editing a file inside a git or workplace working
   copy needs the approval of the active run with both files unchanged since, or the agent's recorded statement that
   the change keeps behaviour (`review_evidence.py no-spec "<why>"`). The agent's home folders are not gated.
@@ -16,6 +16,7 @@ An approval comes only from what the person answered or wrote: the agent cannot 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -32,6 +33,7 @@ from task_run import ProjectState, TaskRun  # noqa: E402
 HEADERS = tuple(word.casefold() for word in both("План"))
 APPROVE_LABELS = frozenset(word.casefold() for word in (*both("Утверждаю"), *both("Утвердить")))
 APPROVE_MESSAGES = both("утверждаю план")
+PLAN_QUESTIONS = both("Утвердить? (y/yes) / Отклонить (n/no)")
 PATCH_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$", re.MULTILINE)
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"}
 QUESTION_TOOLS = {"AskUserQuestion", "request_user_input"}
@@ -96,13 +98,50 @@ def run_for(question: str, cwd: Path) -> tuple[TaskRun | None, str]:
     return run, "" if run else tr("утверждение не записано: незавершенный запуск {run} не найден или их несколько", run=match.group(1))
 
 
-def record(run: TaskRun | None, source: str) -> str:
+def record(run: TaskRun | None, source: str, expected: dict | None = None) -> str:
     if run is None:
         return tr("утверждение плана не записано: нет активного запуска StateM (statem start ~/.claude/statem/dev-task.yaml --run-id <задача>)")
-    missing = run.approve(source)
+    missing = run.approve(source, expected)
     if missing:
+        if expected is not None:
+            return tr("План или ТЗ изменились. Покажи план заново и запроси утверждение.")
         return tr("утверждение не записано: в запуске {run} нет {missing} или файл пуст", run=str(run.directory), missing=missing)
     return tr("план и ТЗ утверждены человеком") + f" [{run.directory}]"
+
+
+class PlanQuestion:
+    """Keep only the latest Codex question, even when a session changes working directories."""
+
+    def __init__(self, session: str):
+        key = hashlib.sha256(session.encode()).hexdigest()
+        self.path = Path.home() / ".codex" / "pending-plans" / f"{key}.json"
+
+    def show(self, cwd: Path, message: str) -> None:
+        self.path.unlink(missing_ok=True)
+        lines = [line.strip() for line in message.splitlines() if line.strip()]
+        if len(lines) < 3 or lines[-1] not in PLAN_QUESTIONS:
+            return
+        run = TaskRun.active(cwd)
+        if not run or lines[-2].strip("`") != f"runs/{run.directory.name}/plan.md":
+            return
+        digests = {kind: run.digest(kind) for kind in run.FILES}
+        if all(digests.values()):
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps([str(run.directory), digests]), encoding="utf-8")
+
+    def answer(self, cwd: Path, prompt: str) -> str | None:
+        try:
+            content = self.path.read_text(encoding="utf-8")
+            self.path.unlink()
+        except FileNotFoundError:
+            return None
+        if prompt.casefold() not in ("y", "yes"):
+            return None
+        directory, digests = json.loads(content)
+        run = TaskRun.active(cwd)
+        if run and str(run.directory) == directory and isinstance(digests, dict) and set(digests) == set(run.FILES):
+            return record(run, "message", digests)
+        return None
 
 
 def edited_files(payload: dict) -> list[str]:
@@ -122,6 +161,8 @@ def evidence_file(path: Path) -> bool:
     """A receipt of the tests or the review, or a run's record of the person's approval: only the tools write them."""
     resolved = path.resolve()
     receipts = (Path.home() / ".claude" / "review-gate").resolve()
+    if (Path.home() / ".codex" / "pending-plans").resolve() in resolved.parents:
+        return True
     return receipts == resolved or receipts in resolved.parents or (resolved.name in RUN_RECORDS and "runs" in resolved.parts)
 
 
@@ -165,13 +206,11 @@ def refusal(path: Path, run: TaskRun | None) -> str:
     if run is None:
         return tr("Правка {path} остановлена: у задачи нет запуска StateM с утвержденным планом (правило 41). "
                   "Начни запуск: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог "
-                  "spec.md и plan.md и получи одно утверждение обоих: вопрос формой с заголовком «План», путем "
-                  "runs/<id>/plan.md в тексте и вариантами «Утвердить» и «Отклонить», либо сообщение человека «утверждаю план». "
+                  "spec.md и plan.md и запроси утверждение обоих по правилу 41. "
                   "Правка без смены поведения: "
                   "review_evidence.py no-spec \"<почему>\" (после statem start).", path=str(path))
     return tr("Правка {path} остановлена: в запуске {run} не утвержден план (или spec.md или plan.md изменен после "
-              "утверждения). Напиши полный план в чате и спроси одной формой: заголовок «План», путь runs/<id>/plan.md "
-              "в тексте вопроса, варианты «Утвердить» и «Отклонить». "
+              "утверждения). Покажи полный план и запроси утверждение по правилу 41 с путем runs/<id>/plan.md. "
               "Правка без смены поведения: review_evidence.py no-spec \"<почему>\".",
               path=str(path), run=str(run.directory))
 
@@ -180,8 +219,16 @@ def decide(payload: dict) -> dict | None:
     cwd = Path(str(payload.get("cwd") or os.getcwd()))
     event = payload.get("hook_event_name") or ""
     tool = payload.get("tool_name") or ""
+    session = payload.get("session_id")
+    question = PlanQuestion(session) if session and payload.get("turn_id") and not payload.get("agent_id") else None
+    if event == "Stop" and question:
+        question.show(cwd, payload.get("last_assistant_message") or "")
     if event == "UserPromptSubmit":
         prompt = str(payload.get("prompt") or "").strip()
+        if question:
+            result = question.answer(cwd, prompt)
+            if result:
+                return {"systemMessage": result}
         if prompt.casefold() in APPROVE_MESSAGES:
             return {"systemMessage": record(TaskRun.active(cwd), "message")}
         return None

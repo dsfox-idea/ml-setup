@@ -92,6 +92,68 @@ class TaskGateTest(HermeticTest):
             self.decide({"hook_event_name": "UserPromptSubmit", "prompt": prompt})
             self.assertTrue(self.denied(self.patch()), prompt)
 
+    def show_plan(self, question="Утвердить? (y/yes) / Отклонить (n/no)", body="1. Add tests.\nruns/task/plan.md"):
+        self.decide({"hook_event_name": "Stop", "session_id": "chat", "turn_id": "first",
+                     "last_assistant_message": f"{body}\n{question}"})
+
+    def reply(self, prompt, session="chat"):
+        return self.decide({"hook_event_name": "UserPromptSubmit", "session_id": session,
+                            "turn_id": "second", "prompt": prompt})
+
+    def test_short_approval_opens_the_gate_once_for_the_displayed_documents(self):
+        run = self.start_run()
+        self.show_plan()
+        self.reply("y", "another")
+        self.assertTrue(self.denied(self.patch()))
+        self.reply(" Y ")
+        self.assertIsNone(self.patch())
+        run.path("plan").write_text("revised")
+        self.reply("yes")
+        self.assertTrue(self.denied(self.patch()))
+        self.show_plan("Approve? (y/yes) / Reject (n/no)")
+        self.reply("YeS")
+        self.assertIsNone(self.patch())
+
+    def test_only_the_immediate_standalone_answer_counts(self):
+        run = self.start_run()
+        self.reply("yes")
+        for answer in ("n", "NO", "yes but later", "change step two", "ok", ""):
+            self.show_plan()
+            self.reply(answer)
+            self.reply("y")
+            self.assertFalse(run.ready_to_edit(), answer)
+
+    def test_short_answers_are_not_claude_or_subagent_approvals(self):
+        run = self.start_run()
+        self.show_plan()
+        for extra in ({}, {"turn_id": "second", "agent_id": "child"}):
+            self.decide({"hook_event_name": "UserPromptSubmit", "session_id": "chat", "prompt": "yes", **extra})
+            self.assertFalse(run.ready_to_edit())
+        self.reply("y")
+        self.assertTrue(run.ready_to_edit())
+
+    def test_short_approval_requires_the_same_question_run_and_documents(self):
+        run = self.start_run()
+        for kind in ("spec", "plan"):
+            self.show_plan()
+            run.path(kind).write_text("updated")
+            self.reply("yes")
+            self.assertFalse(run.ready_to_edit())
+        for body in ("runs/task/plan.md", "steps\nruns/other/plan.md", "steps"):
+            self.show_plan(body=body)
+            self.reply("y")
+            self.assertFalse(run.ready_to_edit())
+        self.show_plan()
+        self.show_plan("Continue?")
+        self.reply("y")
+        self.assertFalse(run.ready_to_edit())
+        self.show_plan()
+        (self.state / "active_run").write_text("other")
+        self.reply("y")
+        (self.state / "active_run").write_text("task")
+        self.reply("y")
+        self.assertFalse(run.ready_to_edit())
+
     def test_plan_choices(self):
         for answer in (self.claude_answer, self.codex_answer):
             shutil.rmtree(self.state, ignore_errors=True)

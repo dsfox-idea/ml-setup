@@ -2,8 +2,8 @@ name: dev-task
 initial: spec
 
 # The path of a task that edits a working copy (rules 41, REV-2): spec, plan, build, publish, report.
-# The spec and the plan live in the run's folder; the person approves them once, through a question form headed
-# "План" (answer "Утвердить") or by writing "утверждаю план": the task_gate hook records the sha256 of both files, and
+# One reply in Codex, a form in Claude or an explicit approval message covers the spec and plan in the run's folder.
+# The task_gate hook records the sha256 of both files, and
 # edits of the working copy wait for it (or for `review_evidence.py no-spec "<why>"`).
 
 nodes:
@@ -20,9 +20,11 @@ nodes:
     prompt: |
       Write $STATEM_STATE_DIR/runs/$STATEM_RUN_ID/plan.md from the spec: every step decided (PLAN-3).
       Write the full plan as text in chat before every approval, including revisions.
-      Ask once in a form headed "План" or "Plan". Name runs/<id>/plan.md in the question and offer exactly
+      In Codex, put the full plan in the final reply. End with runs/<id>/plan.md on its own line, then
+      exactly "Approve? (y/yes) / Reject (n/no)" or "Утвердить? (y/yes) / Отклонить (n/no)" without formatting.
+      In Claude Code, ask once in a form headed "План" or "Plan". Name runs/<id>/plan.md in the question and offer exactly
       two options "Утвердить" and "Отклонить" (Approve and Reject). Only approval covers the plan and spec.
-      Without a form, show both choices and request "утверждаю план" or "отклоняю план" (approve plan or reject plan).
+      In Claude Code without a form, show both choices and request "утверждаю план" or "отклоняю план" (approve plan or reject plan).
       Remarks that change the spec: back to spec.
 
   build:
