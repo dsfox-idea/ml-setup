@@ -109,30 +109,28 @@ class Finale:
         # The area under the report: reserved by new lines, then drawn over from its first line on.
         out.write("\x1b[?25l" + "\n" * (height - 1) + (f"\x1b[{height - 1}A" if height > 1 else "") + "\r\x1b7")
         try:
-            return self._loop(height)
+            return self._loop(variant, columns, height)
         finally:
             out.write("\x1b8" + "\r\n".join("\x1b[0m\x1b[K" for _ in range(height)) + "\x1b8\x1b[0m\x1b[?25h")
             out.flush()
 
-    def _loop(self, height: int) -> bool:
-        """Frames and the text in the reserved area. The window is read before every frame: a frame wider than it
-        is not drawn (the text stays alone), and each pass of the animation takes the size anew for the window."""
+    def _loop(self, variant: Variant | None, columns: int, height: int) -> bool:
+        """Frames and the text in the reserved area. A window that changes its size stops the animation: the whole
+        area is cleared and the text stays alone."""
         start = due = self.clock()
-        variant, stream = None, iter(())
-        animated = height > 1
+        size = shutil.get_terminal_size((80, 24))
+        pad = " " * ((columns - variant.width) // 2) if variant else ""
+        stream = iter(())
         while True:
-            columns = shutil.get_terminal_size((80, 24))[0]
+            if variant is not None and shutil.get_terminal_size((80, 24)) != size:
+                variant = None
             frame = None
-            if animated:
-                if variant is not None and variant.width > columns:
-                    variant, stream = None, iter(())
+            if variant is not None:
                 frame = next(stream, None)
-                if frame is None:  # the first frame, or a pass over: the size for the window as it is now
-                    variant = self._variant(columns, height - 2)
-                    stream = frames(self.animation, variant) if variant else iter(())
+                if frame is None:  # the first frame, or a pass over: the animation starts again
+                    stream = frames(self.animation, variant)
                     frame = next(stream, None)
             if frame is not None:
-                pad = " " * ((columns - variant.width) // 2)
                 lines = [pad + row for row in self._rows(variant, *frame)] + [""]
             else:
                 lines = [""] * (height - 1)
