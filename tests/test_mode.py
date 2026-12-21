@@ -44,6 +44,13 @@ class ModeInstallTest(InstallerBase):
     def setup_hooks(self) -> list[str]:
         return [command for command in self.hook_commands(self.settings()) if "/.claude/hooks/" in command]
 
+    def test_an_install_without_a_mode_is_native(self):
+        profile = dataclasses.replace(self.classic, mode=Profile().mode, codex_mode=Profile().codex_mode)
+        self.install(profile)
+        self.assertIn("(plan mode)", self.read(".claude/CLAUDE.md"))
+        self.assertEqual(self.setup_hooks(), [])
+        self.assertIn("NAT-", self.read(".codex/AGENTS.md"))
+
     def test_native_swaps_rules_hooks_permissions_and_plugins_and_classic_brings_them_back(self):
         self.install(self.classic)
         rules, settings, agents = self.read(".claude/CLAUDE.md"), self.settings(), self.read(".codex/AGENTS.md")
@@ -290,6 +297,19 @@ class NativePermissionsTest(HermeticTest):
 
 
 class ModeProfileTest(HermeticTest):
+    def test_a_new_profile_is_native_for_both_agents(self):
+        for profile in (Profile(), Profile.from_answers({"agents": ["claude", "codex"], "name": "Ann",
+                                                          "personal_email": "a@example.org"})):
+            self.assertEqual((profile.mode, profile.codex_mode), ("native", "native"))
+
+    def test_a_saved_profile_keeps_its_modes(self):
+        saved = {"agents": ["claude", "codex"], "name": "Ann", "personal_email": "a@example.org", "mode": "classic",
+                 "codex_mode": "native"}
+        with mock.patch("pathlib.Path.is_file", return_value=True), \
+                mock.patch("pathlib.Path.read_text", return_value=json.dumps(saved)):
+            loaded = Profile.load(Path("/nowhere"))
+        self.assertEqual((loaded.mode, loaded.codex_mode), ("classic", "native"))
+
     def test_a_profile_saved_before_modes_is_classic(self):
         with mock.patch("pathlib.Path.is_file", return_value=True), \
                 mock.patch("pathlib.Path.read_text", return_value=json.dumps({"agents": ["claude"], "name": "Ann",
@@ -452,6 +472,17 @@ class ModeCommandTest(InstallerBase):
     def mode(self, *arguments: str) -> int:
         with mock.patch("builtins.print"), mock.patch.object(cli.ConsolePrompter, "show"):
             return cli.main(["mode", *arguments])
+
+    def test_classic_after_a_native_install_brings_the_classic_plugins(self):
+        self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), mode="native"))
+        self.assertFalse([name for name in self.settings().get("enabledPlugins", {}) if name.endswith("@ml-setup")])
+        self.assertEqual(self.mode("classic"), 0)
+        enabled = self.settings().get("enabledPlugins", {})
+        self.assertTrue(enabled.get("task-pane@ml-setup") is not False and "task-pane@ml-setup" in self.ledger_now().plugins,
+                        enabled)
+
+    def ledger_now(self):
+        return cli.Ledger.load(self.layout.config_dir)
 
     def test_codex_switch_round_trip(self):
         self.setup(self.profile(["codex"], workplace=False))

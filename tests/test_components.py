@@ -643,6 +643,15 @@ class WizardTest(HermeticTest):
         self.assertEqual(profile.optional_mcp, ["excalidraw"])
         self.assertFalse(profile.github_mcp)
 
+    def test_a_first_run_takes_the_modes_of_an_answers_file_and_is_native_without_them(self):
+        environment = self.environment(AgentLogin(True, True), AgentLogin(True, True), gh=False)
+        for answers, expected in (({}, ("native", "native")),
+                                  ({"mode": "classic", "codex_mode": "classic"}, ("classic", "classic"))):
+            with self.subTest(answers=answers):
+                wizard = self.wizard(environment, {"agents": ["claude", "codex"], "github": "skip", **answers})
+                profile = wizard.build(wizard.sections(), [])
+                self.assertEqual((profile.mode, profile.codex_mode), expected)
+
     def test_unticked_optional_steps_are_kept_and_only_the_relevant_ones_are_offered(self):
         environment = self.environment(AgentLogin(True, False), AgentLogin(True, True), gh=False)
         wizard = self.wizard(environment, {"agents": ["codex"], "github": "skip", "optional_steps": []})

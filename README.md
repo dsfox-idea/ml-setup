@@ -127,20 +127,21 @@ Answers, the record of what was installed, backups and `setup.log` live in `~/.c
 
 ## Modes
 
-Each agent starts in classic. In Claude Code use `/mode native`, in Codex use `$mode native`.
-Replace `native` with `classic` to switch back. Omit the argument to see the current mode.
+A new install starts each agent in native. In Claude Code use `/mode classic`, in Codex use `$mode classic`.
+Replace `classic` with `native` to switch back. Omit the argument to see the current mode.
 Open a new session after switching. Codex may ask you to trust hooks when returning to classic.
 
 ```sh
 ~/ml-setup/setup.sh status
-~/ml-setup/setup.sh mode native                # sole agent, or Claude Code when both are installed
-~/ml-setup/setup.sh mode native --agent codex
-~/ml-setup/setup.sh rules native --agent codex # preview the rules
+~/ml-setup/setup.sh mode classic               # sole agent, or Claude Code when both are installed
 ~/ml-setup/setup.sh mode classic --agent codex
+~/ml-setup/setup.sh rules classic --agent codex # preview the rules
+~/ml-setup/setup.sh mode native --agent codex
 ```
 
 On Windows use `setup.ps1` with the same arguments. Reinstall after updating the package.
-Existing profiles keep their Claude Code mode and start Codex in classic.
+An existing install keeps its modes; one saved before the modes existed is classic, and Codex is classic where the
+profile predates its mode.
 
 | Agent | classic | native |
 | --- | --- | --- |

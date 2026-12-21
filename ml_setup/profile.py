@@ -44,8 +44,9 @@ class Profile:
     layer_answers: dict[str, dict[str, str]] = field(default_factory=dict)
     # Optional steps the person chose to skip: plugins, logins, gh.
     skipped_steps: list[str] = field(default_factory=list)
-    mode: str = "classic"
-    codex_mode: str = "classic"
+    # A new install is native; a profile saved without the field was classic (load).
+    mode: str = "native"
+    codex_mode: str = "native"
 
     FILE = "profile.json"
 
@@ -78,6 +79,9 @@ class Profile:
             return None
         data = json.loads(path.read_text(encoding="utf-8"))
         known = {key: value for key, value in data.items() if key in cls.__dataclass_fields__}
+        # Saved before the modes (mode) or before Codex had one (codex_mode): those installs were classic.
+        known.setdefault("mode", "classic")
+        known.setdefault("codex_mode", "classic")
         if isinstance(known.get("skipped_steps"), list):
             known["skipped_steps"] = [step for step in known["skipped_steps"] if step not in RETIRED_STEPS]
         return cls(**known)

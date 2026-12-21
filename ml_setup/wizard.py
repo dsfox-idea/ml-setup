@@ -78,6 +78,12 @@ class Wizard:
     def build(self, sections: set[str], extra_layers: list[Path]) -> Profile:
         profile = replace(self.previous) if self.previous else Profile()
         profile.language = Language.current
+        if self.previous is None:
+            # The wizard asks no mode (native on a first run); an answers file may name one.
+            answer_for = getattr(self.prompter, "answer_for", lambda key: None)
+            for key in ("mode", "codex_mode"):
+                if answer_for(key) is not None:
+                    setattr(profile, key, answer_for(key))
         if "agents" in sections:
             profile.agents = self.agents(always_ask=self.previous is not None)
         if "personal" in sections:
