@@ -473,6 +473,17 @@ class ModeCommandTest(InstallerBase):
         with mock.patch("builtins.print"), mock.patch.object(cli.ConsolePrompter, "show"):
             return cli.main(["mode", *arguments])
 
+    def test_classic_after_a_native_install_brings_the_classic_plugins(self):
+        self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), mode="native"))
+        self.assertFalse([name for name in self.settings().get("enabledPlugins", {}) if name.endswith("@ml-setup")])
+        self.assertEqual(self.mode("classic"), 0)
+        enabled = self.settings().get("enabledPlugins", {})
+        self.assertTrue(enabled.get("task-pane@ml-setup") is not False and "task-pane@ml-setup" in self.ledger_now().plugins,
+                        enabled)
+
+    def ledger_now(self):
+        return cli.Ledger.load(self.layout.config_dir)
+
     def test_codex_switch_round_trip(self):
         self.setup(self.profile(["codex"], workplace=False))
         self.assertIn("--agent codex", self.read(".codex/skills/mode/SKILL.md"))

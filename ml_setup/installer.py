@@ -705,6 +705,8 @@ class Installer:
                 self._codex_hooks(profile, stack)
                 return
             self._put_block("claude", self.layout.claude_dir / "CLAUDE.md", self._claude_rules(profile, stack))
+            if profile.mode == "classic" and "plugins" not in profile.skipped_steps:
+                self._step_plugins(profile)  # a native install has none of them yet: classic needs them
             self._claude_settings(profile, stack, keep_edits=True)
 
         return self._changes_during(apply)
