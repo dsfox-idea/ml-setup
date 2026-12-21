@@ -11,7 +11,7 @@ const TOOL_NAME = `mcp__task-pane__${TOOL}`
 // Change a tag when the stored value's fields change: it declines what an earlier version stored.
 const stepsAtom = atom({ plugin: 'task-pane', key: 'steps' } as const, [], { shape: 'steps-1' })
 const statemAtom = atom({ plugin: 'task-pane', key: 'statem' } as const, null, { shape: 'statem-1' })
-const trackerAtom = atom({ plugin: 'task-pane', key: 'tracker' } as const, Nudge.initial(), { shape: 'tracker-1' })
+const trackerAtom = atom({ plugin: 'task-pane', key: 'tracker' } as const, Nudge.initial(), { shape: 'tracker-2' })
 const clockAtom = atom({ plugin: 'task-pane', key: 'clock' } as const, { step: null, startedAt: null, tick: 0 }, { shape: 'clock-1' })
 // The status line last written: the same text is not written again (a rewrite moves the line among the others).
 const shownAtom = atom({ plugin: 'task-pane', key: 'shown' } as const, '', { shape: 'shown-1' })
@@ -160,13 +160,20 @@ export const register: Register = on => {
         const run = StatemProbe.from(command, ran.text ?? '')
         if (run) await update($, statemAtom, () => run)
       }
+      // A subagent's or a teammate's calls are not the main loop's work: they neither count nor remind.
+      if ((e as { agentId?: string }).agentId !== undefined) return ran
       const plan = new TaskPlan(await read($, stepsAtom))
       // An approved plan: ExitPlanMode answered (a hook earlier in line may take the attachment that says so).
       const exited = e.tool === 'ExitPlanMode' && answered
       // Counted, judged and reset in one update: calls that end together send one reminder, not one each.
       let reminder: string | undefined
       await update($, trackerAtom, tracker => {
-        const counted = { sinceUpdate: tracker.sinceUpdate + 1, planExited: tracker.planExited || exited }
+        const counted = {
+          sinceUpdate: tracker.sinceUpdate + 1,
+          planExited: tracker.planExited || exited,
+          // A failed call may still have done work: `git commit && git push` commits even when the push fails.
+          worked: tracker.worked || (ran.deny === undefined && Nudge.worked(e.tool, command)),
+        }
         reminder = ran.deny === undefined ? Nudge.due(counted, plan, answered ? command : undefined) : undefined
         return reminder === undefined ? counted : Nudge.initial()
       })

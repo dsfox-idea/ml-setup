@@ -61,26 +61,38 @@ test('shell words: quotes, comments, here-documents, assignments and paths', asy
     ['echo', 'c|d'],
   ])
   expect(ShellWords.commands("cat > f <<'EOF'\ngit push\nEOF\nls")).toEqual([['cat', '>', 'f', '<<EOF'], ['ls']])
-  expect(Nudge.milestone('rg "git push" README.md')).toBe(false)
-  expect(Nudge.milestone('git -c push.default=current push')).toBe(true)
+  expect(Nudge.commits('rg "git commit" README.md')).toBe(false)
+  expect(Nudge.commits('git -c commit.gpgsign=false commit -m x')).toBe(true)
+  expect(Nudge.commits('git push')).toBe(false)
   expect(Nudge.milestone('cd repo && gh -R o/r pr merge 5 --squash')).toBe(true)
   expect(Nudge.milestone('gh pr view 5')).toBe(false)
   expect(Nudge.milestone('cat x.json # statem goto a --run-id r')).toBe(false)
-  expect(Nudge.milestone("cat <<END-TEXT\ngit push\nEND-TEXT")).toBe(false)
-  expect(Nudge.milestone('if git commit -m done; then echo ok; fi')).toBe(true)
-  expect(Nudge.milestone('env GIT_TERMINAL_PROMPT=0 git push')).toBe(true)
-  expect(Nudge.milestone('command git push')).toBe(true)
+  expect(Nudge.commits("cat <<END-TEXT\ngit commit\nEND-TEXT")).toBe(false)
+  expect(Nudge.commits('if git commit -m done; then echo ok; fi')).toBe(true)
+  expect(Nudge.commits('env GIT_TERMINAL_PROMPT=0 git commit -m x')).toBe(true)
+  expect(Nudge.commits('command git commit -m x')).toBe(true)
   // PowerShell: the program with .exe or a Windows path, the result kept in a variable, a script block.
-  expect(Nudge.milestone('git.exe commit -m x')).toBe(true)
-  expect(Nudge.milestone("& 'C:\\Program Files\\Git\\cmd\\git.exe' push")).toBe(true)
-  expect(Nudge.milestone('$out = git commit -m x')).toBe(true)
+  expect(Nudge.commits('git.exe commit -m x')).toBe(true)
+  expect(Nudge.commits("& 'C:\\Program Files\\Git\\cmd\\git.exe' commit -m x")).toBe(true)
+  expect(Nudge.commits('$out = git commit -m x')).toBe(true)
   expect(Nudge.milestone('$r.Url=gh pr create --fill')).toBe(true)
   expect(Nudge.milestone('& "C:\\Program Files\\GitHub CLI\\gh.exe" pr create --fill')).toBe(true)
-  expect(Nudge.milestone('if ($?) { git push }')).toBe(true)
-  expect(Nudge.milestone('if ($?) {git push}')).toBe(true)
+  expect(Nudge.commits('if ($?) { git commit -m x }')).toBe(true)
+  expect(Nudge.commits('if ($?) {git commit -m x}')).toBe(true)
   expect(ShellWords.commands('echo "a \\"b\\"" ${x} {a,b}')).toEqual([['echo', 'a "b"', '${x}', '{a,b}']])
-  expect(Nudge.milestone("$out = 'git push'")).toBe(false)
-  expect(Nudge.milestone('git \\\n  push')).toBe(true)
+  expect(Nudge.commits("$out = 'git commit'")).toBe(false)
+  expect(Nudge.commits('git \\\n  commit')).toBe(true)
+  // A commit or a push is no milestone; a StateM step and a PR publication are.
+  expect(Nudge.milestone('git commit -m x')).toBe(false)
+  expect(Nudge.milestone('git push')).toBe(false)
+  expect(Nudge.milestone('python3 ~/.claude/hooks/review_evidence.py publish --tests "make test"')).toBe(true)
+  expect(Nudge.milestone('python3 C:\\Users\\a\\.claude\\hooks\\review_evidence.py merge 5')).toBe(true)
+  expect(Nudge.milestone('python3 ~/.claude/hooks/review_evidence.py test -- make test')).toBe(false)
+  // Work is a file edit or a commit.
+  expect(Nudge.worked('Edit')).toBe(true)
+  expect(Nudge.worked('Read')).toBe(false)
+  expect(Nudge.worked('Bash', 'git commit -qm x')).toBe(true)
+  expect(Nudge.worked('Bash', 'rg x')).toBe(false)
 })
 
 test('a title is cut by characters, never inside one', async () => {
@@ -115,19 +127,22 @@ test('the StateM node comes from the command and what it printed', async () => {
   expect(StatemProbe.from('statem cur --json', '{"current": "verify"}')).toBe(undefined)
 })
 
-test('reminders: after a milestone, after many calls, after plan mode; none without open steps', async () => {
+test('reminders: after a milestone, after many calls with work, after plan mode; none without open steps', async () => {
   const plan = (TaskPlan.parse({ steps: STEPS }) as { plan: TaskPlan }).plan
   const fresh = Nudge.initial()
   expect(Nudge.due(fresh, plan, 'ls')).toBe(undefined)
-  expect(Nudge.due(fresh, plan, 'git commit -qm x')).toMatch(/in progress: "Test it"; next: "Publish"/)
+  expect(Nudge.due(fresh, plan, 'git commit -qm x')).toBe(undefined)
+  expect(Nudge.due(fresh, plan, 'statem goto build --run-id r')).toMatch(/in progress: "Test it"; next: "Publish"/)
   expect(Nudge.due(fresh, plan, 'gh pr create --fill')).toMatch(/call task_plan/)
-  expect(Nudge.due({ ...fresh, sinceUpdate: REMIND_AFTER }, plan)).toMatch(/15 tool calls/)
+  // Many calls without an edit or a commit since the last update: reading and waiting need no new list.
+  expect(Nudge.due({ ...fresh, sinceUpdate: REMIND_AFTER }, plan)).toBe(undefined)
+  expect(Nudge.due({ ...fresh, sinceUpdate: REMIND_AFTER, worked: true }, plan)).toMatch(/15 tool calls/)
   expect(Nudge.due({ ...fresh, sinceUpdate: REMIND_AFTER }, new TaskPlan([]))).toBe(undefined)
   expect(Nudge.due({ ...fresh, planExited: true }, new TaskPlan([]))).toMatch(/approved plan/)
   // Words in a here-document or in quotes are text, not commands.
   expect(Nudge.due(fresh, plan, "cat > req.md <<'EOF'\n- after git commit and statem goto\nEOF\nls")).toBe(undefined)
   expect(Nudge.due(fresh, plan, 'echo "run git push later"')).toBe(undefined)
-  expect(Nudge.due(fresh, plan, "cat > m <<'EOF'\ntext\nEOF\ngit commit -F m")).toMatch(/just ran/)
+  expect(Nudge.due(fresh, plan, "cat > m <<'EOF'\ntext\nEOF\nstatem goto build")).toMatch(/just ran/)
   const finished = new TaskPlan([{ title: 'a', status: 'done' }])
   expect(Nudge.due({ ...fresh, sinceUpdate: 99 }, finished, 'git push')).toBe(undefined)
 })
@@ -159,19 +174,46 @@ test('the pane shows the steps left, the run, and a reminder reaches Claude', as
   expect((await ui.find({ type: 'Text', text: /Test it/ }) as { props?: Record<string, unknown> }).props?.strikethrough).toBe(false)
   await ui.unmount()
 
+  const reminded = () => results.filter(result => (result.context ?? []).some(text => /task_plan/.test(text))).length
   for (let index = 0; index < REMIND_AFTER; index++) {
     results.push((await $.tool.call({ tool: 'Bash', command: 'ls' } as never)) as never)
   }
-  const reminded = results.filter(result => (result.context ?? []).some(text => /task_plan/.test(text)))
-  expect(reminded.length).toBe(1)
+  expect(reminded()).toBe(0)
+  // A commit is work, not a milestone: the list may be stale now, after the calls before it.
+  results.push((await $.tool.call({ tool: 'PowerShell', command: 'git commit -qm step' } as never)) as never)
+  expect(reminded()).toBe(1)
+  expect((results.at(-1)?.context ?? []).join(' ')).toMatch(/has not changed for 16 tool calls/)
 
-  const commit = (await $.tool.call({ tool: 'PowerShell', command: 'git commit -qm step' } as never)) as never as {
+  const step = (await $.tool.call({ tool: 'Bash', command: 'statem goto publish --run-id task-pane' } as never)) as never as {
     context?: readonly string[]
   }
-  expect((commit.context ?? []).join(' ')).toMatch(/A commit, push, PR or StateM step just ran/)
+  expect((step.context ?? []).join(' ')).toMatch(/A StateM step or a PR publication just ran/)
+
+  // A subagent's calls neither remind nor count for the main list.
+  for (let index = 0; index < REMIND_AFTER + 5; index++) {
+    const tool = index ? { tool: 'Bash', command: 'statem goto x' } : { tool: 'Edit', file_path: '/a', old_string: 'a', new_string: 'b' }
+    results.push((await $.tool.call({ ...tool, agentId: 'helper' } as never)) as never)
+  }
+  results.push((await $.tool.call({ tool: 'Edit', file_path: '/a', old_string: 'a', new_string: 'b' } as never)) as never)
+  expect(reminded()).toBe(1)
 
   const refused = await $.tool.call({ tool: TOOL, steps: [{ title: '', status: 'done' }] } as never)
   expect(String((refused as { deny?: string }).deny)).toMatch(/no title/)
+})
+
+test('a commit counts as work even when the rest of its line fails', async ($, on) => {
+  engine(on)
+  on('tool.call', (_, e) => String((e as { command?: string }).command).includes('commit')
+    ? { result: {}, isError: true, text: '[feature abc1234] step\nfatal: failed to push' }
+    : { result: {}, text: 'ok' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: TOOL, steps: STEPS } as never)
+  await $.tool.call({ tool: 'Bash', command: 'git commit -m step && git push' } as never)
+  const contexts: string[] = []
+  for (let index = 1; index < REMIND_AFTER; index++) {
+    contexts.push(...(((await $.tool.call({ tool: 'Bash', command: 'ls' } as never)) as never as { context?: readonly string[] }).context ?? []))
+  }
+  expect(contexts.join(' ')).toMatch(/has not changed for 15 tool calls/)
 })
 
 test('finished rows stay in list order, dimmed and struck through', async ($, on) => {
@@ -197,8 +239,9 @@ test('the count: denied calls count, the same list again does not reset it, a cl
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: TOOL, steps: STEPS } as never)
   await $.tool.call({ tool: 'Bash', command: 'statem cur --run-id r1 --json' } as never)
+  await $.tool.call({ tool: 'Write', file_path: '/a', content: 'a' } as never)
   const contexts: string[] = []
-  for (let index = 0; index < REMIND_AFTER - 2; index++) {
+  for (let index = 0; index < REMIND_AFTER - 3; index++) {
     const called = (await $.tool.call({ tool: 'Bash', command: index % 2 ? 'forbidden' : 'ls' } as never)) as never as {
       context?: readonly string[]
     }
