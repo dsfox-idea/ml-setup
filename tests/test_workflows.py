@@ -106,6 +106,12 @@ class WorkflowBehaviourTest(HermeticTest):
         titles = [finding["title"] for finding in self.run_script("ml-review", answer)["result"]["findings"]]
         self.assertEqual(titles, ["lost data"])
 
+    def test_a_skeptic_that_does_not_answer_leaves_the_review_incomplete(self):
+        answer = (f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.phase === 'Review' ? (o.label === 'review:correctness' ? "
+                  "{findings: [{priority: 'P1', file: 'a.py', line: 1, title: 'loss', body: 'x'}]} : {findings: []}) : "
+                  "(p.includes('Skeptic 3') ? null : {refuted: true, reason: 'no'})")
+        self.assertFalse(self.run_script("ml-review", answer)["result"]["complete"])
+
     PUBLISH_ARGS = {"tests": ["make test"], "title": "T", "description": "/tmp/d.md"}
     HEAD = "{branch: 'feature', commit: 'c0ffee', clean: true}"
 

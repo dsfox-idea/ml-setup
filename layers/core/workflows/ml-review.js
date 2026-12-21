@@ -102,12 +102,14 @@ const verified = await pipeline(merged, finding => parallel([0, 1, 2].map(index 
     const cast = votes.filter(Boolean)
     // Fewer than two votes decide nothing: the finding stays, marked unverified.
     return { ...finding, upheld: cast.length < 2 || cast.filter(vote => !vote.refuted).length >= 2,
-      unverified: cast.length < 2 }
+      unverified: cast.length < 2, votesMissing: cast.length < 3 }
   }))
 
 const findings = verified.filter(Boolean).filter(finding => finding.upheld)
   .sort((left, right) => left.priority.localeCompare(right.priority))
-  .map(({ upheld, ...finding }) => finding)
+  .map(({ upheld, votesMissing, ...finding }) => finding)
 log(`${findings.length} of ${merged.length} findings upheld`)
+// A skeptic that did not answer leaves its finding undecided: the review is not complete.
 const complete = missing === 0 && verified.filter(Boolean).length === merged.length
+  && verified.filter(Boolean).every(finding => !finding.votesMissing)
 return { complete, base: scope.base, findings, refuted: merged.length - findings.length }
