@@ -25,6 +25,7 @@ import argparse
 import concurrent.futures
 import fnmatch
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -148,7 +149,12 @@ class UnittestDiscovery:
     """A `python -m unittest discover` runner, narrowed on the base to HEAD's changed test modules: the base's other
     tests are its own and pass there. None for another runner or one with its own -k."""
 
-    NO_TESTS = 5  # unittest's exit code when no test ran (Python 3.12 on)
+    NO_TESTS = 5  # unittest's exit code when no test ran (Python 3.12 on), also after a failed setUpClass
+
+    @classmethod
+    def found_none(cls, exit_code: int, output: str) -> bool:
+        """No test of the narrowed run exists, which is not the same as a setUpClass that failed before any test."""
+        return exit_code == cls.NO_TESTS and "NO TESTS RAN" in output
     FLAGS = {"-v", "--verbose", "-q", "--quiet", "-f", "--failfast", "-c", "--catch", "-b", "--buffer", "--locals"}
     VALUED = {"-s": "start", "--start-directory": "start", "-p": "pattern", "--pattern": "pattern",
               "-t": "top", "--top-level-directory": "top"}
@@ -246,7 +252,7 @@ class BaseRun:
                     if source.is_dir() and not copy.exists():
                         copy.symlink_to(source.resolve(), target_is_directory=True)
             exit_code, output = self._run(narrowed, folder, timeout, sandbox.worktree)
-            if exit_code == UnittestDiscovery.NO_TESTS and narrowed is not argv:
+            if narrowed is not argv and UnittestDiscovery.found_none(exit_code, output):
                 # Only a helper changed (no test of its own): the whole suite, as without narrowing.
                 narrowed = argv
                 exit_code, output = self._run(argv, folder, timeout, sandbox.worktree)
@@ -258,8 +264,8 @@ class BaseRun:
                 # The base's own tests must pass in the copy: otherwise the copy cannot run them at all (a file
                 # git ignores, dependencies outside the repository) and the failure says nothing about the change.
                 ReviewSandbox.reset(sandbox.worktree, keep=DEPENDENCY_FOLDERS)
-                outcome["control_exit"], _control_output = self._run(narrowed, folder, timeout, sandbox.worktree)
-                if outcome["control_exit"] == UnittestDiscovery.NO_TESTS and narrowed is not argv:
+                outcome["control_exit"], control_output = self._run(narrowed, folder, timeout, sandbox.worktree)
+                if narrowed is not argv and UnittestDiscovery.found_none(outcome["control_exit"], control_output):
                     outcome["control_exit"] = 0  # the changed modules are all new: the base has none of their tests
                 if outcome["control_exit"]:
                     outcome["unsupported"] = (tr("на базе {base} тесты падают и без новых тестов (копии не хватает файлов вне git?): проверка на "
@@ -438,8 +444,12 @@ class ReceiptStore:
     def _read(self, path: Path) -> dict | None:
         return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
 
+    WRITES = itertools.count()
+
     def add_test(self, head: str, receipt: dict) -> Path:
-        return self._write(self.root / "test" / head / f"{int(time.time() * 1000)}.json", receipt)
+        # By the millisecond, in order; the process and a count keep apart suites that finish together (publish).
+        name = f"{int(time.time() * 1000)}-{os.getpid()}-{next(self.WRITES):06d}.json"
+        return self._write(self.root / "test" / head / name, receipt)
 
     def tests(self, head: str) -> list[dict]:
         directory = self.root / "test" / head

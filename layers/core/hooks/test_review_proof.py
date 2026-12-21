@@ -637,6 +637,28 @@ class TestsFailOnBaseTest(HermeticTest):
         verdict = self.run_tests()
         self.assertEqual((verdict.problems, [w for w in verdict.warnings if "невозможна" in w]), ([], []))
 
+    def test_a_failed_set_up_in_the_control_run_is_no_pass(self):
+        # The base lacks a file git ignores: the narrowed control fails in setUpClass with exit 5, which is no "no test".
+        (self.work / ".gitignore").write_text("local_settings.py\n")
+        (self.work / "local_settings.py").write_text("VALUE = 1\n")
+        db = ("import unittest\n\n\nclass DB(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n"
+              "        import local_settings\n\n    def test_db(self):\n        pass\n")
+        self.commit({"test_db.py": db})
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        self.commit({"m.py": "def f():\n    return 2 - 1\n", "test_db.py": db + "\n\nclass More(unittest.TestCase):\n    def test_more(self):\n        import local_settings\n"})
+        verdict = self.run_tests()
+        self.assertTrue(any("невозможна" in warning for warning in verdict.warnings), (verdict.warnings, verdict.problems))
+
+    def test_suites_finishing_together_keep_both_receipts(self):
+        threads = [threading.Thread(target=self.store.add_test, args=("abc", {"command": [str(index)]})) for index in range(20)]
+        with mock.patch.object(review_evidence.time, "time", return_value=1.0):
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(len(self.store.tests("abc")), 20)
+
     def test_a_changed_helper_alone_runs_the_whole_suite_on_the_base(self):
         self.commit({"m.py": "def f():\n    return 2 - 1\n", "test_helpers.py": "VALUE = 1\n"})
         _verdict, commands = self.base_commands()
