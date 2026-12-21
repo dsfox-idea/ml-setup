@@ -78,6 +78,14 @@ graded by a judge on another model):
 | Claude | 44% | 93% | 5.4 | 0.81 |
 | `/code-review high` | 32% | 72% | 9.6 | 0.70 |
 | open-code-review delegate | 29% | 98% | 2.8 | 0.59 |
+| `ml-review` workflow (2026-12-22) | 38% | 97% | 6.3 | 5.84 |
+
+The `ml-review` workflow (reviewers by dimension, Codex when signed in, three skeptics per finding; 5.8 minutes per
+review) is nearly as precise as the verified combination and beats `/code-review`, but finds fewer defects than Codex
+alone at eight times the cost of `/code-review`: the skeptics, told to refute when unsure, also drop real defects. On
+the setup bench of the same night (classic $15.57, 813 s, 41/46 checks; native $9.12, 369 s, 36/40; native with
+workflows turned off $9.48, 385 s, 36/40) no scenario reached a publish, so no run called a workflow: the bench does
+not measure them yet.
 
 `/code-review` does not replace the publish reviewer, so rule NAT-4 gives the first round to Codex. The bench has not
 measured `codex exec review`: the Codex row above is the publish reviewer with the setup's checklist at high effort. Its
