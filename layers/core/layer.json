@@ -9,6 +9,7 @@
   "supersedes": ["codex_publish_gate.py"],
   "files": [
     {"from": "phases", "to": "claude:phases"},
+    {"from": "workflows", "to": "claude:workflows"},
     {"from": "hooks", "to": "claude:hooks"},
     {"from": "hooks", "to": "codex:hooks", "requires_agents": ["codex"]},
     {"from": "statem/dev-task.yaml", "to": "claude:statem/dev-task.yaml"},

@@ -45,7 +45,7 @@ task_plan_used --publish-after-code-review`, then back to classic.
 | Harness review (#328) | `/insights` | partial | — |
 | Answers from sources (#330) | `/deep-research` (multi-agent) | partial | — |
 | Codex support (`AGENTS.md`, Codex skills) | none | none | — |
-| Workflows (publish, review rounds, review comparison as saved workflows) | Workflow tool, `.claude/workflows/` | not tried here | — |
+| Workflows (publish, review rounds, review comparison as saved workflows) | saved workflows `ml-review` (reviewers by dimension in parallel, Codex when signed in, three skeptics per finding) and `ml-publish` (tests on HEAD, a test that fails on the main branch, `ml-review`, rounds, push and PR), installed in `~/.claude/workflows/`; native allows `Workflow(ml-review)` and `Workflow(ml-publish)`, so NAT-4 runs them unasked | partial: the checks run as agents, not as code; no receipts | `review_evidence.py publish` if the bench shows equal outcomes |
 
 ## Results (2026-12-20)
 
