@@ -190,7 +190,8 @@ class InstallerBase(HermeticTest):
         return Profile(agents=agents, name="Ann", personal_email="a@example.org", address_form="female",
                        optional_mcp=["excalidraw"], github_mcp=False, permission_mode="auto",
                        layers=[str(WORKPLACE)] if workplace else [],
-                       layer_answers={"sample-workplace": {"login": "ann"}} if workplace else {})
+                       layer_answers={"sample-workplace": {"login": "ann"}} if workplace else {},
+                       mode="classic", codex_mode="classic")  # the classic hooks are what these tests check
 
     def install(self, profile: Profile, answers: dict | None = None) -> Installer:
         stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(Path(path)) for path in profile.layers]],

@@ -10,5 +10,7 @@
   "permission_mode": "auto",
   "login": "later",
   "conflict": "backup",
-  "mcp_conflict": "no"
+  "mcp_conflict": "no",
+  "mode": "classic",
+  "codex_mode": "classic"
 }
