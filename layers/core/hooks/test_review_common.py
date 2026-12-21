@@ -678,10 +678,10 @@ class ReviewerTest(HermeticTest):
                     reviewer = review_evidence.ReviewerChoice.make(Path("/tmp"))
                     self.assertIsInstance(reviewer, expected)
                     self.assertEqual(reviewer.prompt.checklist, review_common.ReviewPrompt.from_checklist().checklist)
-            # Claude without its sandbox cannot prove findings: Codex, which can, reviews its own code then.
+            # Without its sandbox Claude still reviews Codex's code; its unproven P0-P1 block (PublishTest).
             sandbox.return_value, which["claude"] = "no sandbox", "/usr/bin/claude"
             with mock.patch.dict(os.environ, {"CODEX_THREAD_ID": "t"}):
-                self.assertIsInstance(review_evidence.ReviewerChoice.make(Path("/tmp")), review_common.CodexReviewer)
+                self.assertIsInstance(review_evidence.ReviewerChoice.make(Path("/tmp")), review_common.ClaudeReviewer)
 
     def test_after_a_limit_the_other_reviewer_takes_over(self):
         which = {"claude": "/usr/bin/claude"}
