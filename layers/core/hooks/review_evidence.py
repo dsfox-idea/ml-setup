@@ -22,6 +22,8 @@ The review always covers the diff from the publication base (origin HEAD, or the
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import fnmatch
 import hashlib
 import json
 import os
@@ -29,6 +31,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -141,9 +144,58 @@ TEST_FILE = re.compile(r"(^|/)(tests?/|__tests__/|spec/|test_[^/]*$|[^/]*_(test|
 DEPENDENCY_FOLDERS = ("node_modules", ".venv", "venv")
 
 
+class UnittestDiscovery:
+    """A `python -m unittest discover` runner, narrowed on the base to HEAD's changed test modules: the base's other
+    tests are its own and pass there. None for another runner or one with its own -k."""
+
+    NO_TESTS = 5  # unittest's exit code when no test ran (Python 3.12 on)
+    FLAGS = {"-v", "--verbose", "-q", "--quiet", "-f", "--failfast", "-c", "--catch", "-b", "--buffer", "--locals"}
+    VALUED = {"-s": "start", "--start-directory": "start", "-p": "pattern", "--pattern": "pattern",
+              "-t": "top", "--top-level-directory": "top"}
+
+    def __init__(self, start: str, pattern: str):
+        self.start, self.pattern = start, pattern
+
+    @classmethod
+    def parse(cls, argv: list[str]) -> "UnittestDiscovery | None":
+        at = next((index for index in range(len(argv) - 2)
+                   if argv[index:index + 3] == ["-m", "unittest", "discover"]), None)
+        if at is None:
+            return None
+        found = {"start": ".", "pattern": "test*.py"}
+        positional = ["start", "pattern", "top"]
+        words = iter(argv[at + 3:])
+        for word in words:
+            name, _, value = word.partition("=")
+            if word in cls.FLAGS:
+                continue
+            if name in cls.VALUED:
+                found[cls.VALUED[name]] = value if value else next(words, "")
+            elif word.startswith("-") or not positional:
+                return None  # -k, an option not known here, a fourth positional: the base runs the whole suite
+            else:
+                found[positional.pop(0)] = word
+        return cls(found["start"], found["pattern"])
+
+    def filters(self, tests: list[str], root: Path, directory: Path) -> list[str]:
+        """-k patterns for HEAD's changed test files of this suite."""
+        start = (directory / self.start).resolve()
+        modules = []
+        for name in tests:
+            path = (root / name).resolve()
+            if path.is_file() and path.is_relative_to(start) and fnmatch.fnmatch(path.name, self.pattern):
+                modules += ["-k", f"*{path.stem}.*"]
+        return modules
+
+
 class BaseRun:
     """Whether the tests catch the change: HEAD's tests run on the code of the base must fail. Tests that pass there
-    as well do not check the change; a change that keeps the behaviour (a refactoring) says so with a reason."""
+    as well do not check the change; a change that keeps the behaviour (a refactoring) says so with a reason.
+
+    Only HEAD's changed test files can fail there: a unittest discovery runs just their modules, and a suite with none
+    is not run on the base at all. Copies of the base are made one at a time: suites run side by side (publish)."""
+
+    WORKTREES = threading.Lock()
 
     def __init__(self, repository: "Repository"):
         self.repository = repository
@@ -166,8 +218,17 @@ class BaseRun:
         if "/" in argv[0] and not Path(argv[0]).is_absolute():
             # .venv/bin/python: the copy of the base has no ignored folders, the runner of HEAD's folder serves both.
             argv = [str((directory / argv[0]).absolute()), *argv[1:]]
+        discovery = UnittestDiscovery.parse(argv)
+        narrowed = argv
+        if discovery is not None:
+            filters = discovery.filters(tests, repository.root, directory)
+            if not filters:
+                return {"base": base, "exit_code": 0, "tests": [], "not_run": tr("в наборе нет изменённых тестов: на базе он не запускался")}
+            narrowed = [*argv, *filters]
         sandbox = ReviewSandbox(repository.root, directory, repository.adapter, revision=base)
-        with sandbox:
+        with self.WORKTREES:
+            sandbox.__enter__()
+        try:
             inside = directory.resolve().relative_to(repository.root.resolve())
             folder = sandbox.worktree / inside
             existed = folder.is_dir()  # a folder new in HEAD has no tests of the base to fail on their own
@@ -184,7 +245,11 @@ class BaseRun:
                     source, copy = repository.root / place / name, sandbox.worktree / place / name
                     if source.is_dir() and not copy.exists():
                         copy.symlink_to(source.resolve(), target_is_directory=True)
-            exit_code, output = self._run(argv, folder, timeout, sandbox.worktree)
+            exit_code, output = self._run(narrowed, folder, timeout, sandbox.worktree)
+            if exit_code == UnittestDiscovery.NO_TESTS and narrowed is not argv:
+                # Only a helper changed (no test of its own): the whole suite, as without narrowing.
+                narrowed = argv
+                exit_code, output = self._run(argv, folder, timeout, sandbox.worktree)
             outcome = {"base": base, "exit_code": exit_code, "tests": tests, "output_tail": output[-OUTPUT_TAIL:]}
             if exit_code == 127:
                 outcome["unsupported"] = tr("на базе {base} раннер не запустился: проверка на старом коде невозможна", base=base[:10])
@@ -193,10 +258,15 @@ class BaseRun:
                 # The base's own tests must pass in the copy: otherwise the copy cannot run them at all (a file
                 # git ignores, dependencies outside the repository) and the failure says nothing about the change.
                 ReviewSandbox.reset(sandbox.worktree, keep=DEPENDENCY_FOLDERS)
-                outcome["control_exit"], _control_output = self._run(argv, folder, timeout, sandbox.worktree)
+                outcome["control_exit"], _control_output = self._run(narrowed, folder, timeout, sandbox.worktree)
+                if outcome["control_exit"] == UnittestDiscovery.NO_TESTS and narrowed is not argv:
+                    outcome["control_exit"] = 0  # the changed modules are all new: the base has none of their tests
                 if outcome["control_exit"]:
                     outcome["unsupported"] = (tr("на базе {base} тесты падают и без новых тестов (копии не хватает файлов вне git?): проверка на "
                            "старом коде невозможна", base=base[:10]))
+        finally:
+            with self.WORKTREES:
+                sandbox.__exit__(None, None, None)
         return outcome
 
     @staticmethod
@@ -525,7 +595,7 @@ class EvidenceCommands:
         self.store = store or ReceiptStore()
 
     def test(self, argv: list[str], cwd: str | None, timeout: int, no_behavior_change: str | None = None,
-             base: str | None = None) -> int:
+             base: str | None = None, emit=print) -> int:
         refusal = RunnerPolicy().refusal(argv)
         if refusal:
             raise EvidenceError(refusal)
@@ -559,11 +629,11 @@ class EvidenceCommands:
         }
         path = self.store.add_test(head, receipt)
         log(f"test {head[:10]} exit={exit_code} clean={clean} {' '.join(argv)}")
-        print(output[-OUTPUT_TAIL:])
+        emit(output[-OUTPUT_TAIL:])
         if base_run and "exit_code" in base_run:
-            print(f"on the base {base_run['base'][:10]} with these tests: exit {base_run['exit_code']}"
-                  + ("" if base_run["exit_code"] else " — they do not catch the change"))
-        print(f"\nexit {exit_code}; receipt {path}")
+            emit(f"on the base {base_run['base'][:10]} with these tests: exit {base_run['exit_code']}"
+                 + ("" if base_run["exit_code"] else " — they do not catch the change"))
+        emit(f"\nexit {exit_code}; receipt {path}")
         return 0 if exit_code == 0 else 1
 
     def _base(self, base: str | None) -> str | None:
@@ -953,16 +1023,26 @@ class EvidenceCommands:
         if requirements is None:
             raise EvidenceError(tr("нет ТЗ для ревьюера: ни spec.md активного запуска, ни --description FILE"))
         head = self.repository.head()
+        pending = []
         for argv in runners:
             recorded = [receipt for receipt in self.store.tests(head)
                         if receipt.get("command") == argv and receipt.get("cwd") == str(self.repository.path)]
             # Whether some test fails on the base is judged once for all runs below (verdict).
             if recorded and recorded[-1]["exit_code"] == 0 and recorded[-1].get("clean") is True:
                 print(tr("тесты `{command}` уже прошли на этом HEAD: квитанция переиспользована", command=" ".join(argv)))
-                continue
-            if self.test(argv, None, 3600, no_behavior_change) != 0:
-                print(tr("publish остановлен: тесты не прошли"))
-                return 1
+            else:
+                pending.append(argv)
+        # The suites run side by side; each one's output is printed whole, in the order given.
+        outputs = [[] for _ in pending]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(len(pending), 1)) as pool:
+            runs = [pool.submit(self.test, argv, None, 3600, no_behavior_change, None, lines.append)
+                    for argv, lines in zip(pending, outputs)]
+            codes = [future.result() for future in runs]
+        for lines in outputs:
+            print("\n".join(lines))
+        if any(codes):
+            print(tr("publish остановлен: тесты не прошли"))
+            return 1
         tests = Evidence(self.repository, self.store).verdict(("test",))
         if not tests.passed:
             print(tr("publish остановлен:") + "\n- " + "\n- ".join(tests.problems))

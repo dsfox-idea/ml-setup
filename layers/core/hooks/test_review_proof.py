@@ -578,7 +578,7 @@ class TestsFailOnBaseTest(HermeticTest):
         self.commit({"test_m.py": "import local_settings\n" + self.unit_test(1)})
         git("push", "-q", "origin", "HEAD:main", cwd=self.work)
         git("fetch", "-q", cwd=self.work)
-        self.commit({"m.py": "def f():\n    return 2 - 1\n"})
+        self.commit({"m.py": "def f():\n    return 2 - 1\n", "test_m.py": "import local_settings\n" + self.unit_test(1) + "# touched\n"})
         verdict = self.run_tests()
         self.assertEqual(verdict.problems, [])
         self.assertTrue(any("невозможна" in warning for warning in verdict.warnings), verdict.warnings)
@@ -602,6 +602,62 @@ class TestsFailOnBaseTest(HermeticTest):
         receipt = self.store.tests(review_evidence.Repository(self.work).head())[-1]
         self.assertNotEqual(receipt["base_run"]["control_exit"], 0, receipt["base_run"])
         self.assertTrue(any("невозможна" in warning for warning in verdict.warnings), verdict.warnings)
+
+    def base_commands(self, **options) -> tuple[review_evidence.Verdict, list[list[str]]]:
+        """The verdict and the commands run in the copy of the base."""
+        commands = []
+        real = review_evidence.BaseRun._run
+
+        def spy(argv, folder, timeout, top=None):
+            commands.append(list(argv))
+            return real(argv, folder, timeout, top)
+        with mock.patch.object(review_evidence.BaseRun, "_run", staticmethod(spy)):
+            verdict = self.run_tests(**options)
+        return verdict, commands
+
+    def test_a_suite_without_changed_tests_is_not_run_on_the_base(self):
+        self.commit({"m.py": "def f():\n    return 2 - 1\n"})
+        verdict, commands = self.base_commands()
+        self.assertEqual(commands, [])
+        self.assertTrue(any("проходят и на базе" in problem for problem in verdict.problems), verdict.problems)
+
+    def test_only_the_changed_test_modules_run_on_the_base(self):
+        self.commit({"test_other.py": "import unittest\n\n\nclass O(unittest.TestCase):\n    def test_o(self):\n        pass\n"})
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        verdict, commands = self.base_commands()
+        self.assertEqual(verdict.problems, [])
+        runner = [sys.executable, "-m", "unittest", "discover", "-s", "."]
+        self.assertEqual(commands, [[*runner, "-k", "*test_m.*"], [*runner, "-k", "*test_m.*"]], "the run and its control")
+
+    def test_a_new_test_module_passes_the_control_run_that_finds_no_test(self):
+        test_g = "import unittest\nfrom m import g\n\n\nclass G(unittest.TestCase):\n    def test_g(self):\n        self.assertEqual(g(), 3)\n"
+        self.commit({"m.py": "def f():\n    return 1\n\n\ndef g():\n    return 3\n", "test_g.py": test_g})
+        verdict = self.run_tests()
+        self.assertEqual((verdict.problems, [w for w in verdict.warnings if "невозможна" in w]), ([], []))
+
+    def test_a_changed_helper_alone_runs_the_whole_suite_on_the_base(self):
+        self.commit({"m.py": "def f():\n    return 2 - 1\n", "test_helpers.py": "VALUE = 1\n"})
+        _verdict, commands = self.base_commands()
+        runner = [sys.executable, "-m", "unittest", "discover", "-s", "."]
+        self.assertEqual(commands, [[*runner, "-k", "*test_helpers.*"], runner])
+
+    def test_other_runners_and_a_runner_with_its_own_filter_run_whole_on_the_base(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        for runner in ([sys.executable, "-m", "unittest", "test_m"], [sys.executable, "-m", "unittest", "discover", "-s", ".", "-k", "test_f"]):
+            with self.subTest(runner=runner):
+                commands = []
+                real = review_evidence.BaseRun._run
+
+                def spy(argv, folder, timeout, top=None):
+                    commands.append(list(argv))
+                    return real(argv, folder, timeout, top)
+                repository = review_evidence.Repository(self.work)
+                with mock.patch.object(review_evidence.BaseRun, "_run", staticmethod(spy)), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    review_evidence.EvidenceCommands(repository, self.store).test(runner, None, 120)
+                self.assertEqual(commands[0][-len(runner) + 1:], runner[1:])
 
     def test_the_suggested_exception_command_parses(self):
         self.commit({"m.py": "def f():\n    return 2 - 1\n"})
@@ -1621,6 +1677,21 @@ class PublishTest(HermeticTest):
                 mock.patch.object(review_evidence.ReviewerChoice, "make", lambda *args, **kwargs: review_common.ClaudeReviewer(self.work)):
             self.assertNotEqual(self.publish(), 0, self.output)
         self.assertEqual(self.published, [], "an unproven P1 of Claude without its sandbox is no reason to publish")
+
+    def test_suites_run_side_by_side(self):
+        slow = "import time, unittest\n\n\nclass S(unittest.TestCase):\n    def test_s(self):\n        time.sleep(1.5)\n"
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2), "test_a.py": slow, "test_b.py": slow})
+        runners = [[sys.executable, "-m", "unittest", "test_a"], [sys.executable, "-m", "unittest", "test_b"]]
+        started = time.monotonic()
+        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = cli.publish(runners, self.description, None, None, None, None)
+        seconds = time.monotonic() - started
+        self.assertLess(seconds, 5.5, "two suites of 1.5 s on HEAD and 1.5 s on the base each ran one after the other")
+        self.assertEqual(code, 1, "neither catches the change")
+        for runner in runners:
+            self.assertEqual(len([r for r in self.store.tests(review_evidence.Repository(self.work).head()) if r["command"] == runner]), 1)
+        self.assertNotIn("уже прошли", out.getvalue())
 
     def test_a_change_with_its_test_and_a_clean_review_is_published(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
