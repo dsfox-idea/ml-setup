@@ -876,7 +876,9 @@ class RestoreTest(InstallerBase):
         self.runner.fail_on = ("plugin", "uninstall")
         installer = self.uninstall()
         self.assertTrue(installer.warnings)
-        self.assertEqual(self.ledger.plugins, [])
+        self.assertEqual(len(self.ledger.plugins), 1, "the one that is still there")
+        self.uninstall()
+        self.assertEqual((self.ledger.plugins, self.ledger.marketplaces), ([], []))
 
 
 class PartialRunTest(InstallerBase):

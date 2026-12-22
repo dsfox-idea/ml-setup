@@ -320,6 +320,46 @@ class ModeInstallTest(InstallerBase):
         self.uninstall()
         self.assertNotIn(pane, self.settings().get("enabledPlugins", {}))
 
+    def left_by_a_failed_removal(self, remove) -> None:
+        """A native install whose `remove` could not uninstall bg-watch: off, on record, its marketplace kept."""
+        self.install(self.classic)
+        self.install(self.native)
+        self.runner.fail_on = ("plugin", "uninstall", "bg-watch@ml-setup")
+        self.assertTrue([warning for warning in remove().warnings if "bg-watch" in warning])
+        self.assertIs(self.settings()["enabledPlugins"].get("bg-watch@ml-setup"), False)
+        self.assertEqual((self.ledger.plugins, self.ledger.marketplaces), (["bg-watch@ml-setup"], ["ml-setup"]))
+        self.assertIn("ml-setup", self.runner.marketplaces)
+
+    def test_a_plugin_uninstall_could_not_remove_stays_off_and_goes_with_the_next_one(self):
+        self.left_by_a_failed_removal(self.uninstall)
+        self.uninstall()
+        self.assertNotIn("bg-watch@ml-setup", self.settings().get("enabledPlugins", {}))
+        self.assertEqual((self.ledger.plugins, self.ledger.marketplaces), ([], []))
+        self.assertNotIn("ml-setup", self.runner.marketplaces)
+        self.assertEqual(self.ledger.settings.get("claude", {}), {})
+
+    def test_classic_turns_a_plugin_uninstall_could_not_remove_on_again(self):
+        self.left_by_a_failed_removal(self.uninstall)
+        self.install(self.classic)
+        self.assertIs(self.settings()["enabledPlugins"]["bg-watch@ml-setup"], True)
+
+    def test_a_plugin_that_stays_when_claude_is_deselected_stays_off(self):
+        codex = dataclasses.replace(self.native, agents=["codex"])
+        self.left_by_a_failed_removal(lambda: self.install(codex))
+        self.install(codex)
+        self.assertNotIn("bg-watch@ml-setup", self.settings().get("enabledPlugins", {}))
+        self.assertEqual((self.ledger.plugins, self.ledger.marketplaces), ([], []))
+        self.assertFalse(self.ledger.settings.get("claude", {}).get("set"))
+
+    def test_uninstall_puts_back_a_plugin_the_person_had_before_the_setup(self):
+        self.set_plugin("bg-watch@ml-setup", True)
+        self.install(self.classic)
+        self.install(self.native)
+        self.assertIs(self.settings()["enabledPlugins"]["bg-watch@ml-setup"], False)
+        self.uninstall()
+        self.assertIs(self.settings()["enabledPlugins"]["bg-watch@ml-setup"], True)
+        self.assertEqual(self.ledger.plugins, [])
+
     def test_classic_puts_back_a_plugin_the_person_turned_off(self):
         self.install(self.classic)
         settings = self.settings()

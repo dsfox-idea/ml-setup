@@ -778,10 +778,14 @@ class Installer:
         table = HookTable(document)
         table.remove([HookEntry.from_dict(item) for item in self.ledger.claude_hooks])
         table.restore(self.ledger.replaced_hooks.pop("claude", []))
-        SettingKeys(document, self.ledger.settings.setdefault("claude", {})).remove_all()
+        # A plugin of the setup's that is still installed keeps its value: the one before would turn it on.
+        record = self.ledger.settings.setdefault("claude", {})
+        SettingKeys(document, record).remove_all(keep=tuple(
+            f"enabledPlugins.{plugin}" for plugin in self.ledger.plugins if plugin not in self.ledger.plugins_adopted))
         SettingKeys(document, self.ledger.settings.setdefault("claude_skills", {})).remove_all()
         self.ledger.claude_hooks = []
-        self.ledger.settings.pop("claude", None)
+        if not record["set"]:
+            self.ledger.settings.pop("claude", None)
         self.ledger.settings.pop("claude_skills", None)
         self._save_json(document, tr("настройки сетапа убраны из Claude Code"), ChangeKind.REMOVED)
 
