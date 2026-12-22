@@ -106,8 +106,9 @@ class CommandRunner:
                             output = stop_tree(process, shown)
                             log.debug("output of %s before it was stopped:\n%s", shown, output[-4000:])
                             reason = tr("не ответила за {timeout} с, остановлена", timeout=int(timeout))
+                            # Last: the report shows the last lines of a reason.
                             tail = output.strip()[-800:]
-                            reason = f"{reason}: {tail}" if tail else reason
+                            reason = f"{tail}\n{reason}" if tail else reason
                             raise CommandError(f"{shown}: {reason}", shown, reason) from None
                         print(tr("  еще идет: {command}, {elapsed} с", command=shorten(shown), elapsed=int(elapsed)), file=sys.stderr, flush=True)
             except KeyboardInterrupt:

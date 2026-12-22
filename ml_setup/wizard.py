@@ -128,7 +128,8 @@ class Wizard:
             "optional_steps",
             tr("Какие необязательные шаги выполнить? Снятые будут пропущены, поменять можно при следующем запуске."),
             [(key, tr(STEP_LABELS[key])) for key in offered], [key for key in offered if key not in profile.skipped_steps])
-        return [key for key in offered if key not in chosen]
+        # A step not offered this time (its agent or layer is gone for now) keeps an earlier "skip".
+        return [key for key in offered if key not in chosen] + [key for key in profile.skipped_steps if key not in offered]
 
     def agents(self, always_ask: bool = False) -> list[str]:
         """Both agents signed in on a first run: both, without a question. Otherwise, or when the person chose to

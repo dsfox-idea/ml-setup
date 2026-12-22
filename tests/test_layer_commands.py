@@ -15,7 +15,9 @@ from test_installer import REPOSITORY, InstallerBase  # noqa: E402
 from ml_setup.installer import Installer  # noqa: E402
 from ml_setup.layers import Layer, LayerCommand, LayerError, LayerStack  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
+from ml_setup.i18n import tr  # noqa: E402
 from ml_setup.runner import CommandError, CommandRunner  # noqa: E402
+from ml_setup.steps import describe  # noqa: E402
 
 # Short real programs a test command stands for: what they print and how they end.
 PROGRAMS = {
@@ -43,6 +45,7 @@ class LayerCommandsTest(InstallerBase):
 
     def run_install(self, commands, agents=("claude",), runs=None, skipped=(), questions=(),
                     answers=None) -> tuple[Installer, list]:
+        """The installer (its `warnings` hold each failed command's reason) and the step results."""
         folder = self.layer(commands, questions=questions)
         profile = self.profile(list(agents), workplace=False)
         profile.layer_answers = {"extra": {"login": "ann", **(answers or {})}}
@@ -98,15 +101,19 @@ class LayerCommandsTest(InstallerBase):
     def test_each_failed_command_is_named_in_the_report(self):
         def runs(argv, options):
             raise CommandError(f"{argv[1]} failed", " ".join(argv), "code 1: line one\nline two\n" + "x" * 400)
-        _, results = self.run_install([{"title": name, "run": ["tool", name]} for name in ("First", "Second", "Third")],
-                                      runs=runs)
+        installer, results = self.run_install(
+            [{"title": name, "run": ["tool", name]} for name in ("First", "Second", "Third")], runs=runs)
         summary = {step.key: result for step, result in results}["layer_commands"].summary
+        self.assertIn("First, Second, Third", summary)
         for name in ("First", "Second", "Third"):
-            self.assertIn(f"{name} — code 1", summary)
+            self.assertTrue(any(f"«{name}»" in warning and "code 1" in warning for warning in installer.warnings))
 
     def results(self, commands, **options) -> dict:
-        _, results = self.run_install(commands, runs=real, **options)
-        return {step.key: result for step, result in results}
+        """The step results by key, and under "notes" the step's line with the installer's warnings."""
+        installer, results = self.run_install(commands, runs=real, **options)
+        steps = {step.key: result for step, result in results}
+        steps["notes"] = "\n".join([steps["layer_commands"].summary, *installer.warnings])
+        return steps
 
     def ran(self, name: str) -> bool:
         return ["tool", name] in self.runner.commands
@@ -117,7 +124,7 @@ class LayerCommandsTest(InstallerBase):
 
     def test_a_failure_shows_its_code_and_last_lines_and_the_next_command_runs(self):
         steps = self.results([{"title": "Broken", "run": ["tool", "fails"]}, {"title": "Next", "run": ["tool", "fine"]}])
-        summary = steps["layer_commands"].summary
+        summary = steps["notes"]
         self.assertEqual(steps["layer_commands"].status.value, "skipped_after_failure")
         for part in ("Broken", "3", "the last line"):
             self.assertIn(part, summary)
@@ -128,27 +135,43 @@ class LayerCommandsTest(InstallerBase):
     def test_a_command_past_its_timeout_is_stopped_with_its_output_in_the_report(self):
         steps = self.results([{"title": "Slow", "run": ["tool", "hangs"], "timeout": 1},
                               {"title": "Next", "run": ["tool", "fine"]}])
-        summary = steps["layer_commands"].summary
-        for part in ("Slow", "1", "started"):
+        summary = steps["notes"]
+        self.assertEqual(steps["layer_commands"].status.value, "skipped_after_failure")
+        for part in ("Slow", tr("не ответила за {timeout} с, остановлена", timeout=1), "started"):
             self.assertIn(part, summary)
         self.assertTrue(self.ran("fine"))
         self.assertIn("logins", steps)
 
     def test_a_missing_program_is_named_with_the_reason(self):
-        summary = self.results([{"title": "Gone", "run": ["tool", "missing"]}])["layer_commands"].summary
+        summary = self.results([{"title": "Gone", "run": ["tool", "missing"]}])["notes"]
         self.assertIn("Gone", summary)
         self.assertIn("/nonexistent/tool", summary)
 
     def test_a_long_output_is_cut_to_its_end(self):
         PROGRAMS["noisy"] = "print('x' * 2000); print('the end'); raise SystemExit(1)"
         self.addCleanup(PROGRAMS.pop, "noisy")
-        summary = self.results([{"title": "Noisy", "run": ["tool", "noisy"]}])["layer_commands"].summary
-        self.assertIn("the end", summary)
-        self.assertLess(len(summary), 500)
+        notes = self.results([{"title": "Noisy", "run": ["tool", "noisy"]}])["notes"].splitlines()
+        self.assertIn("the end", notes[-1])
+        self.assertLess(len(notes[-1]), 400)
+
+    def test_every_failure_keeps_its_reason_however_many_fail(self):
+        PROGRAMS["noisy"] = "print('x' * 2000); print('the end'); raise SystemExit(1)"
+        self.addCleanup(PROGRAMS.pop, "noisy")
+        names = ["One", "Two", "Three", "Four", "Five"]
+        notes = self.results([{"title": name, "run": ["tool", "noisy"]} for name in names])["notes"]
+        for name in names:
+            self.assertTrue(any(f"«{name}»" in line and line.endswith("the end") for line in notes.splitlines()), name)
+
+    def test_a_timeout_after_many_lines_still_says_it_was_stopped(self):
+        PROGRAMS["chatty"] = "import time; print(1, 2, 3, 4, 5, sep=chr(10), flush=True); time.sleep(30)"
+        self.addCleanup(PROGRAMS.pop, "chatty")
+        with self.assertRaises(CommandError) as caught:
+            real(["tool", "chatty"], {"timeout": 1})
+        self.assertIn(tr("не ответила за {timeout} с, остановлена", timeout=1), describe(caught.exception))
 
     def test_a_typo_in_one_command_fails_it_alone(self):
         steps = self.results([{"title": "Typo", "run": ["tool", "{{nope}}"]}, {"title": "Next", "run": ["tool", "fine"]}])
-        summary = steps["layer_commands"].summary
+        summary = steps["notes"]
         self.assertIn("Typo", summary)
         self.assertIn("nope", summary)
         self.assertTrue(self.ran("fine"))

@@ -695,6 +695,12 @@ class WizardTest(HermeticTest):
                 profile = wizard.build(wizard.sections(), [Path(folder.name) / name for name in layers])
                 self.assertEqual("layer_commands" in profile.skipped_steps, offered)
 
+    def test_a_skip_of_a_step_hidden_for_now_is_kept(self):
+        environment = self.environment(AgentLogin(True, True), AgentLogin(True, True), gh=False)
+        previous = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", skipped_steps=["layer_commands"])
+        wizard = self.wizard(environment, {"change": ["steps"], "optional_steps": ["logins", "plugins", "gh"]}, previous)
+        self.assertEqual(wizard.build(wizard.sections(), []).skipped_steps, ["layer_commands"])
+
     def test_changing_agents_on_a_later_run_asks_even_when_both_are_signed_in(self):
         previous = Profile(agents=["claude", "codex"], name="Ann", personal_email="a@example.org")
         environment = self.environment(AgentLogin(True, True), AgentLogin(True, True))

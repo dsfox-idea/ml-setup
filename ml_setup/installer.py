@@ -380,7 +380,7 @@ class Installer:
 
     def _step_layer_commands(self, profile: Profile, stack: LayerStack) -> StepResult:
         """Each layer's commands in order; all run even when one fails, and the failures fail the step."""
-        done, failures = [], []  # failures: (title, error)
+        done, failures = [], []
         special = {"layer", "agents"}
         for layer, command in stack.commands(profile.agents):
             renderer = Renderer({**self._renderer.values, "layer": layer.root.as_posix(),
@@ -393,16 +393,16 @@ class Installer:
                 done.append(command.title)
             except (CommandError, LayerError) as error:
                 log.info("layer command %s failed: %s", command.title, error)
-                failures.append((command.title, error))
+                failures.append(command.title)
+                # The step's line keeps about 300 characters: each command's reason is a note of its own.
+                self.warnings.append(tr("Команда слоя «{title}» не удалась: {reason}", title=command.title,
+                                        reason=self._short_reason(error)))
         if failures:
-            # The report keeps about 300 characters of a reason: each failed command gets its share.
-            limit = max(80, 240 // len(failures))
-            raise CommandError(tr("не удались: {failures}", failures="; ".join(
-                f"{title} — {self._short_reason(error, limit)}" for title, error in failures)))
+            raise CommandError(tr("не удались: {failures} (причины в «Обрати внимание»)", failures=", ".join(failures)))
         return StepResult(Status.DONE, ", ".join(done))
 
     @staticmethod
-    def _short_reason(error: Exception, limit: int) -> str:
+    def _short_reason(error: Exception, limit: int = 300) -> str:
         """The reason on one line; a long one keeps its start (the exit code) and its end (the last output lines)."""
         reason = " ".join((getattr(error, "reason", "") or str(error)).split())
         head = limit // 4
