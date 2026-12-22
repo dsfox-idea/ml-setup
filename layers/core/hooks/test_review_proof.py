@@ -1067,17 +1067,36 @@ class ReviewRoundsTest(HermeticTest):
                          {"a blocker": "the caller checks it"})
 
     def test_a_dispute_of_one_blocker_leaves_another_of_the_same_name_open(self):
-        self.commit("b.py", "first = 1\n")
-        twin = {**finding("P1", title="a blocker", command="python3 -m unittest", observed="boom"), "confirmed": True}
-        self.answers.append({"summary": "s", "findings": [{**twin, "line": 1}, {**twin, "line": 80}]})
-        self.review()
+        first = {**finding("P1", title="a blocker", command="python3 -m unittest one", observed="boom"), "confirmed": True, "line": 1}
+        elsewhere, other_proof = {**first, "line": 80}, {**first, "proof": {**first["proof"], "command": "python3 -m unittest two"}}
+        for name, before, after in (("elsewhere", [first, elsewhere], []), ("same line", [first, other_proof], []),
+                                    ("found by the repeat", [first], [elsewhere])):
+            with self.subTest(name):
+                self.commit("b.py", f"name = {name!r}\n")
+                self.store = review_evidence.ReceiptStore(self.work.parent / f"receipts-{name}")
+                self.answers.append({"summary": "s", "findings": json.loads(json.dumps(before))})
+                self.assertEqual(self.review(), 1)
+                cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    cli.dispute(1, "the caller checks it")
+                self.requirements.write_text(f"other words, {name}\n")
+                self.answers.append({"summary": "s", "findings": json.loads(json.dumps(after))})
+                self.assertEqual(self.review(), 1)
+                receipt = self.receipt()
+                self.assertEqual(len(receipt["findings"]), 2)
+                [index] = receipt["disputes"]
+                item = receipt["findings"][int(index) - 1]
+                self.assertEqual((item["line"], item["proof"]["command"]), (1, "python3 -m unittest one"))
+                self.assertFalse(any("dispute" in item for item in receipt["findings"]))
+
+    def test_a_dispute_of_an_earlier_rounds_blocker_survives_a_repeated_second_round(self):
+        self.blocker_of_round_one("open")
         cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
         with contextlib.redirect_stdout(io.StringIO()):
             cli.dispute(1, "the caller checks it")
         self.requirements.write_text("other words\n")
-        self.assertEqual(self.review(), 1)
-        lines = {str(index): item["line"] for index, item in enumerate(self.receipt()["findings"], 1)}
-        self.assertEqual((sorted(lines.values()), [lines[index] for index in self.receipt()["disputes"]]), ([1, 80], [1]))
+        self.assertEqual(self.review(), 0)
+        self.assertEqual(list(self.receipt()["disputes"].values()), ["the caller checks it"])
 
     def blocker_of_round_one(self, status: str) -> None:
         self.commit("b.py", "first = 1\n")

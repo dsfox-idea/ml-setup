@@ -732,14 +732,22 @@ class EvidenceCommands:
                 earlier_open = [{**item, "_number": index, "since": item.get("since") or previous["round"]}
                                 for index, item in enumerate(earlier["findings"], 1)
                                 if blocks(item) and str(index) not in earlier.get("disputes", {})]
-        # The P0-P1 this round found before stand: the code is the same. Those of earlier rounds are in earlier_open.
-        again = [{**item, "_number": f"again {index}", "since": item.get("since") or number}
+        # The P0-P1 this round found before stand: the code is the same. Those of earlier rounds are in earlier_open. A
+        # dispute goes with its own finding (`dispute`, taken off below), never by a name two findings may share.
+        def identity_of(item: dict) -> str:
+            return json.dumps([item["file"], item["line"], item["title"], item.get("body"), item.get("proof")], sort_keys=True)
+
+        disputes = repeated.get("disputes", {})
+        reasons = {identity_of(item): disputes[str(index)] for index, item in enumerate(repeated.get("findings", []), 1)
+                   if str(index) in disputes}
+        earlier_open = [{**item, "dispute": reasons[identity_of(item)], "_same_code": True} if identity_of(item) in reasons else item
+                        for item in earlier_open]
+        again = [{**item, "_number": f"again {index}", "since": item.get("since") or number, "_same_code": True,
+                  **({"dispute": disputes[str(index)]} if str(index) in disputes else {})}
                  for index, item in enumerate(repeated.get("findings", []), 1)
                  if blocks(item) and (item.get("since") or number) >= number]
         confirmed = [{**item, "_status": "open"} for item in again if item.get("confirmed", True)]
         unchecked = [item for item in again if not item.get("confirmed", True)]
-        disputed = {(item["file"], item["line"], item["title"]): repeated["disputes"][str(index)]
-                    for index, item in enumerate(repeated.get("findings", []), 1) if str(index) in repeated.get("disputes", {})}
         workdir = reviewed.workdir(self.repository.root)
         reviewer = ReviewerChoice.make(workdir, self.repository, previous["head"] if number > 1 else base)
         convergence = convergence if number > 1 else None
@@ -799,8 +807,7 @@ class EvidenceCommands:
             item.setdefault("cwd", folder)  # where its proof ran: a later round reruns it only from there
             if left:
                 item["proof_files"] = left[:20]
-        disputes = {str(index): disputed[item["file"], item["line"], item["title"]] for index, item in enumerate(answer["findings"], 1)
-                    if item["priority"] in BLOCKING and (item["file"], item["line"], item["title"]) in disputed}
+        disputes = {str(index): item.pop("dispute") for index, item in enumerate(answer["findings"], 1) if "dispute" in item}
         blocking = [item for index, item in enumerate(answer["findings"], 1) if blocks(item) and str(index) not in disputes]
         # Only Codex reports the files it opened; for another reviewer nothing is known, which is not "none".
         read = getattr(reviewer, "skills_read", None)

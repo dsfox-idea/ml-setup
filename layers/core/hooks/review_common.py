@@ -78,17 +78,20 @@ def carry(findings: list[dict], carried) -> None:
     proof, run again on the new code, still shows the defect) as confirmed, "unknown" (the proof could not run again)
     as unchecked. A fixed one never gets here. "refuted" is for a repeated review of the same code: a proof that could
     not run before ran now and shows no defect, so the finding stays as unconfirmed. `since` keeps the round that found
-    it; the title stays as it was, so the backlog names it the same."""
-    reported = {(item.get("file"), item.get("title")) for item in findings if item.get("priority") in ("P0", "P1")}
+    it; the title stays as it was, so the backlog names it the same. `_same_code`: from a review of the same code, where
+    a report at another line is another finding."""
+    reported = {(item.get("file"), item.get("line"), item.get("title")) for item in findings if item.get("priority") in ("P0", "P1")}
     refuted = [item for item in carried if item.get("_status") == "refuted"]
     carried = [item for item in carried if item.get("_status") != "refuted"]
     # Reported again: the same file and title at P0-P1. When two earlier blockers share a name, which one was reported
     # again is a guess, so both stay. A carried one outranks the reviewer's report of it, which may be unproven.
     names = Counter((item.get("file"), item.get("title")) for item in carried)  # _shared: counted over a whole round
     shown = {(item.get("file"), item.get("title")) for item in carried
-             if names[(item.get("file"), item.get("title"))] == 1 and not item.get("_shared")}
+             if names[(item.get("file"), item.get("title"))] == 1 and not item.get("_shared") and not item.get("_same_code")}
+    exact = {(item.get("file"), item.get("line"), item.get("title")) for item in carried if item.get("_same_code")}
     findings[:] = [item for item in findings
-                   if not (item.get("priority") in ("P0", "P1") and (item.get("file"), item.get("title")) in shown)]
+                   if not (item.get("priority") in ("P0", "P1") and ((item.get("file"), item.get("title")) in shown
+                           or (item.get("file"), item.get("line"), item.get("title")) in exact))]
     for item in carried:
         kept = {key: value for key, value in item.items()
                 if not key.startswith("_") and key not in ("confirmed", "proof_check", "proof_unchecked")}
@@ -97,7 +100,7 @@ def carry(findings: list[dict], carried) -> None:
         else:
             findings.append({**kept, "confirmed": False, "proof_unchecked": True})
     for item in refuted:
-        if (item.get("file"), item.get("title")) not in reported:  # reported again: the new run's word counts
+        if (item.get("file"), item.get("line"), item.get("title")) not in reported:  # reported again: the new run's word counts
             findings.append({**{key: value for key, value in item.items()
                                 if not key.startswith("_") and key not in ("since", "proof_unchecked")},
                              "confirmed": False, "proof_check": item.get("_check")})
