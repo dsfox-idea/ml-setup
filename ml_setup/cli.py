@@ -126,11 +126,13 @@ class SetupCommand:
             self.prompter.show(tr("Ничего не изменено."))
             return EXIT_DECLINED
         if not self.runner.dry_run:
+            # A run killed before its end (a closed terminal) leaves this; the next run says it continues. No package
+            # on record before the new answers are: `mode` would apply them to the files of the install before.
+            self.ledger.last_run = {"status": "running", "step": ""}
+            self.ledger.package = ""
+            self.ledger.save(self.layout.config_dir)
             # The answers are kept before anything changes: a run that stops halfway is continued, not asked again.
             profile.save(self.layout.config_dir)
-            # A run killed before its end (a closed terminal) leaves this; the next run says it continues.
-            self.ledger.last_run = {"status": "running", "step": ""}
-            self.ledger.save(self.layout.config_dir)
         installer = Installer(environment, self.runner, self.prompter, self.ledger)
         installer.continues_unfinished_run = unfinished_before
         stopped = None

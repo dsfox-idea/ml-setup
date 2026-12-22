@@ -373,7 +373,11 @@ class Installer:
         if not profile.uses("claude") and not ((self.ledger.plugins or self.ledger.marketplaces) and self.environment.has("claude")):
             return StepResult(Status.UNCHANGED, tr("Claude Code не выбран"))
         try:
-            plugins.apply() if profile.uses("claude") else plugins.remove_all()
+            if profile.uses("claude"):
+                plugins.apply()
+            else:
+                plugins.remove_all()
+                self._remove_claude_settings()  # the settings step kept the values of the plugins removed only now
         finally:
             self.changes += plugins.changes
             self.warnings += [warning for warning in plugins.warnings if warning not in self.warnings]
@@ -778,10 +782,14 @@ class Installer:
         table = HookTable(document)
         table.remove([HookEntry.from_dict(item) for item in self.ledger.claude_hooks])
         table.restore(self.ledger.replaced_hooks.pop("claude", []))
-        SettingKeys(document, self.ledger.settings.setdefault("claude", {})).remove_all()
+        # A plugin of the setup's that is still installed keeps its value: the one before would turn it on.
+        record = self.ledger.settings.setdefault("claude", {})
+        SettingKeys(document, record).remove_all(keep=tuple(
+            f"enabledPlugins.{plugin}" for plugin in self.ledger.plugins if plugin not in self.ledger.plugins_adopted))
         SettingKeys(document, self.ledger.settings.setdefault("claude_skills", {})).remove_all()
         self.ledger.claude_hooks = []
-        self.ledger.settings.pop("claude", None)
+        if not record["set"]:
+            self.ledger.settings.pop("claude", None)
         self.ledger.settings.pop("claude_skills", None)
         self._save_json(document, tr("настройки сетапа убраны из Claude Code"), ChangeKind.REMOVED)
 
@@ -860,6 +868,7 @@ class Installer:
 
     def _uninstall(self) -> None:
         self.ledger.package = ""
+        self.journal.save()  # before anything is removed: `mode` must not switch what a killed run left
         for agent in ("claude", "codex"):
             if self.ledger.mcp.get(agent) and self.environment.has(agent):
                 McpInstaller(agent, self.environment, self.runner, self.ledger, self.prompter).remove_all()

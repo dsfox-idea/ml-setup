@@ -87,6 +87,15 @@ class PluginInstaller:
             return None
         return versions.pop() if len(versions) == 1 else None
 
+    def _gone(self, plugin: str) -> bool:
+        """Claude Code's own record has no copy of the person's; a key in settings.json may outlive the plugin."""
+        path = self.environment.layout.claude_dir / "plugins" / "installed_plugins.json"
+        try:
+            plugins = json.loads(path.read_text(encoding="utf-8"))["plugins"]
+            return not any(entry.get("scope") == "user" for entry in plugins.get(plugin, []))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False
+
     def _known_marketplaces(self) -> str:
         result = self.runner.probe([self._claude(), "plugin", "marketplace", "list"])
         return result.stdout if result else ""
@@ -160,12 +169,20 @@ class PluginInstaller:
                 self.ledger.plugins.append(plugin)
 
     def remove_all(self) -> None:
+        """A plugin that could not be removed stays on record with its marketplace: the next run removes them."""
         installed = self._installed()
-        for plugin in self.ledger.plugins:
-            if plugin in installed and plugin not in self.ledger.plugins_adopted:
-                self._try([self._claude(), "plugin", "uninstall", plugin], tr("удалить плагин {plugin}", plugin=plugin))
+        values = self.ledger.settings.get("claude", {}).get("set", {})
+        left = []
+        for plugin in [plugin for plugin in self.ledger.plugins if plugin not in self.ledger.plugins_adopted]:
+            if plugin in installed and not self._gone(plugin) and not self._try(
+                    [self._claude(), "plugin", "uninstall", plugin], tr("удалить плагин {plugin}", plugin=plugin)):
+                left.append(plugin)
+            elif value := values.get(f"enabledPlugins.{plugin}"):
+                value.update(had=False, previous=None)  # the plugin is gone, and its value before with it
+        kept = [marketplace for marketplace in self.ledger.marketplaces
+                if any(plugin.endswith(f"@{marketplace}") for plugin in left)]
         known = self._known_marketplaces()
         for marketplace in self.ledger.marketplaces:
-            if marketplace in known:
+            if marketplace in known and marketplace not in kept:
                 self._try([self._claude(), "plugin", "marketplace", "remove", marketplace], tr("убрать маркетплейс {marketplace}", marketplace=marketplace))
-        self.ledger.plugins, self.ledger.plugins_adopted, self.ledger.marketplaces = [], [], []
+        self.ledger.plugins, self.ledger.plugins_adopted, self.ledger.marketplaces = left, [], kept

@@ -255,8 +255,9 @@ class SettingKeys:
                 changed.append(path)
         return sorted(changed)
 
-    def remove_all(self) -> None:
-        for path in list(self.record["set"]):
+    def remove_all(self, keep: tuple[str, ...] = ()) -> None:
+        """`keep`: keys that hold the setup's value and stay on record."""
+        for path in [path for path in self.record["set"] if path not in keep]:
             self._restore(path)
         for path in list(self.record["added"]):
             self._remove_added(path)
