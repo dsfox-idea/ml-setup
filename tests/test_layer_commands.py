@@ -25,10 +25,11 @@ class LayerCommandsTest(InstallerBase):
         (root / "layer.json").write_text(json.dumps(data), encoding="utf-8")
         return root
 
-    def run_install(self, commands, agents=("claude",), runs=None) -> tuple[Installer, list]:
+    def run_install(self, commands, agents=("claude",), runs=None, skipped=()) -> tuple[Installer, list]:
         folder = self.layer(commands)
         profile = self.profile(list(agents), workplace=False)
         profile.layer_answers = {"extra": {"login": "ann"}}
+        profile.skipped_steps = list(skipped)
         stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), Layer.load(folder)], profile.language)
         if runs is not None:
             real = self.runner.run
@@ -73,6 +74,22 @@ class LayerCommandsTest(InstallerBase):
         self.assertEqual(step.status.value, "skipped_after_failure")
         self.assertIn("Broken", step.summary)
         self.assertIn("logins", {step.key for step, _ in results}, "the setup goes on after it")
+
+    def test_each_failed_command_is_named_in_the_report(self):
+        def runs(argv, options):
+            raise CommandError(f"{argv[1]} failed", " ".join(argv), "code 1: line one\nline two\n" + "x" * 400)
+        _, results = self.run_install([{"title": name, "run": ["tool", name]} for name in ("First", "Second", "Third")],
+                                      runs=runs)
+        summary = {step.key: result for step, result in results}["layer_commands"].summary
+        for name in ("First", "Second", "Third"):
+            self.assertIn(f"{name} (code 1: line one)", summary)
+
+    def test_the_person_can_leave_the_step_out(self):
+        _, results = self.run_install([{"title": "Tool", "run": ["tool", "x"]}], runs=lambda argv, options: "",
+                                      skipped=["layer_commands"])
+        self.assertEqual({step.key: result for step, result in results}["layer_commands"].status.value,
+                         "skipped_by_choice")
+        self.assertFalse([argv for argv in self.runner.commands if argv[:1] == ["tool"]])
 
     def test_the_timeout_is_passed_on(self):
         seen = {}
