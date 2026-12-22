@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import sys
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -14,21 +15,37 @@ from test_installer import REPOSITORY, InstallerBase  # noqa: E402
 from ml_setup.installer import Installer  # noqa: E402
 from ml_setup.layers import Layer, LayerCommand, LayerError, LayerStack  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
-from ml_setup.runner import CommandError  # noqa: E402
+from ml_setup.runner import CommandError, CommandRunner  # noqa: E402
+
+# Short real programs a test command stands for: what they print and how they end.
+PROGRAMS = {
+    "ok2": "print('almost done'); raise SystemExit(2)",
+    "fails": "print('line one'); print('the last line'); raise SystemExit(3)",
+    "hangs": "import time; print('started', flush=True); time.sleep(30)",
+    "fine": "print('fine')",
+}
+
+
+def real(argv, options):
+    """Runs the program a `tool NAME` command stands for, through the real runner."""
+    program = [sys.executable, "-c", textwrap.dedent(PROGRAMS[argv[1]])] if argv[1] in PROGRAMS else ["/nonexistent/tool"]
+    return CommandRunner(heartbeat=0.2).run(program, **options)
 
 
 class LayerCommandsTest(InstallerBase):
-    def layer(self, commands, name: str = "extra") -> Path:
+    def layer(self, commands, name: str = "extra", questions=()) -> Path:
         root = self.home / name
         root.mkdir(exist_ok=True)
-        data = {"name": name, "questions": [{"key": "login", "text": "Login", "default": "ann"}], "commands": commands}
+        data = {"name": name, "questions": [{"key": "login", "text": "Login", "default": "ann"}, *questions],
+                "commands": commands}
         (root / "layer.json").write_text(json.dumps(data), encoding="utf-8")
         return root
 
-    def run_install(self, commands, agents=("claude",), runs=None, skipped=()) -> tuple[Installer, list]:
-        folder = self.layer(commands)
+    def run_install(self, commands, agents=("claude",), runs=None, skipped=(), questions=(),
+                    answers=None) -> tuple[Installer, list]:
+        folder = self.layer(commands, questions=questions)
         profile = self.profile(list(agents), workplace=False)
-        profile.layer_answers = {"extra": {"login": "ann"}}
+        profile.layer_answers = {"extra": {"login": "ann", **(answers or {})}}
         profile.skipped_steps = list(skipped)
         stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), Layer.load(folder)], profile.language)
         if runs is not None:
@@ -50,7 +67,10 @@ class LayerCommandsTest(InstallerBase):
 
     def test_a_malformed_command_is_refused(self):
         for bad in ({"run": ["tool"]}, {"title": "T"}, {"title": "T", "run": "tool x"}, {"title": "T", "run": []},
-                    {"title": "T", "run": ["tool"], "ok": ["0"]}, {"title": "T", "run": ["tool"], "timeout": 0}):
+                    {"title": "T", "run": ["tool"], "ok": ["0"]}, {"title": "T", "run": ["tool"], "timeout": 0},
+                    {"title": "T", "run": ["tool"], "requires_agents": "claude"},
+                    {"title": "T", "run": ["tool"], "requires_agents": None},
+                    {"title": "T", "run": ["tool"], "requires_agents": [1]}):
             with self.subTest(bad=bad), self.assertRaises(LayerError):
                 Layer.load(self.layer([bad]))
 
@@ -59,9 +79,9 @@ class LayerCommandsTest(InstallerBase):
             [{"title": "Tool", "run": ["python", "{{layer}}/x.py", "--login", "{{login}}", "--agents", "{{agents}}"],
               "timeout": 60, "ok": [0, 2]}],
             agents=("claude", "codex"))
-        command = next(argv for argv in self.runner.commands if argv[1:2] == [f"{self.home / 'extra'}/x.py"])
-        self.assertEqual(command, [str(installer.hook_python), f"{self.home / 'extra'}/x.py", "--login", "ann",
-                                   "--agents", "claude,codex"])
+        script = f"{(self.home / 'extra').as_posix()}/x.py"
+        command = next(argv for argv in self.runner.commands if argv[1:2] == [script])
+        self.assertEqual(command, [str(installer.hook_python), script, "--login", "ann", "--agents", "claude,codex"])
 
     def test_an_exit_code_in_ok_passes_and_another_warns_without_stopping(self):
         def runs(argv, options):
@@ -81,7 +101,64 @@ class LayerCommandsTest(InstallerBase):
         _, results = self.run_install([{"title": name, "run": ["tool", name]} for name in ("First", "Second", "Third")],
                                       runs=runs)
         summary = {step.key: result for step, result in results}["layer_commands"].summary
-        self.assertIn("First, Second, Third", summary)
+        for name in ("First", "Second", "Third"):
+            self.assertIn(f"{name} — code 1", summary)
+
+    def results(self, commands, **options) -> dict:
+        _, results = self.run_install(commands, runs=real, **options)
+        return {step.key: result for step, result in results}
+
+    def ran(self, name: str) -> bool:
+        return ["tool", name] in self.runner.commands
+
+    def test_a_real_exit_code_in_ok_passes(self):
+        step = self.results([{"title": "Fine", "run": ["tool", "ok2"], "ok": [0, 2]}])["layer_commands"]
+        self.assertEqual(step.status.value, "done")
+
+    def test_a_failure_shows_its_code_and_last_lines_and_the_next_command_runs(self):
+        steps = self.results([{"title": "Broken", "run": ["tool", "fails"]}, {"title": "Next", "run": ["tool", "fine"]}])
+        summary = steps["layer_commands"].summary
+        self.assertEqual(steps["layer_commands"].status.value, "skipped_after_failure")
+        for part in ("Broken", "3", "the last line"):
+            self.assertIn(part, summary)
+        self.assertNotIn("Next", summary)
+        self.assertTrue(self.ran("fine"))
+        self.assertIn("logins", steps, "the setup goes on after it")
+
+    def test_a_command_past_its_timeout_is_stopped_with_its_output_in_the_report(self):
+        steps = self.results([{"title": "Slow", "run": ["tool", "hangs"], "timeout": 1},
+                              {"title": "Next", "run": ["tool", "fine"]}])
+        summary = steps["layer_commands"].summary
+        for part in ("Slow", "1", "started"):
+            self.assertIn(part, summary)
+        self.assertTrue(self.ran("fine"))
+        self.assertIn("logins", steps)
+
+    def test_a_missing_program_is_named_with_the_reason(self):
+        summary = self.results([{"title": "Gone", "run": ["tool", "missing"]}])["layer_commands"].summary
+        self.assertIn("Gone", summary)
+        self.assertIn("/nonexistent/tool", summary)
+
+    def test_a_long_output_is_cut_to_its_end(self):
+        PROGRAMS["noisy"] = "print('x' * 2000); print('the end'); raise SystemExit(1)"
+        self.addCleanup(PROGRAMS.pop, "noisy")
+        summary = self.results([{"title": "Noisy", "run": ["tool", "noisy"]}])["layer_commands"].summary
+        self.assertIn("the end", summary)
+        self.assertLess(len(summary), 500)
+
+    def test_a_typo_in_one_command_fails_it_alone(self):
+        steps = self.results([{"title": "Typo", "run": ["tool", "{{nope}}"]}, {"title": "Next", "run": ["tool", "fine"]}])
+        summary = steps["layer_commands"].summary
+        self.assertIn("Typo", summary)
+        self.assertIn("nope", summary)
+        self.assertTrue(self.ran("fine"))
+
+    def test_the_agents_value_is_whole_beside_a_list_question_of_that_name(self):
+        self.run_install([{"title": "Tool", "run": ["tool", "{{agents}}", "{{layer}}"]}], agents=("claude", "codex"),
+                         runs=lambda argv, options: "", questions=[{"key": "agents", "text": "A", "list": True},
+                                                                   {"key": "layer", "text": "L", "list": True}],
+                         answers={"agents": "x,y", "layer": "p,q"})
+        self.assertIn(["tool", "claude,codex", (self.home / "extra").as_posix()], self.runner.commands)
 
     def test_the_person_can_leave_the_step_out(self):
         _, results = self.run_install([{"title": "Tool", "run": ["tool", "x"]}], runs=lambda argv, options: "",

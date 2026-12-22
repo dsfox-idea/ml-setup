@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .detect import AgentLogin, Environment
 from .i18n import CHOICES, QUESTION, Language, tr
-from .layers import TEMPLATE, Layer, Renderer
+from .layers import TEMPLATE, Layer, LayerStack, Renderer
 from .profile import AGENTS, SKIPPABLE_STEPS, Profile
 from .prompter import Prompter
 
@@ -105,8 +105,6 @@ class Wizard:
                 [("yes", tr("Да, только имя (рекомендуется)")), ("no", tr("Нет, все скиллы с описанием"))],
                 "yes" if profile.compact_skills else "no",
             ) == "yes"
-        if "steps" in sections:
-            profile.skipped_steps = self.optional_steps(profile)
         if "layers" in sections and profile.layers:
             keep = self.prompter.choose_many("layers", tr("Какие подключенные слои оставить?"),
                                              [(path, path) for path in profile.layers], list(profile.layers))
@@ -115,13 +113,17 @@ class Wizard:
             resolved = str(path.expanduser().resolve())
             if resolved not in profile.layers:
                 profile.layers.append(resolved)
+        if "steps" in sections:
+            profile.skipped_steps = self.optional_steps(profile)
         profile.validate()
         return profile
 
     def optional_steps(self, profile: Profile) -> list[str]:
         """The optional steps to skip: the person unticks them; the choice stays for later runs."""
+        commands = LayerStack([Layer.load(Path(path)) for path in profile.layers], profile.language).commands(profile.agents)
         offered = [key for key in SKIPPABLE_STEPS
-                   if (key != "plugins" or profile.uses("claude")) and (key != "gh" or profile.github_mcp)]
+                   if (key != "plugins" or profile.uses("claude")) and (key != "gh" or profile.github_mcp)
+                   and (key != "layer_commands" or commands)]
         chosen = self.prompter.choose_many(
             "optional_steps",
             tr("Какие необязательные шаги выполнить? Снятые будут пропущены, поменять можно при следующем запуске."),

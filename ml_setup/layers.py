@@ -97,13 +97,15 @@ class LayerCommand:
     def parse(cls, item, manifest: Path) -> "LayerCommand":
         item = item if isinstance(item, dict) else {}
         run, ok, timeout = item.get("run"), item.get("ok", [0]), item.get("timeout", 1800)
+        agents = item.get("requires_agents", [])
         if not (isinstance(item.get("title"), str) and item["title"]
                 and isinstance(run, list) and run and all(isinstance(word, str) for word in run)
                 and isinstance(ok, list) and all(type(code) is int for code in ok)
-                and type(timeout) is int and timeout > 0):
+                and type(timeout) is int and timeout > 0
+                and isinstance(agents, list) and all(isinstance(agent, str) for agent in agents)):
             raise LayerError(f"{manifest}: a command needs a title, run as a list of strings, ok as a list of exit "
-                             f"codes and a positive timeout: {item}")
-        return cls(item["title"], tuple(run), timeout, tuple(ok), tuple(item.get("requires_agents", ())))
+                             f"codes, a positive timeout and requires_agents as a list of agents: {item}")
+        return cls(item["title"], tuple(run), timeout, tuple(ok), tuple(agents))
 
 
 @dataclass

@@ -673,12 +673,27 @@ class WizardTest(HermeticTest):
         environment = self.environment(AgentLogin(True, False), AgentLogin(True, True), gh=False)
         wizard = self.wizard(environment, {"agents": ["codex"], "github": "skip", "optional_steps": []})
         profile = wizard.build(wizard.sections(), [])
-        self.assertEqual(profile.skipped_steps, ["logins", "layer_commands"], "plugins need Claude, gh needs GitHub MCP")
+        self.assertEqual(profile.skipped_steps, ["logins"], "plugins need Claude, gh GitHub MCP, layer commands a layer")
         later = self.wizard(environment, {"change": []}, previous=profile)
-        self.assertEqual(later.build(later.sections(), []).skipped_steps, ["logins", "layer_commands"])
+        self.assertEqual(later.build(later.sections(), []).skipped_steps, ["logins"])
         full = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", github_mcp=True)
         chosen = self.wizard(environment, {"optional_steps": ["plugins"]}).optional_steps(full)
-        self.assertEqual(chosen, ["logins", "gh", "layer_commands"])
+        self.assertEqual(chosen, ["logins", "gh"])
+
+    def test_layer_commands_are_offered_only_for_a_layer_with_a_command_for_the_chosen_agents(self):
+        environment = self.environment(AgentLogin(True, True), AgentLogin(True, False), gh=False)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name, commands in (("plain", []), ("codex-only", [{"title": "T", "run": ["x"], "requires_agents": ["codex"]}]),
+                               ("tool", [{"title": "T", "run": ["x"]}])):
+            (Path(folder.name) / name).mkdir()
+            (Path(folder.name) / name / "layer.json").write_text(json.dumps({"name": name, "commands": commands}),
+                                                                 encoding="utf-8")
+        for layers, offered in ((["plain"], False), (["codex-only"], False), (["plain", "tool"], True)):
+            with self.subTest(layers=layers):
+                wizard = self.wizard(environment, {"agents": ["claude"], "github": "skip", "optional_steps": []})
+                profile = wizard.build(wizard.sections(), [Path(folder.name) / name for name in layers])
+                self.assertEqual("layer_commands" in profile.skipped_steps, offered)
 
     def test_changing_agents_on_a_later_run_asks_even_when_both_are_signed_in(self):
         previous = Profile(agents=["claude", "codex"], name="Ann", personal_email="a@example.org")
