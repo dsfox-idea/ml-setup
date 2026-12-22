@@ -49,7 +49,8 @@ update_checkout() {  # update_checkout <checkout>: to the newest release (stable
         pull_branch "$checkout"
       # From a release (a detached HEAD) back onto the branch. It is as old as the clone, so it moves to origin's main
       # before the checkout: whatever fails, the release stays.
-      elif ! { git -C "$checkout" fetch --quiet origin main:main && git -C "$checkout" checkout --quiet main; }; then
+      elif ! { git -C "$checkout" fetch --quiet origin main:main && git -C "$checkout" checkout --quiet main \
+          && git -C "$checkout" branch --quiet --set-upstream-to=origin/main; }; then
         echo "Could not move the setup to main; continuing with the local copy."
       fi
       ;;

@@ -178,6 +178,16 @@ class StandaloneLauncherTest(HermeticTest):
         self.assertIn("usage main-3", self.run_launcher(self.command(self.clone / self.launcher().name)))
         self.assertEqual(self.git(self.clone, "rev-parse", "--abbrev-ref", "HEAD"), "main")
 
+    def test_the_main_channel_keeps_following_main_after_its_branch_was_deleted(self):
+        self.commit("v0.3.0", tag=True)
+        self.run_launcher(self.command(self.launcher()))
+        self.git(self.clone, "branch", "-qD", "main")
+        self.git(self.clone, "config", "ml-setup.channel", "main")
+        script = self.clone / self.launcher().name
+        for version in ("main-3", "main-4"):
+            self.commit(version)
+            self.assertIn(f"usage {version}", self.run_launcher(self.command(script)))
+
     def test_a_copy_with_local_changes_stays_at_its_version(self):
         self.commit("v0.3.0", tag=True)
         launcher = self.launcher()

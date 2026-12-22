@@ -60,6 +60,7 @@ function Update-MlSetup([string]$checkout) {
             # main before the checkout: whatever fails, the release stays.
             git -C $checkout fetch --quiet origin main:main *> $null
             if ($LASTEXITCODE -eq 0) { git -C $checkout checkout --quiet main *> $null }
+            if ($LASTEXITCODE -eq 0) { git -C $checkout branch --quiet --set-upstream-to=origin/main *> $null }
             if ($LASTEXITCODE -ne 0) { Write-Host "Could not move the setup to main; continuing with the local copy." }
         }
     } else {
