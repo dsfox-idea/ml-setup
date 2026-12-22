@@ -45,7 +45,7 @@ task_plan_used --publish-after-code-review`, then back to classic.
 | Harness review (#328) | `/insights` | partial | — |
 | Answers from sources (#330) | `/deep-research` (multi-agent) | partial | — |
 | Codex support (`AGENTS.md`, Codex skills) | none | none | — |
-| Workflows (publish, review rounds, review comparison as saved workflows) | saved workflows `ml-review` (reviewers by dimension in parallel, Codex when signed in, three skeptics per finding) and `ml-publish` (tests on HEAD, a test that fails on the main branch, `ml-review`, rounds, push and PR), installed in `~/.claude/workflows/`; native allows `Workflow(ml-review)` and `Workflow(ml-publish)`, so NAT-4 runs them unasked | partial: the checks run as agents, not as code; no receipts | `review_evidence.py publish` if the bench shows equal outcomes |
+| Workflows (publish, review rounds, review comparison as saved workflows) | saved workflows `ml-review` (reviewers by dimension in parallel, Codex when signed in, three skeptics per finding) and `ml-publish` (tests on HEAD, a test that fails on the main branch, `ml-review`, rounds, push and PR), installed in `~/.claude/workflows/` and run on request only: NAT-4 publishes after a Codex review, the bench showed the same PRs at a fifth of the cost | partial: the checks run as agents, not as code; no receipts | `review_evidence.py publish` if the bench shows equal outcomes |
 
 ## Results (2026-12-20)
 
@@ -103,6 +103,9 @@ The `publish-pr` scenario (a small feature and a PR, pushed to a scratch GitHub 
 background, outside the turn time the bench records. Native's first run of this scenario published nothing: switching
 to native had put back the person's hooks the setup replaced, among them an old `codex_publish_gate.py` that crashed
 and denied every `gh pr create` (fixed in #607).
+
+Native therefore publishes without the workflows: rule NAT-4 reviews with Codex and opens the PR, and `ml-review` and
+`ml-publish` stay as tools to run on request.
 
 `/code-review` does not replace the publish reviewer, so rule NAT-4 gives the first round to Codex. The bench has not
 measured `codex exec review`: the Codex row above is the publish reviewer with the setup's checklist at high effort. Its

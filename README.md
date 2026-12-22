@@ -134,7 +134,7 @@ Answers, the record of what was installed, backups and `setup.log` live in `~/.c
 A new install starts each agent in native. In Claude Code use `/mode classic`, in Codex use `$mode classic`.
 Replace `classic` with `native` to switch back. Omit the argument to see the current mode.
 Open a new session after switching. Codex may ask you to trust hooks when returning to classic.
-In native, Claude Code publishes through the saved workflows `ml-publish` and `ml-review` (in `~/.claude/workflows/`): several reviewers in parallel, each finding checked by three skeptics, then the PR. Run `/ml-review` yourself to review any branch.
+In native, Claude Code reviews the branch with Codex (or `/code-review` without it) before the PR. The saved workflows `ml-review` (several reviewers in parallel, each finding checked by three skeptics) and `ml-publish` are installed in `~/.claude/workflows/` for you to run on request: `/ml-review` reviews any branch.
 
 ```sh
 ~/ml-setup/setup.sh status

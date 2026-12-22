@@ -1,6 +1,5 @@
 {
   "permissions": {
-    "allow": ["Workflow(ml-review)", "Workflow(ml-publish)"],
     "deny": [
       "Bash(git push * main)",
       "Bash(git push * master)",
