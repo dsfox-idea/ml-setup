@@ -1153,6 +1153,41 @@ class ReviewRoundsTest(HermeticTest):
                 self.assertEqual(self.review(), code)
                 self.assertEqual([item["title"] for item in self.receipt()["findings"]], titles)
                 self.assertEqual(self.receipt()["round"], 2)
+                calls = len(self.calls)
+                self.assertEqual(self.review(), code)
+                self.assertEqual((len(self.calls), self.receipt()["round"]), (calls, 2), "the merged HEAD is reviewed once")
+
+    def test_a_failed_rerun_is_repeated_in_the_folder_of_its_review(self):
+        for folder in ("src", "other"):
+            (self.work / folder).mkdir()
+        self.commit("other/a.py", "x = 1\n")
+        self.review()
+        self.commit("src/b.py", "first = 1\n")
+        self.reviewed_with_a_blocker(rerun_failed=True)
+        self.assertEqual(self.receipt()["findings"][0]["cwd"], "src")
+        self.rechecks.append(["open"])
+        self.assertEqual(self.review(), 1)
+        self.assertEqual([title for title, _ in self.rechecked[-1]], ["a blocker"])
+        self.assertTrue(self.receipt()["findings"][0]["confirmed"])
+
+    def test_an_earlier_blocker_whose_repeated_rerun_is_clean_is_resolved_not_filed(self):
+        self.commit("b.py", "first = 1\n")
+        both = [{**finding("P1", title=title, command=f"python3 -m unittest {title}", observed="boom"), "confirmed": True}
+                for title in ("fixed", "disputed")]
+        self.answers.append({"summary": "s", "findings": both})
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        reviewer = review_evidence.ReviewerChoice.make.return_value
+        reviewer.warnings = [review_common.tr("перепроверка не прошла ({name}), находки с доказательством P0–P1 блокируют", name="timeout")]
+        self.rechecks.append(["unknown", "unknown"])
+        self.assertEqual(self.review(), 1)
+        reviewer.warnings = []
+        self.dispute(2)
+        self.rechecks.append(["fixed"])
+        self.assertEqual(self.review(), 0)
+        receipt = self.receipt()
+        self.assertEqual([item["title"] for item in receipt["findings"]], ["disputed"])
+        self.assertEqual((receipt["disputes"], [item["title"] for item in receipt["resolved"]]), ({"1": "the caller checks it"}, ["fixed"]))
 
     def blocker_of_round_one(self, status: str) -> None:
         self.commit("b.py", "first = 1\n")

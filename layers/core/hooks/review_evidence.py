@@ -685,7 +685,8 @@ class EvidenceCommands:
         key, identity = self._rounds_key(base), self.repository.rounds_key(base)
         previous, earlier = self._previous_round(key, head)
         # A merge of the base can leave the diff as it was: the next round below runs the proofs on the merged tree.
-        merged = previous and earlier["digest"] == patches.digest() and previous.get("identity", identity) != identity
+        merged = previous and earlier["digest"] == patches.digest() and previous.get("identity", identity) != identity \
+            and not any(entry["head"] == head and entry.get("identity") == identity for entry in self.store.rounds(key))
         if known and not merged:
             self._rerun_unchecked(known, patches, head, base)
         requirements_sha = hashlib.sha256(requirements.read_bytes()).hexdigest()
@@ -879,7 +880,8 @@ class EvidenceCommands:
         unchecked = [item for item in self._open(known) if not item.get("confirmed", True)]
         if not unchecked:
             return
-        workdir = patches.workdir(self.repository.root)
+        # Where the review ran: a later round's may be a folder of what the whole diff covers.
+        workdir = self.repository.root / unchecked[0]["cwd"] if "cwd" in unchecked[0] else patches.workdir(self.repository.root)
         reviewer = ReviewerChoice.make(workdir, self.repository, base)
         sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter, revision=head, status=ReviewSandbox.STATUS)
         try:
@@ -896,6 +898,13 @@ class EvidenceCommands:
                               *((entry["number"], False) for entry in clean)]:
             unchecked[number]["confirmed"] = shows
             unchecked[number].pop("proof_unchecked", None)
+        # An earlier round's blocker that runs clean is fixed; the numbers of the disputes follow their findings.
+        fixed = [entry for entry in clean if unchecked[entry["number"]].get("since")]
+        gone = {id(unchecked[entry["number"]]) for entry in fixed}
+        left = [(item, known.get("disputes", {}).get(str(index))) for index, item in enumerate(known["findings"], 1) if id(item) not in gone]
+        known["findings"] = [item for item, _ in left]
+        known["disputes"] = {str(index): reason for index, (_, reason) in enumerate(left, 1) if reason}
+        known["resolved"] = [*known.get("resolved", []), *fixed]
         kept = [warning for warning in known.get("warnings", []) if settled([warning])]
         known["warnings"] = kept + [warning for warning in reviewer.warnings if warning not in kept]
         known["proof_problem"] = not settled(reviewer.warnings)
