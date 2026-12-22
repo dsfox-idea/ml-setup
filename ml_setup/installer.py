@@ -28,7 +28,7 @@ from .skill_listing import SkillListing
 from .skills import ExternalSkills
 from .statem import PYTHON_VERSION, StatemInstaller
 from .changes import Change, ChangeKind
-from .steps import SetupStopped, Status, Step, StepResult, StepRunner, is_change
+from .steps import SetupStopped, Status, Step, StepResult, StepRunner, cut, is_change
 from .toolchain import Toolchain, ToolchainError
 
 log = logging.getLogger("ml_setup")
@@ -109,6 +109,7 @@ class Installer:
         self.question = ReplaceQuestion(prompter)
         self.changes: list[str] = []
         self.warnings: list[str] = []
+        self._command_failures: list[str] = []  # the warnings of the last attempt at the layer commands
         # The last run did not get to its report (stopped, or killed): its notes are repeated.
         self.continues_unfinished_run = False
 
@@ -381,6 +382,9 @@ class Installer:
     def _step_layer_commands(self, profile: Profile, stack: LayerStack) -> StepResult:
         """Each layer's commands in order; all run even when one fails, and the failures fail the step."""
         done, failures = [], []
+        # A retry runs every command again: what the attempt before said no longer holds.
+        self.warnings = [warning for warning in self.warnings if warning not in self._command_failures]
+        self._command_failures = []
         special = {"layer", "agents"}
         for layer, command in stack.commands(profile.agents):
             renderer = Renderer({**self._renderer.values, "layer": layer.root.as_posix(),
@@ -395,18 +399,14 @@ class Installer:
                 log.info("layer command %s failed: %s", command.title, error)
                 failures.append(command.title)
                 # The step's line keeps about 300 characters: each command's reason is a note of its own.
-                self.warnings.append(tr("Команда слоя «{title}» не удалась: {reason}", title=command.title,
-                                        reason=self._short_reason(error)))
+                reason = cut(" ".join((getattr(error, "reason", "") or str(error)).split()))
+                failure = tr("Команда слоя «{title}» не удалась: {reason}", title=command.title, reason=reason)
+                self.prompter.show(f"  ! {failure}")  # before the question what to do with the step
+                self._command_failures.append(failure)
+                self.warnings.append(failure)
         if failures:
-            raise CommandError(tr("не удались: {failures} (причины в «Обрати внимание»)", failures=", ".join(failures)))
+            raise CommandError(tr("не удались: {failures}", failures=", ".join(failures)))
         return StepResult(Status.DONE, ", ".join(done))
-
-    @staticmethod
-    def _short_reason(error: Exception, limit: int = 300) -> str:
-        """The reason on one line; a long one keeps its start (the exit code) and its end (the last output lines)."""
-        reason = " ".join((getattr(error, "reason", "") or str(error)).split())
-        head = limit // 4
-        return reason if len(reason) <= limit else f"{reason[:head]} … {reason[-(limit - head - 3):]}"
 
     def _pending_logins(self, profile: Profile) -> list[str]:
         pending = [agent for agent in profile.agents if not self._logged_in(agent)]
