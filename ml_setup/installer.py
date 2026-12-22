@@ -391,11 +391,10 @@ class Installer:
                 self.runner.run(argv, timeout=command.timeout, ok=command.ok)
                 done.append(command.title)
             except CommandError as error:
-                # One line per command in the report; the whole output is in the log.
-                reason = (error.reason or str(error)).strip().splitlines()[0][:120]
-                failures.append(f"{command.title} ({reason})")
+                log.info("layer command %s failed: %s", command.title, error)
+                failures.append(command.title)
         if failures:
-            raise CommandError(tr("не удались: {failures}", failures="; ".join(failures)))
+            raise CommandError(tr("не удались: {failures} (причины в логе)", failures=", ".join(failures)))
         return StepResult(Status.DONE, ", ".join(done))
 
     def _pending_logins(self, profile: Profile) -> list[str]:

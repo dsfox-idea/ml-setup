@@ -123,8 +123,7 @@ class Wizard:
     def optional_steps(self, profile: Profile) -> list[str]:
         """The optional steps to skip: the person unticks them; the choice stays for later runs."""
         offered = [key for key in SKIPPABLE_STEPS
-                   if (key != "plugins" or profile.uses("claude")) and (key != "gh" or profile.github_mcp)
-                   and (key != "layer_commands" or profile.layers)]
+                   if (key != "plugins" or profile.uses("claude")) and (key != "gh" or profile.github_mcp)]
         chosen = self.prompter.choose_many(
             "optional_steps",
             tr("Какие необязательные шаги выполнить? Снятые будут пропущены, поменять можно при следующем запуске."),

@@ -90,7 +90,7 @@ ENGLISH = {
     "MCP-серверы": "MCP servers",
     "Плагины Claude": "Claude plugins",
     "Команды слоев": "Layer commands",
-    "не удались: {failures}": "failed: {failures}",
+    "не удались: {failures} (причины в логе)": "failed: {failures} (the reasons are in the log)",
     "Команды слоев (программы, которые слой ставит в конце)": "Layer commands (programs a layer installs at the end)",
     "запусти setup снова: команды слоя повторяются при каждой установке": "run setup again: layer commands run on every install",
     "Входы": "Sign-ins",

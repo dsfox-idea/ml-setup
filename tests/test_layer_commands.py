@@ -81,8 +81,7 @@ class LayerCommandsTest(InstallerBase):
         _, results = self.run_install([{"title": name, "run": ["tool", name]} for name in ("First", "Second", "Third")],
                                       runs=runs)
         summary = {step.key: result for step, result in results}["layer_commands"].summary
-        for name in ("First", "Second", "Third"):
-            self.assertIn(f"{name} (code 1: line one)", summary)
+        self.assertIn("First, Second, Third", summary)
 
     def test_the_person_can_leave_the_step_out(self):
         _, results = self.run_install([{"title": "Tool", "run": ["tool", "x"]}], runs=lambda argv, options: "",
