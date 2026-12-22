@@ -66,7 +66,7 @@ class ModeInstallTest(InstallerBase):
         self.assertIn("their-stop-hook", self.hook_commands(self.settings()))
         for rule in NATIVE_DENY:
             self.assertIn(rule, self.settings()["permissions"]["deny"])
-        self.assertEqual(self.settings()["enabledPlugins"]["task-pane@ml-setup"], False)
+        self.assertEqual(self.settings()["enabledPlugins"]["task-pane@ml-setup"], True)
         self.assertEqual(self.settings()["enabledPlugins"]["bg-watch@ml-setup"], False)
         self.assertFalse(self.runner.ran("plugin", "uninstall"), "turned off, not removed")
         self.assertEqual(self.read(".codex/AGENTS.md"), agents, "Codex stays classic")
@@ -257,7 +257,46 @@ class ModeInstallTest(InstallerBase):
     def test_native_turns_the_plugins_off_also_when_the_plugin_step_is_skipped(self):
         self.install(self.classic)
         self.install(dataclasses.replace(self.native, skipped_steps=["plugins"]))
-        self.assertEqual(self.settings()["enabledPlugins"]["task-pane@ml-setup"], False)
+        self.assertEqual(self.settings()["enabledPlugins"]["bg-watch@ml-setup"], False)
+
+    def set_plugin(self, plugin: str, enabled: bool) -> None:
+        settings = self.settings()
+        settings.setdefault("enabledPlugins", {})[plugin] = enabled
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+
+    def test_a_native_install_brings_the_step_pane_only(self):
+        self.install(self.native)
+        enabled = self.settings().get("enabledPlugins", {})
+        self.assertIs(enabled.get("task-pane@ml-setup"), True, enabled)
+        self.assertNotIn("bg-watch@ml-setup", enabled)
+
+    def test_native_turns_the_step_pane_an_earlier_setup_turned_off_on_again(self):
+        self.install(self.native)
+        # What native left before it used the pane: off, with the person's value on record.
+        self.set_plugin("task-pane@ml-setup", False)
+        if "task-pane@ml-setup" not in self.ledger.plugins:
+            self.ledger.plugins.append("task-pane@ml-setup")
+        self.ledger.settings["claude"]["set"]["enabledPlugins.task-pane@ml-setup"] = {
+            "previous": True, "had": True, "value": False}
+        self.install(self.native)
+        self.assertIs(self.settings()["enabledPlugins"]["task-pane@ml-setup"], True)
+
+    def test_a_step_pane_the_person_turned_off_stays_off_in_native(self):
+        self.install(self.native)
+        self.set_plugin("task-pane@ml-setup", False)
+        self.install(self.native)
+        self.assertIs(self.settings()["enabledPlugins"]["task-pane@ml-setup"], False)
+
+    def test_plan_pane_from_elsewhere_is_off_in_both_modes_until_uninstall(self):
+        # It denies ExitPlanMode and shows the plan in a pane of its own, so the approval form never opens.
+        pane = "plan-pane@claude-plan-pane"
+        self.set_plugin(pane, True)
+        self.assertTrue([warning for warning in self.install(self.native).warnings if pane in warning])
+        self.assertIs(self.settings()["enabledPlugins"][pane], False)
+        self.assertFalse([warning for warning in self.install(self.classic).warnings if pane in warning], "said once")
+        self.assertIs(self.settings()["enabledPlugins"][pane], False)
+        self.uninstall()
+        self.assertIs(self.settings()["enabledPlugins"][pane], True)
 
     def test_classic_puts_back_a_plugin_the_person_turned_off(self):
         self.install(self.classic)
@@ -421,9 +460,9 @@ class ModeRulesTest(HermeticTest):
 
     def test_rule_41_names_the_exceptions_for_small_work(self):
         marks = {"ru": ("документац", "игнорир", "дорог", "спросив меня", "обратной связи", "нового поведения",
-                        "Утвердить", "Отклонить", "полный план"),
+                        "полный план"),
                  "en": ("documentation", "ignores", "costly", "asking me", "feedback", "no new behaviour",
-                        "Approve", "Reject", "full plan")}
+                        "full plan")}
         for mode in ("classic", "native"):
             for language, suffix in (("ru", ".md"), ("en", ".en.md")):
                 text = (REPOSITORY / "layers/core/rules" / f"mode-{mode}{suffix}").read_text(encoding="utf-8")
@@ -432,9 +471,11 @@ class ModeRulesTest(HermeticTest):
                     for mark in marks[language]:
                         self.assertIn(mark, rule)
 
-    def test_all_installed_modes_offer_both_choices_after_the_full_plan(self):
-        for language, words in (("ru", ("полный план", "Утвердить", "Отклонить")),
-                                ("en", ("full plan", "Approve", "Reject"))):
+    def test_all_installed_modes_ask_for_approval_after_the_full_plan(self):
+        """Native Claude asks through plan mode's own form, whose options Claude Code names; the others offer two."""
+        for language, full, choices, replies in (
+                ("ru", "полный план", ("Утвердить", "Отклонить"), ("«утверждаю план»", "«отклоняю план»")),
+                ("en", "full plan", ("Approve", "Reject"), ('"approve plan"', '"reject plan"'))):
             profile = Profile(language=language)
             stack = LayerStack([Layer.load(REPOSITORY / "layers/core")], language)
             for agent in ("claude", "codex"):
@@ -442,8 +483,11 @@ class ModeRulesTest(HermeticTest):
                     with self.subTest(language=language, agent=agent, mode=mode):
                         text = stack.rules_text(stack.renderer(profile.template_vars(), {}), agent, mode)
                         rule = next(line for line in text.splitlines() if line.startswith("41. "))
-                        for word in words:
+                        own_form = (agent, mode) == ("claude", "native")
+                        for word in (full, *(("`ExitPlanMode`", *replies) if own_form else choices)):
                             self.assertIn(word, rule)
+                        if own_form:
+                            self.assertNotIn(choices[0], rule)
                         if agent == "codex":
                             self.assertIn("итоговом сообщении" if language == "ru" else "final chat response", rule)
                             self.assertIn("Утвердить? (y/yes) / Отклонить (n/no)" if language == "ru"
@@ -527,11 +571,23 @@ class ModeCommandTest(InstallerBase):
 
     def test_classic_after_a_native_install_brings_the_classic_plugins(self):
         self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), mode="native"))
-        self.assertFalse([name for name in self.settings().get("enabledPlugins", {}) if name.endswith("@ml-setup")])
+        self.assertNotIn("bg-watch@ml-setup", self.settings().get("enabledPlugins", {}))
         self.assertEqual(self.mode("classic"), 0)
         enabled = self.settings().get("enabledPlugins", {})
-        self.assertTrue(enabled.get("task-pane@ml-setup") is not False and "task-pane@ml-setup" in self.ledger_now().plugins,
-                        enabled)
+        for plugin in ("task-pane@ml-setup", "bg-watch@ml-setup"):
+            self.assertIs(enabled.get(plugin), True, enabled)
+            self.assertIn(plugin, self.ledger_now().plugins)
+
+    def test_a_switch_leaves_a_plan_pane_turned_on_again_and_an_install_turns_it_off(self):
+        pane, profile = "plan-pane@claude-plan-pane", self.profile(["claude"], workplace=False)
+        self.runner._plugin(pane, True)
+        self.setup(profile)
+        self.runner._plugin(pane, True)
+        self.assertEqual(self.mode("native"), 0)
+        self.assertIs(self.settings()["enabledPlugins"][pane], True)
+        self.ledger = self.ledger_now()
+        self.install(dataclasses.replace(profile, mode="native"))
+        self.assertIs(self.settings()["enabledPlugins"][pane], False)
 
     def test_classic_keeps_the_language_plugins_a_shell_without_their_server_does_not_see(self):
         self.runner.which = lambda name: "/usr/bin/gopls" if name == "gopls" else None
@@ -695,7 +751,7 @@ class ModeCommandTest(InstallerBase):
         with self.killed_at_settings():
             self.assertNotEqual(self.mode("native"), 0)
         self.assertEqual(self.mode("native"), 0)
-        self.assertEqual(self.settings()["enabledPlugins"]["task-pane@ml-setup"], False)
+        self.assertEqual(self.settings()["enabledPlugins"]["task-pane@ml-setup"], True)
         self.assertEqual(self.settings()["enabledPlugins"]["bg-watch@ml-setup"], False)
         self.assertEqual(self.setup_hooks(), [])
 
@@ -741,7 +797,7 @@ class ModeCommandTest(InstallerBase):
         self.setup(profile)
         self.assertEqual(self.mode("native"), 0)
         self.assertEqual(self.settings()["enabledPlugins"][key], True)
-        self.assertEqual(self.settings()["enabledPlugins"]["task-pane@ml-setup"], False)
+        self.assertEqual(self.settings()["enabledPlugins"]["bg-watch@ml-setup"], False)
 
     def setup_hooks(self) -> list[str]:
         return [command for command in self.hook_commands(self.settings()) if "/.claude/hooks/" in command]

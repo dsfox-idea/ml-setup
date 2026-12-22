@@ -1,6 +1,6 @@
 ---
 name: mode
-description: Switch how ml-setup sets up Claude Code - classic (the setup's rules, hooks, StateM, task-pane and bg-watch) or native (Claude Code's own plan mode, task list, /code-review and permissions) - or show the current mode. Use for "/mode", "switch to native", "back to classic".
+description: Switch how ml-setup sets up Claude Code - classic (the setup's rules, hooks, StateM, task-pane and bg-watch) or native (Claude Code's own plan mode, /code-review and permissions, with task-pane) - or show the current mode. Use for "/mode", "switch to native", "back to classic".
 argument-hint: [classic|native]
 allowed-tools: Bash({{setup_command}} *)
 ---

@@ -17,6 +17,10 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 MARKETPLACE_DIR = REPOSITORY / "plugins"
 MARKETPLACE = "ml-setup"
 OFFICIAL = "claude-plugins-official"
+NATIVE_PLUGINS = (f"task-pane@{MARKETPLACE}",)  # the native mode uses these of the marketplace; classic uses them all
+# Denies ExitPlanMode and shows the plan in a pane of its own, so Claude Code's approval form never opens. task-pane
+# replaced the copy this repository had; the one of another marketplace is turned off.
+PLAN_PANE = "plan-pane"
 LANGUAGE_SERVERS = {"gopls-lsp": "gopls", "rust-analyzer-lsp": "rust-analyzer"}
 
 
@@ -24,9 +28,9 @@ class PluginInstaller:
     """Plugins the person already had are taken over and never removed; removal never stops the setup."""
 
     def __init__(self, environment: Environment, runner: CommandRunner, ledger: Ledger, journal: Journal | None = None,
-                 own: bool = True, detect_languages: bool = True):
+                 native: bool = False, detect_languages: bool = True):
         self.journal = journal or Journal(ledger, None, runner.dry_run)
-        self.own = own  # this repository's plugins (task-pane, bg-watch); the native mode goes without them
+        self.native = native
         # A mode switch leaves the language plugins alone, neither installed nor removed: the PATH of the Claude Code
         # that switches may lack the servers the install saw. The install decides them by PATH.
         self.detect_languages = detect_languages
@@ -38,7 +42,9 @@ class PluginInstaller:
         return self.environment.tools.get("claude", "claude")
 
     def desired(self) -> list[str]:
-        plugins = [f"{name}@{MARKETPLACE}" for name in self._marketplace_plugins()] if self.own else []
+        plugins = [f"{name}@{MARKETPLACE}" for name in self._marketplace_plugins()]
+        if self.native:
+            plugins = [plugin for plugin in plugins if plugin in NATIVE_PLUGINS]
         if self.detect_languages:
             plugins += [f"{plugin}@{OFFICIAL}" for plugin, binary in LANGUAGE_SERVERS.items() if self.runner.which(binary)]
         return plugins
@@ -103,8 +109,8 @@ class PluginInstaller:
             self.runner.run([self._claude(), "plugin", "marketplace", "add", str(MARKETPLACE_DIR)], timeout=QUICK)
             self.changes.append(Change(ChangeKind.ADDED, tr("маркетплейс плагинов {marketplace} подключен", marketplace=MARKETPLACE)))
         installed = self._installed()
-        # The native mode turns this repository's plugins off in settings.json; they stay installed and on record.
-        kept = set() if self.own else {plugin for plugin in self.ledger.plugins if plugin.endswith(f"@{MARKETPLACE}")}
+        # The native mode turns the plugins it does not use off in settings.json; they stay installed and on record.
+        kept = {plugin for plugin in self.ledger.plugins if plugin.endswith(f"@{MARKETPLACE}")} if self.native else set()
         if not self.detect_languages:
             kept |= {plugin for plugin in self.ledger.plugins if plugin.endswith(f"@{OFFICIAL}")}
         for plugin in [plugin for plugin in self.ledger.plugins if plugin not in desired and plugin not in kept]:

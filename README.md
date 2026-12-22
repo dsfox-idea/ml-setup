@@ -20,7 +20,7 @@ anything. The launcher installs the newest release, tested on Windows before it 
 | Publication (`review_evidence.py publish --tests "<runner>"`): the suites side by side on HEAD and on the base (there, for `python -m unittest discover`, only the changed test modules), the review of the diff against the task's spec (or `--description`), and, with no open P0–P1, a push of the working branch and a ready PR (an open one is updated) whose description carries the P2/P3 follow-ups. `review_evidence.py merge N` merges only a PR whose head, as GitHub has it, has those receipts | yes | yes |
 | MCP: context7, playwright; GitHub (via `gh`, without the tools that write files or merge PRs); gopls (when Go is installed) | yes | yes |
 | Rarely used skills: a skill in `~/.claude/skills` not called for 30 days (Claude Code's own `skillUsage` counters) is listed to Claude by name only (`skillOverrides`: `name-only`), so its description stops taking room in every request; Claude still calls it by name, and the next run gives a skill called again its description back. Your own `skillOverrides` and the setup's own skills stay as they are; a wizard question turns it off | yes | — |
-| Plugins: `bg-watch` (a side pane with background tasks), `task-pane` (the steps left in the current task with their status and the StateM node; Claude keeps it current through its `task_plan` tool and is reminded when the list falls behind), Go and Rust language servers when installed | yes | — |
+| Plugins: `bg-watch` (a side pane with background tasks; classic only), `task-pane` (the steps left in the current task with their status and the StateM node; Claude keeps it current through its `task_plan` tool and is reminded when the list falls behind), Go and Rust language servers when installed | yes | — |
 | Skills from other repositories at a pinned commit (`skills/catalog.json`), each with its license: `code-review-skill` (awesome-skills), which the Codex reviewer opens first | — | yes |
 
 ## Install
@@ -151,9 +151,11 @@ profile predates its mode.
 | Agent | classic | native |
 | --- | --- | --- |
 | Codex | Phase rules in AGENTS.md, StateM, edit and review gates | Plan mode, progress in the built-in plan when available, `/review` or `codex review`, command rules |
-| Claude Code | Phase hooks, StateM, edit and review gates, task-pane and bg-watch | Plan mode, task list, review and permissions from `native/settings.json`. See [the Claude Code comparison](native/README.md). |
+| Claude Code | Phase hooks, StateM, edit and review gates, task-pane and bg-watch | Plan mode and its approval form, task-pane, review and permissions from `native/settings.json`. See [the Claude Code comparison](native/README.md). |
 
-Both agents should write the full plan in chat before each approval and offer **Approve** and **Reject**.
+Both agents should write the full plan in chat before each approval. Native Claude Code asks through plan mode's own form;
+the others offer **Approve** and **Reject**. The setup turns a `plan-pane` plugin of another marketplace off (uninstall turns it
+back on): it shows the plan in a pane instead of that form.
 If the client cannot record a form answer against the plan, reply `approve plan` or `reject plan`. Classic checks approval through hooks.
 Native relies on the agent following the instructions. Shared StateM files under `~/.claude` do not require Claude Code.
 
