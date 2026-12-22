@@ -1,7 +1,7 @@
 export const meta = {
   name: 'ml-review',
   description: 'Review the branch diff: reviewers by dimension in parallel (and Codex when signed in), each finding checked by three skeptics',
-  whenToUse: 'Before a PR in the native mode of ml-setup (rule NAT-4), or to review any branch against its main branch',
+  whenToUse: 'On request: review a branch against its main branch',
   phases: [
     { title: 'Scope', detail: 'the diff of the branch from its main branch' },
     { title: 'Review', detail: 'one reviewer per dimension, Codex when signed in' },

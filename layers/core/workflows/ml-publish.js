@@ -1,7 +1,7 @@
 export const meta = {
   name: 'ml-publish',
   description: 'Publish the branch: tests on HEAD, a test that fails on the main branch, ml-review, then push and a PR',
-  whenToUse: 'Before git push and gh pr create in the native mode of ml-setup (rule NAT-4)',
+  whenToUse: 'On request: publish the branch with the tests and ml-review in one run',
   phases: [
     { title: 'Scope', detail: 'the branch and the commit to publish' },
     { title: 'Tests', detail: 'the suites on HEAD, the changed tests on the main branch' },

@@ -168,25 +168,29 @@ class WorkflowInstallTest(InstallerBase):
     def allowed(self) -> list[str]:
         return self.settings().get("permissions", {}).get("allow", [])
 
-    def test_the_workflows_are_installed_and_allowed_in_native_only(self):
+    def test_the_workflows_are_installed_in_both_modes_and_allowed_in_none(self):
+        """Tools to run on request: native publishes without them (the publish-pr bench of 2026-12-22: the same PRs
+        at a fifth of the cost)."""
         self.install(self.classic)
         for name in NAMES:
             self.assertEqual(self.read(f".claude/workflows/{name}.js"),
                              (WORKFLOWS / f"{name}.js").read_text(encoding="utf-8"))
         self.assertFalse([rule for rule in self.allowed() if rule.startswith("Workflow(")])
         self.install(self.native)
-        self.assertEqual(sorted(rule for rule in self.allowed() if rule.startswith("Workflow(")),
-                         ["Workflow(ml-publish)", "Workflow(ml-review)"])
+        for name in NAMES:
+            self.assertTrue((self.home / f".claude/workflows/{name}.js").is_file())
+        self.assertFalse([rule for rule in self.allowed() if rule.startswith("Workflow(")])
         self.install(self.classic)
         self.assertFalse([rule for rule in self.allowed() if rule.startswith("Workflow(")])
 
-    def test_nat_4_publishes_with_the_workflows_in_both_languages(self):
+    def test_nat_4_publishes_without_the_workflows_in_both_languages(self):
         for name in ("mode-native.md", "mode-native.en.md"):
             rule = next(line for line in (REPOSITORY / "layers" / "core" / "rules" / name).read_text(encoding="utf-8")
                         .splitlines() if line.startswith("NAT-4."))
             with self.subTest(file=name):
-                self.assertIn("`ml-publish`", rule)
-                self.assertIn("`ml-review`", rule)
+                self.assertNotIn("ml-publish", rule)
+                self.assertNotIn("ml-review", rule)
+                self.assertIn("codex exec review", rule)
 
 
 if __name__ == "__main__":
