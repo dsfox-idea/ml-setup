@@ -429,6 +429,59 @@ class KeptModeTest(InstallerBase):
         self.assertEqual(settings.stat().st_mode & 0o777, 0o600)
 
 
+class NativeReplacedHookTest(InstallerBase):
+    """native registers none of the setup's hooks, and the person's hooks the install replaced stay out as well: they
+    run the setup's own scripts (another Python, the same file) or a script a layer superseded. Uninstall brings them
+    back; the person's other hooks stay in every mode."""
+
+    def setUp(self):
+        super().setUp()
+        self.replaced = [f"/usr/bin/python3 -I -S {self.home}/.claude/hooks/phase_context.py",
+                         f"python3 -I -S {self.home}/.claude/hooks/codex_publish_gate.py"]
+        settings = json.loads(self.read(".claude/settings.json"))
+        settings["hooks"]["PreToolUse"] = [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}
+                                                                         for command in self.replaced]}]
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.profile_ = self.profile(["claude"], workplace=False)
+        self.install(self.profile_)
+
+    def switch(self, mode: str) -> None:
+        self.profile_.mode = mode
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")], self.profile_.language)
+        Installer(self.environment(), self.runner, AnswersPrompter({}), self.ledger).switch(self.profile_, stack)
+
+    def assert_replaced_out(self) -> None:
+        commands = self.hook_commands(self.settings())
+        for command in self.replaced:
+            self.assertNotIn(command, commands)
+        self.assertIn("their-stop-hook", commands)
+
+    def test_native_keeps_them_out_and_uninstall_brings_them_back(self):
+        self.switch("native")
+        self.assert_replaced_out()
+        self.assertFalse(any("ml-setup" in command for command in self.hook_commands(self.settings())))
+        self.switch("classic")
+        self.assert_replaced_out()
+        self.switch("native")
+        self.uninstall()
+        commands = self.hook_commands(self.settings())
+        for command in self.replaced + ["their-stop-hook"]:
+            self.assertIn(command, commands)
+
+    def test_a_native_switch_takes_out_what_an_older_one_brought_back(self):
+        self.switch("native")
+        # What an older version left: the replaced hooks back in the settings and none left in the ledger.
+        settings = self.settings()
+        settings["hooks"]["PreToolUse"] = [{"matcher": "Bash", "hooks": [{"type": "command", "command": command}
+                                                                         for command in self.replaced]}]
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.ledger.replaced_hooks["claude"] = []
+        self.switch("native")
+        self.assert_replaced_out()
+        self.uninstall()
+        self.assertIn(self.replaced[1], self.hook_commands(self.settings()))
+
+
 class RestoredModeTest(InstallerBase):
     def test_a_replaced_executable_of_the_person_comes_back_executable(self):
         statem = self.home / ".local" / "bin" / "statem"

@@ -625,9 +625,12 @@ class Installer:
         record = self.ledger.settings.setdefault("claude", {})
         before = copy.deepcopy((self.ledger.claude_hooks, self.ledger.replaced_hooks.get("claude", []), record))
         entries = self._hook_entries(profile, stack, "claude")
-        # native: no hook of the setup, so none of the person's hooks stays replaced either
+        # native registers no hook of the setup, and the person's hooks it replaced stay out too: they run the setup's
+        # own scripts or ones a layer superseded (an old copy that breaks against today's modules). Uninstall brings
+        # them back.
+        own = [hook.script for _, hook in stack.hooks(profile.agents) if hook.agent == "claude"] if native else []
         self._replace_hooks(HookTable(document), "claude", self.ledger.claude_hooks, entries,
-                            () if native else stack.superseded())
+                            [*stack.superseded(), *own])
         desired = stack.settings("claude")
         if native:
             extra = json.loads((NATIVE / "settings.json").read_text(encoding="utf-8"))
