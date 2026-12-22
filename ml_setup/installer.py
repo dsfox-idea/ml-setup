@@ -624,12 +624,13 @@ class Installer:
 
     def _hook_entries(self, profile: Profile, stack: LayerStack, agent: str) -> list[HookEntry]:
         directory = (self.layout.claude_dir if agent == "claude" else self.layout.codex_dir) / "hooks"
-        if agent == "claude" and profile.mode == "native":
-            return []  # native: Claude Code's own plan mode and permissions instead of the setup's hooks
+        # native: the agent's own plan mode, task list and permissions replace the core hooks; a layer's hooks (a
+        # search guard, a publish gate) have nothing in their place and stay.
+        native = profile.mode == "native" if agent == "claude" else profile.codex_mode == "native"
         python = self.hook_python.as_posix()
         return [HookEntry(hook.event, hook.matcher, f'"{python}" -X utf8 -I -S "{(directory / hook.script).as_posix()}"', hook.timeout)
                 for layer, hook in stack.hooks(profile.agents) if hook.agent == agent
-                and not (agent == "codex" and profile.codex_mode == "native" and layer.name == "core")]
+                and not (native and layer.name == "core")]
 
     @staticmethod
     def _script_paths(entries: list[HookEntry]) -> list[str]:

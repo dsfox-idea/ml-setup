@@ -172,6 +172,16 @@ class ModeInstallTest(InstallerBase):
         self.uninstall()
         self.assertIn(theirs["command"], self.hook_commands(self.settings()))
 
+    def test_native_keeps_the_hooks_of_the_layers_and_drops_the_core_ones(self):
+        """A layer's guard (a search guard, a publish gate) has no Claude Code feature in its place."""
+        workplace = self.profile(["claude"], workplace=True)
+        self.install(dataclasses.replace(workplace, mode="native"))
+        hooks = self.setup_hooks()
+        self.assertTrue(any(command.endswith('workplace_gate.py"') for command in hooks), hooks)
+        self.assertEqual([command for command in hooks if "workplace_gate.py" not in command], [])
+        self.install(workplace)
+        self.assertGreater(len(self.setup_hooks()), 1, "classic brings the core hooks back beside it")
+
     def test_a_hook_a_layer_supersedes_stays_out_in_native(self):
         """An old copy of a superseded script breaks against today's modules (it blocked every PR)."""
         old = {"type": "command", "command": f"/usr/bin/python3 -I -S {self.home}/.claude/hooks/old_workplace_guard.py"}
