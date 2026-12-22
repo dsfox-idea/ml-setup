@@ -860,6 +860,7 @@ class Installer:
 
     def _uninstall(self) -> None:
         self.ledger.package = ""
+        self.journal.save()  # before anything is removed: `mode` must not switch what a killed run left
         for agent in ("claude", "codex"):
             if self.ledger.mcp.get(agent) and self.environment.has(agent):
                 McpInstaller(agent, self.environment, self.runner, self.ledger, self.prompter).remove_all()

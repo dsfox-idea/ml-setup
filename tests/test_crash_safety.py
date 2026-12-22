@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import builtins
 import contextlib
+import dataclasses
 import os
 import shutil
 import sys
@@ -22,10 +23,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core
 
 from test_resilience import REPOSITORY, FaultyRunner, ResilienceBase  # noqa: E402
 
+from ml_setup import cli  # noqa: E402
 from ml_setup.installer import Installer  # noqa: E402
 from ml_setup.layers import Layer, LayerStack  # noqa: E402
 from ml_setup.steps import SetupStopped  # noqa: E402
 from ml_setup.ledger import Ledger  # noqa: E402
+from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
 
 PACKAGE = str(Path(__file__).resolve().parent.parent / "ml_setup")
@@ -216,3 +219,70 @@ class KilledRunTest(ResilienceBase):
     def run_setup_from_disk(self, runner):
         self.new_process()
         return self.run_setup(runner)
+
+
+class KilledCommandTest(ResilienceBase):
+    """The command line killed at a write: `mode` must not switch an install the package on record is not of."""
+
+    def installed(self) -> None:
+        self.fresh()
+        self.runner = FaultyRunner(self.home)
+        self.old = self.profile(["claude"], workplace=False)
+        self.install(self.old)
+        self.old.save(self.layout.config_dir)
+        self.ledger.save(self.layout.config_dir)
+        self.assertTrue(Ledger.load(self.layout.config_dir).package)
+
+    def command(self, *arguments: str, at: int | None = None) -> tuple[int | None, Kill]:
+        """The exit code (None: killed) of one command line, started as a new process."""
+        code = None
+        with mock.patch.object(cli.OsLayout, "current", return_value=self.layout), \
+                mock.patch.object(cli.Environment, "detect", return_value=self.environment()), \
+                mock.patch.object(cli, "CommandRunner", return_value=self.runner), \
+                mock.patch.object(cli.Wizard, "build", lambda wizard, *_: dataclasses.replace(self.old, address_form="male")), \
+                mock.patch("builtins.print"), Kill(at).active() as kill, contextlib.suppress(Killed):
+            code = cli.main(list(arguments))
+        cli.close_logging()
+        return code, kill
+
+    def mode_after(self, *arguments: str, at: int) -> tuple[int | None, str]:
+        """`mode native` after the command was killed at write `at`: its exit code and the write."""
+        self.installed()
+        killed = self.command(*arguments, at=at)[1].writes[at - 1]
+        return self.command("mode", "native")[0], killed
+
+    def test_an_install_killed_before_its_first_step_leaves_no_new_answers_to_switch(self):
+        arguments = ("install", "--yes", "--answers", str(REPOSITORY / "tests" / "ci-answers.json"))
+        self.installed()
+        writes = self.command(*arguments)[1].writes
+        steps = next(at for at, write in enumerate(writes) if "/.claude/" in write)
+        self.assertGreater(steps, 3, writes[:10])
+        refused = 0
+        for at in range(1, steps + 1):
+            with self.subTest(write=at):
+                code, killed = self.mode_after(*arguments, at=at)
+                answers = Profile.load(self.layout.config_dir).address_form
+                refused += code == 1
+                # Up to the first save nothing has changed on disk: the switch works with the old answers.
+                self.assertTrue(code == 1 or answers == self.old.address_form, f"new answers switched after a kill at {killed}")
+        self.assertGreater(refused, 1)
+
+    def test_an_uninstall_killed_after_it_removed_something_leaves_nothing_to_switch(self):
+        self.installed()
+        writes = self.command("uninstall", "--yes")[1].writes
+        self.assertGreater(len(writes), 20)
+        refused = 0
+        for at in range(1, len(writes) + 1):
+            with self.subTest(write=at):
+                self.installed()
+                before = self.files()
+                killed = self.command("uninstall", "--yes", at=at)[1].writes[at - 1]
+                whole = self.files() == before
+                code = self.command("mode", "native")[0]
+                refused += code == 1
+                self.assertTrue(code == 1 or whole, f"switched after a kill at {killed}")
+        self.assertGreater(refused, 1)
+
+    def files(self) -> dict[str, bytes]:
+        return {str(path): path.read_bytes() for path in (self.home / ".claude").rglob("*")
+                if path.is_file() and path.suffix != ".part"}
