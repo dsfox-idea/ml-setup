@@ -16,7 +16,7 @@ from typing import Callable
 from .i18n import tr
 from .changes import Change, ChangeKind
 from .prompter import Prompter
-from .runner import CommandError
+from .runner import CommandError, shorten
 from .toolchain import ToolchainError
 
 log = logging.getLogger("ml_setup")
@@ -85,25 +85,31 @@ class SetupStopped(Exception):
         self.step, self.results, self.interrupted = step, results, interrupted
 
 
+def cut(text: str, limit: int = 300) -> str:
+    """A long text keeps its start (the exit code) and its end (the last output lines, a timeout)."""
+    head = limit // 4
+    return text if len(text) <= limit else f"{text[:head]} … {text[-(limit - head - 3):]}"
+
+
 def describe(error: BaseException) -> str:
     """One readable line for the report: the reason first (the end of a command's output, the OS error and its
     path), then the command; the home folder as ~."""
     if isinstance(error, CommandError) and error.reason:
-        lines = [line.strip() for line in error.reason.splitlines() if line.strip()]
+        # ~ before the cut, which could split the path of the home folder.
+        lines = [line.strip() for line in error.reason.replace(str(Path.home()), "~").splitlines() if line.strip()]
         words = error.command.split()
         if len(words) > 2 and words[1] == "-c":  # bash -c "curl ... | sudo bash": the command inside says more
-            inner = " ".join(words[2:]).removeprefix("set -o pipefail; ")
-            program = inner if len(inner) <= 60 else inner[:59] + "…"
+            program = " ".join(words[2:]).removeprefix("set -o pipefail; ")
         else:
             program = " ".join(Path(word).name if index == 0 else word for index, word in enumerate(words[:3]))
-        text = f"{' / '.join(lines[-3:])} ({program})"
+        program = f" ({shorten(program, 60)})"
+        text = cut(" / ".join(lines[-3:]), 300 - len(program)) + program
     elif isinstance(error, OSError):
         text = f"{error.strerror or error}" + (f": {error.filename}" if error.filename else "")
     else:
         lines = [line.strip() for line in str(error).splitlines() if line.strip()]
         text = " / ".join(lines[:1] + lines[1:][-2:])
-    text = text.replace(str(Path.home()), "~")
-    return text if len(text) <= 300 else text[:299] + "…"
+    return cut(text.replace(str(Path.home()), "~"))
 
 
 class StepRunner:

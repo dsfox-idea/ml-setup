@@ -44,7 +44,7 @@ class LayerCommandsTest(InstallerBase):
         return root
 
     def run_install(self, commands, agents=("claude",), runs=None, skipped=(), questions=(),
-                    answers=None) -> tuple[Installer, list]:
+                    answers=None, prompter=None) -> tuple[Installer, list]:
         """The installer (its `warnings` hold each failed command's reason) and the step results."""
         folder = self.layer(commands, questions=questions)
         profile = self.profile(list(agents), workplace=False)
@@ -60,7 +60,7 @@ class LayerCommandsTest(InstallerBase):
                     return runs(argv, options)
                 return real(argv, **options)
             self.runner.run = run
-        installer = Installer(self.environment(), self.runner, AnswersPrompter({}), self.ledger)
+        installer = Installer(self.environment(), self.runner, prompter or AnswersPrompter({}), self.ledger)
         results = installer.install(profile, stack)
         return installer, results
 
@@ -168,6 +168,53 @@ class LayerCommandsTest(InstallerBase):
         with self.assertRaises(CommandError) as caught:
             real(["tool", "chatty"], {"timeout": 1})
         self.assertIn(tr("не ответила за {timeout} с, остановлена", timeout=1), describe(caught.exception))
+
+    def test_a_timeout_after_one_very_long_line_still_says_it_was_stopped(self):
+        PROGRAMS["wide"] = "import time; print('x' * 2000, flush=True); time.sleep(30)"
+        self.addCleanup(PROGRAMS.pop, "wide")
+        with self.assertRaises(CommandError) as caught:
+            real(["tool", "wide"], {"timeout": 1})
+        text = describe(caught.exception)
+        self.assertIn(tr("не ответила за {timeout} с, остановлена", timeout=1), text)
+        self.assertLessEqual(len(text), 300)
+
+    def retried(self, failures: int, *choices: str) -> tuple[Installer, dict, list[str]]:
+        """An install whose command fails `failures` times, each failure answered with the next of `choices`: the
+        installer, the results by key and what the terminal showed, the questions included."""
+        shown, answers, attempts = [], iter(choices), []
+
+        class Terminal(AnswersPrompter):
+            def show(self, text):
+                shown.append(text)
+
+            def choose(self, key, question, options, default):
+                shown.append(f"? {key}")
+                return next(answers)
+
+        def runs(argv, options):
+            attempts.append(argv)
+            if len(attempts) <= failures:
+                raise CommandError("tool failed", " ".join(argv), "code 7: no space left")
+            return ""
+        installer, results = self.run_install([{"title": "Tool", "run": ["tool", "x"]}], runs=runs,
+                                              prompter=Terminal({"failure:layer_commands": "asked"}))
+        return installer, {step.key: result for step, result in results}, shown
+
+    def test_a_retry_that_passes_leaves_no_warning_of_the_failure(self):
+        installer, steps, _ = self.retried(1, "retry")
+        self.assertEqual(steps["layer_commands"].status.value, "done")
+        self.assertFalse([warning for warning in installer.warnings if "«Tool»" in warning])
+
+    def test_a_retry_that_fails_again_is_reported_once(self):
+        installer, steps, _ = self.retried(2, "retry", "skip")
+        self.assertEqual(steps["layer_commands"].status.value, "skipped_after_failure")
+        self.assertEqual(len([warning for warning in installer.warnings if "«Tool»" in warning]), 1)
+
+    def test_the_reason_is_shown_before_the_question(self):
+        _, _, shown = self.retried(2, "retry", "skip")
+        reason = next((index for index, line in enumerate(shown) if "«Tool»" in line and "no space left" in line), None)
+        self.assertIsNotNone(reason, shown)
+        self.assertLess(reason, shown.index("? failure:layer_commands"))
 
     def test_a_typo_in_one_command_fails_it_alone(self):
         steps = self.results([{"title": "Typo", "run": ["tool", "{{nope}}"]}, {"title": "Next", "run": ["tool", "fine"]}])
