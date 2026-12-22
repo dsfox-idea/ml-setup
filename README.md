@@ -197,7 +197,8 @@ at the end of an install; the last layer that gives one wins.
 `{"title": "…", "run": ["prog", "arg"], "timeout": 1800, "ok": [0], "requires_agents": ["codex"]}`. `run` is a
 list of arguments without a shell; the layer's values work in them, plus `{{layer}}` (its folder) and `{{agents}}`
 (the chosen agents, comma-separated), and `python` as the program is the hooks' Python. An exit code outside `ok` or
-a run past `timeout` seconds makes the step a warning; the setup goes on. The commands run again on every install
+a run past `timeout` seconds makes the step a warning that names the command, the reason and the last lines it
+printed; the other commands and the setup go on. The commands run again on every install
 and are not undone by uninstall, so they must be safe to rerun.
 
 `layers/pstack` is an optional layer in this repository: four engineering skills for Claude Code adapted from

@@ -14,7 +14,7 @@ from pathlib import Path
 from .i18n import tr
 from .detect import Environment
 from .files import Backups, FileWriter, ManagedBlock, ReplaceQuestion
-from .layers import LayerStack, Renderer
+from .layers import LayerError, LayerStack, Renderer
 from .ledger import Journal, Ledger, digest
 from .mcp import REPOSITORY as MCP_REPOSITORY
 from .mcp import McpCatalog, McpInstaller
@@ -381,21 +381,32 @@ class Installer:
     def _step_layer_commands(self, profile: Profile, stack: LayerStack) -> StepResult:
         """Each layer's commands in order; all run even when one fails, and the failures fail the step."""
         done, failures = [], []
+        special = {"layer", "agents"}
         for layer, command in stack.commands(profile.agents):
             renderer = Renderer({**self._renderer.values, "layer": layer.root.as_posix(),
-                                 "agents": ",".join(profile.agents)}, self._renderer.lists)
-            argv = [renderer.render(word, f"{layer.name} command {command.title}") for word in command.run]
-            if argv[0] == "python":
-                argv[0] = str(self.hook_python)
+                                 "agents": ",".join(profile.agents)}, self._renderer.lists - special)
             try:
+                argv = [renderer.render(word, f"{layer.name} command {command.title}") for word in command.run]
+                if argv[0] == "python":
+                    argv[0] = str(self.hook_python)
                 self.runner.run(argv, timeout=command.timeout, ok=command.ok)
                 done.append(command.title)
-            except CommandError as error:
+            except (CommandError, LayerError) as error:
                 log.info("layer command %s failed: %s", command.title, error)
                 failures.append(command.title)
+                # The step's line keeps about 300 characters: each command's reason is a note of its own.
+                self.warnings.append(tr("Команда слоя «{title}» не удалась: {reason}", title=command.title,
+                                        reason=self._short_reason(error)))
         if failures:
-            raise CommandError(tr("не удались: {failures} (причины в логе)", failures=", ".join(failures)))
+            raise CommandError(tr("не удались: {failures} (причины в «Обрати внимание»)", failures=", ".join(failures)))
         return StepResult(Status.DONE, ", ".join(done))
+
+    @staticmethod
+    def _short_reason(error: Exception, limit: int = 300) -> str:
+        """The reason on one line; a long one keeps its start (the exit code) and its end (the last output lines)."""
+        reason = " ".join((getattr(error, "reason", "") or str(error)).split())
+        head = limit // 4
+        return reason if len(reason) <= limit else f"{reason[:head]} … {reason[-(limit - head - 3):]}"
 
     def _pending_logins(self, profile: Profile) -> list[str]:
         pending = [agent for agent in profile.agents if not self._logged_in(agent)]

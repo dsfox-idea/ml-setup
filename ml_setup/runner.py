@@ -103,8 +103,12 @@ class CommandRunner:
                     except subprocess.TimeoutExpired:
                         elapsed = time.monotonic() - started
                         if elapsed >= timeout:
-                            stop_tree(process, shown)
+                            output = stop_tree(process, shown)
+                            log.debug("output of %s before it was stopped:\n%s", shown, output[-4000:])
                             reason = tr("не ответила за {timeout} с, остановлена", timeout=int(timeout))
+                            # Last: the report shows the last lines of a reason.
+                            tail = output.strip()[-800:]
+                            reason = f"{tail}\n{reason}" if tail else reason
                             raise CommandError(f"{shown}: {reason}", shown, reason) from None
                         print(tr("  еще идет: {command}, {elapsed} с", command=shorten(shown), elapsed=int(elapsed)), file=sys.stderr, flush=True)
             except KeyboardInterrupt:
@@ -112,8 +116,9 @@ class CommandRunner:
                 raise
 
 
-def stop_tree(process: subprocess.Popen, shown: str) -> None:
-    """Kills the command and every process it started (its process group; the process tree on Windows)."""
+def stop_tree(process: subprocess.Popen, shown: str) -> str:
+    """Kills the command and every process it started (its process group; the process tree on Windows); returns what
+    it printed until then."""
     if os.name == "nt":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False, timeout=30)
     else:
@@ -123,9 +128,11 @@ def stop_tree(process: subprocess.Popen, shown: str) -> None:
             pass
     process.kill()
     try:
-        process.communicate(timeout=5)
+        output, _ = process.communicate(timeout=5)
+        return output or ""
     except subprocess.TimeoutExpired:
         log.warning("%s: output pipe still open after kill", shown)
+        return ""
 
 
 def shorten(command: str, limit: int = 80) -> str:
