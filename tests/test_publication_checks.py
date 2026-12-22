@@ -134,6 +134,7 @@ FAKE_GH = """#!/bin/bash
 # gh for the test: the repository is o/r, every commit is on GitHub, a status is logged as "<commit> <state> <text>".
 [[ -n "${FAKE_GH_FAIL:-}" ]] && exit 1
 [[ -n "${FAKE_GH_POST_FAIL:-}" && "$*" == "api -X POST"* ]] && exit 1
+[[ -n "${FAKE_GH_LOSES:-}" && "$*" == "api -X POST"*" state=$FAKE_GH_LOSES "* ]] && exit 1
 case "$*" in
   "repo view"*) echo o/r ;;
   "api --paginate repos/o/r/commits/"*"/statuses"*)  # newest first, as GitHub lists them; the --jq filter applied
@@ -317,6 +318,14 @@ class WindowsStepTest(WindowsFixture):
         for start in (0, 2):  # one run ends before the next starts
             self.assertEqual(runs[start].split()[1], runs[start + 1].split()[1], runs)
 
+    def test_a_run_ends_with_its_own_result(self):
+        self.change("setup.ps1")
+        cases = [({}, 0), ({"FAKE_VM_EXIT": "1"}, 1), ({"FAKE_VM_LOST": "1"}, 1), ({"FAKE_SSH": "255"}, 1),
+                 ({"FAKE_GH_FAIL": "1", "WINDOWS_CHECK_ARRIVAL": "0"}, 1)]
+        for environment, code in cases:
+            with self.subTest(environment=environment):
+                self.assertEqual(self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", **environment).returncode, code)
+
     def test_suites_that_never_started_are_an_error_not_a_failure(self):
         self.change("setup.ps1")
         self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", FAKE_VM_LOST="1")
@@ -372,6 +381,19 @@ class ReleaseTest(WindowsFixture):
         result = self.release(VERIFY_WINDOWS="fox@vm", FAKE_VM_EXIT="1")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(self.remote_tags(), [])
+
+    def test_a_failure_github_did_not_take_leaves_no_tag_after_an_earlier_pass(self):
+        self.check("--run", self.head, VERIFY_WINDOWS="fox@vm")
+        result = self.release(VERIFY_WINDOWS="fox@vm", FAKE_VM_EXIT="1", FAKE_GH_LOSES="failure")
+        self.assertEqual(self.check("--passed", self.head).returncode, 0, "GitHub still shows the earlier pass")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("no tag", result.stderr)
+        self.assertEqual((self.git("tag").split(), self.remote_tags()), ([], []))
+
+    def test_a_pass_github_did_not_take_leaves_no_tag(self):
+        result = self.release(VERIFY_WINDOWS="fox@vm", FAKE_GH_LOSES="success")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual((self.git("tag").split(), self.remote_tags()), ([], []))
 
     def test_refusals_before_the_vm(self):
         cases = {"0.2": "usage", "v0.2.0-rc1": "usage"}

@@ -31,8 +31,9 @@ VERIFY_WINDOWS=${VERIFY_WINDOWS:-$(git config --get verify.windows || true)}
 export VERIFY_WINDOWS
 
 say "the suites run in the Windows VM on ${commit:0:10}; this takes about ten minutes"
-"$repository/.githooks/windows-check" --run "$commit" || true
-if ! "$repository/.githooks/windows-check" --passed "$commit"; then
+# This run has to pass: GitHub may still show an earlier pass when it did not take this run's failure. It also has to
+# show the pass, which the pre-push hook asks of a tag.
+if ! "$repository/.githooks/windows-check" --run "$commit" || ! "$repository/.githooks/windows-check" --passed "$commit"; then
   say "no tag: the Windows suites did not pass on ${commit:0:10} (the status \"windows\" on GitHub says why; log in /tmp/verify-ml-setup)"
   exit 1
 fi
