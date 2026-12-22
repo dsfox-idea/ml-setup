@@ -690,16 +690,20 @@ class Installer:
                     target[key] = [*target.get(key, []), *[line for line in lines if line not in target.get(key, [])]]
         if profile.permission_mode == "auto":
             desired.setdefault("permissions", {})["defaultMode"] = "auto"
-        plugins = document.data.get("enabledPlugins")
-        plugins = dict(plugins) if isinstance(plugins, dict) else {}
+        from_layers = desired.get("enabledPlugins", {})
+        present = document.data.get("enabledPlugins")
+        present = dict(present) if isinstance(present, dict) else {}
+        plugins = {**from_layers, **present}
         # A mode switch leaves a plan pane that is on: the record cannot tell the person's change from a killed write.
+        # One the person keeps off is not the setup's: on record it would come back off after they turn it on.
         panes = [plugin for plugin, on in plugins.items() if plugin.startswith(f"{PLAN_PANE}@")
-                 and plugin not in self.ledger.plugins and not (keep_edits and on)]
+                 and plugin not in self.ledger.plugins and not (keep_edits and present.get(plugin))
+                 and (on or plugin in from_layers or f"enabledPlugins.{plugin}" in record.get("set", {}))]
         # Turned off, not removed: classic puts back the state the person had, and uninstall the plan panes.
         off = panes + [plugin for plugin in self.ledger.plugins
                        if native and plugin.endswith(f"@{MARKETPLACE}") and plugin not in NATIVE_PLUGINS]
         if off:  # an empty table would be one key that replaces the person's whole enabledPlugins
-            desired["enabledPlugins"] = {**desired.get("enabledPlugins", {}), **dict.fromkeys(off, False)}
+            desired["enabledPlugins"] = {**from_layers, **dict.fromkeys(off, False)}
         SettingKeys(document, record).apply(desired, keep_edits=keep_edits)
         for plugin in panes:
             note = tr("плагин {plugin} выключен: он показывает план в своей панели вместо формы утверждения Claude Code",

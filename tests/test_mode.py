@@ -298,6 +298,28 @@ class ModeInstallTest(InstallerBase):
         self.uninstall()
         self.assertIs(self.settings()["enabledPlugins"][pane], True)
 
+    def test_a_plan_pane_the_person_turned_on_between_installs_comes_back_on(self):
+        pane = "plan-pane@claude-plan-pane"
+        self.set_plugin(pane, False)
+        self.install(self.native)
+        self.set_plugin(pane, True)
+        self.install(self.native)
+        self.assertIs(self.settings()["enabledPlugins"][pane], False)
+        self.uninstall()
+        self.assertIs(self.settings()["enabledPlugins"][pane], True)
+
+    def test_a_plan_pane_a_layer_turns_on_is_off_from_the_first_install(self):
+        pane, layer = "plan-pane@claude-plan-pane", self.home / "work-layer"
+        layer.mkdir()
+        (layer / "layer.json").write_text(json.dumps({"name": "work", "settings": {"claude": {"enabledPlugins": {pane: True}}}}))
+        profile = dataclasses.replace(self.native, layers=[str(layer)])
+        for run in ("first", "second"):
+            with self.subTest(run=run):
+                self.install(profile)
+                self.assertIs(self.settings()["enabledPlugins"][pane], False)
+        self.uninstall()
+        self.assertNotIn(pane, self.settings().get("enabledPlugins", {}))
+
     def test_classic_puts_back_a_plugin_the_person_turned_off(self):
         self.install(self.classic)
         settings = self.settings()
