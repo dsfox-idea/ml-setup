@@ -129,7 +129,7 @@ class Toolchain:
         return node == Path("/usr/bin/node") and bool(installed and installed.returncode == 0)
 
     def ensure_node(self) -> str | None:
-        """Node.js NODE_MINIMUM or newer for the MCP servers that run through npx (chrome-devtools-mcp needs 20.19+).
+        """Node.js NODE_MINIMUM or newer for the MCP servers that run through npx.
 
         A missing Node is installed. An old one is upgraded only when the system installer owns it; an old Node from
         nvm or a manual install is left alone, and the returned warning says what to do.

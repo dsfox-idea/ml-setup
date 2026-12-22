@@ -23,7 +23,6 @@ from ml_setup.detect import AgentLogin, Environment  # noqa: E402
 from ml_setup.files import BLOCK_END, BLOCK_START, Backups, FileWriter, ManagedBlock  # noqa: E402
 from ml_setup.layers import Layer, LayerError, LayerStack, Question, Renderer  # noqa: E402
 from ml_setup.ledger import Ledger  # noqa: E402
-from ml_setup.mcp import McpCatalog  # noqa: E402
 from ml_setup.oslayout import OsLayout  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
@@ -288,12 +287,31 @@ class ProfileTest(TempDirTest):
                 self.valid(**changes).validate()
 
     def test_round_trip_and_unknown_answer_fields(self):
-        profile = self.valid(optional_mcp=["figma"])
+        profile = self.valid(github_mcp=False)
         profile.save(self.root)
         self.assertEqual(Profile.load(self.root), profile)
         self.assertIsNone(Profile.load(self.root / "absent"))
         with self.assertRaises(ValueError):
             Profile.from_answers({"agents": ["claude"], "colour": "red"})
+
+
+class DroppedOptionalServersTest(HermeticTest):
+    """Profiles and answers files written while the setup still offered optional MCP servers."""
+
+    def test_a_saved_profile_loads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            saved = {"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", "optional_mcp": ["figma"]}
+            (Path(directory) / Profile.FILE).write_text(json.dumps(saved), encoding="utf-8")
+            profile = Profile.load(Path(directory))
+        profile.validate()
+        self.assertEqual((profile.name, profile.agents), ("Ann", ["claude"]))
+
+    def test_an_answers_file_is_accepted(self):
+        environment = Environment(OsLayout(Path("/tmp"), "linux"))
+        environment.claude, environment.codex, environment.gh_logged_in = AgentLogin(True, True), AgentLogin(False, False), False
+        answers = {"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", "github": "skip", "optional_mcp": ["figma"]}
+        wizard = Wizard(environment, AnswersPrompter(answers), None)
+        self.assertEqual(wizard.build(wizard.sections(), []).agents, ["claude"])
 
 
 class RendererTest(HermeticTest):
@@ -392,10 +410,10 @@ class RendererTest(HermeticTest):
         layer = Layer(Path("."), "work", questions=[Question("roots", "Roots", many=True),
                                                     Question("config", "Config", "{{roots}}/config")])
         profile = Profile()
-        Wizard(None, AnswersPrompter({"work.roots": "/a, /b"}), None, None).layer_answers(profile, [layer], set())
+        Wizard(None, AnswersPrompter({"work.roots": "/a, /b"}), None).layer_answers(profile, [layer], set())
         self.assertEqual(profile.layer_answers["work"], {"roots": "/a, /b", "config": "/a/config"})
         profile = Profile()
-        Wizard(None, AnswersPrompter({"work.roots": ""}), None, None).layer_answers(profile, [layer], set())
+        Wizard(None, AnswersPrompter({"work.roots": ""}), None).layer_answers(profile, [layer], set())
         self.assertEqual(profile.layer_answers["work"]["roots"], "")
 
     def test_duplicate_layer_names_and_bad_manifests_are_refused(self):
@@ -622,7 +640,7 @@ class WizardTest(HermeticTest):
         return environment
 
     def wizard(self, environment: Environment, answers: dict, previous: Profile | None = None) -> Wizard:
-        return Wizard(environment, AnswersPrompter(answers), McpCatalog(), previous)
+        return Wizard(environment, AnswersPrompter(answers), previous)
 
     def test_both_logged_in_asks_nothing_about_agents(self):
         both = self.environment(AgentLogin(True, True), AgentLogin(True, True))
@@ -640,7 +658,6 @@ class WizardTest(HermeticTest):
         wizard = self.wizard(environment, {"agents": ["claude"], "github": "skip"})
         profile = wizard.build(wizard.sections(), [])
         self.assertEqual((profile.name, profile.personal_email), ("Ann", "a@example.org"))
-        self.assertEqual(profile.optional_mcp, ["excalidraw"])
         self.assertFalse(profile.github_mcp)
 
     def test_a_first_run_takes_the_modes_of_an_answers_file_and_is_native_without_them(self):
@@ -678,11 +695,11 @@ class WizardTest(HermeticTest):
         self.assertEqual(profile.layer_answers["sample-workplace"]["area"], "junk/ann")
 
     def test_second_run_changes_only_chosen_sections(self):
-        previous = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", optional_mcp=["figma"])
+        previous = Profile(agents=["claude"], name="Ann", personal_email="a@example.org")
         environment = self.environment(AgentLogin(True, True), AgentLogin(True, True))
         wizard = self.wizard(environment, {"change": ["personal"], "name": "Anna"}, previous)
         profile = wizard.build(wizard.sections(), [])
-        self.assertEqual((profile.name, profile.agents, profile.optional_mcp), ("Anna", ["claude"], ["figma"]))
+        self.assertEqual((profile.name, profile.agents), ("Anna", ["claude"]))
 
 
 class WindowsPowershellTest(HermeticTest):

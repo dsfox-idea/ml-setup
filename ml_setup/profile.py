@@ -35,7 +35,6 @@ class Profile:
     personal_email: str = ""
     work_email: str = ""
     address_form: str = "neutral"
-    optional_mcp: list[str] = field(default_factory=list)
     github_mcp: bool = True
     permission_mode: str = "auto"
     # Skills not called for 30 days are listed to Claude by name only (skill_listing.py).

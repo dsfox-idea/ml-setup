@@ -575,7 +575,7 @@ class OwnRulesFifthReviewTest(ResilienceBase):
 class DoctorTest(HermeticTest):
     """After the first install that gets through, the wizard opens claude "/doctor" in a terminal, or says to."""
 
-    ANSWERS = {"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", "github": "skip", "optional_mcp": []}
+    ANSWERS = {"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", "github": "skip"}
 
     def run_cli(self, home: Path, terminal: bool = False, environment=None, key: bool = True) -> tuple[int, FaultyRunner, str]:
         from ml_setup import cli

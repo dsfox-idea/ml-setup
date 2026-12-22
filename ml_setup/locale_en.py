@@ -157,8 +157,6 @@ ENGLISH = {
         "{agent} already has its own MCP server {name} ({shown}). Replace it with the setup's version? Removing the "
         "setup will not bring yours back.",
     "{agent}: MCP {name} оставлен твой": "{agent}: MCP {name} kept as yours",
-    "Excalidraw: схемы и диаграммы": "Excalidraw: sketches and diagrams",
-    "Figma: дизайн-макеты (нужен аккаунт Figma)": "Figma: design mockups (needs a Figma account)",
     # plugins
     "не удалось {what}; сделай это вручную, если нужно": "could not {what}; do it by hand if needed",
     "маркетплейс плагинов {marketplace} подключен": "plugin marketplace {marketplace} connected",
@@ -299,14 +297,12 @@ ENGLISH = {
     "Почта для личных проектов": "Email for personal projects",
     "Рабочая почта для рабочих проектов (пусто — нет)": "Work email for work projects (empty: none)",
     "Как агенту обращаться к тебе по-русски?": "How should the agent address you in Russian?",
-    "Какие дополнительные MCP-серверы подключить? (context7, playwright, chrome-devtools ставятся всегда)":
-        "Which extra MCP servers to connect? (context7, playwright, chrome-devtools are always installed)",
+    "Подключение GitHub MCP": "GitHub MCP connection",
     "Подключить GitHub MCP? Ему нужен вход в GitHub CLI (gh): сетап предложит войти в конце.":
         "Connect GitHub MCP? It needs a GitHub CLI (gh) sign-in: the setup offers it at the end.",
     "Текущий сетап:": "Current setup:",
     "  язык: {language}": "  language: {language}",
     "  агенты: {agents}": "  agents: {agents}",
-    "  дополнительные MCP: {servers}; GitHub MCP: {github}": "  extra MCP: {servers}; GitHub MCP: {github}",
     "  режим подтверждений: {mode}": "  confirmation mode: {mode}",
     "  режим Claude Code: {mode}": "  Claude Code mode: {mode}",
     "  слои: {layers}": "  layers: {layers}",

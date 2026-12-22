@@ -36,17 +36,12 @@ class McpCatalog:
     def __init__(self, path: Path = CATALOG):
         self.entries: list[dict] = json.loads(path.read_text(encoding="utf-8"))
 
-    def optional(self) -> list[dict]:
-        return [entry for entry in self.entries if entry["choice"] == "optional"]
-
-    def desired(self, environment: Environment, optional: list[str], github: bool, hook_python: Path,
+    def desired(self, environment: Environment, github: bool, hook_python: Path,
                 github_binary: Path | None, wrapper_dir: Path) -> list[McpServer]:
         windows = environment.layout.is_windows
         servers = []
         for entry in self.entries:
             choice = entry["choice"]
-            if choice == "optional" and entry["name"] not in optional:
-                continue
             if choice == "github" and not github:
                 continue
             if choice == "auto" and not all(environment.has(tool) for tool in entry.get("needs", [])):

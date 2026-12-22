@@ -97,7 +97,7 @@ def check_installed(agents: list[str]) -> None:
     else:
         assert not any("phase_context.py" in command for command in hook_commands(settings)), "Claude hooks without Claude"
     if "codex" in agents:
-        assert {"context7", "playwright", "chrome-devtools", "excalidraw"} <= codex_servers(), f"Codex MCP: {codex_servers()}"
+        assert {"context7", "playwright"} <= codex_servers(), f"Codex MCP: {codex_servers()}"
         for skill in ("use-statem", "mode", *CATALOG_SKILLS):
             assert (CODEX / "skills" / skill / "SKILL.md").is_file(), f"Codex skill {skill} missing"
         for entry in CATALOG:  # a folder of a larger repository carries that repository's license

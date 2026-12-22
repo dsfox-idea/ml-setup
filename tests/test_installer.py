@@ -188,7 +188,7 @@ class InstallerBase(HermeticTest):
 
     def profile(self, agents: list[str], workplace: bool) -> Profile:
         return Profile(agents=agents, name="Ann", personal_email="a@example.org", address_form="female",
-                       optional_mcp=["excalidraw"], github_mcp=False, permission_mode="auto",
+                       github_mcp=False, permission_mode="auto",
                        layers=[str(WORKPLACE)] if workplace else [],
                        layer_answers={"sample-workplace": {"login": "ann"}} if workplace else {},
                        mode="classic", codex_mode="classic")  # the classic hooks are what these tests check
@@ -369,10 +369,33 @@ class ForeignBlockTest(InstallerBase):
 
 class FailedMcpAddTest(InstallerBase):
     def test_a_server_whose_add_failed_is_not_on_record_as_the_setups(self):
-        self.runner.fail_on = ("mcp", "add", "excalidraw")
+        self.runner.fail_on = ("mcp", "add", "playwright")
         with self.assertRaises(SetupStopped):
             self.install(self.profile(["claude"], workplace=False))
-        self.assertNotIn("excalidraw", self.ledger.mcp.get("claude", []))
+        self.assertNotIn("playwright", self.ledger.mcp.get("claude", []))
+
+
+class DroppedServersTest(InstallerBase):
+    DROPPED = {"chrome-devtools": "npx -y chrome-devtools-mcp@latest --no-usage-statistics --no-performance-crux",
+               "excalidraw": "https://mcp.excalidraw.com", "figma": "https://mcp.figma.com/mcp"}
+
+    def test_an_update_removes_the_servers_the_setup_no_longer_ships_and_keeps_the_persons(self):
+        profile = self.profile(["claude", "codex"], workplace=False)
+        self.install(profile)
+        for name, signature in self.DROPPED.items():
+            address = ["--transport", "http", name, signature] if signature.startswith("http") else [name, "--", *signature.split()]
+            self.runner.run(["claude", "mcp", "add", "--scope", "user", *address])
+            self.runner.codex_commands[name] = signature
+            for agent in ("claude", "codex"):
+                self.ledger.mcp[agent].append(name)
+        self.ledger.mcp_adopted["claude"].append("figma")  # the person had it before the setup
+        self.runner.codex_commands["own"] = "own-server"
+        self.install(profile)
+        self.assertEqual(set(json.loads(self.read(".claude.json"))["mcpServers"]), {"context7", "playwright", "figma"})
+        self.assertEqual(set(self.runner.codex_servers), {"context7", "playwright", "own"})
+        for agent in ("claude", "codex"):
+            self.assertEqual(set(self.ledger.mcp[agent]), {"context7", "playwright"})
+        self.assertEqual(self.ledger.mcp_adopted["claude"], [])
 
 
 class ForeignFolderTest(InstallerBase):
@@ -574,8 +597,8 @@ class InstallerTest(InstallerBase):
         config = json.loads(self.read(".config/ml-setup/hooks.json"))
         self.assertEqual(config["workplace_roots"], ["~/work/ann"])
         self.assertTrue((self.home / ".local/bin/statem").is_file())
-        self.assertEqual(set(json.loads(self.read(".claude.json"))["mcpServers"]), {"context7", "playwright", "chrome-devtools", "excalidraw"})
-        self.assertEqual(set(self.runner.codex_servers), {"context7", "playwright", "chrome-devtools", "excalidraw"})
+        self.assertEqual(set(json.loads(self.read(".claude.json"))["mcpServers"]), {"context7", "playwright"})
+        self.assertEqual(set(self.runner.codex_servers), {"context7", "playwright"})
         self.assertTrue(self.runner.ran("plugin", "install", "bg-watch@ml-setup"))
         self.assertTrue(self.runner.ran("plugin", "install", "task-pane@ml-setup"))
         self.assertEqual(self.settings()["tui"], "fullscreen")
@@ -656,7 +679,7 @@ class RestoreTest(InstallerBase):
 
     def test_settings_survive_a_run_that_failed_midway(self):
         (self.home / ".claude/settings.json").write_text(json.dumps({"permissions": {"defaultMode": "acceptEdits"}}), encoding="utf-8")
-        self.runner.fail_on = ("mcp", "add", "excalidraw")
+        self.runner.fail_on = ("mcp", "add", "playwright")
         with self.assertRaises(SetupStopped):
             self.install(self.profile(["claude"], workplace=False))
         self.ledger = Ledger.load(self.layout.config_dir) if (self.layout.config_dir / "ledger.json").exists() else self.ledger
@@ -704,7 +727,7 @@ class RestoreTest(InstallerBase):
         self.assertEqual(self.settings(), FOREIGN_SETTINGS)
         self.assertFalse((self.home / ".claude.json").exists())
         self.assertFalse(self.runner.ran("plugin"))
-        self.assertEqual(set(self.runner.codex_servers), {"context7", "playwright", "chrome-devtools", "excalidraw"})
+        self.assertEqual(set(self.runner.codex_servers), {"context7", "playwright"})
         codex_hooks = self.hook_commands(json.loads(self.read(".codex/hooks.json")))
         self.assertTrue(any("review_gate.py" in command for command in codex_hooks))
         for command in codex_hooks:
@@ -833,7 +856,7 @@ class PartialRunTest(InstallerBase):
     """Things a failed run did are on record, and broken installs are repaired by the next run."""
 
     def test_servers_added_before_a_failure_are_not_taken_for_the_persons(self):
-        self.runner.fail_on = ("mcp", "add", "excalidraw")
+        self.runner.fail_on = ("mcp", "add", "playwright")
         with self.assertRaises(SetupStopped):
             self.install(self.profile(["claude"], workplace=False))
         self.install(self.profile(["claude"], workplace=False))

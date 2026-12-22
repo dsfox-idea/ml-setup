@@ -9,7 +9,6 @@ from pathlib import Path
 from .detect import AgentLogin, Environment
 from .i18n import CHOICES, QUESTION, Language, tr
 from .layers import TEMPLATE, Layer, Renderer
-from .mcp import McpCatalog
 from .profile import AGENTS, SKIPPABLE_STEPS, Profile
 from .prompter import Prompter
 
@@ -23,7 +22,7 @@ STEP_LABELS = {"plugins": "Плагины Claude Code (bg-watch, task-pane, LSP)
 SECTIONS = [
     ("agents", "Агенты (Claude Code / Codex)"),
     ("personal", "Имя, почты, обращение"),
-    ("mcp", "MCP-серверы"),
+    ("mcp", "Подключение GitHub MCP"),
     ("permissions", "Режим подтверждений"),
     ("skills", "Редкие скиллы"),
     ("steps", "Необязательные шаги (плагины, входы, GitHub CLI)"),
@@ -32,8 +31,8 @@ SECTIONS = [
 
 
 class Wizard:
-    def __init__(self, environment: Environment, prompter: Prompter, catalog: McpCatalog, previous: Profile | None):
-        self.environment, self.prompter, self.catalog, self.previous = environment, prompter, catalog, previous
+    def __init__(self, environment: Environment, prompter: Prompter, previous: Profile | None):
+        self.environment, self.prompter, self.previous = environment, prompter, previous
 
     def language(self) -> str:
         """The first question of every run: the language of the wizard and of the rules it installs."""
@@ -58,8 +57,7 @@ class Wizard:
             tr("  агенты: {agents}", agents=agents),
             tr("  имя: {name}, почта: {email}", name=profile.name, email=profile.personal_email)
             + (tr(", рабочая: {email}", email=profile.work_email) if profile.work_email else ""),
-            tr("  дополнительные MCP: {servers}; GitHub MCP: {github}",
-               servers=", ".join(profile.optional_mcp) or tr("нет"),
+            tr("  GitHub MCP: {github}",
                github=tr("подключается") if profile.github_mcp else tr("не подключается")),
             tr("  режим подтверждений: {mode}", mode=profile.permission_mode),
             *([tr("  режим Codex: {mode}", mode=profile.codex_mode)] if profile.uses("codex") else []),
@@ -164,12 +162,6 @@ class Wizard:
         )
 
     def mcp(self, profile: Profile) -> None:
-        optional = self.catalog.optional()
-        defaults = profile.optional_mcp if self.previous else [entry["name"] for entry in optional if entry.get("default")]
-        profile.optional_mcp = self.prompter.choose_many(
-            "optional_mcp", tr("Какие дополнительные MCP-серверы подключить? (context7, playwright, chrome-devtools ставятся всегда)"),
-            [(entry["name"], tr(entry["label"])) for entry in optional], defaults,
-        )
         if self.environment.gh_logged_in:
             profile.github_mcp = True
             return

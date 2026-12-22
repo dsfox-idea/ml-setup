@@ -779,7 +779,7 @@ class Installer:
         """Brings the setup's servers in line. `only`: look after these names and keep the rest of the setup's
         servers as they are; `without`: leave these out of the list; `keep`: never remove these here."""
         github_binary = self.toolchain.github_mcp_server(self.journal) if github else None
-        servers = McpCatalog().desired(self.environment, profile.optional_mcp, github, self.hook_python,
+        servers = McpCatalog().desired(self.environment, github, self.hook_python,
                                        github_binary, self.layout.data_dir / "mcp")
         if only is not None:
             keep = {server.name for server in servers if server.name not in only}

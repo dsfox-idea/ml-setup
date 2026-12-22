@@ -18,7 +18,7 @@ anything. The launcher installs the newest release, tested on Windows before it 
 | Review gate (`review_gate.py`), the same in Claude Code and Codex, deciding from the command line alone: a `git push` to main, master or the remote's default branch is refused (code goes there only through a PR); `gh pr create`, `gh pr ready` and `gh pr merge` (or a merge through `gh api`) are refused with a pointer to `review_evidence.py publish` and `merge`; writing code or refs through `gh api` is refused. Repositories listed as `owner/name` in `direct_push_repos` of a layer's `hook_config`, or carrying the GitHub topic `agent-direct-push` (only a person adds it), keep pushing to their default branch | yes | yes |
 | Claude reviewer model: `review_model` and `review_effort` (`low`…`max`) in a layer's `hook_config`, which the setup writes to `hooks.json` in the configuration folder (default `claude-opus-5-5`, `high`); set a model other than the one that writes the code | yes | when Claude Code is installed |
 | Publication (`review_evidence.py publish --tests "<runner>"`): the suites side by side on HEAD and on the base (there, for `python -m unittest discover`, only the changed test modules), the review of the diff against the task's spec (or `--description`), and, with no open P0–P1, a push of the working branch and a ready PR (an open one is updated) whose description carries the P2/P3 follow-ups. `review_evidence.py merge N` merges only a PR whose head, as GitHub has it, has those receipts | yes | yes |
-| MCP: context7, playwright, chrome-devtools; GitHub (via `gh`, without the tools that write files or merge PRs); excalidraw, figma (optional); gopls (when Go is installed) | yes | yes |
+| MCP: context7, playwright; GitHub (via `gh`, without the tools that write files or merge PRs); gopls (when Go is installed) | yes | yes |
 | Rarely used skills: a skill in `~/.claude/skills` not called for 30 days (Claude Code's own `skillUsage` counters) is listed to Claude by name only (`skillOverrides`: `name-only`), so its description stops taking room in every request; Claude still calls it by name, and the next run gives a skill called again its description back. Your own `skillOverrides` and the setup's own skills stay as they are; a wizard question turns it off | yes | — |
 | Plugins: `bg-watch` (a side pane with background tasks), `task-pane` (the steps left in the current task with their status and the StateM node; Claude keeps it current through its `task_plan` tool and is reminded when the list falls behind), Go and Rust language servers when installed | yes | — |
 | Skills from other repositories at a pinned commit (`skills/catalog.json`), each with its license: `code-review-skill` (awesome-skills), which the Codex reviewer opens first | — | yes |
@@ -59,7 +59,7 @@ The wizard:
    question. Otherwise it asks which agents you use.
 3. Asks your name and emails (used in the git identity rule); in Russian also how the agent should address you
    (the masculine or feminine form).
-4. Asks which optional MCP servers you want and whether to connect the GitHub server.
+4. Asks whether to connect the GitHub MCP server, unless you are already signed in to GitHub CLI.
 5. Asks the permission mode: `auto` (recommended) or the usual confirmations.
 6. Asks which optional steps to run: Claude Code plugins, the sign-ins, the GitHub CLI install. All are on by
    default; an unticked one is skipped on this and later runs until you tick it again.
