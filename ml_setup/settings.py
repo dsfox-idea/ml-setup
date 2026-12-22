@@ -11,8 +11,8 @@ from pathlib import Path
 
 log = logging.getLogger("ml_setup")
 MISSING = object()
-# The home folder as a shell expands it at the start of a path: ~/, $HOME/, "$HOME"/, ${HOME}/.
-HOME = re.compile(r"""(?<![^\s"'])~(?=/)|"?\$(?:HOME|\{HOME\})"?(?=/)""")
+# The home folder as a shell expands it at the start of a word: ~/, $HOME/, ${HOME}/, the last two in double quotes too.
+HOME = re.compile(r'''(?<!\S)(?:~|"?\$(?:HOME|\{HOME\})"?)(?=/)''')
 
 
 class JsonDocument:

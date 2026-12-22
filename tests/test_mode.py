@@ -198,7 +198,9 @@ class ModeInstallTest(InstallerBase):
 
     def test_a_script_of_the_same_name_in_another_folder_stays(self):
         theirs = ["python3 ~/mine/.claude/hooks/statem_stop.py", "python3 $HOME/mine/hooks/statem_stop.py",
-                  "python3 /srv~/.claude/hooks/statem_stop.py", "python3 $HOMEWORK/.claude/hooks/statem_stop.py"]
+                  "python3 /srv~/.claude/hooks/statem_stop.py", "python3 $HOMEWORK/.claude/hooks/statem_stop.py",
+                  "python3 /mnt/$HOME/.claude/hooks/statem_stop.py", 'python3 /mnt"$HOME"/.claude/hooks/statem_stop.py',
+                  "python3 '~/.claude/hooks/statem_stop.py'", "python3 '$HOME/.claude/hooks/statem_stop.py'"]
         self.add_hooks(".claude/settings.json", *theirs)
         for profile in (self.classic, self.native):
             self.install(profile)
