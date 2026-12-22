@@ -1032,16 +1032,21 @@ class ReviewRoundsTest(HermeticTest):
             with self.subTest(round=number):
                 self.reviewed_with_a_blocker(f"blocker {number}")
                 self.rechecked.clear()
-                calls, before = len(self.calls), self.receipt()["findings"]
-                self.requirements.write_text(f"other words {number}\n")
-                self.assertEqual(self.review(), 1, "another description fixes nothing")
-                self.assertEqual((self.receipt()["findings"], self.receipt()["round"]), (before, number))
-                self.assertEqual((len(self.calls), self.rechecked), (calls, []), "nothing to run: the code is the same")
+                before = self.receipt()["findings"][-1]
+                self.assertEqual(self.review(), 1, "the same requirements: the receipt stands")
                 self.assertIn(f"blocker {number}", self.output)
+                self.requirements.write_text(f"other words {number}\n")
+                if number == 2:
+                    self.rechecks.append(["fixed"])  # round one's, run again as in any second round
+                self.assertEqual(self.review(), 1, "another description fixes nothing")
+                self.assertEqual((self.receipt()["findings"], self.receipt()["round"]), ([before], number))
+                self.assertNotIn(f"blocker {number}", str(self.rechecked), "the code is the same: nothing to run again")
+                description = self.calls[-1][0]
+                self.assertIn(f"other words {number}", description, "the new requirements are reviewed")
+                self.assertEqual(description.count(f"- P1 a.py blocker {number}"), 1)
             self.rechecks.append(["fixed"])
             self.commit("b.py", f"first = {number + 1}\n")
         self.assertEqual(self.review(), 0, "a commit that fixes it clears it")
-        self.assertIn("other words 2", self.calls[-1][0], "the reviewer reads the new description then")
 
     def test_a_blocker_whose_rerun_failed_is_run_again_by_a_repeated_review(self):
         for status, code, confirmed, unchecked in (("open", 1, True, False), ("unknown", 1, False, True), ("fixed", 0, False, False)):
@@ -1115,26 +1120,35 @@ class ReviewRoundsTest(HermeticTest):
         self.commit("c.py", "second = 3\n")
         self.rechecks.append(["fixed"])
         self.assertEqual(self.review(), 0)
-        self.commit("c.py", "second = 2\n")
-        self.requirements.write_text("other words\n")
-        self.assertEqual(self.review(), 1)
-        self.assertEqual([item["title"] for item in self.receipt()["findings"] if blocks(item)], ["a blocker"])
+        for words in ("change things\n", "other words\n"):
+            with self.subTest(words):
+                self.requirements.write_text(words)
+                self.commit("c.py", "second = 2\n")
+                self.assertEqual(self.review(), 1)
+                self.assertEqual([item["title"] for item in self.receipt()["findings"] if blocks(item)], ["a blocker"])
+                self.commit("d.py", "unrelated = 1\n")
+                self.assertEqual(self.review(), 1, "the next round starts from the code that is back")
+                git("reset", "-q", "--keep", "HEAD~1", cwd=self.work)
+                self.commit("c.py", "second = 3\n")
+                self.rechecks.append(["fixed"])
+                self.review()
 
     def test_a_merge_of_the_base_runs_the_proof_on_the_merged_tree(self):
         self.commit("b.py", "first = 1\n")
-        for status, code, titles in (("open", 1, ["a blocker"]), ("fixed", 0, [])):
-            with self.subTest(status=status):
-                self.store = review_evidence.ReceiptStore(self.work.parent / f"receipts-{status}")
+        for status, words, code, titles in (("open", "other", 1, ["a blocker"]), ("fixed", "other", 0, []), ("fixed", "", 0, [])):
+            with self.subTest(status=status, words=words):
+                self.store = review_evidence.ReceiptStore(self.work.parent / f"receipts-{status}{words}")
                 self.reviewed_with_a_blocker()
                 branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=self.work).strip()
                 git("fetch", "-q", cwd=self.work)
                 git("checkout", "-q", "--detach", "origin/main", cwd=self.work)
-                self.commit(f"other_{status}.py", "other = 1\n")
+                self.commit(f"other_{status}{words}.py", "other = 1\n")
                 git("push", "-q", "origin", "HEAD:main", cwd=self.work)
                 git("checkout", "-q", branch, cwd=self.work)
                 git("fetch", "-q", cwd=self.work)
                 git("merge", "-q", "--no-edit", "origin/main", cwd=self.work)
-                self.requirements.write_text(f"other words, {status}\n")
+                if words:
+                    self.requirements.write_text(f"other words, {status}\n")
                 self.rechecks.append([status])
                 self.assertEqual(self.review(), code)
                 self.assertEqual([item["title"] for item in self.receipt()["findings"]], titles)
@@ -1991,6 +2005,24 @@ class PublishTest(HermeticTest):
         self.assertEqual(self.publish(), 1, self.output)
         self.assertIn("breaks callers", self.output)
         self.assertEqual(self.published, [])
+
+    def test_the_last_round_does_not_publish_requirements_nobody_reviewed(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.publish()
+        self.commit({"m.py": "def f():\n    return 2  # again\n"})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [
+            finding("P1", title="breaks callers", confirmed=True, command="python3 -m unittest", observed="FAIL")]})
+        requirements = self.task.path("spec")
+        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.review(requirements), 1)
+        requirements.write_text("something else\n", encoding="utf-8")
+        self.task.approve("test")
+        reviews = self.reviewer.review_and_prove.call_count
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.reviewer.review_and_prove.call_count, reviews + 1)
+        self.assertIn("something else", self.reviewer.review_and_prove.call_args.args[0])
+        self.assertIn("[P1] breaks callers", [title for title, _ in self.issues])
 
     def test_a_base_that_moved_under_the_same_tree_still_starts_the_next_round(self):
         # The branch's other.py reached main on its own: after the merge the tree is the last round's, the base is not.

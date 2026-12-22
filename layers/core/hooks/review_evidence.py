@@ -686,19 +686,30 @@ class EvidenceCommands:
         previous, earlier = self._previous_round(key, head)
         # A merge of the base can leave the diff as it was: the next round below runs the proofs on the merged tree.
         merged = previous and earlier["digest"] == patches.digest() and previous.get("identity", identity) != identity
-        if known and not merged and self._still_blocks(known, patches, head, base, large):
-            return 1
+        if known and not merged:
+            self._rerun_unchecked(known, patches, head, base)
         requirements_sha = hashlib.sha256(requirements.read_bytes()).hexdigest()
-        if known and not known.get("proof_problem") and known.get("behavior_reason", "") == stated_reason(self.store, head) \
-                and known.get("requirements_sha") == requirements_sha:
+        open_before = self._open(known) if known else []
+        # Open P0-P1 hold also while a rerun fails: a new review for the same requirements would only miss or repeat them.
+        if known and (open_before or not known.get("proof_problem")) and not (merged and open_before) \
+                and known.get("behavior_reason", "") == stated_reason(self.store, head) and known.get("requirements_sha") == requirements_sha:
             known.update(head=head, base=base, large_diff=large)
             self.store.put_review(known)
+            if key and [entry["head"] for entry in self.store.rounds(key)][-1:] != [head]:
+                # The next round starts from this receipt, not from a later one of code that is gone again.
+                self.store.add_round(key, {"head": head, "digest": known["digest"], "round": known.get("round", 1), "identity": identity})
             log(f"review {head[:10]} reuses digest={known['digest'][:12]}")
             print(f"the same diff was reviewed for {known['finished']}; the receipt now covers HEAD {head[:10]}")
-            return 1 if any(blocks(item) and str(index) not in known.get("disputes", {})
-                            for index, item in enumerate(known["findings"], 1)) else 0
-        disputed = [(item, known["disputes"][str(index)]) for index, item in enumerate(known["findings"], 1)
-                    if str(index) in known.get("disputes", {})] if known else []
+            if open_before:
+                print(tr("P0–P1 этого диффа открыты, повторное ревью их не снимет: исправь (новый коммит) или оспорь, "
+                         "review_evidence.py dispute <номер> --reason '...'"))
+                show_findings(known["warnings"], known["findings"])
+            return 1 if open_before else 0
+        # What stands from the review of the same diff, with the reason of a dispute: a reviewer that does not name a
+        # defect does not fix it. After a merge the open ones go through the next round's rerun (earlier_open).
+        reasons = known.get("disputes", {}) if known else {}
+        standing = [(item, reasons.get(str(index), "")) for index, item in enumerate(known["findings"] if known else [], 1)
+                    if str(index) in reasons or (blocks(item) and not merged)]
         if previous and earlier is not None and previous["round"] >= MAX_ROUNDS:
             delta = self.repository.patch_between(previous["head"])
             # A rename names only its new path: a module moved to a test file is not a change of tests alone.
@@ -737,7 +748,7 @@ class EvidenceCommands:
                 earlier_open = [{**item, "_number": index, "since": item.get("since") or previous["round"]}
                                 for index, item in enumerate(earlier["findings"], 1)
                                 if blocks(item) and str(index) not in earlier.get("disputes", {})
-                                and not any(self._same_finding(item, other) for other, _ in disputed)]
+                                and not any(self._same_finding(item, other) for other, _ in standing)]
         workdir = reviewed.workdir(self.repository.root)
         reviewer = ReviewerChoice.make(workdir, self.repository, previous["head"] if number > 1 else base)
         convergence = convergence if number > 1 else None
@@ -766,8 +777,8 @@ class EvidenceCommands:
                     text, known = "", []
                     if number > 1:
                         text, known = self._known(earlier, previous, {entry["number"] for entry in fixed}, key)
-                    if disputed:
-                        text += self._listed([item for item, _ in disputed])
+                    if standing:
+                        text += self._listed([item for item, _ in standing])
                     answer = reviewer.review_and_prove(requirements_text + text, reviewed.text(), cwd, sandbox.scratch,
                                                        carried=carried, deadline=deadline)
                     left = ReviewSandbox.changed(sandbox.worktree) if sandbox.worktree else []
@@ -794,9 +805,9 @@ class EvidenceCommands:
             item.setdefault("cwd", folder)  # where its proof ran: a later round reruns it only from there
             if left:
                 item["proof_files"] = left[:20]
-        # What was disputed on this code stays so, with its reason; a report of it by this reviewer is a finding of its own.
-        disputes = {str(index): reason for index, (_, reason) in enumerate(disputed, len(answer["findings"]) + 1)}
-        answer["findings"] += [item for item, _ in disputed]
+        # Added as they are, never matched with the reviewer's own by name: a report of the same is a finding of its own.
+        disputes = {str(index): reason for index, (_, reason) in enumerate(standing, len(answer["findings"]) + 1) if reason}
+        answer["findings"] += [item for item, _ in standing]
         blocking = self._open({"findings": answer["findings"], "disputes": disputes})
         # Only Codex reports the files it opened; for another reviewer nothing is known, which is not "none".
         read = getattr(reviewer, "skills_read", None)
@@ -862,43 +873,35 @@ class EvidenceCommands:
     def _same_finding(one: dict, other: dict) -> bool:
         return all(one.get(key) == other.get(key) for key in ("file", "line", "title", "body", "proof"))
 
-    def _still_blocks(self, known: dict, patches: PatchSet, head: str, base: str, large: str) -> bool:
-        """Whether an earlier review of the same diff still has open P0-P1. Then its receipt stands and nobody reviews
-        again: another reviewer, or another description, that does not name a defect does not fix it. Only the proofs a
-        failed rerun left unchecked run again: one that shows no defect leaves its finding unconfirmed."""
+    def _rerun_unchecked(self, known: dict, patches: PatchSet, head: str, base: str) -> None:
+        """Runs again the proofs of an earlier review of the same diff that a failed rerun left unchecked, and writes
+        the outcome into its receipt: one that shows no defect leaves its finding unconfirmed."""
         unchecked = [item for item in self._open(known) if not item.get("confirmed", True)]
-        if unchecked:
-            workdir = patches.workdir(self.repository.root)
-            reviewer = ReviewerChoice.make(workdir, self.repository, base)
-            sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter, revision=head, status=ReviewSandbox.STATUS)
-            try:
-                with sandbox as cwd:
-                    folder = Path(os.path.relpath(cwd, sandbox.worktree or self.repository.root)).as_posix()
-                    items = [{**item, "_number": number, "since": item.get("since") or known.get("round", 1),
-                              "_skip": item.get("cwd", folder) != folder or bool(item.get("proof_files"))}
-                             for number, item in enumerate(unchecked)]
-                    carried, clean = self._recheck(reviewer, items, cwd, time.monotonic() + REVIEW_SECONDS)
-            except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-                raise EvidenceError(tr("ревью {reviewer} не выполнено ({kind}: {error}); повтори review", reviewer=reviewer.label,
-                                       kind=type(error).__name__, error=str(error)[:300])) from error
-            for number, shows in [*((item["_number"], True) for item in carried if item["_status"] == "open"),
-                                  *((entry["number"], False) for entry in clean)]:
-                unchecked[number]["confirmed"] = shows
-                unchecked[number].pop("proof_unchecked", None)
-            kept = [warning for warning in known.get("warnings", []) if settled([warning])]
-            known["warnings"] = kept + [warning for warning in reviewer.warnings if warning not in kept]
-            known["proof_problem"] = not settled(reviewer.warnings)
-        blocking = self._open(known)
+        if not unchecked:
+            return
+        workdir = patches.workdir(self.repository.root)
+        reviewer = ReviewerChoice.make(workdir, self.repository, base)
+        sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter, revision=head, status=ReviewSandbox.STATUS)
+        try:
+            with sandbox as cwd:
+                folder = Path(os.path.relpath(cwd, sandbox.worktree or self.repository.root)).as_posix()
+                items = [{**item, "_number": number, "since": item.get("since") or known.get("round", 1),
+                          "_skip": item.get("cwd", folder) != folder or bool(item.get("proof_files"))}
+                         for number, item in enumerate(unchecked)]
+                carried, clean = self._recheck(reviewer, items, cwd, time.monotonic() + REVIEW_SECONDS)
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            raise EvidenceError(tr("ревью {reviewer} не выполнено ({kind}: {error}); повтори review", reviewer=reviewer.label,
+                                   kind=type(error).__name__, error=str(error)[:300])) from error
+        for number, shows in [*((item["_number"], True) for item in carried if item["_status"] == "open"),
+                              *((entry["number"], False) for entry in clean)]:
+            unchecked[number]["confirmed"] = shows
+            unchecked[number].pop("proof_unchecked", None)
+        kept = [warning for warning in known.get("warnings", []) if settled([warning])]
+        known["warnings"] = kept + [warning for warning in reviewer.warnings if warning not in kept]
+        known["proof_problem"] = not settled(reviewer.warnings)
         if known.get("convergence"):
-            known["convergence"]["now"] = len(blocking)
-        known.update(head=head, base=base, large_diff=large)
+            known["convergence"]["now"] = len(self._open(known))
         self.store.put_review(known)
-        if blocking:
-            log(f"review {head[:10]} stands: digest={known['digest'][:12]} open={len(blocking)}")
-            print(tr("этот дифф уже проверен, и его P0–P1 открыты: новое ревью их не снимет. Исправь (новый коммит) или "
-                     "оспорь: review_evidence.py dispute <номер> --reason '...'"))
-            show_findings(known["warnings"], known["findings"])
-        return bool(blocking)
 
     def _reuse(self, earlier: dict, head: str, base: str, note: str, large: str, digest: str) -> int:
         """The receipt of the round that reviewed the code, recorded for HEAD under HEAD's whole diff: the publish
