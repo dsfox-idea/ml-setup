@@ -4,7 +4,7 @@
 # since main requires the status before a merge.
 #
 #   .githooks/windows-check <commit>                               check it in the background and return
-#   .githooks/windows-check --run <commit>                         check it now, waiting for the result
+#   .githooks/windows-check --run <commit>                         check it now, waiting; exit 0 only when the suites passed
 #   .githooks/windows-check --passed <commit>                      exit 0 when a run passed on the commit
 #   .githooks/windows-check --skip <commit>                        in the background: success, nothing run
 #   .githooks/windows-check --status <commit> <state> <description>  set the status now
@@ -80,13 +80,13 @@ take_vm() {  # one run at a time on the VM: a lock folder holding its owner's pi
   held_lock=$lock
 }
 
-run() {  # run <commit>: the background part
+run() {  # run <commit>: the background part; its exit code is this run's result, whatever GitHub shows
   local commit=$1 vm deadline output code failed
   settled=false held_lock=""
   trap '[[ -n "$held_lock" && "$(cat "$held_lock/pid" 2>/dev/null)" == "$$" ]] && rm -rf "$held_lock"' EXIT
   trap '[[ "$settled" == false ]] && settle "$commit" error "The Windows run was stopped: .githooks/windows-check $commit"; exit 1' TERM INT
   printf '%s\n' "--- $(date '+%F %T') ${commit:0:10}"
-  arrived "$commit" || { settled=true; return; }
+  arrived "$commit" || { settled=true; return 1; }
   status "$commit" pending "Waiting for the Windows VM" || true
   take_vm
   vm=${VERIFY_WINDOWS:-$(git -C "$repository" config --get verify.windows || true)}
@@ -97,7 +97,7 @@ run() {  # run <commit>: the background part
     until answers; do
       if (( $(date +%s) >= deadline )); then
         settle "$commit" error "The Windows VM did not answer in $(( wait_seconds / 60 )) min: .githooks/windows-check $commit"
-        return
+        return 1
       fi
       sleep "$step_seconds" & wait $!
     done
@@ -114,6 +114,7 @@ run() {  # run <commit>: the background part
   else
     settle "$commit" error "The suites did not start in the VM: .githooks/windows-check $commit"
   fi
+  (( code == 0 ))
 }
 
 background() {  # background <mode> <commit>: GitHub must be in reach now, so the person hears of it at the push
