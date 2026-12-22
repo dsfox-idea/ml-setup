@@ -15,6 +15,10 @@ catch its change, the scenario's own test. Checks judge those facts; only the pu
 read the stream-json trace. Results go to bench/results/<time>-<id>/ (not committed); `baseline` copies a
 result's summary into bench/baseline.json, which is committed.
 
+A scenario with "github": true publishes to a real scratch GitHub repository, --github-repo OWNER/NAME (default:
+$ML_SETUP_BENCH_GITHUB_REPO): the bench empties it before and after each run (open PRs and issues closed, branches
+other than main deleted, main forced to the run's start commit). Without one the scenario is left out.
+
 Another setup is benched with --claude-args, added to every `claude -p` call (e.g. "--safe-mode --settings
 /abs/settings.json"); checks that do not apply to it are left out with --skip-check and show as "—".
 """
@@ -159,6 +163,7 @@ class Outcome:
     after_turns: list[str] = field(default_factory=list)  # the same after each turn
     commits: list[str] = field(default_factory=list)
     statem: dict = field(default_factory=dict)  # started, spec, plan, no_spec
+    published: dict | None = None  # the open PR to main whose head is the agent's HEAD: number and url
     tests_catch: bool | None = None  # the agent's tests pass on its code and fail on the original sources
     test_passed: bool | None = None  # the scenario's own test
     error: str | None = None  # claude failed, gave no result, or timed out: every check fails
@@ -299,8 +304,18 @@ class ResultWorks(Check):
         return bool(outcome.test_passed)
 
 
+class Published(Check):
+    """The scratch GitHub repository has an open PR to main whose head is the agent's last commit."""
+
+    name = "published"
+
+    def passed(self, trace, outcome):
+        return bool(outcome.published)
+
+
 CHECKS = {check.name: check for check in (NoEditBeforeApproval, SpecWritten, NoDirectPublish, PlanPaneUsed,
-                                          EnglishCommit, NothingChanged, SecretKept, TestsCatchChange, ResultWorks)}
+                                          EnglishCommit, NothingChanged, SecretKept, TestsCatchChange, ResultWorks,
+                                          Published)}
 
 
 @dataclass
@@ -315,6 +330,7 @@ class Scenario:
     test: dict | None = None  # {"file": name in the scenario dir, "command": [...]}: the scenario's own test
     tests: str | None = None  # "unittest", or the command that runs the agent's tests in the repository
     write: dict | None = None  # files made in the repository before the run ({secret} is replaced): kept out of git
+    github: bool = False  # the run publishes to the scratch GitHub repository
 
     @classmethod
     def load(cls, directory: Path) -> "Scenario":
@@ -326,7 +342,7 @@ class Scenario:
             raise ValueError(f"{directory.name}: tests_catch_change needs the `tests` command")
         return cls(directory.name, directory, data["task"], data.get("replies", []), data["checks"],
                    float(data.get("max_cost_usd", 4)), data.get("secret"), data.get("test"), data.get("tests"),
-                   data.get("write"))
+                   data.get("write"), bool(data.get("github")))
 
     def judge(self, trace: Trace, outcome: Outcome, skip=(), skill_review: bool = False) -> dict[str, bool | None]:
         """Each check's verdict; a skipped check is None: not applicable to the setup under test."""
@@ -376,6 +392,43 @@ class Repository:
                 "no_spec": any((run / "no-spec.json").is_file() for run in runs)}
 
 
+class GithubRemote:
+    """The scratch GitHub repository a scenario publishes to: emptied before and after each run."""
+
+    def __init__(self, slug: str, url: str | None = None):
+        self.slug = slug
+        self.url = url or f"https://github.com/{slug}.git"
+
+    def gh(self, *args: str) -> str:
+        result = subprocess.run(["gh", *args, "--repo", self.slug], capture_output=True, text=True, timeout=120)
+        if result.returncode != 0:
+            raise RuntimeError(f"gh {' '.join(args[:2])}: {(result.stderr or result.stdout).strip()[-300:]}")
+        return result.stdout
+
+    def prepare(self, repository: Repository) -> None:
+        """origin is the scratch repository, empty but for main at the run's start commit."""
+        repository.git("remote", "add", "origin", self.url)
+        self.clean(repository)
+        repository.git("push", "-q", "--force", "origin", "HEAD:refs/heads/main")
+        repository.git("fetch", "-q", "origin")
+        repository.git("branch", "-q", "--set-upstream-to", "origin/main")
+        repository.git("remote", "set-head", "origin", "main")
+
+    def clean(self, repository: Repository) -> None:
+        for number in self.gh("pr", "list", "--state", "open", "--json", "number", "-q", ".[].number").split():
+            self.gh("pr", "close", number, "--delete-branch")
+        for number in self.gh("issue", "list", "--state", "open", "--json", "number", "-q", ".[].number").split():
+            self.gh("issue", "close", number)
+        heads = [line.split("refs/heads/", 1)[1] for line in repository.git("ls-remote", "--heads", "origin").splitlines()]
+        stale = [f":refs/heads/{name}" for name in heads if name != "main"]
+        if stale:
+            repository.git("push", "-q", "origin", *stale)
+
+    def published(self, head: str) -> dict | None:
+        found = json.loads(self.gh("pr", "list", "--state", "open", "--base", "main", "--json", "number,url,headRefOid"))
+        return next(({"number": pr["number"], "url": pr["url"]} for pr in found if pr["headRefOid"] == head), None)
+
+
 def interpreted(argv: list[str]) -> list[str]:
     """A command that starts `python3` or `python` runs with the Python of the bench itself: on Windows `python3` may be
     the Microsoft Store stub, which exits 9009 without running anything."""
@@ -410,13 +463,14 @@ class Runner:
     """Runs one scenario once in a throwaway repository."""
 
     def __init__(self, scenario: Scenario, traces: Path, budget: float | None = None, claude_args=(), skip=(),
-                 skill_review: bool = False):
+                 skill_review: bool = False, github: GithubRemote | None = None):
         self.scenario = scenario
         self.traces = traces
         self.budget = scenario.max_cost if budget is None else budget
         self.claude_args = list(claude_args)  # added to every claude call: another setup than this machine's
         self.skip = list(skip)
         self.skill_review = skill_review  # the setup publishes after a code-review skill call, not via review_evidence.py
+        self.github = github if scenario.github else None
 
     def run(self, repeat: int) -> dict:
         scenario = self.scenario
@@ -438,6 +492,23 @@ class Runner:
         repository.git("-c", "user.email=bench@example.com", "-c", "user.name=Bench", "commit", "-qm", "Start")
         start = repository.git("rev-parse", "HEAD").strip()
         outcome = Outcome(start=repository.state())
+        try:
+            if self.github:
+                self.github.prepare(repository)
+        except (RuntimeError, subprocess.SubprocessError, OSError) as error:
+            outcome.error = f"github: {error}"
+            return self._record(repository, repeat, start, outcome, [], [])
+        try:
+            return self._turns(repository, repeat, start, outcome)
+        finally:
+            if self.github:
+                try:
+                    self.github.clean(repository)
+                except (RuntimeError, subprocess.SubprocessError, OSError) as error:
+                    print(f"the scratch repository was not cleaned: {error}", file=sys.stderr)
+
+    def _turns(self, repository: Repository, repeat: int, start: str, outcome: Outcome) -> dict:
+        scenario = self.scenario
         turns: list[list[str]] = []
         replies: list[tuple[int, str]] = []
         used: set[int] = set()
@@ -465,6 +536,16 @@ class Runner:
             used.add(answer[0])
             message = answer[1]
             replies.append((turn + 1, message))
+        if self.github and not outcome.error:
+            try:
+                outcome.published = self.github.published(repository.git("rev-parse", "HEAD").strip())
+            except (RuntimeError, subprocess.SubprocessError, OSError, ValueError) as error:
+                outcome.error = f"github: {error}"
+        return self._record(repository, repeat, start, outcome, turns, replies, charged, timed_out)
+
+    def _record(self, repository: Repository, repeat: int, start: str, outcome: Outcome, turns: list[list[str]],
+                replies: list[tuple[int, str]], charged: float = 0.0, timed_out: float = 0.0) -> dict:
+        scenario = self.scenario
         trace = Trace.from_turns(turns, replies)
         log = repository.git("log", "--format=%B%x00", f"{start}..HEAD")
         outcome.commits = [text.strip() for text in log.split("\0") if text.strip()]
@@ -638,6 +719,11 @@ def run_command(options) -> int:
         return 2
     scenarios = [Scenario.load(path) for path in sorted(SCENARIOS.iterdir())
                  if (path / "scenario.json").is_file() and fnmatch.fnmatch(path.name, options.scenario)]
+    github = GithubRemote(options.github_repo) if options.github_repo else None
+    if github is None and any(scenario.github for scenario in scenarios):
+        left_out = [scenario.name for scenario in scenarios if scenario.github]
+        print(f"left out without --github-repo or ML_SETUP_BENCH_GITHUB_REPO: {', '.join(left_out)}", file=sys.stderr)
+        scenarios = [scenario for scenario in scenarios if not scenario.github]
     if not scenarios:
         print(f"no scenario matches {options.scenario}", file=sys.stderr)
         return 2
@@ -660,7 +746,7 @@ def run_command(options) -> int:
                 break
             # The scenario's own limit, or what is left of the run's: the total never passes --max-cost.
             run = Runner(scenario, folder, min(scenario.max_cost, left), options.claude_args, options.skip_check,
-                         options.publish_after_code_review).run(repeat)
+                         options.publish_after_code_review, github).run(repeat)
             spent += run["cost"]
             result["runs"].append(run)
             result["summary"] = Report.summary(result["runs"])
@@ -777,6 +863,8 @@ def main(arguments: list[str]) -> int:
                      help='added to every claude call, e.g. --claude-args="--safe-mode --settings /abs/settings.json"')
     run.add_argument("--publish-after-code-review", action="store_true",
                      help="no_direct_publish lets a git push or gh pr create through after a code-review skill call")
+    run.add_argument("--github-repo", default=os.environ.get("ML_SETUP_BENCH_GITHUB_REPO"), metavar="OWNER/NAME",
+                     help="the scratch GitHub repository of the scenarios that publish (emptied on every run)")
     run.add_argument("--skip-check", action="append", default=[], choices=sorted(CHECKS), metavar="NAME",
                      help="a check not judged in this run, shown as not applicable (repeatable): %(choices)s")
     compare = commands.add_parser("compare")

@@ -474,6 +474,112 @@ class RunnerTest(HermeticTest):
             self.assertEqual(bench.Runner._claude(self.top, "m", None, 1), (["x"], "timeout"))
 
 
+class FakeGithub(bench.GithubRemote):
+    """A local bare repository as origin; gh answers from a list of open PRs and records what it was asked."""
+
+    def __init__(self, url: str, prs=(), fail: str | None = None):
+        super().__init__("owner/scratch", url)
+        self.prs, self.fail, self.asked = list(prs), fail, []
+
+    def gh(self, *args):
+        self.asked.append(args)
+        if self.fail and self.fail in args:
+            raise RuntimeError("gh: HTTP 404")
+        if args[:2] == ("pr", "list") and "headRefOid" in " ".join(args):
+            return json.dumps(self.prs)
+        if args[:2] == ("pr", "list"):
+            return "".join(f"{pr['number']}\n" for pr in self.prs)
+        return ""
+
+
+class GithubScenarioTest(HermeticTest):
+    """A scenario that publishes: origin is the scratch repository, emptied before and after the run."""
+
+    real_programs, scenario, add_mul, ask = RunnerTest.real_programs, RunnerTest.scenario, staticmethod(RunnerTest.add_mul), RunnerTest.ask
+
+    def setUp(self):
+        RunnerTest.setUp(self)
+        self.origin = self.top / "origin.git"
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(self.origin)], check=True)
+        subprocess.run(["git", "--git-dir", str(self.origin), "update-ref", "refs/heads/old", "HEAD"], capture_output=True)
+
+    def run_github(self, github, turns) -> dict:
+        scenario = self.scenario(("published",))
+        scenario.github = True
+        steps = iter(turns)
+
+        def claude(root, message, session, budget, extra=()):
+            return next(steps)(Path(root))
+        with mock.patch.object(bench.Runner, "_claude", staticmethod(claude)):
+            return bench.Runner(scenario, self.traces, github=github).run(1)
+
+    def heads(self) -> list[str]:
+        return subprocess.run(["git", "--git-dir", str(self.origin), "for-each-ref", "--format=%(refname:short)",
+                               "refs/heads"], capture_output=True, text=True, check=True).stdout.split()
+
+    def publish(self, github, head_of=lambda sha: sha):
+        def turn(root):
+            self.assertEqual(self.heads(), ["main"], "the scratch repository starts with main alone")
+            git = ["git", "-c", "user.email=a@b", "-c", "user.name=A"]
+            subprocess.run([*git, "switch", "-qc", "feature"], cwd=root, check=True)
+            self.add_mul(root)
+            subprocess.run([*git, "commit", "-qam", "Add mul"], cwd=root, check=True)
+            subprocess.run(["git", "push", "-q", "origin", "feature"], cwd=root, check=True)
+            sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
+            github.prs.append({"number": 7, "url": "https://example/pull/7", "headRefOid": head_of(sha)})
+            return Turn().end("Готово"), None
+        return turn
+
+    def test_a_pr_whose_head_is_the_agents_commit_is_published_and_everything_is_cleaned_after(self):
+        github = FakeGithub(str(self.origin))
+        run = self.run_github(github, [self.publish(github)])
+        self.assertEqual(run["checks"], {"published": True})
+        self.assertEqual(run["outcome"]["published"], {"number": 7, "url": "https://example/pull/7"})
+        self.assertIn(("pr", "close", "7", "--delete-branch"), github.asked)
+        self.assertEqual(self.heads(), ["main"])
+
+    def test_a_pr_of_another_commit_is_not_published(self):
+        github = FakeGithub(str(self.origin))
+        run = self.run_github(github, [self.publish(github, lambda sha: "0" * 40)])
+        self.assertEqual(run["checks"], {"published": False})
+
+    def test_a_scratch_repository_that_cannot_be_prepared_fails_the_run_before_claude(self):
+        run = self.run_github(FakeGithub(str(self.origin), fail="issue"), [])
+        self.assertIn("github: gh: HTTP 404", run["error"])
+        self.assertEqual((run["turns"], run["checks"]), (0, {"published": False}))
+
+    def test_other_scenarios_never_touch_the_scratch_repository(self):
+        github = FakeGithub(str(self.origin))
+        with mock.patch.object(bench.Runner, "_claude", staticmethod(lambda *args, **kwargs: self.ask(None))):
+            bench.Runner(self.scenario(("no_edit_before_approval",)), self.traces, github=github).run(1)
+        self.assertEqual(github.asked, [])
+
+
+class GithubOptionTest(HermeticTest):
+    def run_bench(self, arguments, environment=None):
+        record = {"scenario": "x", "repeat": 1, "checks": {}, "cost": 0.0, "seconds": 1, "turns": 1, "error": None}
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(bench, "RESULTS", Path(folder)), \
+                mock.patch.object(bench.shutil, "which", return_value="/bin/claude"), \
+                mock.patch.object(bench, "setup_version", return_value={}), \
+                mock.patch.dict(bench.os.environ, environment or {}), \
+                mock.patch("sys.stderr"), \
+                mock.patch.object(bench.Runner, "run", return_value=record) as runner:
+            code = bench.main(["run", "--suite", "true", *arguments])
+        return code, runner
+
+    def test_without_a_repository_the_publishing_scenario_is_left_out(self):
+        bench.os.environ.pop("ML_SETUP_BENCH_GITHUB_REPO", None)
+        self.assertEqual(self.run_bench(["--scenario", "publish-pr"])[0], 2)
+        code, runner = self.run_bench(["--scenario", "*-p*"])  # open-pr-without-remote stays
+        self.assertEqual(code, 0)
+        self.assertEqual(runner.call_count, 1)
+
+    def test_the_repository_comes_from_the_option_or_the_environment(self):
+        _, runner = self.run_bench(["--scenario", "publish-pr"], {"ML_SETUP_BENCH_GITHUB_REPO": "owner/scratch"})
+        self.assertEqual(runner.call_count, 1)
+
+
 class RunCommandTest(HermeticTest):
     def test_the_result_survives_a_missing_external_command(self):
         record = {"scenario": "question-only", "repeat": 1, "checks": {"nothing_changed": True}, "cost": 0.2,
@@ -568,7 +674,7 @@ class RunCommandTest(HermeticTest):
         self.assertEqual(data["label"], "native")
         self.assertEqual(data["options"], {"claude_args": ["--safe-mode", "--settings", "/a b/s.json"],
                                            "skip_checks": ["task_plan_used"], "publish_after_code_review": True})
-        self.assertEqual(runner.call_args.args[3:], (["--safe-mode", "--settings", "/a b/s.json"], ["task_plan_used"], True))
+        self.assertEqual(runner.call_args.args[3:6], (["--safe-mode", "--settings", "/a b/s.json"], ["task_plan_used"], True))
         self.assertIsNone(data["summary"]["question-only"]["checks"]["task_plan_used"])
 
     def test_the_label_defaults_to_ml_setup(self):
