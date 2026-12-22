@@ -61,12 +61,6 @@ def russian_texts() -> list[tuple[str, int, str, bool]]:
     return found
 
 
-def catalog_labels() -> list[str]:
-    entries = json.loads((REPOSITORY / "mcp" / "catalog.json").read_text(encoding="utf-8"))
-    entries = entries.get("servers", entries) if isinstance(entries, dict) else entries
-    return [entry["label"] for entry in entries if CYRILLIC.search(entry.get("label", ""))]
-
-
 def fields(text: str) -> set[str]:
     return {name for _literal, name, _spec, _conversion in string.Formatter().parse(text) if name}
 
@@ -76,7 +70,6 @@ class CatalogTest(HermeticTest):
         missing = [f"{name}:{line}: {text!r}" for name, line, text, formatted in russian_texts()
                    if not formatted and text not in ENGLISH
                    and not any(name == file and text.startswith(prefix) for file, prefix in RUSSIAN_ONLY)]
-        missing += [f"mcp/catalog.json: {label!r}" for label in catalog_labels() if label not in ENGLISH]
         self.assertEqual(missing, [])
 
     def test_no_russian_text_is_an_f_string(self):
@@ -89,7 +82,7 @@ class CatalogTest(HermeticTest):
         self.assertEqual(differ, {})
 
     def test_the_catalog_keeps_no_text_the_code_dropped(self):
-        used = {text for _name, _line, text, _formatted in russian_texts()} | set(catalog_labels())
+        used = {text for _name, _line, text, _formatted in russian_texts()}
         self.assertEqual(sorted(set(ENGLISH) - used), [])
 
     def test_english_has_no_russian_left(self):

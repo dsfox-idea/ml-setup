@@ -34,8 +34,7 @@ def described(change) -> str:
 
 
 class DryRunTest(ResilienceBase):
-    ANSWERS = {"agents": ["claude", "codex"], "name": "Ann", "personal_email": "a@example.org", "github": "skip",
-               "optional_mcp": ["excalidraw"]}
+    ANSWERS = {"agents": ["claude", "codex"], "name": "Ann", "personal_email": "a@example.org", "github": "skip"}
 
     def snapshot(self) -> dict[str, bytes]:
         return {path.relative_to(self.home).as_posix(): path.read_bytes() for path in sorted(self.home.rglob("*"))

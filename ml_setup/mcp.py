@@ -36,17 +36,12 @@ class McpCatalog:
     def __init__(self, path: Path = CATALOG):
         self.entries: list[dict] = json.loads(path.read_text(encoding="utf-8"))
 
-    def optional(self) -> list[dict]:
-        return [entry for entry in self.entries if entry["choice"] == "optional"]
-
-    def desired(self, environment: Environment, optional: list[str], github: bool, hook_python: Path,
+    def desired(self, environment: Environment, github: bool, hook_python: Path,
                 github_binary: Path | None, wrapper_dir: Path) -> list[McpServer]:
         windows = environment.layout.is_windows
         servers = []
         for entry in self.entries:
             choice = entry["choice"]
-            if choice == "optional" and entry["name"] not in optional:
-                continue
             if choice == "github" and not github:
                 continue
             if choice == "auto" and not all(environment.has(tool) for tool in entry.get("needs", [])):
@@ -77,21 +72,26 @@ class McpInstaller:
     def _cli(self) -> str:
         return self.environment.tools.get(self.agent, self.agent)
 
-    def existing(self) -> dict[str, str]:
-        """Server name -> signature (URL or command line), read without env or header values."""
+    def existing(self) -> dict[str, str] | None:
+        """Server name -> signature (URL or command line), read without env or header values; None when the list
+        could not be read."""
         if self.agent == "claude":
             path = self.environment.layout.home / ".claude.json"
             try:
                 servers = json.loads(path.read_text(encoding="utf-8")).get("mcpServers", {})
-            except (OSError, ValueError):
+            except FileNotFoundError:
                 return {}
+            except (OSError, ValueError):
+                return None
             return {name: value.get("url") or " ".join([value.get("command", ""), *value.get("args", [])]).strip()
                     for name, value in servers.items() if isinstance(value, dict)}
         result = self.runner.probe([self._cli(), "mcp", "list", "--json"])
+        if result is None or result.returncode != 0:
+            return None
         try:
-            data = json.loads(result.stdout) if result and result.returncode == 0 else []
+            data = json.loads(result.stdout)
         except ValueError:
-            data = []
+            return None
         names = {}
         for item in data if isinstance(data, list) else []:
             if isinstance(item, dict) and isinstance(item.get("name"), str):
@@ -105,15 +105,21 @@ class McpInstaller:
         """`keep`: servers of the setup another step looks after; they are not removed here."""
         owned = set(self.ledger.mcp.get(self.agent, []))
         adopted = self.ledger.mcp_adopted.setdefault(self.agent, [])
-        existing = self.existing()
+        listed = self.existing()
+        existing = listed or {}
         wanted = {server.name for server in desired}
-        for name in sorted(owned - wanted - set(keep)):
+        dropped = owned - wanted - set(keep)
+        # Without the list nobody knows whether they are still there: they stay on record for the next run.
+        postponed = dropped - set(adopted) if listed is None else set()
+        for name in sorted(postponed):
+            self.changes.append(Change(ChangeKind.KEPT, tr("{agent}: MCP {name} не удален: список серверов не прочитан, следующий запуск сетапа повторит", agent=self.agent, name=name)))
+        for name in sorted(dropped):
             if name in existing and name not in adopted:
                 self._remove(name)
                 self.changes.append(Change(ChangeKind.REMOVED, tr("{agent}: MCP {name} удален", agent=self.agent, name=name)))
         adopted[:] = [name for name in adopted if name in wanted or name in keep]
         # Recorded as each command succeeds: a failed run must not leave added servers looking like the person's.
-        kept = self.ledger.mcp[self.agent] = [name for name in owned if name in wanted or name in keep]
+        kept = self.ledger.mcp[self.agent] = [name for name in owned if name in wanted or name in keep or name in postponed]
         for server in desired:
             current = existing.get(server.name)
             if current == server.signature():
@@ -157,7 +163,7 @@ class McpInstaller:
                                         else tr("{agent}: MCP {name} добавлен", agent=self.agent, name=server.name))))
 
     def remove_all(self) -> None:
-        existing = self.existing()
+        existing = self.existing() or {}
         adopted = set(self.ledger.mcp_adopted.get(self.agent, []))
         for name in self.ledger.mcp.get(self.agent, []):
             if name in existing and name not in adopted:

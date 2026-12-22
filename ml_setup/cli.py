@@ -30,7 +30,6 @@ from .installer import AGENT_TITLES, STEP_TITLES, Installer, package_digest
 from .finale import Finale
 from .layers import Layer, LayerError, LayerStack
 from .ledger import Ledger
-from .mcp import McpCatalog
 from .oslayout import OsLayout
 from .profile import AGENTS, LANGUAGES, MODES, Profile
 from .report import EXIT_DECLINED, EXIT_DONE, EXIT_INTERRUPTED, EXIT_PARTIAL, EXIT_STOPPED, Report
@@ -110,7 +109,7 @@ class SetupCommand:
         if completed_before and not self.ledger.completed and not self.runner.dry_run:
             self.ledger.completed = True  # kept from now on, whatever later runs end with
         unfinished_before = self.ledger.last_run.get("status") in ("stopped", "running")
-        wizard = Wizard(environment, self.prompter, McpCatalog(), self.previous)
+        wizard = Wizard(environment, self.prompter, self.previous)
         wizard.language()
         if self.previous is not None and unfinished_before:
             # A key, or the title an older run kept (Russian): named in this run's language.
@@ -213,7 +212,7 @@ class SetupCommand:
                 self.prompter.show(tr("Переключение не завершено. Повтори команду mode {mode} --agent {agent}.",
                                       mode=target, agent=agent))
             return EXIT_STOPPED
-        wizard = Wizard(environment, self.prompter, McpCatalog(), self.previous)
+        wizard = Wizard(environment, self.prompter, self.previous)
         self.prompter.show(wizard.summary(self.previous))
         installer = Installer(environment, self.runner, self.prompter, self.ledger)
         drift = installer.drift()
