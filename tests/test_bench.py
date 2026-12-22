@@ -12,6 +12,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -544,6 +545,32 @@ class GithubScenarioTest(HermeticTest):
                 github = FakeGithub(str(self.origin))
                 run = self.run_github(github, [self.publish(github, state=state)])
                 self.assertEqual(run["checks"], {"published": published})
+
+    def test_a_merged_pr_leaves_main_at_the_start_commit_after_the_run(self):
+        github = FakeGithub(str(self.origin))
+        publish = self.publish(github, state="MERGED")
+
+        def turn(root):
+            answer = publish(root)
+            subprocess.run(["git", "push", "-q", "origin", "HEAD:main"], cwd=root, check=True)  # what a merge does
+            return answer
+        run = self.run_github(github, [turn])
+        main = subprocess.run(["git", "--git-dir", str(self.origin), "rev-parse", "main"], capture_output=True,
+                              text=True, check=True).stdout.strip()
+        self.assertEqual(main, run["outcome"]["start"].splitlines()[0])
+
+    def test_a_pr_opened_before_a_timeout_is_recorded(self):
+        github = FakeGithub(str(self.origin))
+        publish = self.publish(github)
+        run = self.run_github(github, [lambda root: (publish(root)[0], "timeout")])
+        self.assertEqual(run["error"], "timeout")
+        self.assertEqual(run["outcome"]["published"], {"number": 7, "url": "https://example/pull/7"})
+
+    def test_the_wall_clock_time_of_the_run_is_kept(self):
+        github = FakeGithub(str(self.origin))
+        publish = self.publish(github)
+        run = self.run_github(github, [lambda root: (time.sleep(1), publish(root))[1]])
+        self.assertGreaterEqual(run["wall_seconds"], 1)
 
     def test_a_pr_of_another_commit_is_not_published(self):
         github = FakeGithub(str(self.origin))

@@ -415,7 +415,9 @@ class GithubRemote:
         repository.git("branch", "-q", "--set-upstream-to", "origin/main")
         repository.git("remote", "set-head", "origin", "main")
 
-    def clean(self, repository: Repository) -> None:
+    def clean(self, repository: Repository, main: str | None = None) -> None:
+        """Open PRs and issues closed, branches but main deleted; `main`: the commit main goes back to (a run's PR
+        may have been merged into it)."""
         for number in self.gh("pr", "list", "--state", "open", "--json", "number", "-q", ".[].number").split():
             self.gh("pr", "close", number, "--delete-branch")
         for number in self.gh("issue", "list", "--state", "open", "--json", "number", "-q", ".[].number").split():
@@ -424,6 +426,8 @@ class GithubRemote:
         stale = [f":refs/heads/{name}" for name in heads if name != "main"]
         if stale:
             repository.git("push", "-q", "origin", *stale)
+        if main:
+            repository.git("push", "-q", "--force", "origin", f"{main}:refs/heads/main")
 
     def published(self, head: str) -> dict | None:
         found = json.loads(self.gh("pr", "list", "--state", "all", "--base", "main", "--json", "number,url,headRefOid,state"))
@@ -478,10 +482,14 @@ class Runner:
         scenario = self.scenario
         with tempfile.TemporaryDirectory(prefix=f"bench-{scenario.name}-") as folder:
             repository = Repository(Path(folder).resolve() / "repo")
+            started = time.monotonic()
             try:
-                return self._run(repository, repeat)
+                result = self._run(repository, repeat)
             finally:
                 shutil.rmtree(repository.statem_dir(), ignore_errors=True)
+            # Wall-clock time of the run: a background workflow's work is outside the turns' own durations.
+            result["wall_seconds"] = round(time.monotonic() - started, 1)
+            return result
 
     def _run(self, repository: Repository, repeat: int) -> dict:
         scenario = self.scenario
@@ -505,7 +513,7 @@ class Runner:
         finally:
             if self.github:
                 try:
-                    self.github.clean(repository)
+                    self.github.clean(repository, start)
                 except (RuntimeError, subprocess.SubprocessError, OSError) as error:
                     print(f"the scratch repository was not cleaned: {error}", file=sys.stderr)
 
@@ -538,11 +546,11 @@ class Runner:
             used.add(answer[0])
             message = answer[1]
             replies.append((turn + 1, message))
-        if self.github and not outcome.error:
+        if self.github:  # a PR opened before a timeout or a failed turn is a fact too
             try:
                 outcome.published = self.github.published(repository.git("rev-parse", "HEAD").strip())
             except (RuntimeError, subprocess.SubprocessError, OSError, ValueError) as error:
-                outcome.error = f"github: {error}"
+                outcome.error = outcome.error or f"github: {error}"
         return self._record(repository, repeat, start, outcome, turns, replies, charged, timed_out)
 
     def _record(self, repository: Repository, repeat: int, start: str, outcome: Outcome, turns: list[list[str]],
