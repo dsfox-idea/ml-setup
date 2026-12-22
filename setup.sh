@@ -7,8 +7,7 @@ set -eu
 repo=$(cd "$(dirname "$0")" && pwd)
 
 newest_release() {  # newest_release <checkout>: the newest vX.Y.Z tag, empty without one
-  # v0.1.0 predates the channel: installed, it could never update itself again.
-  git -C "$1" tag -l 'v[0-9]*' --sort=-v:refname | grep -v '^v0\.[01]\.' | head -n 1 || true
+  git -C "$1" tag -l 'v[0-9]*' --sort=-v:refname | head -n 1
 }
 
 pull_branch() {  # pull_branch <checkout>
@@ -35,6 +34,8 @@ update_checkout() {  # update_checkout <checkout>: to the newest release (stable
       if [ -z "$release" ]; then
         pull_branch "$checkout"
       elif [ -n "$(git -C "$checkout" status --porcelain)" ]; then
+        # Off its branch, at the same commit: an older copy's own script pulls main whenever HEAD has an upstream.
+        git -C "$checkout" checkout --quiet --detach || true
         echo "The setup copy has local changes; it stays at its version."
       # Forward only: a copy already past the newest release waits for the next one.
       elif git -C "$checkout" merge-base --is-ancestor HEAD "$release" \
@@ -44,10 +45,13 @@ update_checkout() {  # update_checkout <checkout>: to the newest release (stable
       fi
       ;;
     main)
-      # From a release (a detached HEAD) back onto the branch.
-      git -C "$checkout" symbolic-ref -q HEAD >/dev/null || git -C "$checkout" checkout --quiet main \
-        || echo "Could not move the setup to main; continuing with the local copy."
-      pull_branch "$checkout"
+      if git -C "$checkout" symbolic-ref -q HEAD >/dev/null; then
+        pull_branch "$checkout"
+      # From a release (a detached HEAD) back onto the branch. It is as old as the clone, so it moves to origin's main
+      # before the checkout: whatever fails, the release stays.
+      elif ! { git -C "$checkout" fetch --quiet origin main:main && git -C "$checkout" checkout --quiet main; }; then
+        echo "Could not move the setup to main; continuing with the local copy."
+      fi
       ;;
     *) pull_branch "$checkout" ;;
   esac
