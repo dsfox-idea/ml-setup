@@ -19,7 +19,8 @@ AGENT_TITLES = {"claude": "Claude Code", "codex": "Codex"}
 AGENT_NEEDS = {"claude": "подписка Claude Pro/Max/Team или API-ключ", "codex": "подписка ChatGPT или API-ключ"}
 STEP_LABELS = {"plugins": "Плагины Claude Code (bg-watch, task-pane, LSP)",
                "logins": "Входы в аккаунты (в конце сетапа, через браузер)",
-               "gh": "Установка GitHub CLI (без нее GitHub MCP не подключится)"}
+               "gh": "Установка GitHub CLI (без нее GitHub MCP не подключится)",
+               "layer_commands": "Команды слоев (программы, которые слой ставит в конце)"}
 SECTIONS = [
     ("agents", "Агенты (Claude Code / Codex)"),
     ("personal", "Имя, почты, обращение"),

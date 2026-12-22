@@ -656,12 +656,12 @@ class WizardTest(HermeticTest):
         environment = self.environment(AgentLogin(True, False), AgentLogin(True, True), gh=False)
         wizard = self.wizard(environment, {"agents": ["codex"], "github": "skip", "optional_steps": []})
         profile = wizard.build(wizard.sections(), [])
-        self.assertEqual(profile.skipped_steps, ["logins"], "plugins need Claude, gh needs GitHub MCP")
+        self.assertEqual(profile.skipped_steps, ["logins", "layer_commands"], "plugins need Claude, gh needs GitHub MCP")
         later = self.wizard(environment, {"change": []}, previous=profile)
-        self.assertEqual(later.build(later.sections(), []).skipped_steps, ["logins"])
+        self.assertEqual(later.build(later.sections(), []).skipped_steps, ["logins", "layer_commands"])
         full = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", github_mcp=True)
         chosen = self.wizard(environment, {"optional_steps": ["plugins"]}).optional_steps(full)
-        self.assertEqual(chosen, ["logins", "gh"])
+        self.assertEqual(chosen, ["logins", "gh", "layer_commands"])
 
     def test_changing_agents_on_a_later_run_asks_even_when_both_are_signed_in(self):
         previous = Profile(agents=["claude", "codex"], name="Ann", personal_email="a@example.org")

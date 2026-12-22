@@ -81,6 +81,31 @@ class Question:
     many: bool = False  # a list question: comma-separated values
 
 
+@dataclass(frozen=True)
+class LayerCommand:
+    """A program a layer runs at the end of an install: arguments without a shell, `{{name}}` values of the layer
+    plus {{layer}} (its folder) and {{agents}} (the chosen agents, comma-separated); `python` as the program is the
+    hooks' Python. An exit code outside `ok` or a run past `timeout` seconds is a warning, not a stop."""
+
+    title: str
+    run: tuple[str, ...]
+    timeout: int = 1800
+    ok: tuple[int, ...] = (0,)
+    requires_agents: tuple[str, ...] = ()
+
+    @classmethod
+    def parse(cls, item, manifest: Path) -> "LayerCommand":
+        item = item if isinstance(item, dict) else {}
+        run, ok, timeout = item.get("run"), item.get("ok", [0]), item.get("timeout", 1800)
+        if not (isinstance(item.get("title"), str) and item["title"]
+                and isinstance(run, list) and run and all(isinstance(word, str) for word in run)
+                and isinstance(ok, list) and all(type(code) is int for code in ok)
+                and type(timeout) is int and timeout > 0):
+            raise LayerError(f"{manifest}: a command needs a title, run as a list of strings, ok as a list of exit "
+                             f"codes and a positive timeout: {item}")
+        return cls(item["title"], tuple(run), timeout, tuple(ok), tuple(item.get("requires_agents", ())))
+
+
 @dataclass
 class Layer:
     root: Path
@@ -96,6 +121,8 @@ class Layer:
     supersedes: list[str] = field(default_factory=list)
     # A .brl animation inside the layer, shown under the report at the end of an install at the terminal.
     finale: str = ""
+    # Programs the layer runs at the end of an install (not on uninstall or a mode switch): they must be safe to rerun.
+    commands: list["LayerCommand"] = field(default_factory=list)
 
     MANIFEST = "layer.json"
 
@@ -108,7 +135,8 @@ class Layer:
             data = json.loads(manifest.read_text(encoding="utf-8"))
         except ValueError as error:
             raise LayerError(f"{manifest}: {error}") from error
-        known = {"name", "vars", "questions", "rules", "files", "hooks", "settings", "hook_config", "supersedes", "finale"}
+        known = {"name", "vars", "questions", "rules", "files", "hooks", "settings", "hook_config", "supersedes", "finale",
+                 "commands"}
         unknown = sorted(set(data) - known)
         if unknown or not isinstance(data.get("name"), str):
             raise LayerError(f"{manifest}: needs a name; unknown keys {unknown}")
@@ -125,6 +153,7 @@ class Layer:
             settings=dict(data.get("settings", {})), hook_config=dict(data.get("hook_config", {})),
             supersedes=[str(name) for name in data.get("supersedes", [])],
             finale=str(data.get("finale", "")),
+            commands=[LayerCommand.parse(item, manifest) for item in data.get("commands", [])],
         )
         layer._check_paths()
         return layer
@@ -203,6 +232,11 @@ class LayerStack:
         if len(set(names)) != len(names):
             raise LayerError(f"layer names repeat: {names}")
         self.layers, self.language = layers, language
+
+    def commands(self, agents: list[str]) -> list[tuple[Layer, LayerCommand]]:
+        """Every layer's commands in order, without those for an agent not chosen."""
+        return [(layer, command) for layer in self.layers for command in layer.commands
+                if all(agent in agents for agent in command.requires_agents)]
 
     def finale(self) -> Path | None:
         """The animation of the last layer that gives one."""

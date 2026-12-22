@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 AGENTS = ("claude", "codex")
-SKIPPABLE_STEPS = ("plugins", "logins", "gh")
+SKIPPABLE_STEPS = ("plugins", "logins", "gh", "layer_commands")
 RETIRED_STEPS = ("codex_security",)  # steps the setup no longer has: a saved choice of them is dropped
 ADDRESS_FORMS = ("male", "female", "neutral")
 LANGUAGES = ("ru", "en")
