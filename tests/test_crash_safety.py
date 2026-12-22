@@ -255,7 +255,7 @@ class KilledCommandTest(ResilienceBase):
         arguments = ("install", "--yes", "--answers", str(REPOSITORY / "tests" / "ci-answers.json"))
         self.installed()
         writes = self.command(*arguments)[1].writes
-        steps = next(at for at, write in enumerate(writes) if "/.claude/" in write)
+        steps = next(at for at, write in enumerate(writes) if "/.claude/" in write.replace("\\", "/"))
         self.assertGreater(steps, 3, writes[:10])
         refused = 0
         for at in range(1, steps + 1):
