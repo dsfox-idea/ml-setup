@@ -76,8 +76,12 @@ def cap_minor(findings: list[dict]) -> None:
 def carry(findings: list[dict], carried) -> None:
     """The P0-P1 of earlier rounds that are not fixed join this round's findings, still blocking: `_status` "open" (its
     proof, run again on the new code, still shows the defect) as confirmed, "unknown" (the proof could not run again)
-    as unchecked. A fixed one never gets here. `since` keeps the round that found it; the title stays as it was, so the
-    backlog names it the same."""
+    as unchecked. A fixed one never gets here. "refuted" is for a repeated review of the same code: a proof that could
+    not run before ran now and shows no defect, so the finding stays as unconfirmed. `since` keeps the round that found
+    it; the title stays as it was, so the backlog names it the same."""
+    reported = {(item.get("file"), item.get("title")) for item in findings if item.get("priority") in ("P0", "P1")}
+    refuted = [item for item in carried if item.get("_status") == "refuted"]
+    carried = [item for item in carried if item.get("_status") != "refuted"]
     # Reported again: the same file and title at P0-P1. When two earlier blockers share a name, which one was reported
     # again is a guess, so both stay. A carried one outranks the reviewer's report of it, which may be unproven.
     names = Counter((item.get("file"), item.get("title")) for item in carried)  # _shared: counted over a whole round
@@ -92,6 +96,11 @@ def carry(findings: list[dict], carried) -> None:
             findings.append({**kept, "confirmed": True, "proof_check": item.get("_check") or item.get("proof_check")})
         else:
             findings.append({**kept, "confirmed": False, "proof_unchecked": True})
+    for item in refuted:
+        if (item.get("file"), item.get("title")) not in reported:  # reported again: the new run's word counts
+            findings.append({**{key: value for key, value in item.items()
+                                if not key.startswith("_") and key not in ("since", "proof_unchecked")},
+                             "confirmed": False, "proof_check": item.get("_check")})
 
 
 def proof_label(item: dict) -> str:

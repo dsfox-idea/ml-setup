@@ -691,6 +691,7 @@ class EvidenceCommands:
             print(f"the same diff was reviewed for {known['finished']}; the receipt now covers HEAD {head[:10]}")
             return 1 if any(blocks(item) and str(index) not in known.get("disputes", {})
                             for index, item in enumerate(known["findings"], 1)) else 0
+        repeated = known or {}  # the same code reviewed before: another description, or a rerun that failed
         key, identity = self._rounds_key(base), self.repository.rounds_key(base)
         previous, earlier = self._previous_round(key, head)
         if previous and earlier is not None and previous["round"] >= MAX_ROUNDS:
@@ -731,6 +732,14 @@ class EvidenceCommands:
                 earlier_open = [{**item, "_number": index, "since": item.get("since") or previous["round"]}
                                 for index, item in enumerate(earlier["findings"], 1)
                                 if blocks(item) and str(index) not in earlier.get("disputes", {})]
+        # The P0-P1 this round found before stand: the code is the same. Those of earlier rounds are in earlier_open.
+        again = [{**item, "_number": f"again {index}", "since": item.get("since") or number}
+                 for index, item in enumerate(repeated.get("findings", []), 1)
+                 if blocks(item) and (item.get("since") or number) >= number]
+        confirmed = [{**item, "_status": "open"} for item in again if item.get("confirmed", True)]
+        unchecked = [item for item in again if not item.get("confirmed", True)]
+        disputed = {(item["file"], item["line"], item["title"]): repeated["disputes"][str(index)]
+                    for index, item in enumerate(repeated.get("findings", []), 1) if str(index) in repeated.get("disputes", {})}
         workdir = reviewed.workdir(self.repository.root)
         reviewer = ReviewerChoice.make(workdir, self.repository, previous["head"] if number > 1 else base)
         convergence = convergence if number > 1 else None
@@ -750,15 +759,20 @@ class EvidenceCommands:
                     folder = Path(os.path.relpath(cwd, sandbox.worktree or self.repository.root)).as_posix()
                     # A proof that used files the reviewer made in the earlier copy (gone now) cannot run as written.
                     carried, resolved = self._recheck(reviewer, [item if item.get("cwd", folder) == folder and not item.get("proof_files")
-                                                                 else {**item, "_skip": True} for item in earlier_open
+                                                                 else {**item, "_skip": True} for item in [*earlier_open, *unchecked]
                                                                  if item["_number"] not in {entry["number"] for entry in fixed}],
                                                       cwd, deadline)
-                    fixed.extend(resolved)
-                    if earlier_open and sandbox.worktree:  # the reviewer reads the commit, not what the proofs changed
+                    # The same code cannot have fixed a finding: its proof ran this time and shows no defect.
+                    clean = {entry["number"] for entry in resolved}
+                    carried += confirmed + [{**item, "_status": "refuted"} for item in unchecked if item["_number"] in clean]
+                    fixed.extend(entry for entry in resolved if entry["number"] in {item["_number"] for item in earlier_open})
+                    if (earlier_open or unchecked) and sandbox.worktree:  # the reviewer reads the commit, not what the proofs changed
                         ReviewSandbox.reset(sandbox.worktree)
                     text, known = "", []
                     if number > 1:
                         text, known = self._known(earlier, previous, {entry["number"] for entry in fixed}, key)
+                    if again:
+                        text += self._listed(again)
                     answer = reviewer.review_and_prove(requirements_text + text, reviewed.text(), cwd, sandbox.scratch,
                                                        carried=carried, deadline=deadline)
                     left = ReviewSandbox.changed(sandbox.worktree) if sandbox.worktree else []
@@ -785,6 +799,9 @@ class EvidenceCommands:
             item.setdefault("cwd", folder)  # where its proof ran: a later round reruns it only from there
             if left:
                 item["proof_files"] = left[:20]
+        disputes = {str(index): disputed[item["file"], item["line"], item["title"]] for index, item in enumerate(answer["findings"], 1)
+                    if item["priority"] in BLOCKING and (item["file"], item["line"], item["title"]) in disputed}
+        blocking = [item for index, item in enumerate(answer["findings"], 1) if blocks(item) and str(index) not in disputes]
         # Only Codex reports the files it opened; for another reviewer nothing is known, which is not "none".
         read = getattr(reviewer, "skills_read", None)
         observed = {"skills_read": [item for item in read if isinstance(item, str)]} if isinstance(read, list) else {}
@@ -806,11 +823,11 @@ class EvidenceCommands:
             "large_diff": large,
             "round": number,
             # From round 2 on: blockers before and now, and the lines of code the fixes added and removed.
-            **({"convergence": {**convergence, "now": sum(1 for item in answer["findings"] if blocks(item))}} if convergence else {}),
+            **({"convergence": {**convergence, "now": len(blocking)}} if convergence else {}),
             # A rerun that failed proved nothing: the next `review` of the same diff runs again.
             "proof_problem": not settled(reviewer.warnings),
             "behavior_reason": stated_reason(self.store, head),
-            "disputes": {}, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "disputes": disputes, "finished": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             # Findings of earlier rounds fixed since (their proofs no longer show the defect): the reviewer did not see
             # them. And what the reviewer was told is known: the next round starts from it.
             "resolved": fixed, "known": known,
@@ -830,14 +847,14 @@ class EvidenceCommands:
             print(tr("исправлена после круга {round}, ревьюер ее не видел: {priority} {file} — {title}", round=entry["since"],
                      priority=entry["priority"], file=entry["file"], title=entry["title"]))
         follow_ups = [item for item in receipt["findings"] if not blocks(item)]
-        if number >= MAX_ROUNDS and any(blocks(item) for item in receipt["findings"]):
+        if number >= MAX_ROUNDS and blocking:
             print(tr("Это круг {round}: оставшиеся P0–P1 publish заведет задачами в бэклог и опубликует PR, без вопроса человеку.", round=number))
         if follow_ups:
             print(tr("Доработки (publish заведет их задачами в бэклог; в этом PR их не исправляй, новый круг ради них не нужен):"))
             for item in follow_ups:
                 print(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}")
         print(f"round {number}; receipt {path}")
-        return 1 if any(blocks(item) for item in receipt["findings"]) else 0
+        return 1 if blocking else 0
 
     def _reuse(self, earlier: dict, head: str, base: str, note: str, large: str, digest: str) -> int:
         """The receipt of the round that reviewed the code, recorded for HEAD under HEAD's whole diff: the publish
@@ -915,10 +932,12 @@ class EvidenceCommands:
             entries.append({"priority": entry["priority"], "file": entry["file"], "title": entry["title"]})
         text = tr("\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}): ищи дефекты в них.",
                   number=previous["round"] + 1, round=previous["round"], head=previous["head"][:10])
-        if entries:
-            text += tr("\nУже известно — не сообщай это снова:\n{listed}",
-                       listed="\n".join(f"- {entry['priority']} {entry['file']} {entry['title']}" for entry in entries))
-        return text, entries
+        return text + (self._listed(entries) if entries else ""), entries
+
+    @staticmethod
+    def _listed(entries: list[dict]) -> str:
+        return tr("\nУже известно — не сообщай это снова:\n{listed}",
+                  listed="\n".join(f"- {entry['priority']} {entry['file']} {entry['title']}" for entry in entries))
 
     @staticmethod
     def _reviewers(receipt: dict) -> list[str]:

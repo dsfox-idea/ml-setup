@@ -446,7 +446,7 @@ class ReviewAfterPushTest(HermeticTest):
         answer = {"completed": True, "summary": "bad", "findings": [finding("P1", title="breaks"), finding("P2", title="a nicety")]}
         for reason, code in (("no sandbox here", 1), (None, 0)):  # with a sandbox an unconfirmed finding was run and refuted
             claude = review_common.ClaudeReviewer(self.work)
-            self.requirements.write_text(f"change x, {reason}\n")
+            self.store = review_evidence.ReceiptStore(self.requirements.parent / f"receipts-{code}")
             with self.subTest(reason=reason), \
                     mock.patch.object(review_evidence.ReviewerChoice, "make", return_value=self.limited("Codex (gpt)", "resets at five")), \
                     mock.patch.object(review_evidence.ReviewerChoice, "instead_of", return_value=claude), \
@@ -1008,6 +1008,76 @@ class ReviewRoundsTest(HermeticTest):
         self.review()
         self.assertEqual([item["title"] for item in self.carried[1]], ["a blocker"])
         self.assertEqual([title for title, _ in self.rechecked[0]], ["a blocker"])
+
+    def reviewed_with_a_blocker(self, title: str = "a blocker", rerun_failed: bool = False) -> None:
+        """A review of HEAD that ends with one P1: confirmed by its run, or left unchecked by a rerun that failed."""
+        reviewer = review_evidence.ReviewerChoice.make.return_value
+        state = {"proof_unchecked": True, "confirmed": False} if rerun_failed else {"confirmed": True}
+        self.answers.append({"summary": "s", "findings": [
+            {**finding("P1", title=title, command="python3 -m unittest test_b", observed="boom"), **state}]})
+        reviewer.warnings = [review_common.tr("перепроверка не прошла ({name}), находки с доказательством P0–P1 блокируют",
+                                              name="timeout")] if rerun_failed else []
+        self.assertEqual(self.review(), 1)
+        self.assertEqual(self.receipt()["proof_problem"], rerun_failed)
+        reviewer.warnings = []
+
+    def test_a_confirmed_blocker_survives_a_repeated_review_of_the_same_code(self):
+        self.commit("b.py", "first = 1\n")
+        for number in (1, 2):
+            with self.subTest(round=number):
+                self.reviewed_with_a_blocker(f"blocker {number}")
+                self.rechecked.clear()
+                self.requirements.write_text(f"other words {number}\n")
+                if number == 2:
+                    self.rechecks.append(["fixed"])  # round one's, run again as in any second round
+                self.assertEqual(self.review(), 1, "another description fixes nothing")
+                item = next(item for item in self.receipt()["findings"] if item["title"] == f"blocker {number}")
+                self.assertTrue(item["confirmed"] and blocks(item))
+                self.assertEqual(self.receipt()["round"], number)
+                self.assertNotIn(f"blocker {number}", str(self.rechecked), "the code is the same: nothing to run again")
+                self.assertIn(f"- P1 a.py blocker {number}", self.calls[-1][0], "the reviewer is told, once")
+                self.assertEqual(self.calls[-1][0].count(f"blocker {number}"), 1)
+            self.rechecks.append(["fixed"])
+            self.commit("b.py", f"first = {number + 1}\n")
+        self.assertEqual(self.review(), 0, "a commit that fixes it clears it")
+
+    def test_a_blocker_whose_rerun_failed_is_run_again_by_a_repeated_review(self):
+        for status, code, confirmed, unchecked in (("open", 1, True, False), ("unknown", 1, False, True), ("fixed", 0, False, False)):
+            with self.subTest(status=status):
+                self.commit(f"{status}.py", "first = 1\n")
+                self.store = review_evidence.ReceiptStore(self.work.parent / f"receipts-{status}")
+                self.reviewed_with_a_blocker(rerun_failed=True)
+                self.rechecks.append([status])
+                self.assertEqual(self.review(), code)
+                [item] = self.receipt()["findings"]
+                self.assertEqual((item["confirmed"], bool(item.get("proof_unchecked"))), (confirmed, unchecked))
+                self.assertEqual(self.receipt()["resolved"], [], "nothing was fixed: the code is the same")
+
+    def test_a_dispute_survives_a_repeated_review_of_the_same_code(self):
+        self.commit("b.py", "first = 1\n")
+        self.reviewed_with_a_blocker()
+        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.dispute(1, "the caller checks it")
+        self.requirements.write_text("other words\n")
+        self.answers.append({"summary": "s", "findings": [finding("P2", title="a nicety")]})
+        self.assertEqual(self.review(), 0)
+        titles = {str(index): item["title"] for index, item in enumerate(self.receipt()["findings"], 1)}
+        self.assertEqual({titles[index]: reason for index, reason in self.receipt()["disputes"].items()},
+                         {"a blocker": "the caller checks it"})
+
+    def test_a_dispute_of_one_blocker_leaves_another_of_the_same_name_open(self):
+        self.commit("b.py", "first = 1\n")
+        twin = {**finding("P1", title="a blocker", command="python3 -m unittest", observed="boom"), "confirmed": True}
+        self.answers.append({"summary": "s", "findings": [{**twin, "line": 1}, {**twin, "line": 80}]})
+        self.review()
+        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.dispute(1, "the caller checks it")
+        self.requirements.write_text("other words\n")
+        self.assertEqual(self.review(), 1)
+        lines = {str(index): item["line"] for index, item in enumerate(self.receipt()["findings"], 1)}
+        self.assertEqual((sorted(lines.values()), [lines[index] for index in self.receipt()["disputes"]]), ([1, 80], [1]))
 
     def blocker_of_round_one(self, status: str) -> None:
         self.commit("b.py", "first = 1\n")
@@ -1849,6 +1919,24 @@ class PublishTest(HermeticTest):
         self.assertEqual(self.store.review_by_digest(self.store.review_pointer(head)["digest"])["round"], 2)
         self.assertIn("m.py", patches[-1])
         self.assertNotIn("other.py", patches[-1], "main's own code is not the branch's fix: the round reads the whole diff")
+
+    def test_another_description_does_not_publish_past_a_blocker(self):
+        review = self.reviewer.review_and_prove.side_effect
+
+        def review_and_prove(*args, carried=(), **kwargs):
+            answer = review(*args, **kwargs)
+            review_common.carry(answer["findings"], carried)  # as the reviewers do after their own findings
+            return answer
+        self.reviewer.review_and_prove.side_effect = review_and_prove
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "bad", "findings": [
+            finding("P1", title="breaks callers", confirmed=True, command="python3 -m unittest", observed="FAIL")]})
+        self.assertEqual(self.publish(), 1)
+        self.task.path("spec").write_text("the same change in other words\n", encoding="utf-8")
+        self.task.approve("test")
+        self.assertEqual(self.publish(), 1, self.output)
+        self.assertIn("breaks callers", self.output)
+        self.assertEqual(self.published, [])
 
     def test_a_base_that_moved_under_the_same_tree_still_starts_the_next_round(self):
         # The branch's other.py reached main on its own: after the merge the tree is the last round's, the base is not.
