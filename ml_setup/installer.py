@@ -373,7 +373,11 @@ class Installer:
         if not profile.uses("claude") and not ((self.ledger.plugins or self.ledger.marketplaces) and self.environment.has("claude")):
             return StepResult(Status.UNCHANGED, tr("Claude Code не выбран"))
         try:
-            plugins.apply() if profile.uses("claude") else plugins.remove_all()
+            if profile.uses("claude"):
+                plugins.apply()
+            else:
+                plugins.remove_all()
+                self._remove_claude_settings()  # the settings step kept the values of the plugins removed only now
         finally:
             self.changes += plugins.changes
             self.warnings += [warning for warning in plugins.warnings if warning not in self.warnings]

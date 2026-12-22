@@ -349,7 +349,22 @@ class ModeInstallTest(InstallerBase):
         self.install(codex)
         self.assertNotIn("bg-watch@ml-setup", self.settings().get("enabledPlugins", {}))
         self.assertEqual((self.ledger.plugins, self.ledger.marketplaces), ([], []))
-        self.assertFalse(self.ledger.settings.get("claude", {}).get("set"))
+        # Nothing left on record: the next run without Claude does not read its settings, broken or not.
+        (self.home / ".claude/settings.json").write_text("{broken", encoding="utf-8")
+        self.install(codex)
+
+    def test_a_plugin_the_person_removed_does_not_keep_the_setup_on_record(self):
+        codex = dataclasses.replace(self.native, agents=["codex"])
+        for remove in (self.uninstall, lambda: self.install(codex)):
+            with self.subTest(remove=remove):
+                self.install(self.classic)
+                self.runner.run(["claude", "plugin", "uninstall", "bg-watch@ml-setup"])
+                self.install(self.native)  # writes the key of every plugin on record
+                self.runner.fail_on = ("plugin", "uninstall", "bg-watch@ml-setup")  # Claude Code does not know it
+                self.assertFalse([warning for warning in remove().warnings if "bg-watch" in warning])
+                self.runner.fail_on = None
+                self.assertNotIn("bg-watch@ml-setup", self.settings().get("enabledPlugins", {}))
+                self.assertEqual((self.ledger.plugins, self.ledger.marketplaces), ([], []))
 
     def test_uninstall_puts_back_a_plugin_the_person_had_before_the_setup(self):
         self.set_plugin("bg-watch@ml-setup", True)

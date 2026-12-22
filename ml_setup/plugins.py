@@ -87,6 +87,15 @@ class PluginInstaller:
             return None
         return versions.pop() if len(versions) == 1 else None
 
+    def _gone(self, plugin: str) -> bool:
+        """Claude Code's own record has no copy of the person's; a key in settings.json may outlive the plugin."""
+        path = self.environment.layout.claude_dir / "plugins" / "installed_plugins.json"
+        try:
+            plugins = json.loads(path.read_text(encoding="utf-8"))["plugins"]
+            return not any(entry.get("scope") == "user" for entry in plugins.get(plugin, []))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False
+
     def _known_marketplaces(self) -> str:
         result = self.runner.probe([self._claude(), "plugin", "marketplace", "list"])
         return result.stdout if result else ""
@@ -165,11 +174,11 @@ class PluginInstaller:
         values = self.ledger.settings.get("claude", {}).get("set", {})
         left = []
         for plugin in [plugin for plugin in self.ledger.plugins if plugin not in self.ledger.plugins_adopted]:
-            if plugin in installed and not self._try([self._claude(), "plugin", "uninstall", plugin],
-                                                     tr("удалить плагин {plugin}", plugin=plugin)):
+            if plugin in installed and not self._gone(plugin) and not self._try(
+                    [self._claude(), "plugin", "uninstall", plugin], tr("удалить плагин {plugin}", plugin=plugin)):
                 left.append(plugin)
-            else:
-                values.pop(f"enabledPlugins.{plugin}", None)  # the plugin is gone, and its value before with it
+            elif value := values.get(f"enabledPlugins.{plugin}"):
+                value.update(had=False, previous=None)  # the plugin is gone, and its value before with it
         kept = [marketplace for marketplace in self.ledger.marketplaces
                 if any(plugin.endswith(f"@{marketplace}") for plugin in left)]
         known = self._known_marketplaces()
