@@ -468,6 +468,14 @@ class NativeReplacedHookTest(InstallerBase):
         for command in self.replaced + ["their-stop-hook"]:
             self.assertIn(command, commands)
 
+    def test_a_hook_of_another_script_with_the_same_name_stays_in_native(self):
+        foreign = f"python3 {self.home}/team/review_gate.py"
+        settings = self.settings()
+        settings["hooks"]["PreToolUse"].append({"matcher": "Bash", "hooks": [{"type": "command", "command": foreign}]})
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.switch("native")
+        self.assertIn(foreign, self.hook_commands(self.settings()))
+
     def test_a_native_switch_takes_out_what_an_older_one_brought_back(self):
         self.switch("native")
         # What an older version left: the replaced hooks back in the settings and none left in the ledger.
