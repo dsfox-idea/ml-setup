@@ -22,11 +22,13 @@ sys.path.insert(0, str(REPOSITORY))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
 from test_support import HermeticTest  # noqa: E402
 
+from ml_setup.changes import ChangeKind  # noqa: E402
 from ml_setup.detect import AgentLogin, Environment  # noqa: E402
 from ml_setup.files import BLOCK_START  # noqa: E402
 from ml_setup.installer import Installer  # noqa: E402
 from ml_setup.layers import Layer, LayerStack  # noqa: E402
 from ml_setup.ledger import Ledger  # noqa: E402
+from ml_setup.mcp import McpInstaller  # noqa: E402
 from ml_setup.oslayout import OsLayout  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
@@ -396,6 +398,31 @@ class DroppedServersTest(InstallerBase):
         for agent in ("claude", "codex"):
             self.assertEqual(set(self.ledger.mcp[agent]), {"context7", "playwright"})
         self.assertEqual(self.ledger.mcp_adopted["claude"], [])
+
+    def test_a_server_list_that_fails_once_leaves_the_removal_to_the_next_run(self):
+        profile = self.profile(["codex"], workplace=False)
+        self.install(profile)
+        self.runner.codex_commands.update(self.DROPPED)
+        self.ledger.mcp["codex"].extend(self.DROPPED)
+        listing = self.runner.probe
+        for name, answer in (("no answer", None), ("an error", mock.Mock(returncode=1, stdout="", stderr="busy")),
+                             ("not JSON", mock.Mock(returncode=0, stdout="busy", stderr=""))):
+            with self.subTest(name):
+                self.runner.probe = lambda argv, timeout=30, answer=answer: (
+                    answer if argv[1:4] == ["mcp", "list", "--json"] else listing(argv, timeout))
+                installer = self.install(profile)
+                self.assertLessEqual(set(self.DROPPED), set(self.ledger.mcp["codex"]))
+                self.assertTrue(any("figma" in change and change.kind is ChangeKind.KEPT for change in installer.changes))
+        self.runner.probe = listing
+        self.install(profile)
+        self.assertEqual(set(self.runner.codex_servers), {"context7", "playwright"})
+        self.assertEqual(set(self.ledger.mcp["codex"]), {"context7", "playwright"})
+
+    def test_an_unreadable_claude_config_keeps_the_servers_on_record(self):
+        (self.home / ".claude.json").write_text("{broken", encoding="utf-8")
+        self.ledger.mcp["claude"] = ["figma"]
+        McpInstaller("claude", self.environment(), self.runner, self.ledger, AnswersPrompter({})).apply([])
+        self.assertEqual(self.ledger.mcp["claude"], ["figma"])
 
 
 class ForeignFolderTest(InstallerBase):

@@ -149,6 +149,8 @@ ENGLISH = {
     # mcp
     "{path} не разбирается как TOML ({error}): исправь его или убери и запусти setup снова":
         "{path} does not parse as TOML ({error}): fix or remove it and run setup again",
+    "{agent}: MCP {name} не удален: список серверов не прочитан, следующий запуск сетапа повторит":
+        "{agent}: MCP {name} not removed: the server list could not be read, the next setup run tries again",
     "{agent}: MCP {name} удален": "{agent}: MCP {name} removed",
     "{agent}: MCP {name} обновлен": "{agent}: MCP {name} updated",
     "{agent}: MCP {name} добавлен": "{agent}: MCP {name} added",
