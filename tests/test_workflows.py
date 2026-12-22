@@ -106,6 +106,13 @@ class WorkflowBehaviourTest(HermeticTest):
         titles = [finding["title"] for finding in self.run_script("ml-review", answer)["result"]["findings"]]
         self.assertEqual(titles, ["lost data"])
 
+    def test_a_skeptic_refutes_only_with_evidence_and_keeps_what_it_cannot_settle(self):
+        """Refuting when unsure dropped real defects: recall 38% against 54% on the 2026-12-22 review_eval."""
+        text = (WORKFLOWS / "ml-review.js").read_text(encoding="utf-8")
+        self.assertIn("refuted=true only with evidence against it", text)
+        self.assertIn("cannot settle it either way, ' +\n  'answer refuted=false", text)
+        self.assertNotIn("Default to refuted=true", text)
+
     def test_refuted_findings_come_back_as_dropped_with_the_skeptics_reasons(self):
         answer = (f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.phase === 'Review' ? (o.label === 'review:correctness' ? "
                   "{findings: [{priority: 'P1', file: 'a.py', line: 10, title: 'false alarm', body: 'x'}, "

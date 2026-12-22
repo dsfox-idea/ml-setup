@@ -5,7 +5,7 @@ export const meta = {
   phases: [
     { title: 'Scope', detail: 'the diff of the branch from its main branch' },
     { title: 'Review', detail: 'one reviewer per dimension, Codex when signed in' },
-    { title: 'Verify', detail: 'three skeptics try to refute each finding' },
+    { title: 'Verify', detail: 'three skeptics check each finding and refute it only with evidence' },
   ],
 }
 
@@ -94,10 +94,12 @@ log(`${merged.length} findings from ${reviewers.length - missing} of ${reviewers
 
 phase('Verify')
 const verified = await pipeline(merged, finding => parallel([0, 1, 2].map(index => () => agent(
-  `Skeptic ${index + 1} of 3. Try to refute this review finding about a code change: it is wrong, not in the ` +
-  `change, not reachable, or not a defect. ${context}\nFinding: ${finding.priority} ${finding.file}:${finding.line} ` +
+  `Skeptic ${index + 1} of 3. Check this review finding about a code change: refute it only when you show it is ` +
+  `wrong, not in the change, not reachable, or not a defect. ${context}\nFinding: ${finding.priority} ${finding.file}:${finding.line} ` +
   `— ${finding.title}. ${finding.body}` + (finding.proof ? `\nProof given: ${finding.proof}` : '') +
-  '\nRead the code and run what you need. Default to refuted=true when you cannot confirm it. Change nothing.',
+  '\nRead the code and run what you need. Answer refuted=true only with evidence against it: the code that rules ' +
+  'it out or a run where it does not happen, named in reason. When it holds, or you cannot settle it either way, ' +
+  'answer refuted=false. Change nothing.',
   { phase: 'Verify', label: `verify:${finding.file}:${finding.line}`, schema: VERDICT })))
   .then(votes => {
     const cast = votes.filter(Boolean)
