@@ -159,7 +159,8 @@ class ModeInstallTest(InstallerBase):
         self.install(self.native)
         self.assertEqual(self.settings()["autoMode"]["soft_deny"], soft_deny)
 
-    def test_a_hook_of_the_person_the_setup_replaced_comes_back_in_native(self):
+    def test_a_hook_of_the_person_the_setup_replaced_stays_out_in_native(self):
+        """It runs the setup's own script: in native it would bring back a classic gate."""
         theirs = {"type": "command", "command": f"/usr/bin/python3 {self.home}/.claude/hooks/statem_stop.py"}
         settings = json.loads(self.read(".claude/settings.json"))
         settings["hooks"]["Stop"].append({"hooks": [theirs]})
@@ -167,9 +168,12 @@ class ModeInstallTest(InstallerBase):
         self.install(self.classic)
         self.assertNotIn(theirs["command"], self.hook_commands(self.settings()))
         self.install(self.native)
+        self.assertNotIn(theirs["command"], self.hook_commands(self.settings()))
+        self.uninstall()
         self.assertIn(theirs["command"], self.hook_commands(self.settings()))
 
-    def test_a_hook_a_layer_supersedes_comes_back_in_native(self):
+    def test_a_hook_a_layer_supersedes_stays_out_in_native(self):
+        """An old copy of a superseded script breaks against today's modules (it blocked every PR)."""
         old = {"type": "command", "command": f"/usr/bin/python3 -I -S {self.home}/.claude/hooks/old_workplace_guard.py"}
         settings = json.loads(self.read(".claude/settings.json"))
         settings["hooks"]["PreToolUse"] = [{"matcher": "", "hooks": [old]}]
@@ -178,6 +182,8 @@ class ModeInstallTest(InstallerBase):
         self.install(workplace)
         self.assertNotIn(old["command"], self.hook_commands(self.settings()))
         self.install(dataclasses.replace(workplace, mode="native"))
+        self.assertNotIn(old["command"], self.hook_commands(self.settings()))
+        self.uninstall()
         self.assertIn(old["command"], self.hook_commands(self.settings()))
 
     def test_a_switch_killed_at_the_settings_write_is_finished_by_the_next_run(self):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import json
 import logging
@@ -602,10 +603,11 @@ class Installer:
         return [entry.command.rsplit('"', 2)[-2] for entry in entries]
 
     def _replace_hooks(self, table: HookTable, agent: str, previous: list[dict], entries: list[HookEntry],
-                       superseded: list[str] = ()) -> None:
+                       superseded: list[str] = (), kept: list[str] = ()) -> None:
+        """`kept`: the scripts of hooks the setup does not register now whose hooks of the person stay replaced."""
         table.remove([HookEntry.from_dict(item) for item in previous])
         replaced = self.ledger.replaced_hooks.setdefault(agent, [])
-        scripts = self._script_paths(entries) + [f"/{name}" for name in superseded]
+        scripts = self._script_paths(entries) + list(kept) + [f"/{name}" for name in superseded]
         # A hook of the person's that no layer replaces any more (its layer was turned off) comes back.
         still = [item for item in replaced
                  if any(str(item["hook"].get("command", "")).replace("\\", "/").rstrip().rstrip("\"'").endswith(script)
@@ -625,9 +627,12 @@ class Installer:
         record = self.ledger.settings.setdefault("claude", {})
         before = copy.deepcopy((self.ledger.claude_hooks, self.ledger.replaced_hooks.get("claude", []), record))
         entries = self._hook_entries(profile, stack, "claude")
-        # native: no hook of the setup, so none of the person's hooks stays replaced either
-        self._replace_hooks(HookTable(document), "claude", self.ledger.claude_hooks, entries,
-                            () if native else stack.superseded())
+        # native registers no hook of the setup, and the person's hooks it replaced stay out too: they run the setup's
+        # own scripts or ones a layer superseded (an old copy that breaks against today's modules). Uninstall brings
+        # them back.
+        classic = self._hook_entries(dataclasses.replace(profile, mode="classic"), stack, "claude") if native else []
+        self._replace_hooks(HookTable(document), "claude", self.ledger.claude_hooks, entries, stack.superseded(),
+                            self._script_paths(classic))
         desired = stack.settings("claude")
         if native:
             extra = json.loads((NATIVE / "settings.json").read_text(encoding="utf-8"))
