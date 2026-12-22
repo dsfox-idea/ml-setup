@@ -203,6 +203,10 @@ ENGLISH = {
     "\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}): ищи дефекты в них.":
         "\n\nThis is review round {number}. The diff below holds only the changes after round {round} (HEAD {head}): "
         "look for defects in them.",
+    "этот дифф уже проверен, и его P0–P1 открыты: новое ревью их не снимет. Исправь (новый коммит) или "
+    "оспорь: review_evidence.py dispute <номер> --reason '...'":
+        "this diff was reviewed and its P0–P1 are open: another review does not clear them. Fix them (a new commit) or "
+        "dispute them: review_evidence.py dispute <number> --reason '...'",
     "\nУже известно — не сообщай это снова:\n{listed}": "\nAlready known: do not report these again:\n{listed}",
     "исправлена после круга {round}, ревьюер ее не видел: {priority} {file} — {title}":
         "fixed after round {round}, not shown to the reviewer: {priority} {file} — {title}",
