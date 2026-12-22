@@ -5,8 +5,8 @@
 #   (git -C ~\ml-setup config ml-setup.channel main follows main instead). Any other copy pulls its branch.
 
 function Get-MlSetupRelease([string]$checkout) {
-    # The newest vX.Y.Z tag; v0.1.0 predates the channel: installed, it could never update itself again.
-    git -C $checkout tag -l 'v[0-9]*' --sort=-v:refname | Where-Object { $_ -notmatch '^v0\.[01]\.' } | Select-Object -First 1
+    # The newest vX.Y.Z tag, nothing without one.
+    git -C $checkout tag -l 'v[0-9]*' --sort=-v:refname | Select-Object -First 1
 }
 
 function Update-MlSetupBranch([string]$checkout) {
@@ -39,6 +39,8 @@ function Update-MlSetup([string]$checkout) {
             if (-not $release) {
                 Update-MlSetupBranch $checkout
             } elseif (git -C $checkout status --porcelain) {
+                # Off its branch, at the same commit: an older copy's own script pulls main whenever HEAD has an upstream.
+                git -C $checkout checkout --quiet --detach *> $null
                 Write-Host "The setup copy has local changes; it stays at its version."
             } else {
                 # Forward only: a copy already past the newest release waits for the next one.
@@ -50,13 +52,17 @@ function Update-MlSetup([string]$checkout) {
             }
         }
     } elseif ($channel -eq "main") {
-        # From a release (a detached HEAD) back onto the branch.
         git -C $checkout symbolic-ref -q HEAD *> $null
-        if ($LASTEXITCODE -ne 0) {
-            git -C $checkout checkout --quiet main *> $null
+        if ($LASTEXITCODE -eq 0) {
+            Update-MlSetupBranch $checkout
+        } else {
+            # From a release (a detached HEAD) back onto the branch. It is as old as the clone, so it moves to origin's
+            # main before the checkout: whatever fails, the release stays.
+            git -C $checkout fetch --quiet origin main:main *> $null
+            if ($LASTEXITCODE -eq 0) { git -C $checkout checkout --quiet main *> $null }
+            if ($LASTEXITCODE -eq 0) { git -C $checkout branch --quiet --set-upstream-to=origin/main *> $null }
             if ($LASTEXITCODE -ne 0) { Write-Host "Could not move the setup to main; continuing with the local copy." }
         }
-        Update-MlSetupBranch $checkout
     } else {
         Update-MlSetupBranch $checkout
     }

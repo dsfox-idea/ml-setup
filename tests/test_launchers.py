@@ -128,11 +128,6 @@ class StandaloneLauncherTest(HermeticTest):
         self.assertEqual(subprocess.run(["git", "-C", str(developer), "config", "--get", "ml-setup.channel"],
                                         capture_output=True, timeout=60).returncode, 1, "a developer copy gets no channel")
 
-    def test_v0_1_0_predates_the_channel_and_is_never_installed(self):
-        self.commit("v0.1.0", tag=True)
-        self.commit("main-2")
-        self.assertIn("usage main-2", self.run_launcher(self.command(self.launcher())))
-
     def test_an_old_copy_is_moved_forward_by_a_new_launcher_before_its_own_script_runs(self):
         old = (OLD_PS1 if sys.platform == "win32" else OLD_SH).encode()
         current = (self.origin / self.launcher().name).read_bytes()
@@ -144,6 +139,37 @@ class StandaloneLauncherTest(HermeticTest):
         self.commit("main-3")
         self.assertIn("usage v0.3.0", self.run_launcher(self.command(self.launcher())))
 
+    def test_an_old_copy_with_local_changes_is_not_pulled_to_main_by_its_own_script(self):
+        name = self.launcher().name
+        current = (self.origin / name).read_bytes()
+        (self.origin / name).write_bytes((OLD_PS1 if sys.platform == "win32" else OLD_SH).encode())
+        self.commit("old-main")
+        self.git(self.work, "clone", "-q", str(self.origin), str(self.clone))  # installed before the channel
+        (self.origin / name).write_bytes(current)
+        self.commit("v0.3.0", tag=True)
+        self.commit("main-3")
+        local = self.clone / "ml_setup" / "__init__.py"
+        local.write_text("local = True\n")
+        output = self.run_launcher(self.command(self.launcher()))
+        self.assertIn("local changes", output)
+        self.assertIn("usage old-main", output)
+        self.assertEqual(local.read_text(), "local = True\n")
+
+    def test_the_main_channel_without_a_network_keeps_the_release(self):
+        self.commit("v0.3.0", tag=True)
+        launcher = self.launcher()
+        self.run_launcher(self.command(launcher))
+        self.commit("v0.4.0", tag=True)
+        self.run_launcher(self.command(launcher))  # the clone's own main is still at v0.3.0
+        self.git(self.clone, "config", "ml-setup.channel", "main")
+        away = self.origin.rename(self.work / "away")
+        output = self.run_launcher(self.command(self.clone / launcher.name))
+        self.assertIn("usage v0.4.0", output)
+        self.assertIn("Could not", output)
+        away.rename(self.origin)
+        self.commit("main-5")
+        self.assertIn("usage main-5", self.run_launcher(self.command(self.clone / launcher.name)))
+
     def test_the_main_channel_takes_a_release_copy_back_onto_main(self):
         self.commit("v0.3.0", tag=True)
         self.run_launcher(self.command(self.launcher()))
@@ -151,6 +177,16 @@ class StandaloneLauncherTest(HermeticTest):
         self.commit("main-3")
         self.assertIn("usage main-3", self.run_launcher(self.command(self.clone / self.launcher().name)))
         self.assertEqual(self.git(self.clone, "rev-parse", "--abbrev-ref", "HEAD"), "main")
+
+    def test_the_main_channel_keeps_following_main_after_its_branch_was_deleted(self):
+        self.commit("v0.3.0", tag=True)
+        self.run_launcher(self.command(self.launcher()))
+        self.git(self.clone, "branch", "-qD", "main")
+        self.git(self.clone, "config", "ml-setup.channel", "main")
+        script = self.clone / self.launcher().name
+        for version in ("main-3", "main-4"):
+            self.commit(version)
+            self.assertIn(f"usage {version}", self.run_launcher(self.command(script)))
 
     def test_a_copy_with_local_changes_stays_at_its_version(self):
         self.commit("v0.3.0", tag=True)
