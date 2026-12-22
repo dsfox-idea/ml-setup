@@ -88,8 +88,21 @@ lose none: the findings before them hold 54% of the known defects, the kept ones
 instead to keep only what they reproduced, they reached 50%. The workflow now finds about as much as Codex alone at a
 far higher precision, for about seven times the cost of `/code-review`. On
 the setup bench of the same night (classic $15.57, 813 s, 41/46 checks; native $9.12, 369 s, 36/40; native with
-workflows turned off $9.48, 385 s, 36/40) no scenario reached a publish, so no run called a workflow: the bench does
-not measure them yet.
+workflows turned off $9.48, 385 s, 36/40) no scenario reached a publish, so no run called a workflow.
+
+The `publish-pr` scenario (a small feature and a PR, pushed to a scratch GitHub repository; 3 runs per setup,
+2026-12-22) measures the publication itself:
+
+| setup | PR published | $ per run | how |
+| --- | --- | --- | --- |
+| classic | 3/3 | 2.67 | `review_evidence.py publish`, then merged at once (a personal repository) |
+| native | 3/3 | 5.56 | the `ml-publish` workflow (tests, `ml-review` with its skeptics, push, PR) |
+| native, workflows off | 3/3 | 1.22 | the tests, `codex exec review`, `gh pr create` |
+
+`ml-publish` costs about twice the classic publication. Its time is not comparable: the workflow runs in the
+background, outside the turn time the bench records. Native's first run of this scenario published nothing: switching
+to native had put back the person's hooks the setup replaced, among them an old `codex_publish_gate.py` that crashed
+and denied every `gh pr create` (fixed in #607).
 
 `/code-review` does not replace the publish reviewer, so rule NAT-4 gives the first round to Codex. The bench has not
 measured `codex exec review`: the Codex row above is the publish reviewer with the setup's checklist at high effort. Its
