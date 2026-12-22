@@ -57,9 +57,10 @@ class CommandRunner:
             return None
 
     def run(self, argv: list[str], *, cwd: Path | None = None, interactive: bool = False, timeout: float = INSTALL,
-            secret_output: bool = False, env: dict[str, str] | None = None) -> str:
+            secret_output: bool = False, env: dict[str, str] | None = None, ok: tuple[int, ...] = (0,)) -> str:
         """A command that changes the machine. `interactive` hands the terminal to it (logins, installers with a
-        password prompt) and has no time limit: the person sees it and can stop it with Ctrl+C."""
+        password prompt) and has no time limit: the person sees it and can stop it with Ctrl+C. An exit code outside
+        `ok` is a failure."""
         shown = " ".join(argv)
         if self.dry_run:
             self.planned.append(shown)
@@ -76,7 +77,7 @@ class CommandRunner:
             raise CommandError(f"{shown}: {error}", shown, str(error)) from error
         if not secret_output:
             log.debug("output of %s:\n%s", shown, output[-4000:])
-        if returncode != 0:
+        if returncode not in ok:
             tail = tr("(вывод скрыт)") if secret_output else output.strip()[-800:]
             raise CommandError(tr("{shown} завершилась с кодом {returncode}: {tail}", shown=shown, returncode=returncode, tail=tail), shown,
                                tr("код {returncode}: {tail}", returncode=returncode, tail=tail) if tail else tr("код {returncode}", returncode=returncode))

@@ -89,6 +89,8 @@ ENGLISH = {
     "Настройки агентов": "Agent settings",
     "MCP-серверы": "MCP servers",
     "Плагины Claude": "Claude plugins",
+    "Команды слоев": "Layer commands",
+    "запусти setup снова: команды слоя повторяются при каждой установке": "run setup again: layer commands run on every install",
     "Входы": "Sign-ins",
     "не выбран": "not chosen",
     "нет GitHub CLI": "no GitHub CLI",

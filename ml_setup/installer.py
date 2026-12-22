@@ -14,7 +14,7 @@ from pathlib import Path
 from .i18n import tr
 from .detect import Environment
 from .files import Backups, FileWriter, ManagedBlock, ReplaceQuestion
-from .layers import LayerStack
+from .layers import LayerStack, Renderer
 from .ledger import Journal, Ledger, digest
 from .mcp import REPOSITORY as MCP_REPOSITORY
 from .mcp import McpCatalog, McpInstaller
@@ -22,7 +22,7 @@ from .oslayout import OsLayout
 from .plugins import MARKETPLACE, PluginInstaller
 from .profile import Profile
 from .prompter import Prompter
-from .runner import DOWNLOAD, CommandRunner
+from .runner import DOWNLOAD, CommandError, CommandRunner
 from .settings import HookEntry, HookTable, JsonDocument, SettingKeys
 from .skill_listing import SkillListing
 from .skills import ExternalSkills
@@ -93,6 +93,7 @@ STEP_TITLES = {
     "statem": "StateM",
     "mcp": "MCP-серверы",
     "plugins": "Плагины Claude",
+    "layer_commands": "Команды слоев",
     "logins": "Входы",
     "github_mcp": "GitHub MCP",
 }
@@ -176,6 +177,9 @@ class Installer:
             self._step("mcp", lambda: self._step_mcp(profile), kind="mcp"),
             self._step("plugins", lambda: self._step_plugins(profile), optional=profile.uses("claude"),
                        kind="plugins"),
+            *([self._step("layer_commands", lambda: self._step_layer_commands(profile, stack), optional=True,
+                          hint=tr("запусти setup снова: команды слоя повторяются при каждой установке"))]
+              if stack.commands(profile.agents) else []),
             self._step("logins", lambda: self._step_logins(profile), optional=True, kind="logins",
                        hint=tr("войди позже: ") + ", ".join(LOGIN_HINTS[tool] for tool in self._pending_logins(profile))),
             self._step("github_mcp", lambda: self._step_github_mcp(profile), kind="mcp"),
@@ -373,6 +377,24 @@ class Installer:
             self.changes += plugins.changes
             self.warnings += [warning for warning in plugins.warnings if warning not in self.warnings]
         return self._result(self._progress(), tr("уже стоят"))
+
+    def _step_layer_commands(self, profile: Profile, stack: LayerStack) -> StepResult:
+        """Each layer's commands in order; all run even when one fails, and the failures fail the step."""
+        done, failures = [], []
+        for layer, command in stack.commands(profile.agents):
+            renderer = Renderer({**self._renderer.values, "layer": layer.root.as_posix(),
+                                 "agents": ",".join(profile.agents)}, self._renderer.lists)
+            argv = [renderer.render(word, f"{layer.name} command {command.title}") for word in command.run]
+            if argv[0] == "python":
+                argv[0] = str(self.hook_python)
+            try:
+                self.runner.run(argv, timeout=command.timeout, ok=command.ok)
+                done.append(command.title)
+            except CommandError as error:
+                failures.append(f"{command.title}: {error.reason or error}")
+        if failures:
+            raise CommandError("; ".join(failures))
+        return StepResult(Status.DONE, ", ".join(done))
 
     def _pending_logins(self, profile: Profile) -> list[str]:
         pending = [agent for agent in profile.agents if not self._logged_in(agent)]

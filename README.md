@@ -193,6 +193,12 @@ item in `hook_config` that is exactly its placeholder (`"{{roots}}"`) becomes on
 text the first value stands for it. `finale` names a `.brl` braille animation inside the layer (BRL2, or BRL3 with
 several sizes: the format is described in `ml_setup/brl.py`) that plays under the report
 at the end of an install; the last layer that gives one wins.
+`commands` lists programs the layer runs at the end of an install, after the plugins:
+`{"title": "…", "run": ["prog", "arg"], "timeout": 1800, "ok": [0], "requires_agents": ["codex"]}`. `run` is a
+list of arguments without a shell; the layer's values work in them, plus `{{layer}}` (its folder) and `{{agents}}`
+(the chosen agents, comma-separated), and `python` as the program is the hooks' Python. An exit code outside `ok` or
+a run past `timeout` seconds makes the step a warning; the setup goes on. The commands run again on every install
+and are not undone by uninstall, so they must be safe to rerun.
 
 `layers/pstack` is an optional layer in this repository: four engineering skills for Claude Code adapted from
 pstack (Lauren Tan's skills from cursor/plugins, mirrored at [backnotprop/pstack](https://github.com/backnotprop/pstack); MIT,
