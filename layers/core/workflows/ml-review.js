@@ -10,8 +10,9 @@ export const meta = {
 }
 
 // args: { base?: 'main', spec?: 'path to the task spec or PR description' }
-// Returns { complete, base, findings, refuted }: complete is false when any step did not finish (a skipped agent, an
-// API error) — then the review proves nothing, and ml-publish stops.
+// Returns { complete, base, findings, refuted, dropped }: complete is false when any step did not finish (a skipped
+// agent, an API error) — then the review proves nothing, and ml-publish stops. dropped: the findings the skeptics
+// refuted, each with their reasons.
 const base = (args && args.base) || 'main'
 const spec = (args && args.spec) || ''
 
@@ -102,14 +103,16 @@ const verified = await pipeline(merged, finding => parallel([0, 1, 2].map(index 
     const cast = votes.filter(Boolean)
     // Fewer than two votes decide nothing: the finding stays, marked unverified.
     return { ...finding, upheld: cast.length < 2 || cast.filter(vote => !vote.refuted).length >= 2,
-      unverified: cast.length < 2, votesMissing: cast.length < 3 }
+      unverified: cast.length < 2, votesMissing: cast.length < 3, reasons: cast.map(vote => vote.reason) }
   }))
 
 const findings = verified.filter(Boolean).filter(finding => finding.upheld)
   .sort((left, right) => left.priority.localeCompare(right.priority))
-  .map(({ upheld, votesMissing, ...finding }) => finding)
+  .map(({ upheld, votesMissing, reasons, ...finding }) => finding)
+const dropped = verified.filter(Boolean).filter(finding => !finding.upheld)
+  .map(({ upheld, votesMissing, unverified, ...finding }) => finding)
 log(`${findings.length} of ${merged.length} findings upheld`)
 // A skeptic that did not answer leaves its finding undecided: the review is not complete.
 const complete = missing === 0 && verified.filter(Boolean).length === merged.length
   && verified.filter(Boolean).every(finding => !finding.votesMissing)
-return { complete, base: scope.base, findings, refuted: merged.length - findings.length }
+return { complete, base: scope.base, findings, refuted: merged.length - findings.length, dropped }

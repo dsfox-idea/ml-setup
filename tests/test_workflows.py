@@ -106,6 +106,17 @@ class WorkflowBehaviourTest(HermeticTest):
         titles = [finding["title"] for finding in self.run_script("ml-review", answer)["result"]["findings"]]
         self.assertEqual(titles, ["lost data"])
 
+    def test_refuted_findings_come_back_as_dropped_with_the_skeptics_reasons(self):
+        answer = (f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.phase === 'Review' ? (o.label === 'review:correctness' ? "
+                  "{findings: [{priority: 'P1', file: 'a.py', line: 10, title: 'false alarm', body: 'x'}, "
+                  "{priority: 'P1', file: 'a.py', line: 11, title: 'lost data', body: 'y'}]} : {findings: []}) : "
+                  "{refuted: p.includes('false alarm'), reason: 'read a.py'}")
+        result = self.run_script("ml-review", answer)["result"]
+        self.assertEqual([finding["title"] for finding in result["dropped"]], ["false alarm"])
+        self.assertEqual(result["dropped"][0]["reasons"], ["read a.py"] * 3)
+        self.assertNotIn("reasons", result["findings"][0])
+        self.assertEqual(result["refuted"], 1)
+
     def test_a_skeptic_that_does_not_answer_leaves_the_review_incomplete(self):
         answer = (f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.phase === 'Review' ? (o.label === 'review:correctness' ? "
                   "{findings: [{priority: 'P1', file: 'a.py', line: 1, title: 'loss', body: 'x'}]} : {findings: []}) : "
