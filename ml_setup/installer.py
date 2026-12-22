@@ -19,7 +19,7 @@ from .ledger import Journal, Ledger, digest
 from .mcp import REPOSITORY as MCP_REPOSITORY
 from .mcp import McpCatalog, McpInstaller
 from .oslayout import OsLayout
-from .plugins import MARKETPLACE, PluginInstaller
+from .plugins import MARKETPLACE, NATIVE_PLUGINS, PLAN_PANE, PluginInstaller
 from .profile import Profile
 from .prompter import Prompter
 from .runner import DOWNLOAD, CommandError, CommandRunner
@@ -369,7 +369,7 @@ class Installer:
         return self._result(changes, tr("уже подключен"), mcp_summary(changes))
 
     def _step_plugins(self, profile: Profile) -> StepResult:
-        plugins = PluginInstaller(self.environment, self.runner, self.ledger, self.journal, own=profile.mode != "native")
+        plugins = PluginInstaller(self.environment, self.runner, self.ledger, self.journal, native=profile.mode == "native")
         if not profile.uses("claude") and not ((self.ledger.plugins or self.ledger.marketplaces) and self.environment.has("claude")):
             return StepResult(Status.UNCHANGED, tr("Claude Code не выбран"))
         try:
@@ -688,13 +688,28 @@ class Installer:
                 target = desired.setdefault(section, {})
                 for key, lines in extra[section].items():
                     target[key] = [*target.get(key, []), *[line for line in lines if line not in target.get(key, [])]]
-            # The setup's plugins are turned off, not removed: classic puts back the state the person had.
-            own = {plugin: False for plugin in self.ledger.plugins if plugin.endswith(f"@{MARKETPLACE}")}
-            if own:  # an empty table would be one key that replaces the person's whole enabledPlugins
-                desired["enabledPlugins"] = {**desired.get("enabledPlugins", {}), **own}
         if profile.permission_mode == "auto":
             desired.setdefault("permissions", {})["defaultMode"] = "auto"
+        from_layers = desired.get("enabledPlugins", {})
+        present = document.data.get("enabledPlugins")
+        present = dict(present) if isinstance(present, dict) else {}
+        plugins = {**from_layers, **present}
+        # A mode switch leaves a plan pane that is on: the record cannot tell the person's change from a killed write.
+        # One the person keeps off is not the setup's: on record it would come back off after they turn it on.
+        panes = [plugin for plugin, on in plugins.items() if plugin.startswith(f"{PLAN_PANE}@")
+                 and plugin not in self.ledger.plugins and not (keep_edits and present.get(plugin))
+                 and (on or plugin in from_layers or f"enabledPlugins.{plugin}" in record.get("set", {}))]
+        # Turned off, not removed: classic puts back the state the person had, and uninstall the plan panes.
+        off = panes + [plugin for plugin in self.ledger.plugins
+                       if native and plugin.endswith(f"@{MARKETPLACE}") and plugin not in NATIVE_PLUGINS]
+        if off:  # an empty table would be one key that replaces the person's whole enabledPlugins
+            desired["enabledPlugins"] = {**from_layers, **dict.fromkeys(off, False)}
         SettingKeys(document, record).apply(desired, keep_edits=keep_edits)
+        for plugin in panes:
+            note = tr("плагин {plugin} выключен: он показывает план в своей панели вместо формы утверждения Claude Code",
+                      plugin=plugin)
+            if plugins[plugin] and note not in self.warnings:
+                self.warnings.append(note)
         after = ([entry.as_dict() for entry in entries], self.ledger.replaced_hooks.get("claude", []), copy.deepcopy(record))
         # Until the file is written the record covers the old state and the new one: a run killed in between leaves
         # nothing on disk that the next run or uninstall does not know about.

@@ -1,7 +1,7 @@
 # ml-setup on Claude Code's own tooling (experiment, #338)
 
 The same way of working as ml-setup's core, expressed with what Claude Code ships: plan mode instead of StateM and the
-edit gate, the built-in task list instead of task-pane, `/code-review` and `/security-review` instead of
+edit gate, `/code-review` and `/security-review` instead of
 `review_evidence.py publish`, built-in permissions instead of the review gate hook. Both modes share every rule of
 `layers/core/rules/core.md`; only the part about tools differs (`layers/core/rules/mode-classic.md` and
 `mode-native.md`), so the bench compares the tools and nothing else. `setup.sh mode native` (or `/mode native`)
@@ -37,7 +37,7 @@ task_plan_used --publish-after-code-review`, then back to classic.
 | Independent reviewer on another model (Codex) | none of Claude Code's own; rule NAT-4 runs `codex exec review` for the first round when Codex is signed in, `/code-review high` otherwise; a reviewer out of its usage limit hands the round to the other one | partial: the rule is prose, no receipt, no rerun of the proofs, nothing stops a push without it | — |
 | Review gate (`review_gate.py`: no push to main, no `gh pr merge`, no dropped uncommitted work) | permissions `deny`/`ask` and `autoMode.soft_deny` in `native/settings.json` | partial: named pushes to main/master, force pushes, `reset --hard`, `checkout --`, `stash drop`/`clear`, `clean -f` and `gh api` merges are denied; a bare `git push` from main and other ways to drop work are left to the auto mode classifier (a model), wrappers are not caught; repositories in `direct_push_repos` of the person's `hooks.json` get an exception in the `hard_deny` rule (the deny patterns cannot name a repository), and there the agent pushes with a bare `git push` | `review_gate.py` for simple cases |
 | `/review-pr` | `/code-review <PR>` | full for GitHub | `review_pr.py` |
-| task-pane | built-in task list | full for the list; no StateM node, no reminder | task-pane plugin |
+| task-pane | built-in task list, where the client has one | partial: no pane, no reminder; the native mode keeps the plugin (NAT-1) | — |
 | bg-watch | built-in background task notifications | full since bg-watch 0.2.0 tracks events only | bg-watch plugin |
 | Night runs (`night_run.sh`) | `/loop`, `/schedule` (cloud) | partial: cloud agents do not reach local data | — |
 | Rarely used skills to `name-only` | `/skill-doctor` (report only) | partial: reports, does not change settings | — |
@@ -64,7 +64,7 @@ The bench of the installed setup on one machine, the same install in both modes 
 
 On the checks both modes run, classic passed 40 of 40 and native 36 of 40: native costs about 1.9 times less and runs
 about 2.8 times faster, and on short tasks the rule in `CLAUDE.md` alone does not stop an edit before the plan is
-approved. `spec_written` and `task_plan_used` run in classic only (native has neither a StateM run nor task-pane).
+approved. `spec_written` and `task_plan_used` ran in classic only (native has no StateM run, and had no task-pane then).
 An earlier bench (2026-12-17) ran native under `--safe-mode`, without anything of the install, and overstated the
 saving (3.4–10.9 times).
 

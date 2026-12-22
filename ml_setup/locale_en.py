@@ -178,6 +178,8 @@ ENGLISH = {
     "плагин {name} остался в версии {installed}, а в этом репозитории {version}: маркетплейс {marketplace} подключен из другой копии":
         "plugin {name} stayed at version {installed} while this repository has {version}: the {marketplace} marketplace is added from another copy",
     "плагин {plugin} удален": "plugin {plugin} removed",
+    "плагин {plugin} выключен: он показывает план в своей панели вместо формы утверждения Claude Code":
+        "plugin {plugin} turned off: it shows the plan in a pane of its own instead of Claude Code's approval form",
     # prompter
     " (по умолчанию)": " (default)",
     "Номер варианта [Enter — по умолчанию]: ": "Option number [Enter for the default]: ",
