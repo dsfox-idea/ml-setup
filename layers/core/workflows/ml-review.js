@@ -5,13 +5,14 @@ export const meta = {
   phases: [
     { title: 'Scope', detail: 'the diff of the branch from its main branch' },
     { title: 'Review', detail: 'one reviewer per dimension, Codex when signed in' },
-    { title: 'Verify', detail: 'three skeptics try to refute each finding' },
+    { title: 'Verify', detail: 'three skeptics check each finding and refute it only with evidence' },
   ],
 }
 
 // args: { base?: 'main', spec?: 'path to the task spec or PR description' }
-// Returns { complete, base, findings, refuted }: complete is false when any step did not finish (a skipped agent, an
-// API error) — then the review proves nothing, and ml-publish stops.
+// Returns { complete, base, findings, refuted, dropped }: complete is false when any step did not finish (a skipped
+// agent, an API error) — then the review proves nothing, and ml-publish stops. dropped: the findings the skeptics
+// refuted, each with their reasons.
 const base = (args && args.base) || 'main'
 const spec = (args && args.spec) || ''
 
@@ -93,23 +94,27 @@ log(`${merged.length} findings from ${reviewers.length - missing} of ${reviewers
 
 phase('Verify')
 const verified = await pipeline(merged, finding => parallel([0, 1, 2].map(index => () => agent(
-  `Skeptic ${index + 1} of 3. Try to refute this review finding about a code change: it is wrong, not in the ` +
-  `change, not reachable, or not a defect. ${context}\nFinding: ${finding.priority} ${finding.file}:${finding.line} ` +
+  `Skeptic ${index + 1} of 3. Check this review finding about a code change: refute it only when you show it is ` +
+  `wrong, not in the change, not reachable, or not a defect. ${context}\nFinding: ${finding.priority} ${finding.file}:${finding.line} ` +
   `— ${finding.title}. ${finding.body}` + (finding.proof ? `\nProof given: ${finding.proof}` : '') +
-  '\nRead the code and run what you need. Default to refuted=true when you cannot confirm it. Change nothing.',
+  '\nRead the code and run what you need. Answer refuted=true only with evidence against it: the code that rules ' +
+  'it out or a run where it does not happen, named in reason. When it holds, or you cannot settle it either way, ' +
+  'answer refuted=false. Change nothing.',
   { phase: 'Verify', label: `verify:${finding.file}:${finding.line}`, schema: VERDICT })))
   .then(votes => {
     const cast = votes.filter(Boolean)
     // Fewer than two votes decide nothing: the finding stays, marked unverified.
     return { ...finding, upheld: cast.length < 2 || cast.filter(vote => !vote.refuted).length >= 2,
-      unverified: cast.length < 2, votesMissing: cast.length < 3 }
+      unverified: cast.length < 2, votesMissing: cast.length < 3, reasons: cast.map(vote => vote.reason) }
   }))
 
 const findings = verified.filter(Boolean).filter(finding => finding.upheld)
   .sort((left, right) => left.priority.localeCompare(right.priority))
-  .map(({ upheld, votesMissing, ...finding }) => finding)
+  .map(({ upheld, votesMissing, reasons, ...finding }) => finding)
+const dropped = verified.filter(Boolean).filter(finding => !finding.upheld)
+  .map(({ upheld, votesMissing, unverified, ...finding }) => finding)
 log(`${findings.length} of ${merged.length} findings upheld`)
 // A skeptic that did not answer leaves its finding undecided: the review is not complete.
 const complete = missing === 0 && verified.filter(Boolean).length === merged.length
   && verified.filter(Boolean).every(finding => !finding.votesMissing)
-return { complete, base: scope.base, findings, refuted: merged.length - findings.length }
+return { complete, base: scope.base, findings, refuted: merged.length - findings.length, dropped }
