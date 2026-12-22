@@ -157,7 +157,8 @@ Both agents should write the full plan in chat before each approval and offer **
 If the client cannot record a form answer against the plan, reply `approve plan` or `reject plan`. Classic checks approval through hooks.
 Native relies on the agent following the instructions. Shared StateM files under `~/.claude` do not require Claude Code.
 
-Codex native removes the core classic hooks and adds `rules/ml-setup.rules` under the Codex home.
+In native both agents lose only the core classic hooks: the hooks of other layers (a search guard, a publish gate) stay.
+Codex native also adds `rules/ml-setup.rules` under the Codex home.
 The policy requests a decision for `git push` and `gh pr merge` and forbids common explicit pushes to
 main and master on origin and force flags. Prefix rules cannot infer the current branch or cover every
 command spelling. Enforcement depends on the client's sandbox and approval policy. The installer leaves
