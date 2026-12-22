@@ -23,7 +23,7 @@ from .plugins import MARKETPLACE, PluginInstaller
 from .profile import Profile
 from .prompter import Prompter
 from .runner import DOWNLOAD, CommandError, CommandRunner
-from .settings import HookEntry, HookTable, JsonDocument, SettingKeys
+from .settings import HookEntry, HookTable, JsonDocument, SettingKeys, runs_script
 from .skill_listing import SkillListing
 from .skills import ExternalSkills
 from .statem import PYTHON_VERSION, StatemInstaller
@@ -644,12 +644,10 @@ class Installer:
         replaced = self.ledger.replaced_hooks.setdefault(agent, [])
         scripts = self._script_paths(entries) + list(kept) + [f"/{name}" for name in superseded]
         # A hook of the person's that no layer replaces any more (its layer was turned off) comes back.
-        still = [item for item in replaced
-                 if any(str(item["hook"].get("command", "")).replace("\\", "/").rstrip().rstrip("\"'").endswith(script)
-                        for script in scripts)]
+        still = [item for item in replaced if runs_script(item["hook"], scripts, self.layout.home)]
         table.restore([item for item in replaced if item not in still])
         replaced[:] = still
-        for item in table.remove_scripts(scripts):
+        for item in table.remove_scripts(scripts, self.layout.home):
             if item not in replaced:
                 replaced.append(item)
         table.add(entries)

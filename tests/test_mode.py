@@ -172,6 +172,42 @@ class ModeInstallTest(InstallerBase):
         self.uninstall()
         self.assertIn(theirs["command"], self.hook_commands(self.settings()))
 
+    def add_hooks(self, file: str, *commands: str) -> None:
+        """The person's hooks on Stop, one group each."""
+        settings = json.loads(self.read(file))
+        settings.setdefault("hooks", {}).setdefault("Stop", []).extend(
+            {"hooks": [{"type": "command", "command": command}]} for command in commands)
+        (self.home / file).write_text(json.dumps(settings), encoding="utf-8")
+
+    def test_a_replaced_hook_is_known_by_every_way_to_write_the_home_folder(self):
+        ways = ("~/{}", "$HOME/{}", "${{HOME}}/{}", '"$HOME"/{}', '"$HOME/{}"', '"${{HOME}}/{}"')
+        for file, script, modes in ((".claude/settings.json", ".claude/hooks/statem_stop.py", (self.classic, self.native)),
+                                    (".codex/hooks.json", ".codex/hooks/task_gate.py", (self.classic,))):
+            theirs = [f"/usr/bin/python3 {way.format(script)}" for way in ways]
+            self.install(self.classic)
+            self.add_hooks(file, *theirs)
+            for profile in modes:
+                self.install(profile)
+                left = self.hook_commands(json.loads(self.read(file)))
+                with self.subTest(file=file, mode=profile.mode):
+                    self.assertEqual([command for command in theirs if command in left], [])
+            self.uninstall()
+            left = self.hook_commands(json.loads(self.read(file)))
+            with self.subTest(file=file, mode="uninstalled"):
+                self.assertEqual([command for command in theirs if command not in left], [])
+
+    def test_a_script_of_the_same_name_in_another_folder_stays(self):
+        theirs = ["python3 ~/mine/.claude/hooks/statem_stop.py", "python3 $HOME/mine/hooks/statem_stop.py",
+                  "python3 /srv~/.claude/hooks/statem_stop.py", "python3 $HOMEWORK/.claude/hooks/statem_stop.py",
+                  "python3 /mnt/$HOME/.claude/hooks/statem_stop.py", 'python3 /mnt"$HOME"/.claude/hooks/statem_stop.py',
+                  "python3 '~/.claude/hooks/statem_stop.py'", "python3 '$HOME/.claude/hooks/statem_stop.py'"]
+        self.add_hooks(".claude/settings.json", *theirs)
+        for profile in (self.classic, self.native):
+            self.install(profile)
+            left = self.hook_commands(self.settings())
+            with self.subTest(mode=profile.mode):
+                self.assertEqual([command for command in theirs if command not in left], [])
+
     def test_native_keeps_the_hooks_of_the_layers_and_drops_the_core_ones(self):
         """A layer's guard (a search guard, a publish gate) has no Claude Code feature in its place."""
         workplace = self.profile(["claude"], workplace=True)

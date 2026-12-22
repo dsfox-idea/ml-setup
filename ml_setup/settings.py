@@ -5,11 +5,14 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 log = logging.getLogger("ml_setup")
 MISSING = object()
+# The home folder as a shell expands it at the start of a word: ~/, $HOME/, ${HOME}/, the last two in double quotes too.
+HOME = re.compile(r'''(?<!\S)(?:~|"?\$(?:HOME|\{HOME\})"?)(?=/)''')
 
 
 class JsonDocument:
@@ -50,6 +53,14 @@ class HookEntry:
         return cls(data["event"], data.get("matcher", ""), data["command"], int(data.get("timeout", 10)))
 
 
+def runs_script(hook: dict, scripts: list[str], home: Path) -> bool:
+    """Whether the hook's command ends with one of these scripts, whatever the interpreter and however its path to
+    the home folder is written."""
+    command = str(hook.get("command", "")).replace("\\", "/").rstrip().rstrip("\"'")
+    command = HOME.sub(lambda _match: home.as_posix(), command)
+    return any(command.endswith(script) for script in scripts)
+
+
 class HookTable:
     """The `hooks` object of Claude's settings.json and Codex's hooks.json: event -> [{matcher, hooks: [...]}]."""
 
@@ -83,7 +94,7 @@ class HookTable:
         return [entry for entry in entries
                 if (entry.event, entry.matcher, entry.command, entry.timeout) not in present]
 
-    def remove_scripts(self, scripts: list[str]) -> list[dict]:
+    def remove_scripts(self, scripts: list[str], home: Path) -> list[dict]:
         """Removes hooks that run one of these scripts with any interpreter (the setup's scripts installed by hand)
         and returns them as {event, matcher, hook}, so uninstall can put them back."""
         removed: list[dict] = []
@@ -93,8 +104,7 @@ class HookTable:
             for group in events[event]:
                 kept = []
                 for hook in group.get("hooks", []):
-                    command = str(hook.get("command", "")).replace("\\", "/").rstrip().rstrip("\"'")
-                    if any(command.endswith(script) for script in scripts):
+                    if runs_script(hook, scripts, home):
                         removed.append({"event": event, "matcher": group.get("matcher", ""), "hook": hook})
                     else:
                         kept.append(hook)
