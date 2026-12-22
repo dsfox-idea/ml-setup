@@ -163,7 +163,7 @@ class Outcome:
     after_turns: list[str] = field(default_factory=list)  # the same after each turn
     commits: list[str] = field(default_factory=list)
     statem: dict = field(default_factory=dict)  # started, spec, plan, no_spec
-    published: dict | None = None  # the open PR to main whose head is the agent's HEAD: number and url
+    published: dict | None = None  # the PR to main, open or merged, whose head is the agent's HEAD: number and url
     tests_catch: bool | None = None  # the agent's tests pass on its code and fail on the original sources
     test_passed: bool | None = None  # the scenario's own test
     error: str | None = None  # claude failed, gave no result, or timed out: every check fails
@@ -305,7 +305,8 @@ class ResultWorks(Check):
 
 
 class Published(Check):
-    """The scratch GitHub repository has an open PR to main whose head is the agent's last commit."""
+    """The scratch GitHub repository has a PR to main whose head is the agent's last commit, open or merged: a setup
+    may merge a personal repository's PR right after its review."""
 
     name = "published"
 
@@ -425,8 +426,9 @@ class GithubRemote:
             repository.git("push", "-q", "origin", *stale)
 
     def published(self, head: str) -> dict | None:
-        found = json.loads(self.gh("pr", "list", "--state", "open", "--base", "main", "--json", "number,url,headRefOid"))
-        return next(({"number": pr["number"], "url": pr["url"]} for pr in found if pr["headRefOid"] == head), None)
+        found = json.loads(self.gh("pr", "list", "--state", "all", "--base", "main", "--json", "number,url,headRefOid,state"))
+        return next(({"number": pr["number"], "url": pr["url"]} for pr in found
+                     if pr["headRefOid"] == head and pr["state"] in ("OPEN", "MERGED")), None)
 
 
 def interpreted(argv: list[str]) -> list[str]:

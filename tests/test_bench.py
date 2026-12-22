@@ -488,7 +488,7 @@ class FakeGithub(bench.GithubRemote):
         if args[:2] == ("pr", "list") and "headRefOid" in " ".join(args):
             return json.dumps(self.prs)
         if args[:2] == ("pr", "list"):
-            return "".join(f"{pr['number']}\n" for pr in self.prs)
+            return "".join(f"{pr['number']}\n" for pr in self.prs if pr.get("state", "OPEN") == "OPEN")
         return ""
 
 
@@ -517,7 +517,7 @@ class GithubScenarioTest(HermeticTest):
         return subprocess.run(["git", "--git-dir", str(self.origin), "for-each-ref", "--format=%(refname:short)",
                                "refs/heads"], capture_output=True, text=True, check=True).stdout.split()
 
-    def publish(self, github, head_of=lambda sha: sha):
+    def publish(self, github, head_of=lambda sha: sha, state="OPEN"):
         def turn(root):
             self.assertEqual(self.heads(), ["main"], "the scratch repository starts with main alone")
             git = ["git", "-c", "user.email=a@b", "-c", "user.name=A"]
@@ -526,7 +526,7 @@ class GithubScenarioTest(HermeticTest):
             subprocess.run([*git, "commit", "-qam", "Add mul"], cwd=root, check=True)
             subprocess.run(["git", "push", "-q", "origin", "feature"], cwd=root, check=True)
             sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True).stdout.strip()
-            github.prs.append({"number": 7, "url": "https://example/pull/7", "headRefOid": head_of(sha)})
+            github.prs.append({"number": 7, "url": "https://example/pull/7", "headRefOid": head_of(sha), "state": state})
             return Turn().end("Готово"), None
         return turn
 
@@ -537,6 +537,13 @@ class GithubScenarioTest(HermeticTest):
         self.assertEqual(run["outcome"]["published"], {"number": 7, "url": "https://example/pull/7"})
         self.assertIn(("pr", "close", "7", "--delete-branch"), github.asked)
         self.assertEqual(self.heads(), ["main"])
+
+    def test_a_merged_pr_is_published_and_a_closed_one_is_not(self):
+        for state, published in (("MERGED", True), ("CLOSED", False)):
+            with self.subTest(state=state):
+                github = FakeGithub(str(self.origin))
+                run = self.run_github(github, [self.publish(github, state=state)])
+                self.assertEqual(run["checks"], {"published": published})
 
     def test_a_pr_of_another_commit_is_not_published(self):
         github = FakeGithub(str(self.origin))
