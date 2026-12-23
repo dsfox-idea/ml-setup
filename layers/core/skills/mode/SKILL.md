@@ -1,6 +1,6 @@
 ---
 name: mode
-description: Switch how ml-setup sets up Claude Code - classic (the setup's rules, hooks, StateM, task-pane and bg-watch) native (Claude Code's own plan mode, /code-review and permissions, with task-pane) or fast (native without pull requests: small reviewed commits go straight to main in personal repositories) - or show the current mode. Use for "/mode", "switch to native", "fast mode", "back to classic".
+description: Switch how ml-setup sets up Claude Code - classic (the setup's rules, hooks, StateM, task-pane and bg-watch) native (Claude Code's own plan mode, /code-review and permissions, with task-pane) or fast (native without pull requests, small reviewed commits go straight to main in personal repositories) - or show the current mode. Use for "/mode", "switch to native", "fast mode", "back to classic".
 argument-hint: [classic|native|fast]
 allowed-tools: Bash({{setup_command}} *)
 ---

@@ -3,6 +3,7 @@
 Without arguments it is a PreToolUse hook for Claude Code and Codex. A `git push` to main, master or the remote's
 default branch passes only when:
 - the push stands alone and sends HEAD (the hook sees the repository as it is before the line runs);
+- it goes where the main branch was fetched from: the commits are counted from there;
 - the repository is the person's: on github.com, owned by their account or by an organization they administer, or
   exempt in review_gate's terms (`direct_push_repos`, the topic agent-direct-push). Any other takes code through a PR;
 - every commit that goes out changes at most MAX_LINES lines or says why not in a `Large-Commit: <reason>` line;
@@ -20,6 +21,7 @@ needs another.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -37,7 +39,7 @@ from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
 from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ShellCommand, posix_spelling, run, run_tree  # noqa: E402
 from review_evidence import EvidenceError, Repository, gate_dir  # noqa: E402
-from review_gate import DEADLINE, UNRESOLVED_PUSH, ProtectedBranches, command_of, deny, git_arguments, protected_push, repository_slug, within  # noqa: E402
+from review_gate import DEADLINE, UNRESOLVED_PUSH, ProtectedBranches, command_of, deny, git_arguments, matches_branch, protected_push, push_positional, push_switches, repository_slug, unresolved, within  # noqa: E402
 
 MAX_LINES = 500  # added and removed in one commit, all files together
 REASON = re.compile(r"^Large-Commit:[ \t]*\S", re.MULTILINE)
@@ -105,7 +107,9 @@ class Outgoing:
         return found
 
     def digest(self) -> str:
-        return self.repository.patch(self.base).digest()
+        """Over documents too, unlike PatchSet.digest: rules and skills are documents, and they go out unread otherwise."""
+        patch = self.repository.patch(self.base)
+        return hashlib.sha256("".join(patch.parts + patch.doc_parts).encode()).hexdigest()
 
 
 class ReviewRecord:
@@ -132,6 +136,19 @@ class Ownership:
         self.protected = protected
 
     @staticmethod
+    def _urls(directory: Path, remote: str, *options: str) -> list[str]:
+        listed = run(["git", "remote", "get-url", *options, "--all", remote], directory, 20)
+        return listed.stdout.splitlines() if listed.returncode == 0 else []
+
+    def elsewhere(self, directory: Path, remote: str) -> list[str]:
+        """The addresses a push goes to that are not the repository the remote is fetched from."""
+        def repository(url: str) -> tuple:
+            slug = repository_slug(url)
+            return (slug.lower(), self.protected.on_github(url)) if slug else (url, False)
+        fetched = {repository(url) for url in self._urls(directory, remote)[:1]}
+        return [url for url in self._urls(directory, remote, "--push") if repository(url) not in fetched]
+
+    @staticmethod
     def _ask(path: str, field: str) -> str | None:
         """The field of GitHub's answer, "" when GitHub says there is no such thing for this account."""
         result = run(["gh", "api", "--hostname", "github.com", path, "-q", field], Path.home(), 10)
@@ -147,8 +164,7 @@ class Ownership:
         return self._ask(f"user/memberships/orgs/{owner}", '.state + " " + .role') == "active admin"
 
     def personal(self, directory: Path, remote: str) -> bool:
-        listed = run(["git", "remote", "get-url", "--push", "--all", remote], directory, 20)
-        urls = listed.stdout.split() if listed.returncode == 0 else []
+        urls = self._urls(directory, remote, "--push")
         if not urls:
             return False
         slugs = [repository_slug(url) for url in urls]
@@ -187,11 +203,27 @@ class Push:
         return None if own_refspec or len(configured) != 1 or configured[0] == "*" else cls(directory, remote, "HEAD")
 
 
+def deletes_main(command: str, cwd: Path, protected: ProtectedBranches) -> bool:
+    """`git push origin --delete main`: no ref is written, so protected_push does not see it."""
+    for words, directory in ShellCommand(command).launched(cwd, {"git"}):
+        subcommand, arguments, directory = git_arguments(words, directory)
+        if subcommand != "push" or not any(word.startswith("--de") or re.match(r"-[a-z]*d", word) for word in push_switches(arguments)):
+            continue
+        remote, *names = push_positional(arguments) or [""]
+        if any(unresolved(name) or any(matches_branch(name, main) for main in protected.names(directory, remote)) for name in names):
+            return True
+    return False
+
+
 def problems(push: Push, branch: str, protected: ProtectedBranches) -> list[str]:
     """Everything that stops the push, at once: each answer costs the agent a round."""
     outgoing = Outgoing(push.directory, push.remote, branch)
     if not outgoing.sends_head(push.source):
         return [tr("push отправляет не текущий HEAD, а проверяется он: переключись на ветку {source}", source=push.source)]
+    elsewhere = Ownership(protected).elsewhere(push.directory, push.remote)
+    if elsewhere:
+        return [tr("{remote} отправляет не туда, откуда скачан ({urls}): каких коммитов там нет, неизвестно. Отправь через PR",
+                   remote=push.remote, urls=", ".join(elsewhere))]
     commits = outgoing.commits()
     if not commits:
         return []
@@ -219,6 +251,8 @@ def decide(payload: dict, protected: ProtectedBranches | None = None) -> dict | 
         return None
     cwd = Path(str(tool_input.get("workdir") or payload.get("cwd") or os.getcwd()))
     try:
+        if deletes_main(command, cwd, NotOwned()):
+            return deny(tr("Push остановлен: агент не удаляет основную ветку."))
         branch = protected_push(command, cwd, NotOwned())
         if not branch:
             return None
@@ -277,6 +311,7 @@ def review(directory: Path) -> int:
         return 2
     print(report)
     if BLOCKER.search(report):
+        ReviewRecord(digest).path.unlink(missing_ok=True)  # an earlier review of the same diff saw less
         print(tr("\nЕсть P0–P1: отметки о ревью нет. Сверь их с кодом, подтвержденные исправь, проведи второй круг /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\""))
         return 1
     ReviewRecord(digest).write(head, "codex")

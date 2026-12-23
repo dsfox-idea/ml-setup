@@ -11,6 +11,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -654,6 +655,24 @@ class ModeRulesTest(HermeticTest):
                     own = (REPOSITORY / "layers/core/rules" / f"{prefix}-fast{suffix}").read_text(encoding="utf-8").strip()
                     self.assertIn(own, fast)
                     self.assertEqual(fast.replace("\n" + own, ""), stack.rules_text(renderer, agent, "native"))
+
+    def test_a_layer_with_native_rules_only_keeps_them_in_fast(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "rules").mkdir()
+            for name, text in (("team.md", "T1.\n{{mode_rules}}"), ("mode-classic.md", "classic"), ("mode-native.md", "native")):
+                (folder / "rules" / name).write_text(text, encoding="utf-8")
+            (folder / "layer.json").write_text(json.dumps({"name": "team", "rules": "rules/team.md"}), encoding="utf-8")
+            stack = LayerStack([Layer.load(folder)], "ru")
+            self.assertEqual(stack.rules_text(stack.renderer({}, {}), "claude", "fast"), "T1.\nnative\n")
+
+    def test_the_header_of_a_skill_is_plain_yaml(self):
+        """An unquoted value with ": " or " #" in it is no YAML: the agent would not load the skill."""
+        for path in (REPOSITORY / "layers").glob("*/skills/*/SKILL.md"):
+            for line in path.read_text(encoding="utf-8").split("---")[1].strip().splitlines():
+                key, _, value = line.partition(": ")
+                with self.subTest(skill=path.parent.name, key=key):
+                    self.assertFalse(value[:1] not in ('"', "'", "") and re.search(r": | #", value), value)
 
     def test_the_fast_rules_name_the_limit_and_the_commands_of_the_hook(self):
         for name in ("mode-fast", "codex-fast"):

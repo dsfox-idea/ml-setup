@@ -480,22 +480,31 @@ def pushed_remote(arguments: list[str]) -> str | None:
     return None
 
 
+def without_option_values(arguments: list[str]) -> list[str]:
+    """`-o --dry-run origin` -> [`-o`, `origin`]: the value of an option is neither a switch nor a ref."""
+    kept, index = [], 0
+    while index < len(arguments):
+        kept.append(arguments[index])
+        index += 2 if arguments[index] in PUSH_OPTIONS_WITH_VALUE else 1
+    return kept
+
+
+def push_switches(arguments: list[str]) -> list[str]:
+    return [word for word in without_option_values(arguments) if word.startswith("-")]
+
+
+def push_positional(arguments: list[str]) -> list[str]:
+    return [word for word in without_option_values(arguments) if not word.startswith("-")]
+
+
 def push_targets(arguments: list[str]) -> list:
     """Destinations a `git push` writes to, as refspec patterns; None is the checked-out branch."""
-    words = set(arguments)
+    words = set(push_switches(arguments))
     if words & {"--dry-run", "-n", "--delete", "-d"}:
         return []
     if words & {"--all", "--mirror", "--branches"}:
         return [ALL_BRANCHES]
-    positional, index = [], 0
-    while index < len(arguments):
-        word = arguments[index]
-        if word in PUSH_OPTIONS_WITH_VALUE:
-            index += 2
-            continue
-        if not word.startswith("-"):
-            positional.append(word)
-        index += 1
+    positional = push_positional(arguments)
     refspecs = positional[1:]
     if not refspecs:
         return [] if "--tags" in words else [CONFIGURED]

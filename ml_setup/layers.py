@@ -272,7 +272,7 @@ class LayerStack:
     def rules_text(self, renderer: Renderer, agent: str, mode: str = "classic") -> str:
         """The rules of `agent`. A rules file with the {{mode_rules}} slot gets its layer's rules/mode-<mode>.md
         there before rendering. The core layer uses codex-<mode>.md for Codex. The fast mode is the native rules and
-        what differs from them (<prefix>-fast.md)."""
+        what differs from them (<prefix>-fast.md), when the layer has that."""
         parts = []
         for layer in self.layers:
             relative = layer.rules.get(agent)
@@ -283,7 +283,8 @@ class LayerStack:
                     prefix = "codex" if agent == "codex" and layer.name == "core" else "mode"
                     files = [layer.root / layer.localized(f"rules/{prefix}-{name}.md", self.language)
                              for name in (("native", "fast") if mode == "fast" else (mode,))]
-                    text = text.replace(MODE_SLOT, "\n".join(file.read_text(encoding="utf-8").strip() for file in files))
+                    text = text.replace(MODE_SLOT, "\n".join(file.read_text(encoding="utf-8").strip() for file in files
+                                                       if not file.name.startswith(f"{prefix}-fast.") or file.is_file()))
                 parts.append(renderer.render(text, f"{layer.name}/{relative}").strip())
         return "\n\n".join(parts) + "\n"
 

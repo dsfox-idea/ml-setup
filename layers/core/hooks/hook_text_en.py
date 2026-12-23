@@ -312,6 +312,9 @@ ENGLISH = {
         "the push does not send the current HEAD, which is what gets checked: switch to the branch {source}",
     "репозиторий не личный: код попадает в {branch} через рабочую ветку и PR, как в режиме native":
         "the repository is not the person's own: code reaches {branch} through a working branch and a PR, as in the native mode",
+    "{remote} отправляет не туда, откуда скачан ({urls}): каких коммитов там нет, неизвестно. Отправь через PR":
+        "{remote} pushes to another place than it is fetched from ({urls}): which commits are missing there is unknown. Publish through a PR",
+    "Push остановлен: агент не удаляет основную ветку.": "Push stopped: the agent does not delete the main branch.",
     "среди коммитов есть слияние ({commits}): сделай git pull --rebase":
         "there is a merge among the commits ({commits}): run git pull --rebase",
     "в коммите {sha} «{subject}» {lines} строк, можно до {limit}: раздели его по смыслу, а если нельзя, добавь в сообщение строку Large-Commit: <причина>":

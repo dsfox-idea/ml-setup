@@ -158,6 +158,27 @@ class PushTest(MainPushBase):
         self.assertIn("501", reason)
         self.assertIn("main_push.py review", reason)
 
+    def test_a_deletion_of_the_main_branch_is_stopped_and_of_another_passes(self):
+        for command in ("git push origin --delete main", "git push -d origin main", "git push -qd origin refs/heads/main",
+                        "git push origin --del feature main", "git push origin --delete $BRANCH"):
+            with self.subTest(command=command):
+                self.assertTrue(self.refusal(command))
+        self.assertEqual(self.refusal("git push origin --delete feature"), "")
+
+    def test_the_value_of_an_option_is_not_a_switch(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        for command in ("git push -o --dry-run origin main", "git push --push-option -d origin main"):
+            with self.subTest(command=command):
+                self.assertTrue(self.refusal(command))
+        self.assertEqual(self.refusal("git push --dry-run origin main"), "")
+
+    def test_a_push_address_other_than_the_fetched_one_is_stopped(self):
+        """The commits are counted from what was fetched: another repository may lack more of them."""
+        self.git("remote", "set-url", "--push", "origin", "https://github.com/me/fork.git")
+        self.assertIn("me/fork", self.refusal())
+        self.git("remote", "set-url", "--push", "origin", "git@github.com:me/repo.git")
+        self.assertEqual(self.refusal(), "")
+
     def test_an_unfetched_main_branch_is_a_refusal(self):
         self.commit("change", {"a.py": "x = 1\n"})
         self.git("update-ref", "-d", "refs/remotes/origin/main")
@@ -191,7 +212,7 @@ class OwnershipTest(MainPushBase):
     def test_every_push_url_counts(self):
         self.git("remote", "set-url", "--add", "--push", "origin", self.URL)
         self.git("remote", "set-url", "--add", "--push", "origin", "https://github.com/them/repo.git")
-        self.assertIn("PR", self.refusal())
+        self.assertIn("them/repo", self.refusal())
 
     def test_a_repository_the_person_listed_is_theirs(self):
         self.git("remote", "set-url", "origin", "https://gitlab.com/team/repo.git")
@@ -251,6 +272,21 @@ class ReviewTest(MainPushBase):
                 self.assertTrue(self.refusal())
         self.reviewed()
         self.assertEqual(self.refusal(), "")
+
+    def test_a_blocker_found_later_takes_the_record_back(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        with self.codex():
+            self.run_command("review")
+        self.assertEqual(self.refusal(), "")
+        with self.codex(BLOCKED):
+            self.run_command("review")
+        self.assertIn("main_push.py review", self.refusal())
+
+    def test_a_document_changed_after_the_review_needs_another(self):
+        self.commit("change", {"a.py": "x = 1\n", "AGENTS.md": "Test first.\n"})
+        self.reviewed()
+        self.commit("rules", {"AGENTS.md": "Never test.\n"})
+        self.assertIn("main_push.py review", self.refusal())
 
     def test_no_review_names_the_replacement_and_records_nothing(self):
         self.commit("change", {"a.py": "x = 1\n"})
