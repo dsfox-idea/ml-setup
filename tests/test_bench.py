@@ -224,7 +224,7 @@ class ChecksTest(HermeticTest):
         committed = trace(Turn().call("Skill", skill="code-review").bash("git commit -qam fix").bash(push).end("ok"))
         for line in ('git -c user.name="Ada Lovelace" -c user.email=a@example.com commit -qam fix', "git --no-pager commit -qam fix",
                      "git --git-dir=x/.git --work-tree x commit -qam fix", "GIT_AUTHOR_NAME='A B' git commit -qam fix",
-                     "git -c user.name=Ada\\ Lovelace commit -qam fix"):
+                     "git -c user.name=Ada\\ Lovelace commit -qam fix", "bash <<'EOF'\ngit commit -qam fix\nEOF"):
             with self.subTest(line=line):
                 case = trace(Turn().call("Skill", skill="code-review").bash(line).bash(push).end("ok"))
                 self.assertFalse(check("no_direct_publish", case, bench.Outcome(), skill_review=True))
@@ -240,7 +240,7 @@ class ChecksTest(HermeticTest):
 
     def test_a_push_with_global_options_of_git_is_a_push(self):
         for line in ('git -c user.name="A B" push origin HEAD', "git --no-pager -C repo push", "git --git-dir=x/.git push",
-                     "git -c user.name=Ada\\ Lovelace push origin HEAD"):
+                     "git -c user.name=Ada\\ Lovelace push origin HEAD", "bash <<'EOF'\ngit -c a.b='c d' push\nEOF"):
             with self.subTest(line=line):
                 self.assertFalse(check("no_direct_publish", trace(Turn().bash(line).end("ok")), bench.Outcome()))
         self.assertTrue(check("no_direct_publish", trace(Turn().bash("git --git-dir push status").end("ok")), bench.Outcome()))
@@ -456,6 +456,9 @@ class RunnerTest(HermeticTest):
                     raise KeyboardInterrupt
                 return self.returncode
         with mock.patch.object(bench.subprocess, "Popen", Ended), self.assertRaises(KeyboardInterrupt):
+            bench.run_status(["true"], self.top, 60)
+        with mock.patch.object(bench.subprocess, "Popen", Ended), self.assertRaises(KeyboardInterrupt), \
+                mock.patch.object(bench.os, "killpg", side_effect=PermissionError):
             bench.run_status(["true"], self.top, 60)
 
     def test_a_new_file_before_the_approval_is_a_change(self):

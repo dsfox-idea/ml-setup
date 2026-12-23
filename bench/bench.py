@@ -78,9 +78,11 @@ class Call:
         return str(self.input.get("command", "")) if self.name in SHELL_TOOLS else ""
 
     def runs_git(self, subcommand: str) -> bool:
-        """Whether the line runs `git <subcommand>`, whatever options of git stand between them."""
-        line = ShellCommand(posix_spelling(self.name, self.command))
-        return any(after_global_options(words)[:1] == [subcommand] for words, _directory in line.launched(Path("."), {"git"}))
+        """Whether the line runs `git <subcommand>`, whatever options of git stand between them; also from a heredoc
+        fed to a shell, whose lines Shell.commands keeps."""
+        return any(after_global_options(words)[:1] == [subcommand]
+                   for text in (self.command, *Shell.commands(self.command))
+                   for words, _directory in ShellCommand(posix_spelling(self.name, text)).launched(Path("."), {"git"}))
 
     @property
     def text(self) -> str:
@@ -466,7 +468,7 @@ def run_status(command: list[str], cwd: Path, seconds: float) -> str:
         if os.name == "nt":  # no process groups or SIGKILL there: taskkill ends the tree
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, timeout=60)
         else:
-            with contextlib.suppress(ProcessLookupError):  # it ended by itself: the interrupt goes on, not this error
+            with contextlib.suppress(ProcessLookupError, PermissionError):  # it ended by itself (EPERM on macOS until collected)
                 os.killpg(process.pid, signal.SIGKILL)
         process.wait()
         if not isinstance(error, subprocess.TimeoutExpired):
