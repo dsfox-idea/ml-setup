@@ -320,8 +320,10 @@ ENGLISH = {
         "git ls-remote did not say which branch of {remote} is the default one",
     "Push остановлен: в этой же строке меняются настройки git, и проверка не видит, куда он уйдет. Запусти его отдельной командой.":
         "Push stopped: the same line changes git settings, and the check does not see where it will go. Run it as a separate command.",
-    "Push остановлен: адрес {remote} подставит оболочка, и проверка его не видит. Напиши его прямо в команде.":
-        "Push stopped: the shell will fill in the address {remote}, and the check does not see it. Write it in the command itself.",
+    "Push остановлен: назови в нем репозиторий по имени из git remote. Адрес, переменную и remote, которого еще нет, проверка не принимает.":
+        "Push stopped: name the repository in it as git remote does. The check does not take an address, a variable or a remote that is not there yet.",
+    "Push остановлен: перед push может стоять только -C. С другими параметрами git читает не те настройки, которые видит проверка.":
+        "Push stopped: only -C may stand before push. With other options git reads other settings than the check sees.",
     "git ls-remote не ответил, где сейчас {branch}":
         "git ls-remote did not say where {branch} is now",
     "Запись кода или веток через `gh api` остановлена: код попадает в репозиторий через git push.":
@@ -335,8 +337,8 @@ ENGLISH = {
         "the commit {sha} \"{subject}\" changes {lines} lines, at most {limit} are allowed: split it by meaning, or, if it cannot be split, add the line Large-Commit: <reason> to its message",
     "для этих изменений нет ревью: python3 ~/.claude/hooks/main_push.py review --to {target}":
         "these changes have no review: python3 ~/.claude/hooks/main_push.py review --to {target}",
-    "Push остановлен: параметр {option} проверке неизвестен. Напиши его полностью или убери.":
-        "Push stopped: the check does not know the option {option}. Write it in full or leave it out.",
+    "Push остановлен: параметр {option} проверка не принимает. Напиши его полностью или убери.":
+        "Push stopped: the check does not take the option {option}. Write it in full or drop it.",
     "push в основную ветку запускай отдельной командой без других программ и лишних параметров: git push или git push origin HEAD:<ветка>":
         "run a push to the main branch as a command of its own, without other programs or extra options: git push or git push origin HEAD:<branch>",
     "проверка не удалась: {error}": "the check failed: {error}",

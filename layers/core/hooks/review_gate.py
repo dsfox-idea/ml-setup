@@ -721,7 +721,7 @@ class GhApiCall:
     """A `gh api` call that merges a pull request or writes code or refs around a pull request."""
 
     MERGE_PATHS = re.compile(r"pulls/[^/\s]+/merge\b")
-    WRITE_PATHS = re.compile(r"(?:^|/)(?:merges|git/refs(?:/|$)|contents/)")
+    WRITE_PATHS = re.compile(r"(?:^|/)(?:merges|merge-upstream|git/refs(?:/|$)|contents/)")
     MERGE_MUTATIONS = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b")
     WRITE_MUTATIONS = re.compile(r"\b(?:mergeBranch|createCommitOnBranch|updateRefs?|createRef|deleteRef)\b")
     FIELD_OPTIONS = {"-f", "-F", "--field", "--raw-field", "--input"}
@@ -849,6 +849,8 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
                 index += 1
             if rest[index:index + 1] in (["create"], ["new"], ["ready"], ["merge"]):  # `new` is gh's alias of create
                 found.append(({"new": "create"}.get(rest[index], rest[index]), None, default_host, directory))
+        elif plain[1:3] == ["repo", "sync"] and any(not word.startswith("-") for word in plain[3:]):
+            found.append(("write", None, default_host, directory))  # with a repository it writes the branch on GitHub
         elif words[1:2] == ["api"]:
             call = GhApiCall(words)
             action = call.action()

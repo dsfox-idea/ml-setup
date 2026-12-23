@@ -43,14 +43,15 @@ from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
 from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ShellCommand, posix_spelling, program_name, run, run_tree  # noqa: E402
 from review_evidence import EvidenceError, Repository, gate_dir  # noqa: E402
-from review_gate import DEADLINE, DIRECT_PUSH_TOPIC, PUSH_OPTIONS_WITH_VALUE, UNRESOLVED_PUSH, ProtectedBranches, command_of, deny, gh_actions, git_arguments, matches_branch, overrides_destination, protected_push, push_positional, push_switches, repository_slug, unresolved, within  # noqa: E402
+from review_gate import DEADLINE, DIRECT_PUSH_TOPIC, PUSH_OPTIONS_WITH_VALUE, UNRESOLVED_PUSH, ProtectedBranches, command_of, deny, gh_actions, git_arguments, matches_branch, protected_push, push_positional, push_switches, repository_slug, unresolved, within  # noqa: E402
 
 MAX_LINES = 500  # added and removed in one commit, all files together
 REASON = re.compile(r"^Large-Commit:[ \t]*\S", re.MULTILINE)
 # What may accompany a push to the main branch; --no-verify, --force, --all and the like may not.
 PUSH_OPTIONS = {"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--progress", "--porcelain"}
-# The others git push has. The value of an option that is not known here would be taken for the remote or a branch.
-OTHER_OPTIONS = PUSH_OPTIONS_WITH_VALUE | {
+# The others an agent may use. The value of an option that is not known here would be taken for the remote or a branch;
+# --repo names another remote, and --receive-pack a program to run there.
+OTHER_OPTIONS = (PUSH_OPTIONS_WITH_VALUE - {"--repo", "--receive-pack", "--exec"}) | {
     "--all", "--branches", "--mirror", "--tags", "--follow-tags", "--no-follow-tags", "--delete", "-d", "--prune", "--dry-run", "-n",
     "--force", "-f", "--force-with-lease", "--force-if-includes", "--atomic", "--no-atomic", "--thin", "--no-thin", "--signed", "--no-signed",
     "--verify", "--no-verify", "--no-recurse-submodules", "--no-progress", "-4", "--ipv4", "-6", "--ipv6"}
@@ -83,10 +84,9 @@ class NotOwned(ProtectedBranches):
         """The default branch is asked of the addresses of the push: this copy may know none, or an old one."""
         key = (str(directory), remote)
         if key not in self._defaults:
-            answers = [ls_remote(self, directory, "--symref", "--", url, "HEAD")
-                       for url in self._addresses(directory, remote) or ([remote] if repository_slug(remote) and not unresolved(remote) else [])]
+            answers = [ls_remote(self, directory, "--symref", "--", url, "HEAD") for url in self._addresses(directory, remote)]
             if any(answer.returncode for answer in answers):
-                raise EvidenceError(tr("git ls-remote не ответил, какая ветка в {remote} основная", remote=remote if self._addresses(directory, remote) else "URL"))
+                raise EvidenceError(tr("git ls-remote не ответил, какая ветка в {remote} основная", remote=remote))
             self._defaults[key] = {name for answer in answers for name in re.findall(r"^ref: refs/heads/(\S+)\tHEAD$", answer.stdout, re.MULTILINE)}
         return super().names(directory, remote) | self._defaults[key]
 
@@ -254,9 +254,8 @@ class Push:
             return None
         words, directory = programs[position]
         subcommand, arguments, directory = git_arguments(words, directory)
-        options = words[1:words.index("push")] if subcommand == "push" else ["?"]
-        if options[::2] != ["-C"] * (len(options) // 2) or len(options) % 2:
-            return None  # -c, --git-dir: another configuration than the one checked here
+        if subcommand != "push":
+            return None
         positional = [word for word in arguments if not word.startswith("-")]
         if any(word not in PUSH_OPTIONS for word in arguments if word.startswith("-")) or len(positional) > 2:
             return None
@@ -270,7 +269,8 @@ class Push:
 
 
 def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | None:
-    """What no review makes acceptable."""
+    """What no review makes acceptable, and a push of any form but the plain one: where it goes is told by git's rules,
+    and this check follows only the simple ones."""
     actions = {action for action, _slug, _host, _directory in gh_actions(command, cwd)}
     if "topic" in actions:
         return tr("Темы репозитория добавляет только человек: тема {direct_push_topic} разрешает агентам пушить прямо в main, и ее нельзя отличить по тексту команды. Попроси человека добавить тему самому.", direct_push_topic=DIRECT_PUSH_TOPIC)
@@ -288,14 +288,17 @@ def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | No
             continue
         if changed:
             return tr("Push остановлен: в этой же строке меняются настройки git, и проверка не видит, куда он уйдет. Запусти его отдельной командой.")
+        options = words[1:len(words) - len(arguments) - 1]
+        if len(options) % 2 or set(options[::2]) - {"-C"}:
+            return tr("Push остановлен: перед push может стоять только -C. С другими параметрами git читает не те настройки, которые видит проверка.")
         switches = push_switches(arguments)
-        unknown = [word for word in switches if not (word in PUSH_OPTIONS | OTHER_OPTIONS or "=" in word if word.startswith("--")
+        unknown = [word for word in switches if not (word.partition("=")[0] in PUSH_OPTIONS | OTHER_OPTIONS if word.startswith("--")
                                                      else re.fullmatch(r"-[vqndfu46]+|-o.*", word))]
         if unknown:
-            return tr("Push остановлен: параметр {option} проверке неизвестен. Напиши его полностью или убери.", option=unknown[0])
+            return tr("Push остановлен: параметр {option} проверка не принимает. Напиши его полностью или убери.", option=unknown[0])
         remote, *named = push_positional(arguments) or [protected.push_remote(directory, protected.current(directory)) or ""]
-        if unresolved(remote):
-            return tr("Push остановлен: адрес {remote} подставит оболочка, и проверка его не видит. Напиши его прямо в команде.", remote=remote)
+        if remote not in (protected._git(directory, ["remote"]) or "").split():
+            return tr("Push остановлен: назови в нем репозиторий по имени из git remote. Адрес, переменную и remote, которого еще нет, проверка не принимает.")
         flags = "".join(word[1:] for word in switches if not word.startswith(("--", "-o")))
         configured = protected._config(directory, f"remote.{remote}.push", "--get-all")
         refs = named or configured
@@ -308,8 +311,7 @@ def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | No
             continue
         # With these settings git sends `feature` to the branch they name, not to feature.
         short = [ref for ref in named if ":" not in ref and not ref.startswith("refs/tags/")]
-        if short and (configured or protected._config(directory, "push.default")[:1] in (["upstream"], ["tracking"])
-                      or overrides_destination(words[:words.index("push")])):
+        if short and (configured or protected._config(directory, "push.default")[:1] in (["upstream"], ["tracking"])):
             return tr("Push остановлен: настройки git могут отправить {ref} в другую ветку. Назови ее в команде: {ref}:<ветка>", ref=short[0])
     return None
 

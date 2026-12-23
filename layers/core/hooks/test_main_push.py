@@ -165,9 +165,17 @@ class PushTest(MainPushBase):
                         "git branch -u origin/main && git push", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=upstream git push origin feature"):
             with self.subTest(command=command):
                 self.assertIn("отдельной командой", self.refusal(command))
-        for command in ('git push "$REMOTE" HEAD:develop', "git push $REMOTE --delete develop"):
+        for command in ('git push "$REMOTE" HEAD:develop', "git push $REMOTE --delete develop", "git push ../repo.git HEAD:develop",
+                        "git push https://github.com/me/repo.git HEAD:develop", "git push second HEAD:develop"):
             with self.subTest(command=command):
-                self.assertIn("$REMOTE", self.refusal(command))
+                self.assertIn("git remote", self.refusal(command))
+        for command in ("git push --repo second", "git push --repo=second", "git push --receive-pack=x origin feature"):
+            with self.subTest(command=command):
+                self.assertIn("параметр --re", self.refusal(command))
+        for command in ("git -c remote.origin.url=../x push origin feature", "git --git-dir=/x/.git push origin feature", "git -c push.default=upstream push"):
+            with self.subTest(command=command):
+                self.assertIn("только -C", self.refusal(command))
+        self.assertEqual(self.refusal(f"git -C {self.repo.as_posix()} push origin feature"), "")
         self.assertEqual(self.refusal("git commit --allow-empty -m x && git push -u origin feature && git config --list"), "")
 
     def test_a_forced_push_by_the_settings_is_seen(self):
@@ -194,7 +202,8 @@ class PushTest(MainPushBase):
 
     def test_writing_through_the_api_is_no_way_around_the_push(self):
         for command in ("gh api -X PUT repos/me/repo/contents/f -f branch=main -f content=eA== -f message=m",
-                        "gh api -X PATCH repos/me/repo/git/refs/heads/main -f sha=1",
+                        "gh api -X PATCH repos/me/repo/git/refs/heads/main -f sha=1", "gh repo sync me/repo -b main",
+                        "gh api --method POST repos/me/repo/merge-upstream -f branch=main",
                         "gh api graphql -f query='mutation { deleteRef(input: {refId: \"x\"}) { clientMutationId } }'"):
             with self.subTest(command=command):
                 self.assertIn("gh api", self.refusal(command))
@@ -202,7 +211,7 @@ class PushTest(MainPushBase):
         for command in ("gh repo edit --add-topic agent-direct-push", 'gh repo edit --add-topic "$TOPIC"', 'gh repo "$ACTION" me/repo x'):
             with self.subTest(command=command):
                 self.assertIn("agent-direct-push", self.refusal(command))
-        for command in ("gh api repos/me/repo/contents/f", "gh issue create --title x", "gh pr merge 5 --squash"):
+        for command in ("gh api repos/me/repo/contents/f", "gh issue create --title x", "gh pr merge 5 --squash", "gh repo sync"):
             with self.subTest(command=command):
                 self.assertEqual(self.refusal(command), "")
 
