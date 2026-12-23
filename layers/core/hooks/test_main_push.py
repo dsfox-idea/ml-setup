@@ -43,11 +43,12 @@ class MainPushBase(HermeticTest):
     def network(self) -> None:
         """Every address has the main branch where this copy last saw it, and GitHub names me as the account."""
         self.enterContext(mock.patch.object(main_push.NotOwned, "remote_has_branches", lambda *_: True))
+        self.enterContext(mock.patch.object(main_push, "ls_remote", lambda *_: subprocess.CompletedProcess([], 0, "", "")))
         self.enterContext(mock.patch.object(main_push.Ownership, "_published", lambda _self, _directory, _url, branch:
                                             self.git("rev-parse", f"origin/{branch}")))
         self.answers = {"user": "me", "repos/me/repo": "me"}
         self.enterContext(mock.patch.object(main_push.Ownership, "_ask", staticmethod(self.github)))
-        self.enterContext(mock.patch.object(main_push.ProtectedBranches, "exempt", lambda *_: False))
+        self.enterContext(mock.patch.object(main_push.ProtectedBranches, "exempt_slug", lambda *_: False))
 
     def github(self, path: str, _field: str) -> str:
         answer = self.answers.get(path, "")
@@ -161,13 +162,26 @@ class PushTest(MainPushBase):
         for command in ("git push", "git push origin"):
             with self.subTest(command=command):
                 self.assertIn("принудительная", self.refusal(command))
-        self.assertEqual(self.refusal("git push origin feature"), "")
+        self.assertEqual(self.refusal("git push origin feature:feature"), "")
         self.git("config", "remote.origin.push", "refs/heads/feature:refs/heads/feature")
         self.assertEqual(self.refusal(), "")
 
+    def test_a_branch_the_settings_send_elsewhere_is_named_in_full(self):
+        """git push origin feature goes to main with remote.origin.push = feature:main, or with an upstream of main."""
+        for key, value in (("remote.origin.push", "refs/heads/feature:refs/heads/main"), ("push.default", "upstream")):
+            with self.subTest(key=key):
+                self.git("config", key, value)
+                self.assertIn("feature:<ветка>", self.refusal("git push origin feature"))
+                self.assertEqual(self.refusal("git push origin feature:feature"), "")
+                self.assertEqual(self.refusal("git push origin --delete feature"), "")
+                self.git("config", "--unset", key)
+        self.assertTrue(self.refusal("git -c push.default=upstream push origin feature"))
+        self.assertEqual(self.refusal("git push origin feature"), "")
+
     def test_writing_through_the_api_is_no_way_around_the_push(self):
         for command in ("gh api -X PUT repos/me/repo/contents/f -f branch=main -f content=eA== -f message=m",
-                        "gh api -X PATCH repos/me/repo/git/refs/heads/main -f sha=1"):
+                        "gh api -X PATCH repos/me/repo/git/refs/heads/main -f sha=1",
+                        "gh api graphql -f query='mutation { deleteRef(input: {refId: \"x\"}) { clientMutationId } }'"):
             with self.subTest(command=command):
                 self.assertIn("gh api", self.refusal(command))
         self.assertTrue(self.refusal('gh api -X PUT "$path"'))
@@ -284,8 +298,15 @@ class OwnershipTest(MainPushBase):
 
     def test_a_repository_the_person_listed_is_theirs(self):
         self.git("remote", "set-url", "origin", "https://gitlab.com/team/repo.git")
-        with mock.patch.object(main_push.ProtectedBranches, "exempt", lambda *_: True):
+        with mock.patch.object(main_push.ProtectedBranches, "exempt_slug", lambda *_: True):
             self.assertEqual(self.refusal(), "")
+
+    def test_each_address_may_be_the_persons_for_its_own_reason(self):
+        self.git("remote", "set-url", "--add", "--push", "origin", self.URL)
+        self.git("remote", "set-url", "--add", "--push", "origin", "https://gitlab.com/team/repo.git")
+        with mock.patch.object(main_push.ProtectedBranches, "exempt_slug", lambda _self, slug, *_: slug == "team/repo"):
+            self.assertEqual(self.refusal(), "")
+        self.assertIn("PR", self.refusal())
 
     def test_a_listed_repository_needs_no_answer_of_github(self):
         folder = hook_config.config_dir()
@@ -338,6 +359,16 @@ class DestinationTest(MainPushBase):
         self.git("remote", "set-url", "--push", "origin", self.other)
         self.commit("change", {"a.py": "x = 1\n"})
         self.assertIn("main_push.py review", self.refusal())
+
+    def test_the_default_branch_is_the_one_of_the_address(self):
+        """`git remote add` and `git fetch` leave no local record of it, and it may be renamed later."""
+        self.git("push", "-q", self.server, "main:develop")
+        self.assertEqual(self.refusal("git push origin HEAD:develop"), "")
+        self.git("-C", self.server, "symbolic-ref", "HEAD", "refs/heads/develop")
+        for command in ("git push origin HEAD:develop", f"git push {self.server} HEAD:develop", "git push origin --delete develop"):
+            with self.subTest(command=command):
+                self.assertTrue(self.refusal(command))
+        self.assertEqual(self.refusal("git push origin HEAD:feature"), "")
 
     def test_an_address_that_does_not_answer_is_a_refusal(self):
         self.git("remote", "set-url", "origin", (self.test_home / "gone.git").as_posix())
@@ -481,8 +512,8 @@ class ReviewTest(MainPushBase):
 
 
 class HookEntryTest(MainPushBase):
-    def answer(self) -> str:
-        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push"}, "cwd": str(self.repo)})
+    def answer(self, **more: str) -> str:
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push"}, "cwd": str(self.repo), **more})
         output = io.StringIO()
         with mock.patch.object(sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(output):
             self.assertEqual(main_push.main([]), 0)
@@ -492,6 +523,10 @@ class HookEntryTest(MainPushBase):
         self.assertEqual(self.answer(), "", "nothing to send")
         self.commit("change", {"a.py": "x = 1\n"})
         self.assertEqual(json.loads(self.answer())["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_long_call_is_read_whole(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.assertIn("deny", self.answer(transcript="x" * 1_100_000))
 
     def test_a_check_past_its_time_stops_the_command(self):
         with mock.patch.object(main_push, "within", return_value=(False, None)):

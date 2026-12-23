@@ -314,6 +314,8 @@ ENGLISH = {
         "the repository is not the person's own: code reaches {branch} through a working branch and a PR, as in the native mode",
     "{branch} там, куда уходит push, стоит не на том коммите, что {target} здесь: сделай git fetch {remote}, а если {remote} отправляет в другой репозиторий, публикуй через PR":
         "{branch} where the push goes is not at the commit {target} is at here: run git fetch {remote}, and if {remote} pushes to another repository, publish through a PR",
+    "Push остановлен: настройки git могут отправить {ref} в другую ветку. Назови ее в команде: {ref}:<ветка>":
+        "Push stopped: the git settings may send {ref} to another branch. Name it in the command: {ref}:<branch>",
     "git ls-remote не ответил, где сейчас {branch}":
         "git ls-remote did not say where {branch} is now",
     "Запись кода или веток через `gh api` остановлена: код попадает в репозиторий через git push.":

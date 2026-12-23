@@ -723,7 +723,7 @@ class GhApiCall:
     MERGE_PATHS = re.compile(r"pulls/[^/\s]+/merge\b")
     WRITE_PATHS = re.compile(r"(?:^|/)(?:merges|git/refs(?:/|$)|contents/)")
     MERGE_MUTATIONS = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b")
-    WRITE_MUTATIONS = re.compile(r"\b(?:mergeBranch|createCommitOnBranch|updateRefs?|createRef)\b")
+    WRITE_MUTATIONS = re.compile(r"\b(?:mergeBranch|createCommitOnBranch|updateRefs?|createRef|deleteRef)\b")
     FIELD_OPTIONS = {"-f", "-F", "--field", "--raw-field", "--input"}
     VALUE_OPTIONS = FIELD_OPTIONS | {"-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template", "-p",
                                      "--preview", "--hostname", "--cache"}

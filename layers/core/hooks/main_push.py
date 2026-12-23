@@ -43,7 +43,7 @@ from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
 from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ShellCommand, posix_spelling, program_name, run, run_tree  # noqa: E402
 from review_evidence import EvidenceError, Repository, gate_dir  # noqa: E402
-from review_gate import DEADLINE, DIRECT_PUSH_TOPIC, PUSH_OPTIONS_WITH_VALUE, UNRESOLVED_PUSH, ProtectedBranches, command_of, deny, gh_actions, git_arguments, matches_branch, protected_push, push_positional, push_switches, repository_slug, unresolved, within  # noqa: E402
+from review_gate import DEADLINE, DIRECT_PUSH_TOPIC, PUSH_OPTIONS_WITH_VALUE, UNRESOLVED_PUSH, ProtectedBranches, command_of, deny, gh_actions, git_arguments, matches_branch, overrides_destination, protected_push, push_positional, push_switches, repository_slug, unresolved, within  # noqa: E402
 
 MAX_LINES = 500  # added and removed in one commit, all files together
 REASON = re.compile(r"^Large-Commit:[ \t]*\S", re.MULTILINE)
@@ -62,16 +62,39 @@ BLOCKER = re.compile(r'\[P[01]\]|"priority"\s*:\s*[01]\b')
 NO_REVIEW = re.compile(r"reviewer failed to output a response|review was interrupted", re.IGNORECASE)
 
 
+def ls_remote(protected: ProtectedBranches, directory: Path, *arguments: str) -> subprocess.CompletedProcess:
+    """An address may name a program to run (`ext::`): only plain protocols are allowed."""
+    return run(["git", "ls-remote", *arguments], directory if directory.is_dir() else Path.home(), 20,
+               env={**os.environ, "GIT_ALLOW_PROTOCOL": protected.allowed_protocols()})
+
+
 class NotOwned(ProtectedBranches):
     """The protected branches with no repository exempt: which ones may be pushed to directly is decided later."""
+
+    def __init__(self):
+        super().__init__()
+        self._defaults: dict[tuple[str, str], set[str]] = {}
+
+    def _addresses(self, directory: Path, remote: str) -> list[str]:
+        listed = self._git(directory, ["remote", "get-url", "--push", "--all", remote])
+        return listed.splitlines() if listed else []
+
+    def names(self, directory: Path, remote: str) -> set[str]:
+        """The default branch is asked of the addresses of the push: this copy may know none, or an old one."""
+        key = (str(directory), remote)
+        if key not in self._defaults:
+            answers = [ls_remote(self, directory, "--symref", "--", url, "HEAD").stdout
+                       for url in self._addresses(directory, remote) or ([remote] if repository_slug(remote) and not unresolved(remote) else [])]
+            self._defaults[key] = {name for answer in answers for name in re.findall(r"^ref: refs/heads/(\S+)\tHEAD$", answer, re.MULTILINE)}
+        return super().names(directory, remote) | self._defaults[key]
 
     def exempt(self, directory: Path, remote_or_url: str) -> bool:
         return False
 
     def remote_has_branches(self, directory: Path, remote: str) -> bool:
         """Only a first push is free, so the addresses that get it are asked: the fetched one may be another."""
-        listed = self._git(directory, ["remote", "get-url", "--push", "--all", remote])
-        return not listed or any(self.url_has_branches(directory, url) for url in listed.splitlines())
+        addresses = self._addresses(directory, remote)
+        return not addresses or any(self.url_has_branches(directory, url) for url in addresses)
 
 
 @dataclass
@@ -169,8 +192,7 @@ class Ownership:
 
     def _published(self, directory: Path, url: str, branch: str) -> str:
         """The commit the branch is at there, "" when there is no such branch."""
-        result = run(["git", "ls-remote", "--", url, f"refs/heads/{branch}"], directory, 20,
-                     env={**os.environ, "GIT_ALLOW_PROTOCOL": self.protected.allowed_protocols()})
+        result = ls_remote(self.protected, directory, "--", url, f"refs/heads/{branch}")
         if result.returncode != 0:
             raise EvidenceError(tr("git ls-remote не ответил, где сейчас {branch}", branch=branch))  # its error may show the address with a token
         return result.stdout.partition("\t")[0]
@@ -199,15 +221,14 @@ class Ownership:
 
     def personal(self, directory: Path, remote: str) -> bool:
         urls = self._urls(directory, remote)
-        if not urls:
+        return bool(urls) and all(self._is_personal(url) for url in urls)
+
+    def _is_personal(self, url: str) -> bool:
+        slug, on_github = repository_slug(url), self.protected.on_github(url)
+        if not slug:
             return False
-        slugs = [repository_slug(url) for url in urls]
-        if all(slug and slug.lower() in self.protected.config.direct_push_repos() for slug in slugs):
-            return True
-        if all(slug and self.protected.on_github(url) for slug, url in zip(slugs, urls)) \
-                and all(self._owner(slug) for slug in dict.fromkeys(slugs)):
-            return True
-        return self.protected.exempt(directory, remote)
+        return (slug.lower() in self.protected.config.direct_push_repos() or (on_github and self._owner(slug))
+                or self.protected.exempt_slug(slug, on_github))
 
 
 @dataclass
@@ -262,14 +283,21 @@ def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | No
         unknown = [word for word in switches if word.startswith("--") and "=" not in word and word not in PUSH_OPTIONS | OTHER_OPTIONS]
         if unknown:
             return tr("Push остановлен: параметр {option} проверке неизвестен. Напиши его полностью или убери.", option=unknown[0])
-        remote, *refs = push_positional(arguments) or [protected.push_remote(directory, protected.current(directory)) or ""]
-        refs = refs or protected._config(directory, f"remote.{remote}.push", "--get-all")
+        remote, *named = push_positional(arguments) or [protected.push_remote(directory, protected.current(directory)) or ""]
+        configured = protected._config(directory, f"remote.{remote}.push", "--get-all")
+        refs = named or configured
         if any(word.startswith("--forc") or re.match(r"-[a-z]*f", word) for word in switches) or any(ref.startswith("+") for ref in refs):
             return tr("Push остановлен: принудительная отправка переписывает историю, ее делает только человек.")
-        # Nothing is written, so protected_push does not see it.
-        if any(word.startswith("--de") or re.match(r"-[a-z]*d", word) for word in switches) and any(
-                unresolved(ref) or any(matches_branch(ref, main) for main in protected.names(directory, remote)) for ref in refs):
-            return tr("Push остановлен: агент не удаляет основную ветку.")
+        if any(word.startswith("--de") or re.match(r"-[a-z]*d", word) for word in switches):
+            # Nothing is written, so protected_push does not see it.
+            if any(unresolved(ref) or any(matches_branch(ref, main) for main in protected.names(directory, remote)) for ref in refs):
+                return tr("Push остановлен: агент не удаляет основную ветку.")
+            continue
+        # With these settings git sends `feature` to the branch they name, not to feature.
+        short = [ref for ref in named if ":" not in ref and not ref.startswith("refs/tags/")]
+        if short and (configured or protected._config(directory, "push.default")[:1] in (["upstream"], ["tracking"])
+                      or overrides_destination(words[:words.index("push")])):
+            return tr("Push остановлен: настройки git могут отправить {ref} в другую ветку. Назови ее в команде: {ref}:<ветка>", ref=short[0])
     return None
 
 
@@ -318,10 +346,11 @@ def decide(payload: dict, protected: ProtectedBranches | None = None) -> dict | 
         return None
     cwd = Path(str(tool_input.get("workdir") or payload.get("cwd") or os.getcwd()))
     try:
-        refused = forbidden(command, cwd, NotOwned())
+        branches = NotOwned()
+        refused = forbidden(command, cwd, branches)
         if refused:
             return deny(refused)
-        branch = main_branch(command, cwd, NotOwned())
+        branch = main_branch(command, cwd, branches)
         if not branch:
             return None
         push = Push.alone(command, cwd, protected or ProtectedBranches())
@@ -400,7 +429,7 @@ def reviewed(directory: Path, note: str, to: str | None = None) -> int:
 
 def main(arguments: list[str]) -> int:
     if not arguments:
-        finished, decision = within(DEADLINE, lambda: decide(json.loads(sys.stdin.read(1_000_000) or "{}")))
+        finished, decision = within(DEADLINE, lambda: decide(json.loads(sys.stdin.read() or "{}")))
         if not finished:
             decision = deny(tr("Команда остановлена: гейт публикации не проверил ее за {deadline} с. Повтори команду.", deadline=DEADLINE))
         if decision:
