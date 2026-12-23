@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from unittest import mock
 
@@ -16,7 +17,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_support import HermeticTest  # noqa: E402
 
 import hook_config  # noqa: E402
+import hook_text  # noqa: E402
 import main_push  # noqa: E402
+from review_common import ReviewPrompt  # noqa: E402
 from review_evidence import EvidenceError  # noqa: E402
 
 CLEAN = "The change is sound. REVIEW COMPLETE.\n\n- [P2] A nit — a.py:1"
@@ -465,6 +468,17 @@ class ReviewTest(MainPushBase):
         self.assertEqual(command[command.index("--base") + 1], self.git("rev-parse", "refs/remotes/origin/main"))
         self.assertEqual(Path(cwd).resolve(), self.repo.resolve())
         self.assertEqual(self.refusal(), "")
+
+    def test_codex_gets_the_scale_of_the_other_reviewers(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        for language in ("ru", "en"):
+            with self.subTest(language=language), mock.patch.object(hook_text.HookLanguage, "current", language), self.codex():
+                self.run_command("review")
+                setting = next(word for word in self.commands[0][0] if word.startswith("developer_instructions="))
+                instructions = tomllib.loads(setting)["developer_instructions"]
+                scale = hook_text.tr(ReviewPrompt.SCALE)
+                self.assertIn(scale, instructions)
+                self.assertIn(scale, ReviewPrompt.inline().render("", ""))
 
     def test_a_blocker_leaves_no_record_until_a_second_round_is_noted(self):
         for report in (BLOCKED, '{"findings": [{"title": "It loses data", "priority": 1}]}', "- [P0] Boom"):

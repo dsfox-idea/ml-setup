@@ -92,10 +92,12 @@ ENGLISH = {
         "stdout and stderr word for word: the whole output if it is shorter than 12000 characters, otherwise the "
         "first 4000 and the last 8000 characters.\n\n{commands}\n",
     "перепроверка не прошла": "the rerun failed",
+    "P0–P1 — только для сценария, который случается при обычной работе человека или агента с этим кодом; дефекту, которому нужно надуманное состояние (вручную испорченные служебные файлы, команда, нарочно составленная в обход проверки, редкая настройка сервера или окружения), — не выше P2. Ошибка в безопасную сторону — лишний отказ, «не проверено», просьба подтвердить иначе — тоже не выше P2: P0–P1 — только если при обычной работе что-то ломается или дефект остается скрытым.":
+        "P0–P1 only for a scenario that happens when a person or an agent uses this code in an ordinary way; a defect that needs a contrived state (hand-corrupted service files, a command spelled on purpose to slip past a check, a rare server or environment setting) is P2 at most. An error on the safe side (an extra refusal, \"not checked\", a request to show it another way) is P2 at most too: P0–P1 only when ordinary work breaks or a defect stays hidden.",
     "Ты независимый ревьюер кода. Ниже дифф pull request перед публикацией ревьюерам и его описание — это источник "
     "требований. Найди реальные дефекты.\n\nНаходка — реальный дефект: дискретный и исправимый, внесенный этим "
     "изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо "
-    "затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. P0–P1 — только для сценария, который случается при обычной работе человека или агента с этим кодом; дефекту, которому нужно надуманное состояние (вручную испорченные служебные файлы, команда, нарочно составленная в обход проверки, редкая настройка сервера или окружения), — не выше P2. Ошибка в безопасную сторону — лишний отказ, «не проверено», просьба подтвердить иначе — тоже не выше P2: P0–P1 — только если при обычной работе что-то ломается или дефект остается скрытым. Перечисли все "
+    "затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. {scale} Перечисли все "
     "находки P0–P2; P3 — не больше трех самых полезных, по убыванию пользы, body одной строкой, proof пустой. Без похвал и пересказа диффа. Запуск неинтерактивный: собеседника нет, не жди согласования "
     "плана или ответов на вопросы, сразу выполни ревью и верни ответ по схеме.\n\n{checklist}\n\n{tools}\n\nОтвет — JSON по схеме: completed (true, если ты проверил "
     "весь дифф; false, если остановился раньше, например ждешь согласования или ответа), summary "
@@ -105,7 +107,7 @@ ENGLISH = {
         "reviewers, and its description: the source of the requirements. Find real defects.\n\nA finding is a real "
         "defect: discrete and fixable, introduced by this change, affecting correctness, performance, security or "
         "maintainability, with provably affected code rather than a guess. Levels: P0 blocks, P1 urgent, P2 normal, "
-        "P3 nice to have. P0–P1 only for a scenario that happens when a person or an agent uses this code in an ordinary way; a defect that needs a contrived state (hand-corrupted service files, a command spelled on purpose to slip past a check, a rare server or environment setting) is P2 at most. An error on the safe side (an extra refusal, \"not checked\", a request to show it another way) is P2 at most too: P0–P1 only when ordinary work breaks or a defect stays hidden. List every P0–P2 finding; P3: at most the three most useful, most useful first, body on one line, proof empty. "
+        "P3 nice to have. {scale} List every P0–P2 finding; P3: at most the three most useful, most useful first, body on one line, proof empty. "
         "No praise and no retelling of the diff. The run is non-interactive: nobody will answer, so do not wait for a "
         "plan approval or answers to questions; review right away and return the answer by the schema.\n\n{checklist}"
         "\n\n{tools}\n\nThe answer is JSON by the schema: completed (true if you checked the whole diff; false if you "

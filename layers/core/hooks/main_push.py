@@ -41,7 +41,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ShellCommand, posix_spelling, program_name, run, run_tree  # noqa: E402
+from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ReviewPrompt, ShellCommand, posix_spelling, program_name, run, run_tree  # noqa: E402
 from review_evidence import EvidenceError, Repository, gate_dir  # noqa: E402
 from review_gate import DEADLINE, DIRECT_PUSH_TOPIC, PUSH_OPTIONS_WITH_VALUE, UNRESOLVED_PUSH, GhApiCall, ProtectedBranches, command_of, deny, gh_actions, git_arguments, matches_branch, protected_push, push_positional, push_switches, repository_slug, unresolved, within  # noqa: E402
 
@@ -389,10 +389,11 @@ def codex_review(outgoing: Outgoing) -> str:
         raise RuntimeError(tr("Codex не установлен или в него не выполнен вход"))
     with tempfile.TemporaryDirectory() as folder:
         report = Path(folder) / "review.md"
+        instructions = ("Review the diff yourself: start no other reviewer and no review skill. " + tr(ReviewPrompt.SCALE)
+                        + " If you read the whole diff, end the overall explanation with the words REVIEW COMPLETE; if you could not, say why instead")
         command = [shutil.which("codex") or "codex", "exec", "review", "--base", outgoing.fetched,
                    "-c", "model_reasoning_effort=medium", "-c", "sandbox_mode=read-only",
-                   "-c", 'developer_instructions="Review the diff yourself: start no other reviewer and no review skill. '
-                   'If you read the whole diff, end the overall explanation with the words REVIEW COMPLETE; if you could not, say why instead"',
+                   "-c", "developer_instructions=" + json.dumps(instructions, ensure_ascii=False),
                    "-o", str(report)]
         try:
             result = run_tree(command, "", REVIEW_SECONDS, {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1"},
