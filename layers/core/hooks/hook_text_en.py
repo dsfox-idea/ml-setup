@@ -323,10 +323,12 @@ ENGLISH = {
         "there is a merge among the commits ({commits}): run git pull --rebase",
     "в коммите {sha} «{subject}» {lines} строк, можно до {limit}: раздели его по смыслу, а если нельзя, добавь в сообщение строку Large-Commit: <причина>":
         "the commit {sha} \"{subject}\" changes {lines} lines, at most {limit} are allowed: split it by meaning, or, if it cannot be split, add the line Large-Commit: <reason> to its message",
-    "для этих изменений нет ревью: python3 ~/.claude/hooks/main_push.py review":
-        "these changes have no review: python3 ~/.claude/hooks/main_push.py review",
-    "push в основную ветку запускай отдельной командой без других команд git и лишних параметров: git push или git push origin HEAD:<ветка>":
-        "run a push to the main branch as a command of its own, without other git commands or extra options: git push or git push origin HEAD:<branch>",
+    "для этих изменений нет ревью: python3 ~/.claude/hooks/main_push.py review{to}":
+        "these changes have no review: python3 ~/.claude/hooks/main_push.py review{to}",
+    "Push остановлен: параметр {option} проверке неизвестен. Напиши его полностью или убери.":
+        "Push stopped: the check does not know the option {option}. Write it in full or leave it out.",
+    "push в основную ветку запускай отдельной командой без других программ и лишних параметров: git push или git push origin HEAD:<ветка>":
+        "run a push to the main branch as a command of its own, without other programs or extra options: git push or git push origin HEAD:<branch>",
     "проверка не удалась: {error}": "the check failed: {error}",
     "Push в основную ветку остановлен:": "Push to the main branch stopped:",
     "Codex не установлен или в него не выполнен вход": "Codex is not installed or not signed in",
@@ -336,10 +338,10 @@ ENGLISH = {
     "нет коммитов, которых еще нет в {base}": "there are no commits that {base} does not have",
     "Ревью Codex не состоялось: {error}": "Codex made no review: {error}",
     "Лимит Codex исчерпан: сообщи об этом человеку.": "The limit of Codex is used up: tell the person.",
-    "Проведи /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"":
-        "Run /code-review high and record it: python3 ~/.claude/hooks/main_push.py reviewed \"<who reviewed, how the P0-P1 were settled>\"",
-    "\nЕсть P0–P1: отметки о ревью нет. Сверь их с кодом, подтвержденные исправь, проведи второй круг /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"":
-        "\nThere are P0-P1: the review is not recorded. Check them against the code, fix the confirmed ones, run a second round with /code-review high and record it: python3 ~/.claude/hooks/main_push.py reviewed \"<who reviewed, how the P0-P1 were settled>\"",
+    "Проведи /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}":
+        "Run /code-review high and record it: python3 ~/.claude/hooks/main_push.py reviewed \"<who reviewed, how the P0-P1 were settled>\"{to}",
+    "\nЕсть P0–P1: отметки о ревью нет. Сверь их с кодом, подтвержденные исправь, проведи второй круг /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}":
+        "\nThere are P0-P1: the review is not recorded. Check them against the code, fix the confirmed ones, run a second round with /code-review high and record it: python3 ~/.claude/hooks/main_push.py reviewed \"<who reviewed, how the P0-P1 were settled>\"{to}",
     "\nP0–P1 нет: ревью записано для {head}.": "\nNo P0-P1: the review is recorded for {head}.",
     "напиши, кто проверил и что решено по P0–P1": "say who reviewed and how the P0-P1 were settled",
     "Ревью записано для {head}.": "The review is recorded for {head}.",

@@ -14,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_support import HermeticTest  # noqa: E402
 
+import hook_config  # noqa: E402
 import main_push  # noqa: E402
 from review_evidence import EvidenceError  # noqa: E402
 
@@ -111,14 +112,30 @@ class PushTest(MainPushBase):
     def test_an_earlier_command_of_the_line_may_have_failed(self):
         """`git remote add` on a remote that is there fails and the shell goes on: the push goes to the old address."""
         self.commit("change", {"a.py": "x = 1\n"})
-        self.assertIn("main_push.py review", self.refusal("gh repo create me/x --private --source=.\ngit push -u origin main"))
         self.reviewed()
         with mock.patch.object(main_push.ProtectedBranches, "url_has_branches", lambda *_, **__: False):
             for command in ("git remote add origin https://github.com/me/new.git\ngit branch -M main\ngit push -u origin main",
+                            "gh repo create me/x --private --source=.\ngit push -u origin main",
                             "git checkout -b feature\ngit push origin HEAD"):
                 with self.subTest(command=command):
                     self.assertIn("отдельной командой", self.refusal(command))
         self.assertEqual(self.refusal("git checkout -b feature && git push -u origin feature"), "")
+
+    def test_a_program_before_the_push_may_make_a_commit(self):
+        for command in ("npm version patch && git push origin main", "gh pr checkout 5 && git push origin HEAD:main", "make release; git push",
+                        "git push origin main $(npm version patch)", "for i in 1 2; do git push; npm version patch; done"):
+            with self.subTest(command=command):
+                self.assertTrue(self.refusal(command))
+        self.assertEqual(self.refusal("git push origin main 2>&1 | grep -v remote | tail -3; echo done"), "")
+
+    def test_an_option_the_hook_does_not_know_hides_no_branch(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.reviewed()
+        for command in ("git push --recurse-submodules check origin", "git push --recurse-sub check origin", "git push --push-opt x origin",
+                        "git push --new-option x origin"):
+            with self.subTest(command=command):
+                self.assertTrue(self.refusal(command))
+        self.assertEqual(self.refusal("git push --tags origin"), "")
 
     def test_a_push_behind_a_wrapper_is_seen(self):
         self.commit("change", {"a.py": "x = 1\n"})
@@ -138,6 +155,8 @@ class PushTest(MainPushBase):
                         "gh api -X PATCH repos/me/repo/git/refs/heads/main -f sha=1"):
             with self.subTest(command=command):
                 self.assertIn("gh api", self.refusal(command))
+        self.assertTrue(self.refusal('gh api -X PUT "$path"'))
+        self.assertIn("agent-direct-push", self.refusal("gh repo edit --add-topic agent-direct-push"))
         for command in ("gh api repos/me/repo/contents/f", "gh issue create --title x", "gh pr merge 5 --squash"):
             with self.subTest(command=command):
                 self.assertEqual(self.refusal(command), "")
@@ -258,6 +277,13 @@ class OwnershipTest(MainPushBase):
         with mock.patch.object(main_push.ProtectedBranches, "exempt", lambda *_: True):
             self.assertEqual(self.refusal(), "")
 
+    def test_a_listed_repository_needs_no_answer_of_github(self):
+        folder = hook_config.config_dir()
+        folder.mkdir(parents=True)
+        (folder / "hooks.json").write_text(json.dumps({"direct_push_repos": ["Me/Repo"]}), encoding="utf-8")
+        self.answers["repos/me/repo"] = EvidenceError("signed out")
+        self.assertEqual(self.refusal(), "")
+
     def test_no_answer_of_github_is_a_refusal(self):
         self.answers["repos/me/repo"] = EvidenceError("no network")
         self.assertIn("no network", self.refusal())
@@ -320,6 +346,38 @@ class ReviewTest(MainPushBase):
         with self.codex(BLOCKED):
             self.run_command("review")
         self.assertIn("main_push.py review", self.refusal())
+
+    def test_the_record_is_of_this_diff_whatever_git_is_set_to_show(self):
+        for key, value in (("color.ui", "always"), ("diff.external", "true"), ("color.diff", "always")):
+            with self.subTest(key=key):
+                self.git("config", key, value)
+                self.commit("change", {"a.py": f"x = '{key}'\n"})
+                self.reviewed()
+                self.assertEqual(self.refusal(), "")
+                self.commit("more", {"a.py": f"y = '{key}'\n"})
+                self.assertIn("main_push.py review", self.refusal())
+                self.git("config", "--unset", key)
+
+    def test_commits_that_cancel_out_need_a_record_of_their_own(self):
+        for text in ("x = 1\n", "x = 2\n"):
+            self.commit("there", {"a.py": text})
+            self.commit("back", {"a.py": "x = 0\n"})
+            self.assertIn("main_push.py review", self.refusal())
+            self.reviewed()
+            self.assertEqual(self.refusal(), "")
+
+    def test_a_review_against_another_branch_than_the_default_one(self):
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
+        self.commit("on develop", {"b.py": "b = 1\n"})
+        self.git("update-ref", "refs/remotes/origin/develop", "HEAD")
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.reviewed()
+        self.assertIn("main_push.py review --to origin/main", self.refusal("git push origin main"))
+        with self.codex(BLOCKED):
+            self.assertIn("--to origin/main", self.run_command("review", "--to", "origin/main")[1])
+        self.assertEqual(self.run_command("reviewed", "ok", "--to", "origin/main")[0], 0)
+        self.assertEqual(self.refusal("git push origin main"), "")
 
     def test_a_document_changed_after_the_review_needs_another(self):
         self.commit("change", {"a.py": "x = 1\n", "AGENTS.md": "Test first.\n"})

@@ -166,7 +166,7 @@ the main branch and names what is missing.
 | Commit size | a commit changes over 500 lines, added and removed, over all files, and its message has no `Large-Commit: <reason>` line |
 | History | a merge is among the commits |
 | Review | no review is on record for the diff that goes out |
-| Command | the push shares its line with other git commands, has options such as `--no-verify`, does not send `HEAD`, deletes the main branch, or goes to another address than the one the remote is fetched from |
+| Command | another program runs before the push on its line, has options such as `--no-verify`, does not send `HEAD`, deletes the main branch, or goes to another address than the one the remote is fetched from |
 
 `python3 ~/.claude/hooks/main_push.py review` has Codex review the commits that are not pushed yet and records the review
 when it finds no P0–P1. Otherwise the agent fixes them, reviews again with `/code-review high` and records that with

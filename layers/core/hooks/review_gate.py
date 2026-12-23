@@ -33,7 +33,7 @@ from review_common import GIT_OPTIONS_WITH_VALUE, SCRIPT_BLOCK, SHELL_TOOLS, Git
 DEADLINE = 50  # seconds, inside the hook timeout of layer.json (tests/test_hook_budgets.py); decide_in_time's default
 
 
-PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
+PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--recurse-submodules"}
 
 
 def history_rewrite(command: str, cwd: Path, protected=None) -> str | None:
