@@ -1,0 +1,321 @@
+"""The fast mode: commits go straight to the main branch, and what a pull request checked is a stage of the push.
+
+Without arguments it is a PreToolUse hook for Claude Code and Codex. A `git push` to main, master or the remote's
+default branch passes only when:
+- the push stands alone and sends HEAD (the hook sees the repository as it is before the line runs);
+- the repository is the person's: on github.com, owned by their account or by an organization they administer, or
+  exempt in review_gate's terms (`direct_push_repos`, the topic agent-direct-push). Any other takes code through a PR;
+- every commit that goes out changes at most MAX_LINES lines or says why not in a `Large-Commit: <reason>` line;
+- none of them is a merge;
+- the diff that goes out has a review on record.
+Every other command passes. A failure to check stops the push: nothing else stands between it and the main branch.
+
+    main_push.py review [--repo DIR]            Codex reviews the commits that are not in the main branch yet
+    main_push.py reviewed NOTE [--repo DIR]     records a review made another way, or how its P0-P1 were settled
+
+A record belongs to the content of the diff: the same change split into other commits keeps it, a change of code
+needs another.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from hook_config import HookConfig  # noqa: E402
+from hook_text import tr  # noqa: E402
+from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ShellCommand, posix_spelling, run, run_tree  # noqa: E402
+from review_evidence import EvidenceError, Repository, gate_dir  # noqa: E402
+from review_gate import DEADLINE, UNRESOLVED_PUSH, ProtectedBranches, command_of, deny, git_arguments, protected_push, repository_slug, within  # noqa: E402
+
+MAX_LINES = 500  # added and removed in one commit, all files together
+REASON = re.compile(r"^Large-Commit:[ \t]*\S", re.MULTILINE)
+# What may accompany a push to the main branch; --no-verify, --force, --all and the like may not.
+PUSH_OPTIONS = {"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--progress", "--porcelain"}
+REVIEW_SECONDS = 1800
+BLOCKER = re.compile(r'\[P[01]\]|"priority"\s*:\s*[01]\b')
+# What Codex leaves as its answer when the review itself did not happen.
+NO_REVIEW = re.compile(r"reviewer failed to output a response|review was interrupted", re.IGNORECASE)
+
+
+class NotOwned(ProtectedBranches):
+    """The protected branches with no repository exempt: which ones may be pushed to directly is decided later."""
+
+    def exempt(self, directory: Path, remote_or_url: str) -> bool:
+        return False
+
+
+@dataclass
+class Commit:
+    sha: str
+    subject: str
+    lines: int
+    merge: bool
+    explained: bool
+
+
+class Outgoing:
+    """The commits of HEAD that the remote's branch does not have."""
+
+    def __init__(self, directory: Path, remote: str, branch: str):
+        self.repository = Repository(directory)
+        self.root = self.repository.root
+        self.base = f"refs/remotes/{remote}/{branch}"
+        if self._git("rev-parse", "--verify", "--quiet", self.base + "^{commit}").returncode != 0:
+            raise EvidenceError(tr("ветка {branch} с {remote} не скачана: сначала git fetch {remote}", branch=branch, remote=remote))
+
+    @classmethod
+    def of(cls, directory: Path) -> "Outgoing":
+        """Against the main branch of the remote this copy pushes to."""
+        protected, root = ProtectedBranches(), Repository(directory).root
+        remote = protected.push_remote(root, protected.current(root)) or "origin"
+        head = run(["git", "symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD"], root, 20).stdout.strip()
+        for name in filter(None, (head.removeprefix(f"{remote}/"), "main", "master")):
+            if run(["git", "show-ref", "--verify", "--quiet", f"refs/remotes/{remote}/{name}"], root, 20).returncode == 0:
+                return cls(directory, remote, name)
+        raise EvidenceError(tr("не найдена основная ветка {remote}: сначала git fetch {remote}", remote=remote))
+
+    def _git(self, *arguments: str) -> subprocess.CompletedProcess:
+        return run(["git", *arguments], self.root, 60)
+
+    def sends_head(self, source: str) -> bool:
+        return self._git("rev-parse", "--verify", "--quiet", source + "^{commit}").stdout.strip() == self.repository.head()
+
+    def commits(self) -> list[Commit]:
+        result = self._git("log", "--numstat", "-M", "--no-ext-diff", "--format=%x00%H%x1f%P%x1f%B%x1f", f"{self.base}..HEAD")
+        if result.returncode != 0:
+            raise EvidenceError(f"git log: {result.stderr.strip()[-300:]}")
+        found = []
+        for entry in result.stdout.split("\0")[1:]:
+            sha, parents, message, stat = entry.split("\x1f", 3)
+            counts = [line.split("\t")[:2] for line in stat.splitlines() if line.count("\t") >= 2]
+            found.append(Commit(sha, message.strip().split("\n")[0], sum(int(count) for pair in counts for count in pair if count.isdigit()),
+                                len(parents.split()) > 1, bool(REASON.search(message))))
+        return found
+
+    def digest(self) -> str:
+        return self.repository.patch(self.base).digest()
+
+
+class ReviewRecord:
+    """Which diffs were reviewed: one file per diff, named by its digest."""
+
+    def __init__(self, digest: str):
+        self.path = gate_dir() / "main-push" / f"{digest}.json"
+
+    def exists(self) -> bool:
+        return self.path.is_file()
+
+    def write(self, head: str, note: str) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        partial = self.path.with_suffix(".tmp")
+        partial.write_text(json.dumps({"head": head, "note": note, "at": time.strftime("%Y-%m-%d %H:%M:%S")},
+                                      ensure_ascii=False, indent=2), encoding="utf-8")
+        partial.replace(self.path)
+
+
+class Ownership:
+    """Whether every repository a remote pushes to is the person's."""
+
+    def __init__(self, protected: ProtectedBranches):
+        self.protected = protected
+
+    @staticmethod
+    def _ask(path: str, field: str) -> str | None:
+        """The field of GitHub's answer, "" when GitHub says there is no such thing for this account."""
+        result = run(["gh", "api", "--hostname", "github.com", path, "-q", field], Path.home(), 10)
+        if result.returncode == 0:
+            return result.stdout.strip()
+        if re.search(r"HTTP 40[34]", result.stderr):
+            return ""
+        raise EvidenceError(tr("GitHub не ответил, чей это репозиторий: {error}", error=result.stderr.strip()[-200:]))
+
+    def _owner(self, owner: str) -> bool:
+        if owner.lower() == self._ask("user", ".login").lower():
+            return True
+        return self._ask(f"user/memberships/orgs/{owner}", '.state + " " + .role') == "active admin"
+
+    def personal(self, directory: Path, remote: str) -> bool:
+        listed = run(["git", "remote", "get-url", "--push", "--all", remote], directory, 20)
+        urls = listed.stdout.split() if listed.returncode == 0 else []
+        if not urls:
+            return False
+        slugs = [repository_slug(url) for url in urls]
+        if all(slug and self.protected.on_github(url) for slug, url in zip(slugs, urls)) \
+                and all(self._owner(owner) for owner in dict.fromkeys(slug.split("/")[0] for slug in slugs)):
+            return True
+        return self.protected.exempt(directory, remote)
+
+
+@dataclass
+class Push:
+    directory: Path
+    remote: str
+    source: str
+
+    @classmethod
+    def alone(cls, command: str, cwd: Path, protected: ProtectedBranches) -> "Push | None":
+        """The push of the line when it is the line's only git command and plainly sends one ref; None otherwise."""
+        launched = ShellCommand(command).launched(cwd, {"git"})
+        if len(launched) != 1 or re.search(r"\bGIT_\w+=", command):
+            return None
+        words, directory = launched[0]
+        subcommand, arguments, directory = git_arguments(words, directory)
+        options = words[1:words.index("push")] if subcommand == "push" else ["?"]
+        if options[::2] != ["-C"] * (len(options) // 2) or len(options) % 2:
+            return None  # -c, --git-dir: another configuration than the one checked here
+        positional = [word for word in arguments if not word.startswith("-")]
+        if any(word not in PUSH_OPTIONS for word in arguments if word.startswith("-")) or len(positional) > 2:
+            return None
+        remote = positional[0] if positional else protected.push_remote(directory, protected.current(directory))
+        if len(positional) == 2:
+            return cls(directory, remote, positional[1].split(":", 1)[0])
+        # Settings may send other refs than the checked-out branch.
+        configured = protected.configured_targets(directory, remote, protected.current(directory))
+        own_refspec = run(["git", "config", "--get-all", f"remote.{remote}.push"], directory, 20).stdout.strip()
+        return None if own_refspec or len(configured) != 1 or configured[0] == "*" else cls(directory, remote, "HEAD")
+
+
+def problems(push: Push, branch: str, protected: ProtectedBranches) -> list[str]:
+    """Everything that stops the push, at once: each answer costs the agent a round."""
+    outgoing = Outgoing(push.directory, push.remote, branch)
+    if not outgoing.sends_head(push.source):
+        return [tr("push отправляет не текущий HEAD, а проверяется он: переключись на ветку {source}", source=push.source)]
+    commits = outgoing.commits()
+    if not commits:
+        return []
+    if not Ownership(protected).personal(push.directory, push.remote):
+        return [tr("репозиторий не личный: код попадает в {branch} через рабочую ветку и PR, как в режиме native", branch=branch)]
+    found = []
+    merges = [commit.sha[:10] for commit in commits if commit.merge]
+    if merges:
+        found.append(tr("среди коммитов есть слияние ({commits}): сделай git pull --rebase", commits=", ".join(merges)))
+    for commit in commits:
+        if commit.lines > MAX_LINES and not commit.explained and not commit.merge:
+            found.append(tr("в коммите {sha} «{subject}» {lines} строк, можно до {limit}: раздели его по смыслу, а если нельзя, добавь в сообщение строку Large-Commit: <причина>",
+                            sha=commit.sha[:10], subject=commit.subject[:80], lines=commit.lines, limit=MAX_LINES))
+    if not ReviewRecord(outgoing.digest()).exists():
+        found.append(tr("для этих изменений нет ревью: python3 ~/.claude/hooks/main_push.py review"))
+    return found
+
+
+def decide(payload: dict, protected: ProtectedBranches | None = None) -> dict | None:
+    if payload.get("tool_name") not in SHELL_TOOLS:
+        return None
+    tool_input = payload.get("tool_input") or {}
+    command = posix_spelling(payload["tool_name"], command_of(tool_input))
+    if "push" not in command:
+        return None
+    cwd = Path(str(tool_input.get("workdir") or payload.get("cwd") or os.getcwd()))
+    try:
+        branch = protected_push(command, cwd, NotOwned())
+        if not branch:
+            return None
+        push = Push.alone(command, cwd, protected or ProtectedBranches())
+        if push is None or branch == UNRESOLVED_PUSH:
+            found = [tr("push в основную ветку запускай отдельной командой без других команд git и лишних параметров: git push или git push origin HEAD:<ветка>")]
+        else:
+            found = problems(push, branch, protected or ProtectedBranches())
+    except Exception as error:  # noqa: BLE001 - nothing else checks this push
+        found = [tr("проверка не удалась: {error}", error=f"{type(error).__name__}: {error}")]
+    return deny(tr("Push в основную ветку остановлен:") + "".join(f"\n- {problem}" for problem in found)) if found else None
+
+
+def codex_review(outgoing: Outgoing) -> str:
+    """Codex's report on the outgoing commits; RuntimeError when there is none."""
+    if not CodexReviewer.available():
+        raise RuntimeError(tr("Codex не установлен или в него не выполнен вход"))
+    with tempfile.TemporaryDirectory() as folder:
+        report = Path(folder) / "review.md"
+        command = [shutil.which("codex") or "codex", "exec", "review", "--base", outgoing.base.removeprefix("refs/remotes/"),
+                   "-c", "model_reasoning_effort=medium", "-c", "sandbox_mode=read-only",
+                   "-c", 'developer_instructions="Review the diff yourself: start no other reviewer and no review skill"',
+                   "-o", str(report)]
+        try:
+            result = run_tree(command, "", REVIEW_SECONDS, {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1"},
+                              outgoing.root)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(tr("Codex не закончил ревью за {minutes} мин", minutes=REVIEW_SECONDS // 60)) from None
+        text = report.read_text(encoding="utf-8").strip() if report.is_file() else ""
+        if result.returncode != 0 or not text or NO_REVIEW.search(text):
+            raise LimitReached.error("codex", result.returncode, (result.stderr or result.stdout or text).strip())
+        return text
+
+
+def ready(directory: Path) -> tuple[Outgoing, str]:
+    """The outgoing commits and their digest, before a review is made or recorded."""
+    outgoing = Outgoing.of(directory)
+    if outgoing.repository.is_clean(untracked=False) is not True:
+        raise EvidenceError(tr("есть незакоммиченные правки: ревью относится к коммитам, сначала закоммить их"))
+    if not outgoing.commits():
+        raise EvidenceError(tr("нет коммитов, которых еще нет в {base}", base=outgoing.base.removeprefix("refs/remotes/")))
+    return outgoing, outgoing.digest()
+
+
+def review(directory: Path) -> int:
+    """0: no P0-P1, on record. 1: P0-P1 found, nothing recorded. 2: no review took place."""
+    outgoing, digest = ready(directory)
+    head = outgoing.repository.head()
+    try:
+        report = codex_review(outgoing)
+    except (RuntimeError, OSError) as error:
+        print(tr("Ревью Codex не состоялось: {error}", error=error), file=sys.stderr)
+        if isinstance(error, LimitReached):
+            print(tr("Лимит Codex исчерпан: сообщи об этом человеку."), file=sys.stderr)
+        print(tr("Проведи /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\""), file=sys.stderr)
+        return 2
+    print(report)
+    if BLOCKER.search(report):
+        print(tr("\nЕсть P0–P1: отметки о ревью нет. Сверь их с кодом, подтвержденные исправь, проведи второй круг /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\""))
+        return 1
+    ReviewRecord(digest).write(head, "codex")
+    print(tr("\nP0–P1 нет: ревью записано для {head}.", head=head[:10]))
+    return 0
+
+
+def reviewed(directory: Path, note: str) -> int:
+    if not note.strip():
+        raise EvidenceError(tr("напиши, кто проверил и что решено по P0–P1"))
+    outgoing, digest = ready(directory)
+    head = outgoing.repository.head()
+    ReviewRecord(digest).write(head, note.strip())
+    print(tr("Ревью записано для {head}.", head=head[:10]))
+    return 0
+
+
+def main(arguments: list[str]) -> int:
+    if not arguments:
+        finished, decision = within(DEADLINE, lambda: decide(json.loads(sys.stdin.read(1_000_000) or "{}")))
+        if not finished:
+            decision = deny(tr("Команда остановлена: гейт публикации не проверил ее за {deadline} с. Повтори команду.", deadline=DEADLINE))
+        if decision:
+            print(json.dumps(decision, ensure_ascii=False))
+        return 0
+    parser = argparse.ArgumentParser(prog="main_push.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("review", "reviewed"):
+        command = commands.add_parser(name)
+        command.add_argument("--repo", type=Path, default=Path.cwd())
+        if name == "reviewed":
+            command.add_argument("note")
+    options = parser.parse_args(arguments)
+    try:
+        return review(options.repo) if options.command == "review" else reviewed(options.repo, options.note)
+    except EvidenceError as error:
+        print(error, file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

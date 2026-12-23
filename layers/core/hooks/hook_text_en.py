@@ -302,6 +302,40 @@ ENGLISH = {
         "working branch and a PR.",
     "Команда остановлена: гейт публикации не проверил ее за {deadline} с. Повтори команду.":
         "Command stopped: the publication gate did not check it within {deadline} s. Repeat the command.",
+    # main_push
+    "ветка {branch} с {remote} не скачана: сначала git fetch {remote}":
+        "the branch {branch} of {remote} is not fetched: run git fetch {remote} first",
+    "не найдена основная ветка {remote}: сначала git fetch {remote}":
+        "the main branch of {remote} is not found: run git fetch {remote} first",
+    "GitHub не ответил, чей это репозиторий: {error}": "GitHub did not say whose repository this is: {error}",
+    "push отправляет не текущий HEAD, а проверяется он: переключись на ветку {source}":
+        "the push does not send the current HEAD, which is what gets checked: switch to the branch {source}",
+    "репозиторий не личный: код попадает в {branch} через рабочую ветку и PR, как в режиме native":
+        "the repository is not the person's own: code reaches {branch} through a working branch and a PR, as in the native mode",
+    "среди коммитов есть слияние ({commits}): сделай git pull --rebase":
+        "there is a merge among the commits ({commits}): run git pull --rebase",
+    "в коммите {sha} «{subject}» {lines} строк, можно до {limit}: раздели его по смыслу, а если нельзя, добавь в сообщение строку Large-Commit: <причина>":
+        "the commit {sha} \"{subject}\" changes {lines} lines, at most {limit} are allowed: split it by meaning, or, if it cannot be split, add the line Large-Commit: <reason> to its message",
+    "для этих изменений нет ревью: python3 ~/.claude/hooks/main_push.py review":
+        "these changes have no review: python3 ~/.claude/hooks/main_push.py review",
+    "push в основную ветку запускай отдельной командой без других команд git и лишних параметров: git push или git push origin HEAD:<ветка>":
+        "run a push to the main branch as a command of its own, without other git commands or extra options: git push or git push origin HEAD:<branch>",
+    "проверка не удалась: {error}": "the check failed: {error}",
+    "Push в основную ветку остановлен:": "Push to the main branch stopped:",
+    "Codex не установлен или в него не выполнен вход": "Codex is not installed or not signed in",
+    "Codex не закончил ревью за {minutes} мин": "Codex did not finish the review in {minutes} min",
+    "есть незакоммиченные правки: ревью относится к коммитам, сначала закоммить их":
+        "there are uncommitted changes: a review covers commits, commit them first",
+    "нет коммитов, которых еще нет в {base}": "there are no commits that {base} does not have",
+    "Ревью Codex не состоялось: {error}": "Codex made no review: {error}",
+    "Лимит Codex исчерпан: сообщи об этом человеку.": "The limit of Codex is used up: tell the person.",
+    "Проведи /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"":
+        "Run /code-review high and record it: python3 ~/.claude/hooks/main_push.py reviewed \"<who reviewed, how the P0-P1 were settled>\"",
+    "\nЕсть P0–P1: отметки о ревью нет. Сверь их с кодом, подтвержденные исправь, проведи второй круг /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"":
+        "\nThere are P0-P1: the review is not recorded. Check them against the code, fix the confirmed ones, run a second round with /code-review high and record it: python3 ~/.claude/hooks/main_push.py reviewed \"<who reviewed, how the P0-P1 were settled>\"",
+    "\nP0–P1 нет: ревью записано для {head}.": "\nNo P0-P1: the review is recorded for {head}.",
+    "напиши, кто проверил и что решено по P0–P1": "say who reviewed and how the P0-P1 were settled",
+    "Ревью записано для {head}.": "The review is recorded for {head}.",
     # shell_quoting
     "Обратная кавычка внутри \"...\" у {program}: shell выполнит `{body}` как команду раньше, чем скрипт запустится. "
     "Запиши скрипт в файл (Write) и запусти {program} -I ФАЙЛ, или возьми его в одинарные кавычки.":

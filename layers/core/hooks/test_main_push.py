@@ -1,0 +1,315 @@
+"""main_push: which pushes to the main branch pass in the fast mode, and how a review gets on record."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_support import HermeticTest  # noqa: E402
+
+import main_push  # noqa: E402
+from review_evidence import EvidenceError  # noqa: E402
+
+CLEAN = "The change is sound.\n\n- [P2] A nit — a.py:1"
+BLOCKED = "Full review comments:\n\n- [P1] It loses data — a.py:1"
+
+
+class MainPushBase(HermeticTest):
+    real_programs = ("git",)
+    URL = "https://github.com/me/repo.git"
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.test_home / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        for key, value in (("user.name", "Ann"), ("user.email", "ann@example.com"), ("core.autocrlf", "false")):
+            self.git("config", key, value)
+        self.commit("start", {"a.py": "x = 0\n"})
+        self.git("remote", "add", "origin", self.URL)
+        self.git("config", "branch.main.remote", "origin")
+        self.git("config", "branch.main.merge", "refs/heads/main")
+        self.pushed()
+        # The network: the remote has branches, and GitHub names me as the account.
+        self.enterContext(mock.patch.object(main_push.NotOwned, "remote_has_branches", lambda *_: True))
+        self.answers = {"user": "me"}
+        self.enterContext(mock.patch.object(main_push.Ownership, "_ask", staticmethod(self.github)))
+        self.enterContext(mock.patch.object(main_push.ProtectedBranches, "exempt", lambda *_: False))
+
+    def github(self, path: str, _field: str) -> str:
+        answer = self.answers.get(path, "")
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def git(self, *arguments: str) -> str:
+        return subprocess.run(["git", *arguments], cwd=self.repo, capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+
+    def commit(self, message: str, files: dict[str, str]) -> str:
+        for name, text in files.items():
+            (self.repo / name).write_text(text, encoding="utf-8", newline="\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+        return self.git("rev-parse", "HEAD")
+
+    def pushed(self) -> None:
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def refusal(self, command: str = "git push", tool: str = "Bash") -> str:
+        """The reason of the refusal, "" when the command passes."""
+        decision = main_push.decide({"tool_name": tool, "tool_input": {"command": command}, "cwd": str(self.repo)})
+        return decision["hookSpecificOutput"]["permissionDecisionReason"] if decision else ""
+
+    def run_command(self, *arguments: str) -> tuple[int, str]:
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
+            code = main_push.main([*arguments, "--repo", str(self.repo)])
+        return code, output.getvalue()
+
+    def reviewed(self) -> None:
+        self.assertEqual(self.run_command("reviewed", "code-review: no P0-P1")[0], 0)
+
+
+class PushTest(MainPushBase):
+    def test_a_reviewed_small_commit_goes_to_main_in_every_plain_form(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.reviewed()
+        for command in ("git push", "git push origin main", "git push origin HEAD:main", "git push -u origin main:main",
+                        f"git -C {self.repo.as_posix()} push -q", f"cd {self.repo.as_posix()} && git push 2>&1 | tail -5"):
+            with self.subTest(command=command):
+                self.assertEqual(self.refusal(command), "")
+        self.assertEqual(self.refusal("git push origin main", tool="PowerShell"), "")
+
+    def test_without_a_review_it_is_stopped(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.assertIn("main_push.py review", self.refusal())
+        self.assertIn("main_push.py review", self.refusal("git push origin main", tool="PowerShell"))
+
+    def test_a_push_elsewhere_and_other_commands_pass(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        for command in ("git push origin HEAD:feature", "git push -u origin feature", "git status", "git stash push", "echo git push"):
+            with self.subTest(command=command):
+                self.assertEqual(self.refusal(command), "")
+
+    def test_a_push_with_anything_else_around_it_is_stopped_even_after_a_review(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.reviewed()
+        for command in ("git commit --allow-empty -m x && git push", "git push --no-verify", "git push --force origin main",
+                        "git push -c x origin main", "git -c core.hooksPath=/dev/null push origin main", "git push origin main feature",
+                        "git push --all", "git push --mirror", "GIT_DIR=/elsewhere/.git git push origin main", "git push origin :main",
+                        "git push origin +main", 'bash -c "git add -A; git push origin main"', "git push origin $BRANCH"):
+            with self.subTest(command=command):
+                self.assertTrue(self.refusal(command))
+
+    def test_a_refspec_of_the_settings_is_not_a_plain_push(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.reviewed()
+        self.git("config", "remote.origin.push", "refs/heads/other:refs/heads/main")
+        self.assertIn("HEAD:<ветка>", self.refusal())
+
+    def test_only_head_is_sent(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.reviewed()
+        self.git("branch", "other", "HEAD~1")
+        self.assertIn("other", self.refusal("git push origin other:main"))
+
+    def test_the_size_limit_counts_added_and_removed_lines_of_all_files(self):
+        self.commit("base", {"b.py": "old\n" * 200})
+        self.pushed()
+        for extra, message, passes in ((0, "exactly 500", True), (1, "one more", False), (1, "one more\n\nLarge-Commit: a generated table", True),
+                                       (1, "one more\n\nLarge-Commit:", False)):
+            with self.subTest(message=message):
+                self.git("switch", "-q", "-C", "main", "origin/main")
+                sha = self.commit(message, {"b.py": "", "c.py": "new\n" * (200 + extra), "test_c.py": "t\n" * 100})
+                self.reviewed()
+                reason = self.refusal()
+                self.assertEqual(reason == "", passes, reason)
+                if not passes:
+                    self.assertIn(sha[:10], reason)
+                    self.assertIn("501", reason)
+
+    def test_each_commit_is_counted_alone_and_a_rename_by_its_changed_lines(self):
+        self.commit("one", {"b.py": "".join(f"line {n}\n" for n in range(400))})
+        self.commit("two", {"c.py": "new\n" * 400})
+        self.git("mv", "b.py", "renamed.py")
+        self.git("commit", "-q", "-m", "rename")
+        self.reviewed()
+        self.assertEqual(self.refusal(), "")
+
+    def test_a_merge_among_the_commits_is_stopped(self):
+        self.git("switch", "-q", "-c", "side")
+        self.commit("side", {"s.py": "s = 1\n"})
+        self.git("switch", "-q", "main")
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.git("merge", "-q", "--no-edit", "side")
+        self.reviewed()
+        self.assertIn("git pull --rebase", self.refusal())
+
+    def test_every_problem_is_named_at_once(self):
+        self.commit("large", {"b.py": "new\n" * 501})
+        reason = self.refusal()
+        self.assertIn("501", reason)
+        self.assertIn("main_push.py review", reason)
+
+    def test_an_unfetched_main_branch_is_a_refusal(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.assertIn("git fetch origin", self.refusal())
+
+    def test_a_check_that_breaks_stops_the_push(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        with mock.patch.object(main_push, "problems", side_effect=OSError("no git")):
+            self.assertIn("no git", self.refusal())
+
+
+class OwnershipTest(MainPushBase):
+    def setUp(self):
+        super().setUp()
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.reviewed()
+
+    def test_the_organization_the_person_administers_is_theirs(self):
+        self.git("remote", "set-url", "origin", "git@github.com:Org/repo.git")
+        for role, passes in (("active admin", True), ("active member", False), ("pending admin", False), ("", False)):
+            with self.subTest(role=role):
+                self.answers["user/memberships/orgs/Org"] = role
+                self.assertEqual(self.refusal() == "", passes)
+
+    def test_a_foreign_repository_goes_through_a_pull_request(self):
+        for url in ("https://github.com/them/repo.git", "https://gitlab.com/me/repo.git", "/srv/me/repo.git"):
+            with self.subTest(url=url):
+                self.git("remote", "set-url", "origin", url)
+                self.assertIn("PR", self.refusal())
+
+    def test_every_push_url_counts(self):
+        self.git("remote", "set-url", "--add", "--push", "origin", self.URL)
+        self.git("remote", "set-url", "--add", "--push", "origin", "https://github.com/them/repo.git")
+        self.assertIn("PR", self.refusal())
+
+    def test_a_repository_the_person_listed_is_theirs(self):
+        self.git("remote", "set-url", "origin", "https://gitlab.com/team/repo.git")
+        with mock.patch.object(main_push.ProtectedBranches, "exempt", lambda *_: True):
+            self.assertEqual(self.refusal(), "")
+
+    def test_no_answer_of_github_is_a_refusal(self):
+        self.answers["user"] = EvidenceError("no network")
+        self.assertIn("no network", self.refusal())
+
+
+class GitHubAnswerTest(HermeticTest):
+    def ask(self, code: int, stdout: str = "", stderr: str = "") -> str:
+        with mock.patch.object(main_push, "run", return_value=subprocess.CompletedProcess([], code, stdout, stderr)):
+            return main_push.Ownership._ask("user/memberships/orgs/x", ".role")
+
+    def test_no_such_membership_is_an_answer_and_a_failure_is_not(self):
+        self.assertEqual(self.ask(0, "active admin\n"), "active admin")
+        self.assertEqual(self.ask(1, stderr="gh: Not Found (HTTP 404)"), "")
+        with self.assertRaises(EvidenceError):
+            self.ask(1, stderr="error connecting to api.github.com")
+
+
+class ReviewTest(MainPushBase):
+    def codex(self, report: str = CLEAN, code: int = 0, stderr: str = "", available: bool = True):
+        self.commands = []
+
+        def run_tree(command, _text, _timeout, _environment, cwd):
+            self.commands.append((command, cwd))
+            if report:
+                Path(command[command.index("-o") + 1]).write_text(report, encoding="utf-8")
+            return subprocess.CompletedProcess(command, code, "", stderr)
+        stack = contextlib.ExitStack()
+        stack.enter_context(mock.patch.object(main_push, "run_tree", run_tree))
+        stack.enter_context(mock.patch.object(main_push.CodexReviewer, "available", staticmethod(lambda: available)))
+        return stack
+
+    def test_a_review_without_blockers_opens_the_push(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        with self.codex():
+            code, output = self.run_command("review")
+        self.assertEqual(code, 0)
+        self.assertIn("A nit", output)
+        command, cwd = self.commands[0]
+        self.assertEqual(command[command.index("--base") + 1], "origin/main")
+        self.assertEqual(Path(cwd).resolve(), self.repo.resolve())
+        self.assertEqual(self.refusal(), "")
+
+    def test_a_blocker_leaves_no_record_until_a_second_round_is_noted(self):
+        for report in (BLOCKED, '{"findings": [{"title": "It loses data", "priority": 1}]}', "- [P0] Boom"):
+            with self.subTest(report=report):
+                self.commit("change", {"a.py": f"x = {len(report)}\n"})
+                with self.codex(report):
+                    code, output = self.run_command("review")
+                self.assertEqual(code, 1)
+                self.assertIn("/code-review high", output)
+                self.assertTrue(self.refusal())
+        self.reviewed()
+        self.assertEqual(self.refusal(), "")
+
+    def test_no_review_names_the_replacement_and_records_nothing(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        for case, text in ((dict(available=False), "не выполнен вход"), (dict(code=1, stderr="You've hit your usage limit."), "Лимит Codex"),
+                           (dict(report=""), "не состоялось"), (dict(report="Reviewer failed to output a response."), "не состоялось")):
+            with self.subTest(case=case), self.codex(**case):
+                code, output = self.run_command("review")
+                self.assertEqual(code, 2)
+                self.assertIn(text, output)
+                self.assertIn("/code-review high", output)
+                self.assertTrue(self.refusal())
+
+    def test_a_review_out_of_time_names_the_replacement(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        with self.codex(), mock.patch.object(main_push, "run_tree", side_effect=subprocess.TimeoutExpired("codex", 1800)):
+            code, output = self.run_command("review")
+        self.assertEqual(code, 2)
+        self.assertIn("30", output)
+
+    def test_the_record_survives_another_split_and_not_a_change_of_code(self):
+        self.commit("both", {"a.py": "x = 1\n", "b.py": "y = 1\n"})
+        self.reviewed()
+        self.git("reset", "-q", "--soft", "origin/main")
+        self.git("reset", "-q", "b.py")
+        self.git("commit", "-q", "-m", "one")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "two")
+        self.assertEqual(self.refusal(), "")
+        self.commit("more", {"b.py": "y = 2\n"})
+        self.assertIn("main_push.py review", self.refusal())
+
+    def test_what_cannot_be_reviewed_is_said(self):
+        self.assertEqual(self.run_command("reviewed", "x")[0], 2)  # nothing to send
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.assertEqual(self.run_command("reviewed", "  ")[0], 2)
+        (self.repo / "a.py").write_text("x = 2\n", encoding="utf-8")
+        code, output = self.run_command("reviewed", "x")
+        self.assertEqual(code, 2)
+        self.assertIn("незакоммиченные", output)
+
+
+class HookEntryTest(MainPushBase):
+    def answer(self) -> str:
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push"}, "cwd": str(self.repo)})
+        output = io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(payload)), contextlib.redirect_stdout(output):
+            self.assertEqual(main_push.main([]), 0)
+        return output.getvalue()
+
+    def test_the_hook_answers_with_a_denial_and_stays_silent_otherwise(self):
+        self.assertEqual(self.answer(), "", "nothing to send")
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.assertEqual(json.loads(self.answer())["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_a_check_past_its_time_stops_the_command(self):
+        with mock.patch.object(main_push, "within", return_value=(False, None)):
+            self.assertEqual(json.loads(self.answer())["hookSpecificOutput"]["permissionDecision"], "deny")
+
+
+if __name__ == "__main__":
+    import unittest
+    unittest.main()
