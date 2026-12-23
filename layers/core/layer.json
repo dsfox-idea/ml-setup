@@ -49,6 +49,7 @@
       "modelSettings": {"claude-opus-5-5": {"effortLevel": "high"}},
       "skillListingBudgetFraction": 0.05,
       "tui": "fullscreen",
+      "enabledPlugins": {"cc-plugin-plan@builtin": false},
       "attribution": {"commit": "", "pr": "", "sessionUrl": false}
     }
   }

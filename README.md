@@ -179,7 +179,9 @@ terminal is not checked. A branch protection that requires a pull request or a s
 
 Both agents should write the full plan in chat before each approval. Native and fast Claude Code asks through plan mode's own form;
 the others offer **Approve** and **Reject**. The setup turns a `plan-pane` plugin of another marketplace off (uninstall turns it
-back on): it shows the plan in a pane instead of that form.
+back on): it shows the plan in a pane instead of that form, and in windows already open it does so until `/reload-plugins` or a
+restart. Claude Code's own plan sidebar (the built-in `cc-plugin-plan`) is off for the same reason: the side pane holds the
+approved steps only.
 If the client cannot record a form answer against the plan, reply `approve plan` or `reject plan`. Classic checks approval through hooks.
 Native relies on the agent following the instructions. Shared StateM files under `~/.claude` do not require Claude Code.
 

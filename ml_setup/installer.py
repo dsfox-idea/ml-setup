@@ -716,8 +716,8 @@ class Installer:
             desired["enabledPlugins"] = {**from_layers, **dict.fromkeys(off, False)}
         SettingKeys(document, record).apply(desired, keep_edits=keep_edits)
         for plugin in panes:
-            note = tr("плагин {plugin} выключен: он показывает план в своей панели вместо формы утверждения Claude Code",
-                      plugin=plugin)
+            note = tr("плагин {plugin} выключен: он показывает план в своей панели вместо формы утверждения Claude Code. "
+                      "В уже открытых окнах он работает до /reload-plugins или перезапуска", plugin=plugin)
             if plugins[plugin] and note not in self.warnings:
                 self.warnings.append(note)
         after = ([entry.as_dict() for entry in entries], self.ledger.replaced_hooks.get("claude", []), copy.deepcopy(record))
