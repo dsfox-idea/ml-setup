@@ -106,6 +106,55 @@ class WorkflowBehaviourTest(HermeticTest):
         titles = [finding["title"] for finding in self.run_script("ml-review", answer)["result"]["findings"]]
         self.assertEqual(titles, ["lost data"])
 
+    def review_twice(self, groups: str, other_file: str = "a.py", refuted: str = "[]") -> dict:
+        """ml-review where two reviewers report a loss in a.py and one of them another defect on the next line."""
+        answer = (f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.phase === 'Merge' ? {groups} : o.phase !== 'Review' ? "
+                  f"{{refuted: p.includes('Report 2') ? {refuted} : false, reason: 'read'}} : o.label === 'review:correctness' ? "
+                  "{findings: [{priority: 'P2', file: 'a.py', line: 10, title: 'loss', body: 'first text', proof: 'ran it'}, "
+                  "{priority: 'P2', file: 'a.py', line: 11, title: 'leak', body: 'other defect'}]} : "
+                  f"o.label === 'review:codex' ? {{findings: [{{priority: 'P1', file: '{other_file}', line: 12, "
+                  "title: 'data lost', body: 'second text'}]} : {findings: []}")
+        ran = self.run_script("ml-review", answer)
+        return {**ran["result"], "skeptics": [prompt for prompt in ran["prompts"] if prompt.startswith("Skeptic")]}
+
+    def test_the_same_defect_from_two_reviewers_is_checked_and_reported_once(self):
+        for other_file in ("a.py", "./a.py", "/home/x/repo/a.py"):
+            with self.subTest(other_file=other_file):
+                result = self.review_twice("{groups: [[0, 2]]}", other_file)
+                self.assertEqual([(finding["priority"], finding["title"]) for finding in result["findings"]],
+                                 [("P1", "data lost"), ("P2", "leak")])
+                self.assertEqual(len(result["skeptics"]), 6)
+                self.assertTrue(result["complete"])
+                for text in ("first text", "second text"):
+                    self.assertIn(text, result["findings"][0]["body"])
+                self.assertEqual(result["findings"][0]["proof"], "ran it")
+                self.assertNotIn("reviewer", result["findings"][0])
+                self.assertEqual(result["findings"][0]["also"], [{"line": 10, "title": "loss"}])
+                self.assertNotIn("also", result["findings"][1])
+
+    def test_a_refuted_report_of_a_joined_finding_leaves_it(self):
+        result = self.review_twice("{groups: [[0, 2]]}", refuted="[2]")
+        self.assertEqual([(finding["priority"], finding["title"], finding["body"]) for finding in result["findings"]],
+                         [("P2", "loss", "first text"), ("P2", "leak", "other defect")])
+        self.assertEqual([(finding["title"], finding["reasons"]) for finding in result["dropped"]], [("data lost", ["read"] * 3)])
+        self.assertEqual((result["refuted"], result["complete"]), (1, True))
+        result = self.review_twice("{groups: [[0, 2]]}", refuted="[1, 2]")
+        self.assertEqual([finding["title"] for finding in result["findings"]], ["leak"])
+
+    def test_findings_stay_apart_when_the_groups_are_missing_or_wrong(self):
+        for groups in ("null", "Promise.reject(new Error('limit'))", "{groups: []}", "{groups: [[0, 1]]}", "{groups: [[0, 9]]}",
+                       "{groups: [[2]]}", "{groups: [[0, 0]]}"):
+            with self.subTest(groups=groups):
+                result = self.review_twice(groups)
+                self.assertEqual(len(result["findings"]), 3)
+                self.assertTrue(result["complete"])
+        self.assertEqual(len(self.review_twice("{groups: [[0, 2], [1, 2]]}")["findings"]), 2, "a finding is joined once")
+        self.assertEqual(len(self.review_twice("{groups: [[0, 2]]}", other_file="b.py")["findings"]), 3)
+        for other_file in ("src/a.py", "./src/a.py"):
+            result = self.review_twice("{groups: [[0, 2]]}", other_file)
+            self.assertEqual(result["findings"][0]["file"], "src/a.py", "another file than a.py")
+            self.assertEqual(len(result["findings"]), 3)
+
     def test_a_skeptic_refutes_only_with_evidence_and_keeps_what_it_cannot_settle(self):
         """Refuting when unsure dropped real defects: recall 38% against 54% on the 2026-12-22 review_eval."""
         text = (WORKFLOWS / "ml-review.js").read_text(encoding="utf-8")
@@ -151,6 +200,12 @@ class WorkflowBehaviourTest(HermeticTest):
         self.assertIn("HEAD is still c0ffee", push)
         self.assertIn("gh pr edit", push)
         self.assertIn("- P2 a.py:3 nicety", push)
+
+    def test_publish_lists_every_report_of_a_joined_finding(self):
+        review = ("{complete: true, findings: [{priority: 'P2', file: 'a.py', line: 10, title: 'lost write', body: 'x', "
+                  "also: [{line: 80, title: 'leaked handle'}]}]}")
+        prompts = self.run_script("ml-publish", self.publish_answer(), review, self.PUBLISH_ARGS)["prompts"]
+        self.assertIn("- P2 a.py:10 lost write; also line 80: leaked handle\n", "\n".join(prompts))
 
     def test_publish_refuses_a_dirty_copy_or_the_main_branch(self):
         for head in ("{branch: 'feature', commit: 'c', clean: false}", "{branch: 'main', commit: 'c', clean: true}"):

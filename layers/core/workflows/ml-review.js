@@ -5,6 +5,7 @@ export const meta = {
   phases: [
     { title: 'Scope', detail: 'the diff of the branch from its main branch' },
     { title: 'Review', detail: 'one reviewer per dimension, Codex when signed in' },
+    { title: 'Merge', detail: 'the same defect from several reviewers becomes one finding' },
     { title: 'Verify', detail: 'three skeptics check each finding and refute it only with evidence' },
   ],
 }
@@ -12,7 +13,7 @@ export const meta = {
 // args: { base?: 'main', spec?: 'path to the task spec or PR description' }
 // Returns { complete, base, findings, refuted, dropped }: complete is false when any step did not finish (a skipped
 // agent, an API error) — then the review proves nothing, and ml-publish stops. dropped: the findings the skeptics
-// refuted, each with their reasons.
+// refuted, each with their reasons. A finding several reviewers reported has the others' lines and titles in also.
 const base = (args && args.base) || 'main'
 const spec = (args && args.spec) || ''
 
@@ -46,9 +47,25 @@ const FINDINGS = {
   },
   required: ['findings'],
 }
+const GROUPS = {
+  type: 'object',
+  properties: {
+    groups: {
+      type: 'array',
+      description: 'one list of finding numbers per defect reported more than once; empty when there is none',
+      items: { type: 'array', items: { type: 'integer' } },
+    },
+  },
+  required: ['groups'],
+}
 const VERDICT = {
   type: 'object',
   properties: { refuted: { type: 'boolean' }, reason: { type: 'string' } },
+  required: ['refuted', 'reason'],
+}
+const VERDICTS = {
+  type: 'object',
+  properties: { refuted: { type: 'array', items: { type: 'integer' } }, reason: { type: 'string' } },
   required: ['refuted', 'reason'],
 }
 
@@ -89,32 +106,76 @@ reviewers.push(() => agent(
 const answers = await parallel(reviewers)
 // Every reviewer must answer; the Codex one answers with no findings when Codex is not there.
 const missing = answers.filter(answer => !answer).length
-const merged = answers.filter(Boolean).flatMap(result => result.findings)
-log(`${merged.length} findings from ${reviewers.length - missing} of ${reviewers.length} reviewers`)
+// One name for a file however the reviewer wrote it: ./a.py and /home/x/repo/a.py are a.py of the scope.
+const named = file => {
+  const plain = file.replace(/\\/g, '/').replace(/^\.\//, '')
+  if (!/^(\/|[A-Za-z]:\/)/.test(plain)) return plain  // src/a.py is another file than a.py
+  return scope.files.filter(known => plain.endsWith('/' + known)).sort((a, b) => b.length - a.length)[0] || plain
+}
+const found = answers.flatMap((answer, reviewer) => answer
+  ? answer.findings.map(finding => ({ ...finding, file: named(finding.file), reviewer })) : [])
+log(`${found.length} findings from ${reviewers.length - missing} of ${reviewers.length} reviewers`)
+
+phase('Merge')
+// Near lines or like words do not make two findings one, so an agent says which are the same. A wrong answer must not
+// lose a finding: only findings of different reviewers in one file are joined, the skeptics judge each of the joined
+// reports, and without an answer all findings stay apart.
+const shared = found.filter(one => found.some(other => other.file === one.file && other.reviewer !== one.reviewer))
+const same = shared.length ? await agent(
+  'Several reviewers read the same code change. Find the findings below that report one and the same defect: the same ' +
+  'cause in the same place, so that one fix closes them all. Different defects on the same or neighbouring lines are ' +
+  'not the same; when in doubt, leave them apart. Return the groups of their numbers. Change nothing.\n' +
+  shared.map((finding, number) => `${number}. reviewer ${finding.reviewer + 1}, ${finding.file}:${finding.line} — ` +
+    `${finding.title}. ${finding.body}`).join('\n'),
+  { phase: 'Merge', schema: GROUPS, effort: 'low' }).catch(() => null) : null
+const joined = new Set()
+const merged = []  // lists of reports: one report, or several of the same defect
+for (const numbers of same ? same.groups : []) {
+  const group = numbers.map(number => shared[number])
+  if (group.length < 2 || group.some(report => !report || joined.has(report) || report.file !== group[0].file) ||
+      new Set(group.map(report => report.reviewer)).size < group.length) continue
+  group.forEach(report => joined.add(report))
+  merged.push(group)
+}
+merged.push(...found.filter(finding => !joined.has(finding)).map(finding => [finding]))
+if (joined.size) log(`${merged.length} findings after joining the same defects`)
 
 phase('Verify')
-const verified = await pipeline(merged, finding => parallel([0, 1, 2].map(index => () => agent(
+const described = report => `${report.priority} ${report.file}:${report.line} — ${report.title}. ${report.body}` +
+  (report.proof ? `\nProof given: ${report.proof}` : '')
+const verified = await pipeline(merged, reports => parallel([0, 1, 2].map(index => () => agent(
   `Skeptic ${index + 1} of 3. Check this review finding about a code change: refute it only when you show it is ` +
-  `wrong, not in the change, not reachable, or not a defect. ${context}\nFinding: ${finding.priority} ${finding.file}:${finding.line} ` +
-  `— ${finding.title}. ${finding.body}` + (finding.proof ? `\nProof given: ${finding.proof}` : '') +
+  `wrong, not in the change, not reachable, or not a defect. ${context}\nFinding: ` +
+  (reports.length === 1 ? described(reports[0]) : 'several reviewers reported it; judge each report by itself.\n' +
+    reports.map((report, number) => `Report ${number + 1}: ${described(report)}`).join('\n')) +
   '\nRead the code and run what you need. Answer refuted=true only with evidence against it: the code that rules ' +
   'it out or a run where it does not happen, named in reason. When it holds, or you cannot settle it either way, ' +
-  'answer refuted=false. Change nothing.',
-  { phase: 'Verify', label: `verify:${finding.file}:${finding.line}`, schema: VERDICT })))
+  'answer refuted=false. Change nothing.' +
+  (reports.length === 1 ? '' : ' Here refuted is the list of the numbers of the reports you refute, empty for none.'),
+  { phase: 'Verify', label: `verify:${reports[0].file}:${reports[0].line}`,
+    schema: reports.length === 1 ? VERDICT : VERDICTS })))
   .then(votes => {
     const cast = votes.filter(Boolean)
+    const against = number => cast.filter(vote => reports.length === 1 ? vote.refuted : vote.refuted.includes(number + 1)).length
     // Fewer than two votes decide nothing: the finding stays, marked unverified.
-    return { ...finding, upheld: cast.length < 2 || cast.filter(vote => !vote.refuted).length >= 2,
+    const holds = number => cast.length < 2 || cast.length - against(number) >= 2
+    return { upheld: reports.filter((_, number) => holds(number)), refuted: reports.filter((_, number) => !holds(number)),
       unverified: cast.length < 2, votesMissing: cast.length < 3, reasons: cast.map(vote => vote.reason) }
   }))
 
-const findings = verified.filter(Boolean).filter(finding => finding.upheld)
-  .sort((left, right) => left.priority.localeCompare(right.priority))
-  .map(({ upheld, votesMissing, reasons, ...finding }) => finding)
-const dropped = verified.filter(Boolean).filter(finding => !finding.upheld)
-  .map(({ upheld, votesMissing, unverified, ...finding }) => finding)
+// A finding of several reports is the most urgent of those that held, with what the others say; a refuted one is not
+// part of it.
+const findings = verified.filter(Boolean).filter(result => result.upheld.length).map(({ upheld, unverified }) => {
+  const [{ reviewer, ...first }, ...others] = [...upheld].sort((left, right) => left.priority.localeCompare(right.priority))
+  const also = others.map(({ line, title }) => ({ line, title }))
+  const proof = [first, ...others].map(report => report.proof).filter(Boolean).join('\n')
+  return { ...first, ...(proof ? { proof } : {}), ...(also.length ? { also } : {}), unverified, body: [first.body, ...others.map(report =>
+    `Also reported at line ${report.line}: ${report.title}. ${report.body}`)].join('\n') }
+}).sort((left, right) => left.priority.localeCompare(right.priority))
+const dropped = verified.filter(Boolean).flatMap(({ refuted, reasons }) =>
+  refuted.map(({ reviewer, ...report }) => ({ ...report, reasons })))
 log(`${findings.length} of ${merged.length} findings upheld`)
 // A skeptic that did not answer leaves its finding undecided: the review is not complete.
 const complete = missing === 0 && verified.filter(Boolean).length === merged.length
   && verified.filter(Boolean).every(finding => !finding.votesMissing)
-return { complete, base: scope.base, findings, refuted: merged.length - findings.length, dropped }
+return { complete, base: scope.base, findings, refuted: dropped.length, dropped }
