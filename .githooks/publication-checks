@@ -21,22 +21,16 @@ export PYTHONUTF8=1
 # below>) is not run again. Only when every pushed commit is HEAD and the copy is clean.
 head=$(git rev-parse HEAD)
 reuse=true
-checker="$repository/.githooks/windows-check"
-revisions=""  # pushed commits: each gets the status "windows" at once
 while read -r local_ref local_sha remote_ref remote_sha; do
   [[ "$local_sha" =~ ^0+$ ]] && continue
   commit=$(git rev-parse -q --verify "$local_sha^{commit}" 2>/dev/null || printf '%s' "$local_sha")
   [[ "$commit" == "$head" ]] || reuse=false
   # The suites run in the Windows VM only for a release (.githooks/release): a v-tag goes only onto a commit they
-  # passed on, and its push sets no status.
-  if [[ "$remote_ref" == refs/tags/v* ]]; then
-    "$checker" --passed "$commit" || {
-      printf '%s\n' "Refusing push: ${commit:0:10} has no passing Windows run; tag a release with .githooks/release vX.Y.Z." >&2
-      exit 1
-    }
-    continue
+  # passed on.
+  if [[ "$remote_ref" == refs/tags/v* ]] && ! "$repository/.githooks/windows-check" --passed "$commit"; then
+    printf '%s\n' "Refusing push: ${commit:0:10} has no passing Windows run; tag a release with .githooks/release vX.Y.Z." >&2
+    exit 1
   fi
-  [[ " $revisions " == *" $commit "* ]] || revisions+=" $commit"
 done
 [[ -z "$(git status --porcelain)" ]] || reuse=false
 
@@ -50,11 +44,6 @@ suite() {  # suite <folder> <what fails>
 }
 suite tests wizard
 suite layers/core/hooks hook
-# main requires the commit status "windows" before a merge; a push gets it at once, and the Windows VM runs the suites
-# only for a release.
-for revision in $revisions; do
-  "$checker" --skip "$revision" || true
-done
 if command -v gitleaks >/dev/null 2>&1; then
   gitleaks git --no-banner --redact . >/dev/null 2>&1 || { printf '%s\n' 'Refusing push: gitleaks found a secret.' >&2; exit 1; }
 fi

@@ -26,7 +26,7 @@ stronger wording.
 | `docs/pipeline.html` draws the path of a task in classic: every core hook classic has, every node of the dev-task runbook, every `review_evidence.py` command and the flow's constants, in Russian and English | `tests/test_pipeline_page.py` |
 | The layout of `docs/pipeline.html` comes from ELK (`docs/tools/build_layout.mjs`) for the page's current model; no arrow crosses a step, steps keep to their lanes | `docs/tools/build_layout.mjs` (refuses), `tests/test_pipeline_page.py` (sha256 of the model) |
 | A push does not run a suite again when a clean HEAD already has a passing receipt of the same command | `tests/test_publication_checks.py` |
-| The Windows VM runs the suites for a release only: `.githooks/release vX.Y.Z` tags `origin/main`'s commit and pushes the tag only after they pass there, and the pre-push hook refuses a `v` tag without such a run; every other push gets the commit status `windows` at once | `.githooks/release`, `.githooks/windows-check`; `tests/test_publication_checks.py` |
+| The Windows VM runs the suites for a release only: `.githooks/release vX.Y.Z` tags `origin/main`'s commit and pushes the tag only after they pass there, and the pre-push hook refuses a `v` tag without such a run; no other push sets the commit status `windows` | `.githooks/release`, `.githooks/windows-check`; `tests/test_publication_checks.py` |
 | The setup scripts install the newest release tag: the launcher's clone follows the stable channel forward only, `ml-setup.channel main` follows main, a developer's copy pulls its branch | `setup.sh`, `setup.ps1`; `tests/test_launchers.py` |
 
 Verification runs locally: `.claude/skills/verify-ml-setup` (both suites, a dry run on macOS, a Linux VM, a Windows VM).

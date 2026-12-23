@@ -1,19 +1,16 @@
 #!/usr/bin/env bash
 # The Windows check of a commit: the run puts the suites through the Windows VM (windows.sh unit) and sets the commit
-# status "windows" on GitHub. The suites run for a release (.githooks/release); a push only marks its commits (--skip),
-# since main requires the status before a merge.
+# status "windows" on GitHub. The suites run for a release (.githooks/release) or by hand, not for a push.
 #
 #   .githooks/windows-check <commit>                               check it in the background and return
 #   .githooks/windows-check --run <commit>                         check it now, waiting; exit 0 only when the suites passed
 #   .githooks/windows-check --passed <commit>                      exit 0 when a run passed on the commit
-#   .githooks/windows-check --skip <commit>                        in the background: success, nothing run
 #   .githooks/windows-check --status <commit> <state> <description>  set the status now
 #
-# The pre-push hook calls it before the commit reaches GitHub, which takes no status for a commit it does not have:
-# the background part waits for the commit there first. Runs share one VM and wait their turn; each commit gets its
-# own result. A VM that does not answer is started (UTM) and waited for up to 3 minutes. The VM is VERIFY_WINDOWS or
-# `git config verify.windows` (<user>@<host>), its UTM name `git config verify.windowsVm` (win-verify). The log is
-# /tmp/verify-ml-setup/background-<commit>.log, appended on every attempt.
+# GitHub takes no status for a commit it does not have: a run waits for the commit there first. Runs share one VM and
+# wait their turn; each commit gets its own result. A VM that does not answer is started (UTM) and waited for up to
+# 3 minutes. The VM is VERIFY_WINDOWS or `git config verify.windows` (<user>@<host>), its UTM name `git config
+# verify.windowsVm` (win-verify). The log is /tmp/verify-ml-setup/background-<commit>.log, appended on every attempt.
 set -uo pipefail
 
 repository=$(git rev-parse --show-toplevel)
@@ -117,10 +114,10 @@ run() {  # run <commit>: the background part; its exit code is this run's result
   (( code == 0 ))
 }
 
-background() {  # background <mode> <commit>: GitHub must be in reach now, so the person hears of it at the push
+background() {  # background <mode> <commit>: GitHub must be in reach now, so the person hears of it at once
   local slug
   slug=$(repository_slug) || {
-    say "gh does not see the GitHub repository: no status for ${2:0:10}, main will wait; rerun .githooks/windows-check $2"
+    say "gh does not see the GitHub repository: no status for ${2:0:10}; rerun .githooks/windows-check $2"
     return 1
   }
   mkdir -p "$logs"
@@ -129,14 +126,12 @@ background() {  # background <mode> <commit>: GitHub must be in reach now, so th
 
 case "${1:-}" in
   --status) status "${2:?commit}" "${3:?state}" "${4:?description}" ;;
-  --skip) background --skip-run "${2:?commit}" || true ;;
-  --skip-run) arrived "${2:?commit}" && status "$2" success "Windows suites run for a release tag" ;;
-  --passed)  # the newest result of a run in the VM, past the marks of pushes and the pending ones, is a pass
+  --passed)  # the newest result of a run in the VM, past the pending ones, is a pass
     latest=$(gh api --paginate "repos/$(repository_slug)/commits/${2:?commit}/statuses" \
-      --jq '.[] | select(.context == "windows" and .state != "pending" and .description != "Windows suites run for a release tag") | "\(.state) \(.description)"' 2>/dev/null | head -n 1)
+      --jq '.[] | select(.context == "windows" and .state != "pending") | "\(.state) \(.description)"' 2>/dev/null | head -n 1)
     [[ "$latest" == "success The suites pass on Windows" ]] ;;
   --run) run "${2:?commit}" ;;
-  ""|-*) printf '%s\n' "usage: windows-check <commit> | --run <commit> | --passed <commit> | --skip <commit> | --status <commit> <state> <description>" >&2; exit 2 ;;
+  ""|-*) printf '%s\n' "usage: windows-check <commit> | --run <commit> | --passed <commit> | --status <commit> <state> <description>" >&2; exit 2 ;;
   *)
     commit=$(git rev-parse --verify "$1^{commit}") || exit 2
     background --run "$commit" || exit 0

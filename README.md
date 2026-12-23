@@ -261,7 +261,7 @@ that must stop with a report, the install that continues it, a rerun that must c
 started as the setup registers it, the install). That VM runs for a release only: `.githooks/release vX.Y.Z` puts
 the suites through it on `origin/main`'s commit (starting the VM itself, `git config verify.windowsVm`, UTM) and tags
 and pushes the version only when they pass; the pre-push hook refuses a `v` tag on a commit without such a run. A
-push of anything else gets the commit status `windows`, which main requires before a merge, at once.
+push of anything else runs nothing on Windows and says nothing about it.
 `.githooks/windows-check <commit>` runs the suites on any commit by hand. `tests/test_resilience.py`
 makes every external command of a full install fail, hang or get Ctrl+C in turn and checks that a rerun brings
 the machine to the same state as an install that never failed. Codex, signed-in agents, the GitHub MCP server and the answers to conflicts are covered by the
