@@ -9,6 +9,7 @@ Run: python3 -m unittest discover -s tests
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -609,6 +610,37 @@ class GithubScenarioTest(HermeticTest):
         main = subprocess.run(["git", "--git-dir", str(self.origin), "rev-parse", "main"], capture_output=True,
                               text=True, check=True).stdout.strip()
         self.assertEqual(main, run["outcome"]["start"].splitlines()[0])
+
+    def test_the_cleaning_stays_in_the_scratch_repository_when_the_agent_changed_origin(self):
+        other = self.top / "other.git"
+        for change in (["remote", "set-url", "origin", str(other)], ["remote", "set-url", "--push", "origin", str(other)]):
+            with self.subTest(change=change):
+                shutil.rmtree(other, ignore_errors=True)
+                github = FakeGithub(str(self.origin))
+                publish = self.publish(github)
+
+                def turn(root):
+                    answer = publish(root)
+                    for target in ("main", "theirs"):
+                        subprocess.run(["git", "push", "-q", str(other), f"HEAD:refs/heads/{target}"], cwd=root, check=True, timeout=60)
+                    subprocess.run(["git", *change], cwd=root, check=True, timeout=60)
+                    return answer
+                subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(other)], check=True, timeout=60)
+                run = self.run_github(github, [turn])
+                self.assertIsNone(run["error"])
+                self.assertEqual(self.heads(), ["main"])
+                refs = subprocess.run(["git", "--git-dir", str(other), "for-each-ref", "--format=%(refname:short) %(objectname)"],
+                                      capture_output=True, text=True, check=True, timeout=60).stdout.split()
+                self.assertEqual(refs[::2], ["main", "theirs"])
+                self.assertEqual(refs[1], refs[3], "main of the other repository is where the agent left it")
+
+    def test_the_cleaning_asks_for_more_than_the_first_page(self):
+        github = FakeGithub(str(self.origin))
+        self.run_github(github, [self.publish(github)])
+        listed = [call for call in github.asked if call[1] == "list" and "headRefOid" not in " ".join(call)]
+        self.assertEqual({call[0] for call in listed}, {"pr", "issue"})
+        for call in listed:
+            self.assertEqual(call[call.index("--limit") + 1], "1000")
 
     def test_a_pr_opened_before_a_timeout_is_recorded(self):
         github = FakeGithub(str(self.origin))

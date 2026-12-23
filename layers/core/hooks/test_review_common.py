@@ -295,6 +295,8 @@ class ReviewerTest(HermeticTest):
         "exceeded retry limit, last status: 429 Too Many Requests. Try again later. If this keeps happening, check your provider's rate limits.",
         "Selected model is at capacity. Please try a different model.",
         "stream disconnected before completion: response.failed",
+        "You have reached your rate limit. Try again in 10 seconds.",
+        "You've hit your API rate limit. The limit resets in 10 seconds.",
     )
     CLAUDE_LIMITS = (
         "You've hit your 5-hour limit \u00b7 resets 5:33pm (Europe/Budapest)",
