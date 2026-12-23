@@ -269,13 +269,16 @@ SCRIPT_BLOCK = {"{": "__script_block_start__", "}": "__script_block_end__"}
 # `Url = ` in @{Url = gh pr create}: what follows the key is a command, as after an assignment. A key that PowerShell
 # evaluates ("$(...)") is not one of these: its own commands stay in the line.
 HASHTABLE_KEY = re.compile(r"""\s*(?:[\w.-]+|'[^'\n]*'|"[^"$\\\n]*")[ \t]*=(?!=)""")
+GIT_WORD = re.compile(r"(?<![\w./\\$@:-])(?:git|gh)(?:\.exe)?(?=[ \t])", re.IGNORECASE)
 GIT_ARGUMENTS = re.compile(r"(?:^|[/\s&])(?:git|gh)(?:\.exe)?['\"]?\s", re.IGNORECASE)
 
 
 def posix_spelling(tool: str, command: str) -> str:
     """The command of a shell tool as ShellCommand reads it. PowerShell escapes with a backtick, its backslash is a path
     separator, script blocks and hashtable values hold commands of their own, and `(...)` among the arguments is what bash
-    writes `$(...)`. Words of their own mark where a script block starts and ends: its commands may not run."""
+    writes `$(...)`. Words of their own mark where a script block starts and ends: its commands may not run.
+    PowerShell has more places for a command than the spellings know (`} return git ...`, `@{"$key" = git ...}`), so the
+    name of git or gh outside quotes starts a command wherever it stands."""
     if tool != "PowerShell":
         return command
     command = command.replace("\r\n", "\n")
@@ -303,7 +306,11 @@ def posix_spelling(tool: str, command: str) -> str:
             start = index + 1
         elif char == "(" and text[index - 1:index] in (" ", "=") and GIT_ARGUMENTS.search(text[start:index]):
             characters[index] = "$("
-    return "".join(characters)
+    text = "".join(characters)
+    starts = [index for index, _char, single, double in ShellCommand.scan(text)
+              if not single and not double and GIT_WORD.match(text, index)
+              and text[:index].rstrip(" \t")[-1:] not in ("", *";|&\n({")]
+    return "\n".join(text[start:end] for start, end in zip([0, *starts], [*starts, len(text)]))
 
 
 GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
@@ -718,7 +725,11 @@ class ShellCommand:
             option = re.fullmatch(r"-c[a-z]*(?::(.*))?", body[0], re.IGNORECASE | re.DOTALL) if body else None
             if option:  # -Command TEXT, -Command:TEXT
                 body = [option.group(1), *body[1:]] if option.group(1) else body[1:]
-            return posix_spelling("PowerShell", self._line_of(body)) if body else None
+            if not body:
+                return None
+            # Behind other parameters (-Verbose, -ErrorAction Stop) the command is one of the words: each is read.
+            texts = [word for word in body if re.search(r"\s", word)] if len(body) > 1 else []
+            return posix_spelling("PowerShell", "\n".join([self._line_of(body), *texts]))
         if name in self.WINDOWS_SHELLS:
             options = [word.lower() for word in program]
             position = next((index for index, word in enumerate(options) if word in self.WINDOWS_SHELLS[name]), None)

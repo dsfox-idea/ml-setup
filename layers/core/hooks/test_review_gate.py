@@ -136,6 +136,22 @@ class ReviewGateTest(HermeticTest):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, tool="PowerShell"))
 
+    def test_powershell_git_and_gh_start_a_command_wherever_they_stand(self):
+        for command in ("if ($skip) { return } $url = gh pr create --fill", "if ($skip) {return}return gh pr create --fill",
+                        '@{"$branch" = gh pr create --fill}', "Invoke-Expression -Verbose 'gh pr merge 5'",
+                        "Write-Information -Tags git -MessageData @{Url = gh pr create --fill}",
+                        "iex -ErrorAction Stop 'git push origin main'", "iex 'if ($a) {return}return gh pr merge 5'",
+                        "pwsh -Command 'if ($a) {return}return git push origin main'"):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.decide(command, tool="PowerShell")))
+        for command in ("Get-Command git -ErrorAction SilentlyContinue", "winget install --id Git.Git; git status",
+                        "if (Get-Command gh -ErrorAction SilentlyContinue) { gh auth status }", "Get-Process git | Stop-Process",
+                        "$sha = git rev-parse HEAD; Write-Output $sha", "Write-Host 'Running git push origin main'",
+                        "git add git.md; git commit -m 'docs: gh pr merge is refused'; git push origin feature",
+                        "iex -Verbose 'git status'"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, tool="PowerShell"))
+
     def test_a_branch_switched_to_under_a_condition_is_not_relied_on(self):
         on_main = Branches(current="main")
         for tool, command in (("PowerShell", "if ($make) { git switch -c topic }; git push origin HEAD"),
