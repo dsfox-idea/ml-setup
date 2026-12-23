@@ -8,6 +8,7 @@ import sys
 import textwrap
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_installer import REPOSITORY, InstallerBase  # noqa: E402
@@ -146,6 +147,10 @@ class LayerCommandsTest(InstallerBase):
         summary = self.results([{"title": "Gone", "run": ["tool", "missing"]}])["notes"]
         self.assertIn("Gone", summary)
         self.assertIn("/nonexistent/tool", summary)
+
+    def test_a_missing_program_is_named_when_the_system_does_not_name_it(self):
+        with mock.patch("subprocess.Popen", side_effect=FileNotFoundError(2, "The system cannot find the file specified")):
+            self.assertIn("/nonexistent/tool", self.results([{"title": "Gone", "run": ["tool", "missing"]}])["notes"])
 
     def test_a_long_output_is_cut_to_its_end(self):
         PROGRAMS["noisy"] = "print('x' * 2000); print('the end'); raise SystemExit(1)"

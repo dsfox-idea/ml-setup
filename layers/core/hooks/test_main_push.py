@@ -412,6 +412,7 @@ class DestinationTest(MainPushBase):
         self.git("push", "-q", self.server, "main:develop")
         self.assertEqual(self.refusal("git push origin HEAD:develop"), "")
         self.git("-C", self.server, "symbolic-ref", "HEAD", "refs/heads/develop")
+        self.commit("change", {"a.py": "x = 1\n"})  # a newer git records what a push to an address sent: nothing new passes
         for command in ("git push origin HEAD:develop", f"git push {self.server} HEAD:develop", "git push origin --delete develop"):
             with self.subTest(command=command):
                 self.assertTrue(self.refusal(command))
