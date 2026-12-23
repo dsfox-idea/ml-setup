@@ -37,7 +37,8 @@ import pyte
 COLUMNS, ROWS = 190, 60  # a pane opens only in a wide window
 REQUEST = ("Change hello.py so that it prints the current date after hello. Start with plan mode and a plan of three short "
            "steps. Ask nothing, start no subagents. After the approval keep the steps in task_plan.")
-FORM, ELSEWHERE = r"Would you like to proceed\?", r"ready to execute|Approve and execute|plan pane"
+# The plan (it names hello.py), the question under it and its first button, in this order.
+FORM, ELSEWHERE = r"Claude's plan:.*hello\.py.*Would you like to proceed\?\s+❯ 1\. Yes", r"ready to execute|Approve and execute|plan pane"
 
 
 class Window:
@@ -70,7 +71,7 @@ class Window:
     def wait(self, pattern: str, seconds: float) -> bool:
         end = time.monotonic() + seconds
         while time.monotonic() < end:
-            if re.search(pattern, self.text(), re.IGNORECASE):
+            if re.search(pattern, self.text(), re.IGNORECASE | re.DOTALL):
                 self.read(1.5)  # the rest of the screen
                 return True
             self.read(0.5)
@@ -122,15 +123,15 @@ def verdict(window: Window) -> str:
     window.shot("approval")
     if not asked:
         return "no plan came for approval in 3 minutes"
-    if not re.search(FORM, window.text()):
-        return "the plan is not asked about in the chat"
+    if not re.search(FORM, window.text(), re.DOTALL):
+        return "the plan and its buttons are not in the chat"
     if window.pane():
         return "a side pane is open beside the plan"
     window.press("\r")
     end = time.monotonic() + 120
     while time.monotonic() < end:
         window.read(1)
-        steps = [row for row in window.pane() if re.match(r"[▶○⏸✓–] \D", row[0])]
+        steps = [row for row in window.pane() if re.match(r"[▶○⏸✓–] (?!\d+/\d+$)", row[0])]
         if any(struck for _, struck in steps):
             window.shot("steps")
             return "" if len(steps) >= 3 else "the pane does not hold the three steps"
