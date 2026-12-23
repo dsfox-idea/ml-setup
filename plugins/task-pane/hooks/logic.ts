@@ -265,9 +265,15 @@ export class Nudge {
       words[0] === 'git' && ShellWords.subcommand(words, Nudge.GIT_OPTIONS_WITH_VALUE)[0] === 'commit')
   }
 
-  /** Whether a tool call did work after which the list may be stale: a file edit or a commit. */
-  static worked(tool: string, command?: string): boolean {
-    return EDIT_TOOLS.has(tool) || (command !== undefined && Nudge.commits(command))
+  /** What git prints for a commit it made: `[main abc1234] title`, `[main (root-commit) abc1234] title`. */
+  static readonly COMMITTED = /^\[[^\]\n]* [0-9a-f]{7,40}\] /m
+
+  /** Whether a tool call did work after which the list may be stale: a file edit or a commit. A failed edit changed
+   *  nothing. A failed line may have committed before it failed (`git commit && git push`) or never got to the commit
+   *  (`make test && git commit`): what git printed tells. */
+  static worked(tool: string, command?: string, failed = false, output = ''): boolean {
+    if (EDIT_TOOLS.has(tool)) return !failed
+    return command !== undefined && Nudge.commits(command) && (!failed || Nudge.COMMITTED.test(output))
   }
 
   static initial(): Tracker {

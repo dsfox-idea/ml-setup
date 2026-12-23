@@ -171,8 +171,7 @@ export const register: Register = on => {
         const counted = {
           sinceUpdate: tracker.sinceUpdate + 1,
           planExited: tracker.planExited || exited,
-          // A failed call may still have done work: `git commit && git push` commits even when the push fails.
-          worked: tracker.worked || (ran.deny === undefined && Nudge.worked(e.tool, command)),
+          worked: tracker.worked || (ran.deny === undefined && Nudge.worked(e.tool, command, !answered, ran.text ?? '')),
         }
         reminder = ran.deny === undefined ? Nudge.due(counted, plan, answered ? command : undefined) : undefined
         return reminder === undefined ? counted : Nudge.initial()
