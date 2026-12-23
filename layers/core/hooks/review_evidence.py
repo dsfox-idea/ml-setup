@@ -455,8 +455,12 @@ class ReceiptStore:
         directory = self.root / "test" / head
         return [json.loads(path.read_text(encoding="utf-8")) for path in sorted(directory.glob("*.json"))] if directory.is_dir() else []
 
+    def update_review(self, receipt: dict) -> Path:
+        """Writes the receipt as it is now; which review a commit has stays as recorded."""
+        return self._write(self.root / "review" / f"{receipt['digest']}.json", receipt)
+
     def put_review(self, receipt: dict) -> Path:
-        path = self._write(self.root / "review" / f"{receipt['digest']}.json", receipt)
+        path = self.update_review(receipt)
         self._write(self.root / "heads" / f"{receipt['head']}.json", {"digest": receipt["digest"], "base": receipt["base"]})
         return path
 
@@ -485,8 +489,8 @@ class ReceiptStore:
         """The findings a PR's rounds filed in the backlog: priority, file, line, title and the task's address."""
         return (self._read(self.root / "backlog" / f"{key}.json") or {}).get("backlog", [])
 
-    def add_backlog(self, key: str, entry: dict) -> None:
-        self._write(self.root / "backlog" / f"{key}.json", {"backlog": [*self.backlog(key), entry]})
+    def set_backlog(self, key: str, entries: list[dict]) -> None:
+        self._write(self.root / "backlog" / f"{key}.json", {"backlog": entries})
 
 
 @dataclass
@@ -1025,23 +1029,38 @@ class EvidenceCommands:
         return [index for index, item in enumerate(receipt.get("findings", []), 1)
                 if not blocks(item) and str(index) not in receipt.get("disputes", {})]
 
+    def _receipts(self, receipt: dict) -> list[dict]:
+        """The receipts of this PR's rounds, oldest first, this one last. A round whose commit is not in HEAD's history
+        belongs to another branch of the same name or to commits since rewritten: its review was made anew."""
+        key = self._rounds_key(receipt["base"]) if receipt.get("base") else None
+        digests = dict.fromkeys(entry["digest"] for entry in self.store.rounds(key)
+                                if entry["digest"] != receipt["digest"] and self.repository.is_ancestor(entry["head"])) if key else {}
+        return [*filter(None, map(self.store.review_by_digest, digests)), receipt]
+
     def _filed(self, receipt: dict) -> list[dict]:
         """What this PR has in the backlog so far: kept per PR (its rounds), so a later round does not drop it."""
         key = self._rounds_key(receipt["base"]) if receipt.get("base") else None
-        return self.store.backlog(key) if key else list(receipt.get("backlog_entries", []))
+        return self.store.backlog(key) if key else list(receipt.get("filed", {}).values())
+
+    def _file_rounds(self, receipt: dict) -> None:
+        """Files what every round of this PR left. A publish that stopped files nothing: its findings wait in their
+        receipts for the publish that goes through, and one disputed meanwhile is not filed."""
+        for one in self._receipts(receipt):
+            # A receipt shared with another branch names its P0-P1 moved to the backlog: this PR lists them too.
+            self._backlog(one, sorted({*self._follow_ups(one), *map(int, one.get("filed", {}))}))
 
     def _backlog(self, receipt: dict, indexes: list[int]) -> None:
         """Files these findings of the review as backlog tasks, once each per PR: each is written down as soon as it is
         filed. A P0-P1 among them is marked as moved there, so it no longer holds the merge. Without a backlog (no
         issues for this system, gh failing or out of reach) the finding stays a line of the PR description."""
-        if not indexes:
-            return
         key = self._rounds_key(receipt["base"]) if receipt.get("base") else None
-        filed = {(entry["priority"], entry["file"], entry["title"]): entry for entry in self._filed(receipt)}
-        links = []
+        # The task of each finding of this receipt: two findings of one round never share a task, whatever their titles.
+        filed, created = receipt.setdefault("filed", {}), []
         for index in indexes:
-            item = receipt["findings"][index - 1]
-            entry = filed.get((item["priority"], item["file"], item["title"]))
+            item, entry = receipt["findings"][index - 1], filed.get(str(index))
+            if entry is None:
+                entry = next((known for known in self._filed(receipt) if known not in filed.values()
+                              and all(known[name] == item[name] for name in ("priority", "file", "title"))), None)
             if entry is None:
                 text = (f"{item['body']}\n\n- Priority: {item['priority']}\n- Where: `{item['file']}:{item['line']}`\n"
                         f"- From: review round {receipt.get('round', 1)} of {receipt['head'][:10]}, filed by publish.\n")
@@ -1054,17 +1073,15 @@ class EvidenceCommands:
                     except Exception as error:  # noqa: BLE001 - a backlog out of reach leaves the line in the PR description
                         log(f"backlog #{index}: {type(error).__name__}: {error}")
                 entry = {"priority": item["priority"], "file": item["file"], "line": item["line"], "title": item["title"], "url": url}
-                filed[(item["priority"], item["file"], item["title"])] = entry
-                if key:
-                    self.store.add_backlog(key, entry)
-                else:
-                    receipt.setdefault("backlog_entries", []).append(entry)
-                    self.store.put_review(receipt)
+                created.append(url)
+            filed[str(index)] = entry
+            if key and entry not in self.store.backlog(key):
+                self.store.set_backlog(key, [*self.store.backlog(key), entry])
             if blocks(item):
                 receipt.setdefault("disputes", {})[str(index)] = tr("в бэклог: {where}", where=entry["url"] or tr("описание PR"))
-                self.store.put_review(receipt)
-            links.append(entry["url"])
-        print(tr("в бэклог: {links}", links=", ".join(url for url in links if url) or tr("описание PR")))
+            self.store.update_review(receipt)
+        if created:
+            print(tr("в бэклог: {links}", links=", ".join(filter(None, created)) or tr("описание PR")))
 
     def dispute(self, number: int, reason: str) -> int:
         if not reason.strip():
@@ -1074,8 +1091,20 @@ class EvidenceCommands:
             raise EvidenceError("no review for the current HEAD")
         if not 1 <= number <= len(receipt["findings"]) or receipt["findings"][number - 1]["priority"] not in BLOCKING:
             raise EvidenceError(f"finding #{number} is not a P0–P1 of this review")
-        receipt["disputes"][str(number)] = reason.strip()
         self.store.put_review(receipt)
+        disputed, task = receipt["findings"][number - 1], receipt.get("filed", {}).get(str(number))
+        for one in self._receipts(receipt):
+            for index, item in enumerate(one["findings"], 1):
+                # An earlier round's report of the same waits in its receipt to be filed.
+                if index == number if one is receipt else not blocks(item) and (item["file"], item["title"]) == (disputed["file"], disputed["title"]):
+                    one.setdefault("disputes", {})[str(index)] = reason.strip()
+                    one.get("filed", {}).pop(str(index), None)
+            self.store.update_review(one)
+        if task:
+            key = self._rounds_key(receipt["base"])
+            if key:
+                self.store.set_backlog(key, [entry for entry in self.store.backlog(key) if entry != task])
+            print(tr("задача этой находки больше не войдет в описание PR, закрой ее: {url}", url=task["url"] or "-"))
         log(f"dispute {receipt['head'][:10]} #{number}: {reason.strip()}")
         print(f"finding #{number} disputed; the gate will show the reason to the user")
         return 0
@@ -1142,13 +1171,10 @@ class EvidenceCommands:
         elif self.review(requirements, None, large_diff) != 0:
             receipt = self.store.review_by_digest(self.store.review_pointer(self.repository.head())["digest"]) or {}
             if self._grows(receipt, accept_growth):
-                self._backlog(receipt, self._follow_ups(receipt))  # the P2-P3 do not wait for the simpler solution
                 return 1
             if (receipt.get("convergence") or {}).get("accepted"):
                 self.store.put_review(receipt)
             if receipt.get("round", 1) < MAX_ROUNDS:
-                # The round's P2-P3 are filed now: the next round reads only the fix and would not list them again.
-                self._backlog(receipt, self._follow_ups(receipt))
                 print(tr("publish остановлен: в ревью есть P0–P1 (список выше)"))
                 return 1
             # Two rounds are the limit: what they leave goes to the backlog, nobody is asked.
@@ -1160,11 +1186,12 @@ class EvidenceCommands:
             return 1
         head = self.repository.head()
         receipt = self.store.review_by_digest(self.store.review_pointer(head)["digest"]) or {}
-        self._backlog(receipt, self._follow_ups(receipt))
+        self._file_rounds(receipt)
         text = (description or requirements).read_text(encoding="utf-8", errors="replace").strip()
-        if (receipt.get("convergence") or {}).get("accepted"):
-            text += "\n\n## Convergence\n\n" + tr("код исправлений растет без убывания P0–P1, автор принял это: {reason}",
-                                                      reason=receipt["convergence"]["accepted"])
+        accepted = dict.fromkeys(reason for one in self._receipts(receipt) if (reason := (one.get("convergence") or {}).get("accepted")))
+        if accepted:
+            text += "\n\n## Convergence\n\n" + "\n".join(
+                tr("код исправлений растет без убывания P0–P1, автор принял это: {reason}", reason=reason) for reason in accepted)
         if receipt.get("switched"):
             text += "\n\n## Reviewer\n\n" + "\n".join(f"- {note}" for note in receipt["switched"])
         heading = next((line.lstrip("#").strip() for line in text.splitlines() if line.strip()), "")

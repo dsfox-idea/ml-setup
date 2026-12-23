@@ -262,6 +262,8 @@ ENGLISH = {
         "This is round {round}: publish files the P0–P1 left as backlog tasks and publishes the PR, without asking the person.",
     "в бэклог: {where}": "to the backlog: {where}",
     "в бэклог: {links}": "to the backlog: {links}",
+    "задача этой находки больше не войдет в описание PR, закрой ее: {url}":
+        "the task of this finding leaves the PR description, close it: {url}",
     "описание PR": "the PR description",
     "на базе {base} тесты падают и без новых тестов (копии не хватает файлов вне git?): проверка на старом коде "
     "невозможна":

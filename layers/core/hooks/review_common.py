@@ -1942,6 +1942,11 @@ class ProofCheck:
             item["proof_check"] = {"exit_code": result.get("exit_code"), "output_tail": output[-1500:]}
 
 
+    @staticmethod
+    def _without_folders(text: str) -> str:
+        """The text with each absolute path cut to its last name."""
+        return re.sub(r"(?<![\w.~/-])(?:[A-Za-z]:)?[/\\](?:[^\s'\":/\\]+[/\\])+", "", text)
+
     CUT = 12000  # PROOF_PROMPT: an output this long comes back cut
     # What a shell prints when the proof itself cannot start: its script or program is missing.
     MISSING = ("no such file or directory", "can't open file", "cannot find module", "command not found",
@@ -1973,7 +1978,10 @@ class ProofCheck:
                 continue
             output = str(result.get("output", ""))
             item["_check"] = {"exit_code": result.get("exit_code"), "output_tail": output[-1500:]}
-            if self._flat(item["proof"]["observed"]) in self._flat(output):
+            observed = self._flat(item["proof"]["observed"])
+            # The same file has another folder in this round's copy.
+            named = self._without_folders(observed)
+            if observed in self._flat(output) or named and named in self._without_folders(self._flat(output)):
                 statuses[index] = "open"
             elif len(output) < self.CUT and result.get("exit_code") == 0 \
                     and not any(marker in output.lower() for marker in self.MISSING):
