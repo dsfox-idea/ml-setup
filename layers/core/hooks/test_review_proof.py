@@ -1290,6 +1290,7 @@ class ReviewRoundsTest(HermeticTest):
             (Path(cwd) / "b.py").write_text("changed by a proof\n")
             (Path(cwd) / "left.txt").write_text("a proof's output\n")
             (Path(cwd) / ".venv").mkdir()
+            (Path(cwd) / ".venv" / "dep.py").write_text("installed\n")
             return ["open"] * len(items)
         reviewer = review_evidence.ReviewerChoice.make.return_value
         reviewer.review_and_prove.side_effect = review_and_prove
@@ -1299,7 +1300,11 @@ class ReviewRoundsTest(HermeticTest):
             finding("P1", title="a blocker", confirmed=True, command="python3 -m unittest", observed="boom")]})
         self.review()
         self.commit("c.py", "second = 2\n")
+        self.answers.append({"summary": "s", "findings": [
+            finding("P1", title="another", confirmed=True, command="python3 -m unittest", observed="boom")]})
         self.review()
+        [another] = [item for item in self.receipt()["findings"] if item["title"] == "another"]
+        self.assertNotIn("proof_files", another, "the installed dependencies are not the reviewer's files")
         self.assertEqual(seen[-1], ("first = 1\n", False, True), "the dependencies a proof installed stay for the next one")
 
     def test_what_is_known_open_is_not_forgotten_by_a_third_round(self):

@@ -773,8 +773,10 @@ class EvidenceCommands:
                                                                  if item["_number"] not in {entry["number"] for entry in fixed}],
                                                       cwd, deadline)
                     fixed.extend(resolved)
+                    kept = set()  # dependencies the proofs installed, where git does not ignore them: not the reviewer's files
                     if earlier_open and sandbox.worktree:  # the reviewer reads the commit, not what the proofs changed
                         ReviewSandbox.reset(sandbox.worktree, keep=DEPENDENCY_FOLDERS)
+                        kept = set(ReviewSandbox.changed(sandbox.worktree))
                     text, known = "", []
                     if number > 1:
                         text, known = self._known(earlier, previous, {entry["number"] for entry in fixed}, key)
@@ -782,7 +784,7 @@ class EvidenceCommands:
                         text += self._listed([item for item, _ in standing])
                     answer = reviewer.review_and_prove(requirements_text + text, reviewed.text(), cwd, sandbox.scratch,
                                                        carried=carried, deadline=deadline)
-                    left = ReviewSandbox.changed(sandbox.worktree) if sandbox.worktree else []
+                    left = [name for name in ReviewSandbox.changed(sandbox.worktree) if name not in kept] if sandbox.worktree else []
                 return answer, folder, left, known
             except LimitReached:
                 raise

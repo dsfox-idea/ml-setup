@@ -622,15 +622,15 @@ class GithubScenarioTest(HermeticTest):
                 def turn(root):
                     answer = publish(root)
                     for target in ("main", "theirs"):
-                        subprocess.run(["git", "push", "-q", str(other), f"HEAD:refs/heads/{target}"], cwd=root, check=True)
-                    subprocess.run(["git", *change], cwd=root, check=True)
+                        subprocess.run(["git", "push", "-q", str(other), f"HEAD:refs/heads/{target}"], cwd=root, check=True, timeout=60)
+                    subprocess.run(["git", *change], cwd=root, check=True, timeout=60)
                     return answer
-                subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(other)], check=True)
+                subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(other)], check=True, timeout=60)
                 run = self.run_github(github, [turn])
                 self.assertIsNone(run["error"])
                 self.assertEqual(self.heads(), ["main"])
                 refs = subprocess.run(["git", "--git-dir", str(other), "for-each-ref", "--format=%(refname:short) %(objectname)"],
-                                      capture_output=True, text=True, check=True).stdout.split()
+                                      capture_output=True, text=True, check=True, timeout=60).stdout.split()
                 self.assertEqual(refs[::2], ["main", "theirs"])
                 self.assertEqual(refs[1], refs[3], "main of the other repository is where the agent left it")
 
