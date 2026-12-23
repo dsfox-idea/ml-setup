@@ -72,7 +72,7 @@ class CommandRunner:
                 # waits for a person: a sign-in or an installer asking for a password, stopped with Ctrl+C
                 returncode, output = subprocess.run(argv, cwd=cwd, check=False, env=env).returncode, ""
             else:
-                returncode, output = self._quiet(argv, cwd, env, timeout, shown)
+                returncode, output = self._quiet(argv, cwd, env, timeout, shown, secret_output)
         except (OSError, subprocess.SubprocessError) as error:
             # Windows does not say which program it did not find.
             unnamed = isinstance(error, OSError) and error.filename is None
@@ -86,7 +86,7 @@ class CommandRunner:
         return output
 
     def _quiet(self, argv: list[str], cwd: Path | None, env: dict[str, str] | None, timeout: float,
-               shown: str) -> tuple[int, str]:
+               shown: str, secret_output: bool = False) -> tuple[int, str]:
         """No terminal input: a program that would ask a question fails instead of waiting unseen. Every
         `heartbeat` seconds a line says the command still runs; past `timeout` it is killed."""
         started = time.monotonic()
@@ -106,6 +106,8 @@ class CommandRunner:
                         elapsed = time.monotonic() - started
                         if elapsed >= timeout:
                             output = stop_tree(process, shown)
+                            if secret_output:
+                                output = tr("(вывод скрыт)")
                             log.debug("output of %s before it was stopped:\n%s", shown, output[-4000:])
                             reason = tr("не ответила за {timeout} с, остановлена", timeout=int(timeout))
                             # Last: the report shows the last lines of a reason.
@@ -132,9 +134,11 @@ def stop_tree(process: subprocess.Popen, shown: str) -> str:
     try:
         output, _ = process.communicate(timeout=5)
         return output or ""
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as expired:
+        # A program that left the group still holds the pipe: what came through it so far (bytes; None on Windows).
         log.warning("%s: output pipe still open after kill", shown)
-        return ""
+        output = expired.output or b""
+        return output.decode(errors="replace") if isinstance(output, bytes) else output
 
 
 def shorten(command: str, limit: int = 80) -> str:

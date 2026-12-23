@@ -13,6 +13,9 @@ log = logging.getLogger("ml_setup")
 MISSING = object()
 # The home folder as a shell expands it at the start of a word: ~/, $HOME/, ${HOME}/, the last two in double quotes too.
 HOME = re.compile(r'''(?<!\S)(?:~|"?\$(?:HOME|\{HOME\})"?)(?=/)''')
+# The words of a command, quotes kept, and between them the operators that join it to another command or a file.
+WORDS = re.compile(r'''(?:[^\s"'|&;<>]|"[^"]*"|'[^']*')+|[|&;<>\n]+''')
+LAUNCHER = re.compile(r"(?:python|pythonw|py|uv|env|node|bash|sh|zsh|pwsh|powershell)[\d.]*(?:\.exe)?")
 
 
 class JsonDocument:
@@ -54,11 +57,33 @@ class HookEntry:
 
 
 def runs_script(hook: dict, scripts: list[str], home: Path) -> bool:
-    """Whether the hook's command ends with one of these scripts, whatever the interpreter and however its path to
-    the home folder is written."""
-    command = str(hook.get("command", "")).replace("\\", "/").rstrip().rstrip("\"'")
-    command = HOME.sub(lambda _match: home.as_posix(), command)
-    return any(command.endswith(script) for script in scripts)
+    """Whether the hook's command is a run of one of these scripts, whatever the interpreter and however its path to
+    the home folder is written. A command that does more (`guard.sh && python3 <script>`), or gives the script to
+    another program (`guard.py --protect <script>`), is the person's own."""
+    raw = WORDS.findall(str(hook.get("command", "")).replace("\\", "/").strip())
+    if any(word[0] in "|&;<>\n" for word in raw):
+        return False
+    words = [re.sub("[\"']", "", HOME.sub(lambda _match: home.as_posix(), word)) for word in raw]
+    at = next((index for index, word in enumerate(words) if word.endswith(tuple(scripts))), None)
+    return at is not None and launches(words[:at])
+
+
+def launches(words: list[str]) -> bool:
+    """Whether these words before a script only start it: assignments, interpreters and their options."""
+    last = ""  # the interpreter or option the next word may belong to
+    for word in words:
+        name = word.rsplit("/", 1)[-1].lower()
+        if LAUNCHER.fullmatch(name):
+            last = name
+        elif re.match(r"\w+=", word) or (last, word) == ("uv", "run"):
+            continue
+        elif last and word.startswith("-") and word not in ("-c", "-m"):
+            last = word
+        elif last.startswith("-") and not re.search(r"/|\.(?:py|sh|js|ts|ps1)$", word):
+            last = "value"  # of the option before it
+        else:
+            return False
+    return True
 
 
 class HookTable:

@@ -200,6 +200,30 @@ class ModeInstallTest(InstallerBase):
             with self.subTest(file=file, mode="uninstalled"):
                 self.assertEqual([command for command in theirs if command not in left], [])
 
+    def test_a_replaced_hook_is_known_by_every_way_to_start_the_script(self):
+        script = "~/.claude/hooks/statem_stop.py"
+        theirs = [script, f"python3 -u {script}", f"python3 -W ignore {script} --verbose", f"DEBUG=1 python3 {script}",
+                  f"/usr/bin/env DEBUG=1 python3.12 {script}", f"uv run --no-project --python 3.12 {script}",
+                  f'"C:\\Program Files\\Python312\\python.exe" "{self.home}/.claude/hooks/statem_stop.py"', f"py -3 {script}"]
+        self.add_hooks(".claude/settings.json", *theirs)
+        for profile in (self.classic, self.native):
+            self.install(profile)
+            left = self.hook_commands(self.settings())
+            with self.subTest(mode=profile.mode):
+                self.assertEqual([command for command in theirs if command in left], [])
+
+    def test_a_command_of_the_person_that_only_names_the_script_stays(self):
+        script = "~/.claude/hooks/statem_stop.py"
+        theirs = [f"guard.sh && python3 {script}", f"guard.sh; python3 {script}", f"guard.sh | python3 {script}",
+                  f"guard.sh\npython3 {script}", f"guard.py --protect {script}", f"python3 guard.py --protect {script}",
+                  f"python3 ~/mine/guard.py {script}", f"python3 -m guard {script}", f"python3 -u ~/mine/guard {script}"]
+        self.add_hooks(".claude/settings.json", *theirs)
+        for profile in (self.classic, self.native):
+            self.install(profile)
+            left = self.hook_commands(self.settings())
+            with self.subTest(mode=profile.mode):
+                self.assertEqual([command for command in theirs if command not in left], [])
+
     def test_a_script_of_the_same_name_in_another_folder_stays(self):
         theirs = ["python3 ~/mine/.claude/hooks/statem_stop.py", "python3 $HOME/mine/hooks/statem_stop.py",
                   "python3 /srv~/.claude/hooks/statem_stop.py", "python3 $HOMEWORK/.claude/hooks/statem_stop.py",
@@ -519,19 +543,27 @@ class NativePermissionsTest(HermeticTest):
     def test_pushes_to_main_and_force_pushes_are_denied(self):
         for command in ("git push origin main", "git push -u origin main", "git push origin main --tags",
                         "git push origin HEAD:main", "git push origin topic --force-with-lease", "git push -f origin topic",
-                        "git push origin topic -f", "git push origin +topic"):
+                        "git push origin topic -f", "git push origin +topic", "git push origin '+a:b'", 'git push origin "+a:b"'):
             self.assertTrue(self.denied(command), command)
-        for command in ("git push -u origin topic", "git push origin feature/main-menu", "git push"):
+        for command in ("git push -u origin topic", "git push origin feature/main-menu", "git push",
+                        "git push -u origin feature/c++", "git push origin c++:c++"):
             self.assertFalse(self.denied(command), command)
 
     def test_work_that_cannot_be_undone_is_denied(self):
         for command in ("git reset --hard", "git -C x reset --hard HEAD~1", "git checkout -- a.py",
                         "git -C x checkout -- a.py", "git stash drop", "git -C x stash drop", "git stash clear",
                         "git -C x stash clear", "git clean -fd", "git clean -df", "git clean -xfd", "git clean -d -f",
-                        "git -C x clean -fd", "git clean --force",
-                        "gh api -X PUT repos/o/r/pulls/1/merge"):
+                        "git -C x clean -fd", "git clean --force", "git clean -xdf", "git clean -dfx -- build", "git -C x clean -d --force",
+                        "git -c core.hooksPath=/dev/null reset --hard", "git reset -q --hard HEAD~1",
+                        "gh api -X PUT repos/o/r/pulls/1/merge", "gh api repos/o/r/pulls/1/merge --method PUT",
+                        "gh api --method=PUT repos/o/r/pulls/1/merge", "gh api repos/o/r/merges -f base=main -f head=topic",
+                        "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'"):
             self.assertTrue(self.denied(command), command)
-        for command in ("git stash", "git stash pop", "git clean -n", "git checkout main", "git reset HEAD a.py"):
+        for command in ("git stash", "git stash pop", "git clean -n", "git checkout main", "git reset HEAD a.py",
+                        'git commit -m "Document git reset --hard"', 'git grep -e "git reset --hard"', "git log --grep=--hard",
+                        "git clean -nd -- frontend/", "git -C x clean -n -- foo.txt", "git clean -n --exclude=conf",
+                        "gh api repos/o/r/pulls/1/merge", "gh api repos/o/r/pulls/1 --jq .mergeable",
+                        "gh api repos/o/r/pulls/1 --jq .merged_at"):
             self.assertFalse(self.denied(command), command)
 
 
