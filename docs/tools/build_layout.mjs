@@ -105,7 +105,7 @@ function chainGraph(step, flow, number) {
     above = fork;
   }
   const pass = add("outcome", {kind: "pass", ru: flow.pass.ru, en: flow.pass.en, info: flow.pass.more || {ru: flow.pass.ru, en: flow.pass.en},
-                               to: flow.pass.to || null, again: false, step});
+                               to: flow.pass.to || null, again: false, end: Boolean(flow.pass.end), step});
   edges.push({from: above, to: pass, label: {ru: "нет", en: "no"}, back: false});
   return {nodes: extra, edges, extra};
 }
