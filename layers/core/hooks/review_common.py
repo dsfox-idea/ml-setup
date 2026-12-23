@@ -313,7 +313,8 @@ def with_hidden_commands(text: str) -> str:
         if char in ";|\n" or char == "&" and text[index - 1:index] != ">":  # `&` of 2>&1 ends no command
             lines += [text[start:index], *("\n" + text[begin:end or index] for begin, _open, end in added), text[index:index + 1]]
             start, added = index + 1, []
-        elif COMMAND_WORD.match(text, index) and text[start:index].strip():
+        elif COMMAND_WORD.match(text, index) and text[start:index].strip() and not re.search(r"\s-C\s+$", text[start:index]):
+            # git -C C:/src/git: a folder
             added.append([index, 0, None])
     return "".join([*lines, text[start:]])
 

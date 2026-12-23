@@ -365,10 +365,11 @@ def decide(payload: dict, protected: ProtectedBranches | None = None) -> dict | 
     if not re.search(r"push|\bgh\b", command):
         return None
     try:
-        found = refusals(payload, protected or ProtectedBranches())
+        branches = NotOwned()  # one for both readings: it remembers what the remotes answered
+        found = refusals(payload, protected or ProtectedBranches(), branches)
         if found is None and reads_powershell(payload["tool_name"], command):  # no push to main in the line as it is
             with hidden_commands():
-                found = refusals(payload, protected or ProtectedBranches(), hidden=True)
+                found = refusals(payload, protected or ProtectedBranches(), branches, hidden=True)
     except Exception as error:  # noqa: BLE001 - nothing else checks this push
         found = [tr("проверка не удалась: {error}", error=f"{type(error).__name__}: {error}")]
     if isinstance(found, str):
@@ -376,12 +377,11 @@ def decide(payload: dict, protected: ProtectedBranches | None = None) -> dict | 
     return deny(tr("Push в основную ветку остановлен:") + "".join(f"\n- {problem}" for problem in found)) if found else None
 
 
-def refusals(payload: dict, protected: ProtectedBranches, hidden: bool = False) -> str | list[str] | None:
+def refusals(payload: dict, protected: ProtectedBranches, branches: NotOwned, hidden: bool = False) -> str | list[str] | None:
     """Why the line is refused: a ready answer or the problems of its push to main; None when it has no such push."""
     tool_input = payload.get("tool_input") or {}
     command = posix_spelling(payload["tool_name"], command_of(tool_input))
     cwd = Path(str(tool_input.get("workdir") or payload.get("cwd") or os.getcwd()))
-    branches = NotOwned()
     refused = forbidden(command, cwd, branches)
     if refused:
         return refused

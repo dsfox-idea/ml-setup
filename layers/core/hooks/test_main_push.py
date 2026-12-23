@@ -104,6 +104,9 @@ class PushTest(MainPushBase):
         for command in ("if ($a) {return}return git push origin main", "iex -ErrorAction Stop 'git push origin main'"):
             with self.subTest(command=command):
                 self.assertNotEqual(self.refusal(command, tool="PowerShell"), "")
+        with mock.patch.object(main_push, "ls_remote", wraps=main_push.ls_remote) as asked:
+            self.assertEqual(self.refusal("git push origin feature", tool="PowerShell"), "")
+        self.assertEqual(asked.call_count, 1, "both readings use one answer of the remote")
         self.git("remote", "add", "gh", self.git("remote", "get-url", "origin"))
         self.assertNotIn("отдельной командой", self.refusal("git push gh main", tool="PowerShell"))
 

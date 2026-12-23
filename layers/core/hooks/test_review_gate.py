@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_support import HermeticTest  # noqa: E402
 
 import hook_config  # noqa: E402
+import review_common  # noqa: E402
 import review_gate  # noqa: E402
 from review_evidence import EvidenceError  # noqa: E402
 
@@ -157,9 +158,14 @@ class ReviewGateTest(HermeticTest):
                         "if (Get-Command gh -ErrorAction SilentlyContinue) { gh auth status }", "Get-Process git | Stop-Process",
                         "$sha = git rev-parse HEAD; Write-Output $sha", "Write-Host 'Running git push origin main'",
                         "git add git.md; git commit -m 'docs: gh pr merge is refused'; git push origin feature",
-                        "iex -Verbose 'git status'", "git push git feature", "git -C gh push origin feature 2>&1 | Out-Null"):
+                        "iex -Verbose 'git status'", "git push git feature", "git -C C:\\src\\git push origin feature", "git -C gh push origin feature 2>&1 | Out-Null"):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, tool="PowerShell"))
+
+    def test_a_folder_named_git_is_no_command(self):
+        with review_common.hidden_commands():
+            for command in ("git -C C:/src/git push origin HEAD", "git -C git status"):
+                self.assertEqual(review_gate.posix_spelling("PowerShell", command), command)
 
     def test_a_printed_switch_of_the_branch_is_not_relied_on(self):
         for command in ("Write-Host git switch -c topic; git push origin HEAD", "iex Write-Host 'git switch -c topic'; git push"):

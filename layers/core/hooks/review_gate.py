@@ -896,6 +896,7 @@ def decide(payload: dict, protected=None) -> dict | None:
     A PowerShell line is read twice (hidden_commands): what either reading refuses is refused."""
     if payload.get("tool_name") not in SHELL_TOOLS:
         return None
+    protected = protected or ProtectedBranches()
     refused = decide_reading(payload, protected)
     if refused or not reads_powershell(payload["tool_name"], command_of(payload.get("tool_input") or {})):
         return refused
@@ -903,8 +904,7 @@ def decide(payload: dict, protected=None) -> dict | None:
         return decide_reading(payload, protected)
 
 
-def decide_reading(payload: dict, protected=None) -> dict | None:
-    protected = protected or ProtectedBranches()
+def decide_reading(payload: dict, protected) -> dict | None:
     tool_input = payload.get("tool_input") or {}
     cwd = Path(str(tool_input.get("workdir") or payload.get("cwd") or os.getcwd()))
     command = posix_spelling(payload["tool_name"], command_of(tool_input))
