@@ -353,12 +353,21 @@ class ModeInstallTest(InstallerBase):
         # It denies ExitPlanMode and shows the plan in a pane of its own, so the approval form never opens.
         pane = "plan-pane@claude-plan-pane"
         self.set_plugin(pane, True)
-        self.assertTrue([warning for warning in self.install(self.native).warnings if pane in warning])
+        [warning] = [warning for warning in self.install(self.native).warnings if pane in warning]
+        self.assertIn("/reload-plugins", warning, "windows already open keep the plugin")
         self.assertIs(self.settings()["enabledPlugins"][pane], False)
         self.assertFalse([warning for warning in self.install(self.classic).warnings if pane in warning], "said once")
         self.assertIs(self.settings()["enabledPlugins"][pane], False)
         self.uninstall()
         self.assertIs(self.settings()["enabledPlugins"][pane], True)
+
+    def test_the_built_in_plan_sidebar_is_off_in_every_mode_until_uninstall(self):
+        for profile in (self.native, self.classic, dataclasses.replace(self.native, mode="fast")):
+            with self.subTest(mode=profile.mode):
+                self.install(profile)
+                self.assertIs(self.settings()["enabledPlugins"]["cc-plugin-plan@builtin"], False)
+        self.uninstall()
+        self.assertNotIn("cc-plugin-plan@builtin", self.settings().get("enabledPlugins", {}))
 
     def test_a_plan_pane_the_person_turned_on_between_installs_comes_back_on(self):
         pane = "plan-pane@claude-plan-pane"

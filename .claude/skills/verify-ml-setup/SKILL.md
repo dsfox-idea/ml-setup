@@ -44,12 +44,18 @@ VERIFY_LIMA_VM=<vm> .claude/skills/verify-ml-setup/scripts/linux.sh all tests/ci
 VERIFY_LIMA_VM=<vm> .claude/skills/verify-ml-setup/scripts/linux.sh offline tests/ci-answers.json
 .claude/skills/verify-ml-setup/scripts/macos.sh unit
 .claude/skills/verify-ml-setup/scripts/macos.sh dry-run
+uv run .claude/skills/verify-ml-setup/scripts/plan_form.py
 VERIFY_WINDOWS=<user>@<host> .claude/skills/verify-ml-setup/scripts/windows.sh all tests/ci-answers-codex.json
 ```
 
 `linux.sh` scenarios: `unit` (unit and hook tests), `offline` (install with the network closed off must stop
 with a verdict and a hint), `install` (install, a rerun that changes nothing, `status`, `uninstall`), `all`.
 Each is one feature of `features/`; read the feature file before claiming it works.
+
+`plan_form.py` opens a real Claude Code window with this machine's installed setup and tells where a plan is approved: it
+passes only when the plan and its buttons are in the chat and the side pane holds the approved steps alone. Run it after an
+install that touches plugins, panes or rule 41, and after a Claude Code update that changes plan mode: no unit test sees
+that interface. It uses a little of the account's limit.
 
 ## Evidence
 
