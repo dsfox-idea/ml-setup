@@ -106,6 +106,38 @@ class WorkflowBehaviourTest(HermeticTest):
         titles = [finding["title"] for finding in self.run_script("ml-review", answer)["result"]["findings"]]
         self.assertEqual(titles, ["lost data"])
 
+    def review_twice(self, groups: str, other_file: str = "a.py") -> dict:
+        """ml-review where two reviewers report a loss in a.py and one of them another defect on the next line."""
+        answer = (f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.phase === 'Merge' ? {groups} : o.phase !== 'Review' ? "
+                  "{refuted: false, reason: 'holds'} : o.label === 'review:correctness' ? "
+                  "{findings: [{priority: 'P2', file: 'a.py', line: 10, title: 'loss', body: 'first text', proof: 'ran it'}, "
+                  "{priority: 'P2', file: 'a.py', line: 11, title: 'leak', body: 'other defect'}]} : "
+                  f"o.label === 'review:codex' ? {{findings: [{{priority: 'P1', file: '{other_file}', line: 12, "
+                  "title: 'data lost', body: 'second text'}]} : {findings: []}")
+        ran = self.run_script("ml-review", answer)
+        return {**ran["result"], "skeptics": [prompt for prompt in ran["prompts"] if prompt.startswith("Skeptic")]}
+
+    def test_the_same_defect_from_two_reviewers_is_checked_and_reported_once(self):
+        result = self.review_twice("{groups: [[0, 2]]}")
+        self.assertEqual([(finding["priority"], finding["title"]) for finding in result["findings"]],
+                         [("P1", "data lost"), ("P2", "leak")])
+        self.assertEqual(len(result["skeptics"]), 6)
+        self.assertTrue(result["complete"])
+        for text in ("first text", "second text"):
+            self.assertIn(text, result["findings"][0]["body"])
+        self.assertEqual(result["findings"][0]["proof"], "ran it")
+        self.assertEqual(len([prompt for prompt in result["skeptics"] if "every description is wrong" in prompt]), 3)
+        self.assertFalse({"reviewer", "reports"} & {key for finding in result["findings"] for key in finding})
+
+    def test_findings_stay_apart_when_the_groups_are_missing_or_wrong(self):
+        for groups in ("null", "{groups: []}", "{groups: [[0, 1]]}", "{groups: [[0, 9]]}", "{groups: [[2]]}", "{groups: [[0, 0]]}"):
+            with self.subTest(groups=groups):
+                result = self.review_twice(groups)
+                self.assertEqual(len(result["findings"]), 3)
+                self.assertTrue(result["complete"])
+        self.assertEqual(len(self.review_twice("{groups: [[0, 2], [1, 2]]}")["findings"]), 2, "a finding is joined once")
+        self.assertEqual(len(self.review_twice("{groups: [[0, 2]]}", other_file="b.py")["findings"]), 3)
+
     def test_a_skeptic_refutes_only_with_evidence_and_keeps_what_it_cannot_settle(self):
         """Refuting when unsure dropped real defects: recall 38% against 54% on the 2026-12-22 review_eval."""
         text = (WORKFLOWS / "ml-review.js").read_text(encoding="utf-8")

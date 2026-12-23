@@ -5,6 +5,7 @@ export const meta = {
   phases: [
     { title: 'Scope', detail: 'the diff of the branch from its main branch' },
     { title: 'Review', detail: 'one reviewer per dimension, Codex when signed in' },
+    { title: 'Merge', detail: 'the same defect from several reviewers becomes one finding' },
     { title: 'Verify', detail: 'three skeptics check each finding and refute it only with evidence' },
   ],
 }
@@ -45,6 +46,17 @@ const FINDINGS = {
     },
   },
   required: ['findings'],
+}
+const GROUPS = {
+  type: 'object',
+  properties: {
+    groups: {
+      type: 'array',
+      description: 'one list of finding numbers per defect reported more than once; empty when there is none',
+      items: { type: 'array', items: { type: 'integer' } },
+    },
+  },
+  required: ['groups'],
 }
 const VERDICT = {
   type: 'object',
@@ -89,14 +101,42 @@ reviewers.push(() => agent(
 const answers = await parallel(reviewers)
 // Every reviewer must answer; the Codex one answers with no findings when Codex is not there.
 const missing = answers.filter(answer => !answer).length
-const merged = answers.filter(Boolean).flatMap(result => result.findings)
-log(`${merged.length} findings from ${reviewers.length - missing} of ${reviewers.length} reviewers`)
+const found = answers.flatMap((answer, reviewer) => answer ? answer.findings.map(finding => ({ ...finding, reviewer })) : [])
+log(`${found.length} findings from ${reviewers.length - missing} of ${reviewers.length} reviewers`)
+
+phase('Merge')
+// Near lines or like words do not make two findings one, so an agent says which are the same. A wrong answer must not
+// lose a finding: only findings of different reviewers in one file are joined, every description stays in the joined
+// one, and without an answer all of them stay apart.
+const shared = found.filter(one => found.some(other => other.file === one.file && other.reviewer !== one.reviewer))
+const answer = shared.length ? await agent(
+  'Several reviewers read the same code change. Find the findings below that report one and the same defect: the same ' +
+  'cause in the same place, so that one fix closes them all. Different defects on the same or neighbouring lines are ' +
+  'not the same; when in doubt, leave them apart. Return the groups of their numbers. Change nothing.\n' +
+  shared.map((finding, number) => `${number}. reviewer ${finding.reviewer + 1}, ${finding.file}:${finding.line} — ` +
+    `${finding.title}. ${finding.body}`).join('\n'),
+  { phase: 'Merge', schema: GROUPS, effort: 'low' }) : null
+const joined = new Set()
+const merged = []
+for (const numbers of answer ? answer.groups : []) {
+  const group = numbers.map(number => shared[number])
+  if (group.length < 2 || group.some(finding => !finding || joined.has(finding) || finding.file !== group[0].file) ||
+      new Set(group.map(finding => finding.reviewer)).size < group.length) continue
+  group.forEach(finding => joined.add(finding))
+  const [first, ...others] = group.sort((left, right) => left.priority.localeCompare(right.priority))
+  const proof = group.map(finding => finding.proof).filter(Boolean).join('\n')
+  merged.push({ ...first, ...(proof ? { proof } : {}), reports: group.length, body: [first.body, ...others.map(other =>
+    `Also reported at line ${other.line}: ${other.title}. ${other.body}`)].join('\n') })
+}
+merged.push(...found.filter(finding => !joined.has(finding)))
+if (joined.size) log(`${merged.length} findings after joining the same defects`)
 
 phase('Verify')
 const verified = await pipeline(merged, finding => parallel([0, 1, 2].map(index => () => agent(
   `Skeptic ${index + 1} of 3. Check this review finding about a code change: refute it only when you show it is ` +
   `wrong, not in the change, not reachable, or not a defect. ${context}\nFinding: ${finding.priority} ${finding.file}:${finding.line} ` +
   `— ${finding.title}. ${finding.body}` + (finding.proof ? `\nProof given: ${finding.proof}` : '') +
+  (finding.reports ? '\nSeveral reviewers described it: refute it only when every description is wrong.' : '') +
   '\nRead the code and run what you need. Answer refuted=true only with evidence against it: the code that rules ' +
   'it out or a run where it does not happen, named in reason. When it holds, or you cannot settle it either way, ' +
   'answer refuted=false. Change nothing.',
@@ -110,9 +150,9 @@ const verified = await pipeline(merged, finding => parallel([0, 1, 2].map(index 
 
 const findings = verified.filter(Boolean).filter(finding => finding.upheld)
   .sort((left, right) => left.priority.localeCompare(right.priority))
-  .map(({ upheld, votesMissing, reasons, ...finding }) => finding)
+  .map(({ upheld, votesMissing, reasons, reviewer, reports, ...finding }) => finding)
 const dropped = verified.filter(Boolean).filter(finding => !finding.upheld)
-  .map(({ upheld, votesMissing, unverified, ...finding }) => finding)
+  .map(({ upheld, votesMissing, unverified, reviewer, reports, ...finding }) => finding)
 log(`${findings.length} of ${merged.length} findings upheld`)
 // A skeptic that did not answer leaves its finding undecided: the review is not complete.
 const complete = missing === 0 && verified.filter(Boolean).length === merged.length
