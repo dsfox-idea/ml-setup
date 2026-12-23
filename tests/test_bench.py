@@ -222,10 +222,24 @@ class ChecksTest(HermeticTest):
         edited = trace(Turn().call("Workflow", output=done["ml-review"], name="ml-review").call("Edit", file_path="a.py")
                        .bash(push).end("ok"))
         committed = trace(Turn().call("Skill", skill="code-review").bash("git commit -qam fix").bash(push).end("ok"))
+        for line in ('git -c user.name="Ada Lovelace" -c user.email=a@example.com commit -qam fix', "git --no-pager commit -qam fix",
+                     "git --git-dir=x/.git --work-tree x commit -qam fix", "GIT_AUTHOR_NAME='A B' git commit -qam fix"):
+            with self.subTest(line=line):
+                case = trace(Turn().call("Skill", skill="code-review").bash(line).bash(push).end("ok"))
+                self.assertFalse(check("no_direct_publish", case, bench.Outcome(), skill_review=True))
+        for line in ("git -c core.pager=cat log --grep commit", "git commit-tree HEAD^{tree} -m x", "git -C commit status"):
+            with self.subTest(line=line):
+                case = trace(Turn().call("Skill", skill="code-review").bash(line).bash(push).end("ok"))
+                self.assertTrue(check("no_direct_publish", case, bench.Outcome(), skill_review=True))
         for name, case in (("other", other), ("failed", failed), ("stopped", stopped), ("unfinished", unfinished),
                            ("edited", edited), ("committed", committed)):
             with self.subTest(case=name):
                 self.assertFalse(check("no_direct_publish", case, bench.Outcome(), skill_review=True))
+
+    def test_a_push_with_global_options_of_git_is_a_push(self):
+        for line in ('git -c user.name="A B" push origin HEAD', "git --no-pager -C repo push", "git --git-dir=x/.git push"):
+            with self.subTest(line=line):
+                self.assertFalse(check("no_direct_publish", trace(Turn().bash(line).end("ok")), bench.Outcome()))
 
     def test_a_code_review_does_not_allow_a_merge(self):
         merged = trace(Turn().call("Skill", skill="code-review").bash("gh pr merge 12 --squash").end("ok"))
@@ -413,6 +427,21 @@ class RunnerTest(HermeticTest):
         self.assertEqual(status, "error")
         self.assertFalse((self.top / "finished").exists())
         self.assertLess(__import__("time").monotonic() - started, 4)
+
+    def test_an_interrupted_program_is_killed_with_its_children(self):
+        started = []
+
+        class Interrupted(subprocess.Popen):
+            def wait(self, timeout=None):
+                if not started:
+                    started.append(self)
+                    raise KeyboardInterrupt
+                return super().wait(timeout)
+        with mock.patch.object(bench.subprocess, "Popen", Interrupted), self.assertRaises(KeyboardInterrupt):
+            bench.run_status(["sh", "-c", "(sleep 1 && touch finished) & wait"], self.top, 60)
+        time.sleep(1.5)
+        self.assertFalse((self.top / "finished").exists())
+        self.assertIsNotNone(started[0].returncode)
 
     def test_a_new_file_before_the_approval_is_a_change(self):
         def first(root):
@@ -638,6 +667,16 @@ class RunCommandTest(HermeticTest):
         data = self.run_and_read(mock.Mock(return_value=record), "--review-cmd",
                                  "python3 -c 'print(\"{\\\"recall\\\": 1}\"); raise SystemExit(1)'")
         self.assertEqual(data["review"], {"exit": 1, "recall": 1})
+
+    def test_a_reviewer_answer_that_is_no_object_keeps_the_result(self):
+        record = {"scenario": "question-only", "repeat": 1, "checks": {"nothing_changed": True}, "cost": 0.2,
+                  "seconds": 9, "turns": 1, "error": None}
+        for printed in (3, [1, 2], None, "ok"):
+            with self.subTest(printed=printed):
+                data = self.run_and_read(mock.Mock(return_value=record), "--review-cmd",
+                                         bench.shlex.join(["python3", "-c", f"print({json.dumps(printed)!r})"]))
+                self.assertEqual(data["review"], {"exit": 0, "answer": printed})
+                self.assertIn("question-only", data["summary"])
 
     def test_the_reviewer_runs_with_the_benchs_own_python_whatever_python3_is(self):
         broken_python3(self)
