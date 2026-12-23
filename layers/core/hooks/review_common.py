@@ -306,11 +306,23 @@ def posix_spelling(tool: str, command: str) -> str:
             start = index + 1
         elif char == "(" and text[index - 1:index] in (" ", "=") and GIT_ARGUMENTS.search(text[start:index]):
             characters[index] = "$("
-    text = "".join(characters)
-    starts = [index for index, _char, single, double in ShellCommand.scan(text)
-              if not single and not double and GIT_WORD.match(text, index)
-              and text[:index].rstrip(" \t")[-1:] not in ("", *";|&\n({")]
-    return "\n".join(text[start:end] for start, end in zip([0, *starts], [*starts, len(text)]))
+    return with_git_commands("".join(characters))
+
+
+def with_git_commands(text: str) -> str:
+    """The line with each command that starts at the name of git or gh among the words of another one added after that
+    one. The other command stays whole: the name may be its argument (`git push gh main`)."""
+    lines, start, added = [], 0, []
+    for index, char, single, double in ShellCommand.scan(text + "\n"):
+        if single or double:
+            continue
+        # `&` of 2>&1 ends no command.
+        if char in ";|\n()" or char == "&" and text[index - 1:index] != ">":
+            lines += [text[start:index], *("\n" + text[begin:index] for begin in added), text[index:index + 1]]
+            start, added = index + 1, []
+        elif GIT_WORD.match(text, index) and text[start:index].strip():
+            added.append(index)
+    return "".join([*lines, text[start:]])
 
 
 GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
