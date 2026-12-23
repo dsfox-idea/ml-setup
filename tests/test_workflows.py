@@ -129,6 +129,8 @@ class WorkflowBehaviourTest(HermeticTest):
                     self.assertIn(text, result["findings"][0]["body"])
                 self.assertEqual(result["findings"][0]["proof"], "ran it")
                 self.assertNotIn("reviewer", result["findings"][0])
+                self.assertEqual(result["findings"][0]["also"], [{"line": 10, "title": "loss"}])
+                self.assertNotIn("also", result["findings"][1])
 
     def test_a_refuted_report_of_a_joined_finding_leaves_it(self):
         result = self.review_twice("{groups: [[0, 2]]}", refuted="[2]")
@@ -148,6 +150,10 @@ class WorkflowBehaviourTest(HermeticTest):
                 self.assertTrue(result["complete"])
         self.assertEqual(len(self.review_twice("{groups: [[0, 2], [1, 2]]}")["findings"]), 2, "a finding is joined once")
         self.assertEqual(len(self.review_twice("{groups: [[0, 2]]}", other_file="b.py")["findings"]), 3)
+        for other_file in ("src/a.py", "./src/a.py"):
+            result = self.review_twice("{groups: [[0, 2]]}", other_file)
+            self.assertEqual(result["findings"][0]["file"], "src/a.py", "another file than a.py")
+            self.assertEqual(len(result["findings"]), 3)
 
     def test_a_skeptic_refutes_only_with_evidence_and_keeps_what_it_cannot_settle(self):
         """Refuting when unsure dropped real defects: recall 38% against 54% on the 2026-12-22 review_eval."""
@@ -194,6 +200,12 @@ class WorkflowBehaviourTest(HermeticTest):
         self.assertIn("HEAD is still c0ffee", push)
         self.assertIn("gh pr edit", push)
         self.assertIn("- P2 a.py:3 nicety", push)
+
+    def test_publish_lists_every_report_of_a_joined_finding(self):
+        review = ("{complete: true, findings: [{priority: 'P2', file: 'a.py', line: 10, title: 'lost write', body: 'x', "
+                  "also: [{line: 80, title: 'leaked handle'}]}]}")
+        prompts = self.run_script("ml-publish", self.publish_answer(), review, self.PUBLISH_ARGS)["prompts"]
+        self.assertIn("- P2 a.py:10 lost write; also line 80: leaked handle\n", "\n".join(prompts))
 
     def test_publish_refuses_a_dirty_copy_or_the_main_branch(self):
         for head in ("{branch: 'feature', commit: 'c', clean: false}", "{branch: 'main', commit: 'c', clean: true}"):

@@ -13,7 +13,7 @@ export const meta = {
 // args: { base?: 'main', spec?: 'path to the task spec or PR description' }
 // Returns { complete, base, findings, refuted, dropped }: complete is false when any step did not finish (a skipped
 // agent, an API error) — then the review proves nothing, and ml-publish stops. dropped: the findings the skeptics
-// refuted, each with their reasons.
+// refuted, each with their reasons. A finding several reviewers reported has the others' lines and titles in also.
 const base = (args && args.base) || 'main'
 const spec = (args && args.spec) || ''
 
@@ -109,7 +109,7 @@ const missing = answers.filter(answer => !answer).length
 // One name for a file however the reviewer wrote it: ./a.py and /home/x/repo/a.py are a.py of the scope.
 const named = file => {
   const plain = file.replace(/\\/g, '/').replace(/^\.\//, '')
-  if (scope.files.includes(plain)) return plain
+  if (!/^(\/|[A-Za-z]:\/)/.test(plain)) return plain  // src/a.py is another file than a.py
   return scope.files.filter(known => plain.endsWith('/' + known)).sort((a, b) => b.length - a.length)[0] || plain
 }
 const found = answers.flatMap((answer, reviewer) => answer
@@ -167,8 +167,9 @@ const verified = await pipeline(merged, reports => parallel([0, 1, 2].map(index 
 // part of it.
 const findings = verified.filter(Boolean).filter(result => result.upheld.length).map(({ upheld, unverified }) => {
   const [{ reviewer, ...first }, ...others] = [...upheld].sort((left, right) => left.priority.localeCompare(right.priority))
+  const also = others.map(({ line, title }) => ({ line, title }))
   const proof = [first, ...others].map(report => report.proof).filter(Boolean).join('\n')
-  return { ...first, ...(proof ? { proof } : {}), unverified, body: [first.body, ...others.map(report =>
+  return { ...first, ...(proof ? { proof } : {}), ...(also.length ? { also } : {}), unverified, body: [first.body, ...others.map(report =>
     `Also reported at line ${report.line}: ${report.title}. ${report.body}`)].join('\n') }
 }).sort((left, right) => left.priority.localeCompare(right.priority))
 const dropped = verified.filter(Boolean).flatMap(({ refuted, reasons }) =>

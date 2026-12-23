@@ -99,7 +99,8 @@ if (blockers.length && round < 2) {
 log(blockers.length ? `round ${round}: ${blockers.length} P0-P1 left; they go into the PR as follow-ups` : 'no P0-P1')
 
 phase('Publish')
-const followUps = findings.map(finding => `- ${finding.priority} ${finding.file}:${finding.line} ${finding.title}`)
+const followUps = findings.map(finding => `- ${finding.priority} ${finding.file}:${finding.line} ${finding.title}` +
+  (finding.also || []).map(other => `; also line ${other.line}: ${other.title}`).join(''))
 const pr = await agent(
   `Publish the commit ${head.commit} of the branch ${head.branch}. First check that HEAD is still ${head.commit}; if it ` +
   'is not, return an error and do nothing. Push exactly that commit ' +
