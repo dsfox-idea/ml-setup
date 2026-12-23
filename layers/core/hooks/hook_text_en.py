@@ -305,8 +305,8 @@ ENGLISH = {
     # main_push
     "ветка {branch} с {remote} не скачана: сначала git fetch {remote}":
         "the branch {branch} of {remote} is not fetched: run git fetch {remote} first",
-    "не найдена основная ветка {remote}: сначала git fetch {remote}":
-        "the main branch of {remote} is not found: run git fetch {remote} first",
+    "не найдена основная ветка {remote}: сделай git fetch {remote} или назови ее: --to {remote}/<ветка>":
+        "the main branch of {remote} is not found: run git fetch {remote} or name it: --to {remote}/<branch>",
     "GitHub не ответил, чей это репозиторий: {error}": "GitHub did not say whose repository this is: {error}",
     "push отправляет не текущий HEAD, а проверяется он: переключись на ветку {source}":
         "the push does not send the current HEAD, which is what gets checked: switch to the branch {source}",
@@ -316,6 +316,8 @@ ENGLISH = {
         "{branch} where the push goes is not at the commit {target} is at here: run git fetch {remote}, and if {remote} pushes to another repository, publish through a PR",
     "Push остановлен: настройки git могут отправить {ref} в другую ветку. Назови ее в команде: {ref}:<ветка>":
         "Push stopped: the git settings may send {ref} to another branch. Name it in the command: {ref}:<branch>",
+    "git ls-remote не ответил, какая ветка в {remote} основная":
+        "git ls-remote did not say which branch of {remote} is the default one",
     "git ls-remote не ответил, где сейчас {branch}":
         "git ls-remote did not say where {branch} is now",
     "Запись кода или веток через `gh api` остановлена: код попадает в репозиторий через git push.":
@@ -327,8 +329,8 @@ ENGLISH = {
         "there is a merge among the commits ({commits}): run git pull --rebase",
     "в коммите {sha} «{subject}» {lines} строк, можно до {limit}: раздели его по смыслу, а если нельзя, добавь в сообщение строку Large-Commit: <причина>":
         "the commit {sha} \"{subject}\" changes {lines} lines, at most {limit} are allowed: split it by meaning, or, if it cannot be split, add the line Large-Commit: <reason> to its message",
-    "для этих изменений нет ревью: python3 ~/.claude/hooks/main_push.py review{to}":
-        "these changes have no review: python3 ~/.claude/hooks/main_push.py review{to}",
+    "для этих изменений нет ревью: python3 ~/.claude/hooks/main_push.py review --to {target}":
+        "these changes have no review: python3 ~/.claude/hooks/main_push.py review --to {target}",
     "Push остановлен: параметр {option} проверке неизвестен. Напиши его полностью или убери.":
         "Push stopped: the check does not know the option {option}. Write it in full or leave it out.",
     "push в основную ветку запускай отдельной командой без других программ и лишних параметров: git push или git push origin HEAD:<ветка>":

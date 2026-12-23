@@ -372,7 +372,22 @@ class DestinationTest(MainPushBase):
 
     def test_an_address_that_does_not_answer_is_a_refusal(self):
         self.git("remote", "set-url", "origin", (self.test_home / "gone.git").as_posix())
-        self.assertIn("ls-remote", self.refusal())
+        for command in ("git push", "git push origin HEAD:develop"):
+            with self.subTest(command=command):
+                self.assertIn("ls-remote", self.refusal(command))
+
+    def test_a_default_branch_this_copy_has_no_record_of_can_be_reviewed(self):
+        self.git("push", "-q", self.server, "main:develop")
+        self.git("-C", self.server, "symbolic-ref", "HEAD", "refs/heads/develop")
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.git("fetch", "-q", "origin", "develop:refs/remotes/origin/develop")
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.assertIn("review --to origin/develop", self.refusal("git push origin HEAD:develop"))
+        code, output = self.run_command("reviewed", "ok")
+        self.assertEqual(code, 2)
+        self.assertIn("--to origin/<ветка>", output)
+        self.assertEqual(self.run_command("reviewed", "ok", "--to", "origin/develop")[0], 0)
+        self.assertEqual(self.refusal("git push origin HEAD:develop"), "")
 
 
 class GitHubAnswerTest(HermeticTest):
@@ -443,6 +458,14 @@ class ReviewTest(MainPushBase):
                 self.commit("more", {"a.py": f"y = '{key}'\n"})
                 self.assertIn("main_push.py review", self.refusal())
                 self.git("config", "--unset", key)
+
+    def test_a_submodule_moved_after_the_review_needs_another(self):
+        self.git("config", "diff.ignoreSubmodules", "all")
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.reviewed()
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{self.git('rev-parse', 'HEAD')},library")
+        self.git("commit", "-q", "-m", "library")
+        self.assertIn("main_push.py review", self.refusal())
 
     def test_commits_that_cancel_out_need_a_record_of_their_own(self):
         for text in ("x = 1\n", "x = 2\n"):

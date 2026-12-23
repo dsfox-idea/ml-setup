@@ -83,9 +83,11 @@ class NotOwned(ProtectedBranches):
         """The default branch is asked of the addresses of the push: this copy may know none, or an old one."""
         key = (str(directory), remote)
         if key not in self._defaults:
-            answers = [ls_remote(self, directory, "--symref", "--", url, "HEAD").stdout
+            answers = [ls_remote(self, directory, "--symref", "--", url, "HEAD")
                        for url in self._addresses(directory, remote) or ([remote] if repository_slug(remote) and not unresolved(remote) else [])]
-            self._defaults[key] = {name for answer in answers for name in re.findall(r"^ref: refs/heads/(\S+)\tHEAD$", answer, re.MULTILINE)}
+            if any(answer.returncode for answer in answers):
+                raise EvidenceError(tr("git ls-remote не ответил, какая ветка в {remote} основная", remote=remote if self._addresses(directory, remote) else "URL"))
+            self._defaults[key] = {name for answer in answers for name in re.findall(r"^ref: refs/heads/(\S+)\tHEAD$", answer.stdout, re.MULTILINE)}
         return super().names(directory, remote) | self._defaults[key]
 
     def exempt(self, directory: Path, remote_or_url: str) -> bool:
@@ -128,7 +130,7 @@ class Outgoing:
         for name in filter(None, (head.removeprefix(f"{remote}/"), "main", "master")):
             if run(["git", "show-ref", "--verify", "--quiet", f"refs/remotes/{remote}/{name}"], root, 20).returncode == 0:
                 return cls(directory, remote, name)
-        raise EvidenceError(tr("не найдена основная ветка {remote}: сначала git fetch {remote}", remote=remote))
+        raise EvidenceError(tr("не найдена основная ветка {remote}: сделай git fetch {remote} или назови ее: --to {remote}/<ветка>", remote=remote))
 
     def _git(self, *arguments: str) -> subprocess.CompletedProcess:
         return run(["git", *arguments], self.root, 60)
@@ -152,7 +154,8 @@ class Outgoing:
         """Of the whole diff, documents included (rules and skills are documents), as git makes it without the colours and
         external tools of the person's settings. Commits that cancel each other out have no diff: HEAD names them."""
         merge_base = self._git("merge-base", self.base, "HEAD").stdout.strip()
-        result = self._git("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--full-index", "--binary", merge_base, "HEAD")
+        result = self._git("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "--submodule=short",
+                           "--full-index", "--binary", merge_base, "HEAD")
         if not merge_base or result.returncode != 0:
             raise EvidenceError(f"git diff: {result.stderr.strip()[-300:]}")
         return hashlib.sha256((result.stdout or self.repository.head()).encode()).hexdigest()
@@ -332,8 +335,7 @@ def problems(push: Push, branch: str, protected: ProtectedBranches) -> list[str]
             found.append(tr("в коммите {sha} «{subject}» {lines} строк, можно до {limit}: раздели его по смыслу, а если нельзя, добавь в сообщение строку Large-Commit: <причина>",
                             sha=commit.sha[:10], subject=commit.subject[:80], lines=commit.lines, limit=MAX_LINES))
     if not ReviewRecord(outgoing.digest()).exists():
-        to = "" if Outgoing.of(push.directory).base == outgoing.base else f" --to {outgoing.target}"
-        found.append(tr("для этих изменений нет ревью: python3 ~/.claude/hooks/main_push.py review{to}", to=to))
+        found.append(tr("для этих изменений нет ревью: python3 ~/.claude/hooks/main_push.py review --to {target}", target=outgoing.target))
     return found
 
 
