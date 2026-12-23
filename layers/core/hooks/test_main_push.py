@@ -204,6 +204,7 @@ class PushTest(MainPushBase):
     def test_writing_through_the_api_is_no_way_around_the_push(self):
         for command in ("gh api -X PUT repos/me/repo/contents/f -f branch=main -f content=eA== -f message=m",
                         "gh api -X PATCH repos/me/repo/git/refs/heads/main -f sha=1", "gh repo sync me/repo -b main",
+                        "gh api -X PUT repos/me/repo/pulls/5/merge",
                         "gh api --method POST repos/me/repo/merge-upstream -f branch=main",
                         "gh api graphql -f query='mutation { deleteRef(input: {refId: \"x\"}) { clientMutationId } }'"):
             with self.subTest(command=command):
@@ -461,7 +462,7 @@ class ReviewTest(MainPushBase):
         self.assertEqual(code, 0)
         self.assertIn("A nit", output)
         command, cwd = self.commands[0]
-        self.assertEqual(command[command.index("--base") + 1], "origin/main")
+        self.assertEqual(command[command.index("--base") + 1], self.git("rev-parse", "refs/remotes/origin/main"))
         self.assertEqual(Path(cwd).resolve(), self.repo.resolve())
         self.assertEqual(self.refusal(), "")
 
@@ -492,8 +493,10 @@ class ReviewTest(MainPushBase):
         with self.codex():
             self.run_command("review")
         self.assertEqual(self.refusal(), "")
-        with self.codex(BLOCKED):
-            self.run_command("review")
+        edited = (self.repo / "a.py").write_text
+        with mock.patch.object(main_push, "codex_review", lambda _outgoing: edited("x = 9\n", encoding="utf-8") and BLOCKED):
+            self.assertEqual(self.run_command("review")[0], 1)
+        self.git("restore", "a.py")
         self.assertIn("main_push.py review", self.refusal())
 
     def test_the_record_is_of_this_diff_whatever_git_is_set_to_show(self):

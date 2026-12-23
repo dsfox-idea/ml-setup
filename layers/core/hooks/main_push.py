@@ -43,7 +43,7 @@ from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
 from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ShellCommand, posix_spelling, program_name, run, run_tree  # noqa: E402
 from review_evidence import EvidenceError, Repository, gate_dir  # noqa: E402
-from review_gate import DEADLINE, DIRECT_PUSH_TOPIC, PUSH_OPTIONS_WITH_VALUE, UNRESOLVED_PUSH, ProtectedBranches, command_of, deny, gh_actions, git_arguments, matches_branch, protected_push, push_positional, push_switches, repository_slug, unresolved, within  # noqa: E402
+from review_gate import DEADLINE, DIRECT_PUSH_TOPIC, PUSH_OPTIONS_WITH_VALUE, UNRESOLVED_PUSH, GhApiCall, ProtectedBranches, command_of, deny, gh_actions, git_arguments, matches_branch, protected_push, push_positional, push_switches, repository_slug, unresolved, within  # noqa: E402
 
 MAX_LINES = 500  # added and removed in one commit, all files together
 REASON = re.compile(r"^Large-Commit:[ \t]*\S", re.MULTILINE)
@@ -281,7 +281,8 @@ def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | No
         return tr("Темы репозитория добавляет только человек: тема {direct_push_topic} разрешает агентам пушить прямо в main, и ее нельзя отличить по тексту команды. Попроси человека добавить тему самому.", direct_push_topic=DIRECT_PUSH_TOPIC)
     if "unresolved" in actions:
         return tr("`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`).")
-    if "write" in actions:
+    if "write" in actions or any(words[1:2] == ["api"] and GhApiCall(words).action() == "merge"
+                                 for words, _directory in ShellCommand(command).launched(cwd, {"gh"})):
         return tr("Запись кода или веток через `gh api` остановлена: код попадает в репозиторий через git push.")
     # The settings are read here before the line runs; what it changes in them is not seen.
     changed = bool(re.search(r"\bGIT_(?:CONFIG|DIR)\w*=", command))
@@ -388,7 +389,7 @@ def codex_review(outgoing: Outgoing) -> str:
         raise RuntimeError(tr("Codex не установлен или в него не выполнен вход"))
     with tempfile.TemporaryDirectory() as folder:
         report = Path(folder) / "review.md"
-        command = [shutil.which("codex") or "codex", "exec", "review", "--base", outgoing.target,
+        command = [shutil.which("codex") or "codex", "exec", "review", "--base", outgoing.fetched,
                    "-c", "model_reasoning_effort=medium", "-c", "sandbox_mode=read-only",
                    "-c", 'developer_instructions="Review the diff yourself: start no other reviewer and no review skill. '
                    'If you read the whole diff, end the overall explanation with the words REVIEW COMPLETE; if you could not, say why instead"',
@@ -428,13 +429,13 @@ def review(directory: Path, to: str | None = None) -> int:
         print(tr("Проведи /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}", to=option), file=sys.stderr)
         return 2
     print(report)
-    now, digest_now = ready(directory, to)
-    if (now.repository.head(), digest_now) != (head, digest):
-        raise EvidenceError(tr("Пока шло ревью, коммиты изменились: отметки нет, проведи его заново."))
     if BLOCKER.search(report):
         ReviewRecord(digest).path.unlink(missing_ok=True)  # an earlier review of the same diff saw less
         print(tr("\nЕсть P0–P1: отметки о ревью нет. Сверь их с кодом, подтвержденные исправь, проведи второй круг /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}", to=option))
         return 1
+    now, digest_now = ready(directory, to)
+    if (now.repository.head(), digest_now) != (head, digest):
+        raise EvidenceError(tr("Пока шло ревью, коммиты изменились: отметки нет, проведи его заново."))
     ReviewRecord(digest).write(head, "codex")
     print(tr("\nP0–P1 нет: ревью записано для {head}.", head=head[:10]))
     return 0
