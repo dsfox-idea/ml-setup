@@ -20,7 +20,7 @@ from .mcp import REPOSITORY as MCP_REPOSITORY
 from .mcp import McpCatalog, McpInstaller
 from .oslayout import OsLayout
 from .plugins import MARKETPLACE, NATIVE_PLUGINS, PLAN_PANE, PluginInstaller
-from .profile import Profile
+from .profile import MODES, Profile
 from .prompter import Prompter
 from .runner import DOWNLOAD, CommandError, CommandRunner
 from .settings import HookEntry, HookTable, JsonDocument, SettingKeys, runs_script
@@ -39,6 +39,7 @@ LOGIN_TITLES = {**AGENT_TITLES, "gh": "GitHub CLI"}
 # Run after the report of the main part: the sign-ins, and the GitHub MCP server that needs the GitHub one.
 LATE_STEPS = ("logins", "github_mcp")
 NATIVE = MCP_REPOSITORY / "native"
+MAIN_PUSH = re.compile(r"\b(?:main|master)\b")  # the deny patterns of a push to the main branch
 PACKAGE_PARTS = ("layers", "native", "plugins", "mcp", "ml_setup")
 
 
@@ -254,8 +255,8 @@ class Installer:
     def _step_files(self, profile: Profile, stack: LayerStack) -> StepResult:
         def write() -> None:
             contents = stack.files(self.layout, self._renderer, profile.agents)
-            if profile.uses("codex") and profile.codex_mode == "native":
-                contents[self._policy_path()] = (NATIVE / "codex.rules").read_bytes()
+            if profile.uses("codex") and profile.codex_mode != "classic":
+                contents[self._policy_path()] = self._policy(profile.codex_mode)
             contents.update(ExternalSkills(self.layout, self.runner, self.ledger, self._tool("git"), journal=self.journal).contents(profile.agents))
             wrapper = self.layout.data_dir / "mcp" / "github_mcp.py"
             contents[wrapper] = (MCP_REPOSITORY / "mcp" / "github_mcp.py").read_bytes()
@@ -369,7 +370,7 @@ class Installer:
         return self._result(changes, tr("уже подключен"), mcp_summary(changes))
 
     def _step_plugins(self, profile: Profile) -> StepResult:
-        plugins = PluginInstaller(self.environment, self.runner, self.ledger, self.journal, native=profile.mode == "native")
+        plugins = PluginInstaller(self.environment, self.runner, self.ledger, self.journal, native=profile.mode != "classic")
         if not profile.uses("claude") and not ((self.ledger.plugins or self.ledger.marketplaces) and self.environment.has("claude")):
             return StepResult(Status.UNCHANGED, tr("Claude Code не выбран"))
         try:
@@ -628,13 +629,13 @@ class Installer:
 
     def _hook_entries(self, profile: Profile, stack: LayerStack, agent: str) -> list[HookEntry]:
         directory = (self.layout.claude_dir if agent == "claude" else self.layout.codex_dir) / "hooks"
-        # native: the agent's own plan mode, task list and permissions replace the core hooks; a layer's hooks (a
-        # search guard, a publish gate) have nothing in their place and stay.
-        native = profile.mode == "native" if agent == "claude" else profile.codex_mode == "native"
+        # native and fast: the agent's own plan mode, task list and permissions replace the core hooks, except those
+        # that name the mode; a layer's hooks (a search guard, a publish gate) have nothing in their place and stay.
+        mode = profile.mode_of(agent)
         python = self.hook_python.as_posix()
         return [HookEntry(hook.event, hook.matcher, f'"{python}" -X utf8 -I -S "{(directory / hook.script).as_posix()}"', hook.timeout)
                 for layer, hook in stack.hooks(profile.agents) if hook.agent == agent
-                and not (native and layer.name == "core")]
+                and mode in (hook.modes or (("classic",) if layer.name == "core" else MODES))]
 
     @staticmethod
     def _script_paths(entries: list[HookEntry]) -> list[str]:
@@ -659,12 +660,12 @@ class Installer:
     def _claude_settings(self, profile: Profile, stack: LayerStack, keep_edits: bool = False) -> None:
         """Hooks and setting keys of Claude Code. `keep_edits`: a key the person changed by hand keeps their value
         (a mode switch changes the mode only)."""
-        native = profile.mode == "native"
+        native = profile.mode != "classic"
         document = JsonDocument(self.layout.claude_dir / "settings.json")
         record = self.ledger.settings.setdefault("claude", {})
         before = copy.deepcopy((self.ledger.claude_hooks, self.ledger.replaced_hooks.get("claude", []), record))
         entries = self._hook_entries(profile, stack, "claude")
-        # native registers no hook of the setup, and the person's hooks it replaced stay out too: they run the setup's
+        # native registers no core hook of classic, and the person's hooks those replaced stay out too: they run the setup's
         # own scripts or ones a layer superseded (an old copy that breaks against today's modules). Uninstall brings
         # them back.
         classic = self._hook_entries(dataclasses.replace(profile, mode="classic"), stack, "claude") if native else []
@@ -674,7 +675,11 @@ class Installer:
         if native:
             extra = json.loads((NATIVE / "settings.json").read_text(encoding="utf-8"))
             repos = self._direct_push_repos()
-            if repos:
+            if profile.mode == "fast":
+                # Commits go to the main branch: the hook main_push.py says which of them may.
+                extra["permissions"]["deny"] = [line for line in extra["permissions"]["deny"] if not MAIN_PUSH.search(line)]
+                extra["autoMode"]["hard_deny"].remove(extra["directPush"]["rule"])
+            elif repos:
                 # The deny patterns cannot name a repository; the auto mode rule can, so only it gets the exception.
                 push = extra["directPush"]
                 extra["autoMode"]["hard_deny"] = [
@@ -742,9 +747,13 @@ class Installer:
     def _policy_path(self) -> Path:
         return self.layout.codex_dir / "rules/ml-setup.rules"
 
+    @staticmethod
+    def _policy(mode: str) -> bytes:
+        return (NATIVE / ("codex-fast.rules" if mode == "fast" else "codex.rules")).read_bytes()
+
     def check_policy(self) -> None:
         path = self._policy_path()
-        if path.exists() and path.read_bytes() != (NATIVE / "codex.rules").read_bytes():
+        if path.exists() and path.read_bytes() not in (self._policy("native"), self._policy("fast")):
             raise ValueError(tr("В {path} есть свои правила. Перенеси их в отдельный файл .rules и повтори команду.", path=path))
 
     def switch(self, profile: Profile, stack: LayerStack, agent: str = "claude") -> list[str]:
@@ -754,8 +763,8 @@ class Installer:
         def apply() -> None:
             if agent == "codex":
                 rules = stack.rules_text(self._renderer, agent, profile.codex_mode)
-                if profile.codex_mode == "native":
-                    self.writer.write(self._policy_path(), (NATIVE / "codex.rules").read_bytes())
+                if profile.codex_mode != "classic":
+                    self.writer.write(self._policy_path(), self._policy(profile.codex_mode))
                 else:
                     self.writer.remove_unowned(set(), only=self._policy_path())
                 self._put_block(agent, self.layout.codex_dir / "AGENTS.md", self.layout.runnable(rules))

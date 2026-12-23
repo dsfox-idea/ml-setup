@@ -44,6 +44,8 @@ class PipelinePageTest(HermeticTest):
         layer = json.loads((REPOSITORY / "layers" / "core" / "layer.json").read_text(encoding="utf-8"))
         registered: dict[tuple, set] = defaultdict(set)
         for hook in layer["hooks"]:
+            if "modes" in hook:
+                continue  # the page draws the path of classic, whose hooks name no mode
             registered[(hook["script"], hook["event"], hook["timeout"])].add(hook["agent"])
         shown: dict[tuple, set] = defaultdict(set)
         for node in self.model["nodes"]:

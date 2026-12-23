@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .i18n import SOURCE as SOURCE_LANGUAGE
 from .oslayout import OsLayout
+from .profile import MODES
 
 TEMPLATE = re.compile(r"\{\{(\w+)\}\}")
 TEMPLATED_SUFFIXES = {".md"}
@@ -71,6 +72,7 @@ class HookSpec:
     script: str
     timeout: int
     requires_agents: tuple[str, ...] = ()
+    modes: tuple[str, ...] = ()  # the modes that register it; none: classic for the core layer, every mode for others
 
 
 @dataclass(frozen=True)
@@ -146,8 +148,10 @@ class Layer:
         for raw in data.get("hooks", []):
             if raw.get("agent") not in ("claude", "codex") or not raw.get("event") or not raw.get("script"):
                 raise LayerError(f"{manifest}: hook needs agent claude|codex, event and script: {raw}")
+            if not isinstance(raw.get("modes", []), list) or not set(raw.get("modes", [])) <= set(MODES):
+                raise LayerError(f"{manifest}: modes of a hook must be a list of {MODES}: {raw}")
             hooks.append(HookSpec(raw["agent"], raw["event"], raw.get("matcher", ""), raw["script"],
-                                  int(raw.get("timeout", 10)), tuple(raw.get("requires_agents", ()))))
+                                  int(raw.get("timeout", 10)), tuple(raw.get("requires_agents", ())), tuple(raw.get("modes", ()))))
         layer = cls(
             root=root.resolve(), name=data["name"], vars=dict(data.get("vars", {})),
             questions=[cls._question(item, manifest) for item in data.get("questions", [])],
@@ -267,7 +271,8 @@ class LayerStack:
 
     def rules_text(self, renderer: Renderer, agent: str, mode: str = "classic") -> str:
         """The rules of `agent`. A rules file with the {{mode_rules}} slot gets its layer's rules/mode-<mode>.md
-        there before rendering. The core layer uses codex-<mode>.md for Codex."""
+        there before rendering. The core layer uses codex-<mode>.md for Codex. The fast mode is the native rules and
+        what differs from them (<prefix>-fast.md)."""
         parts = []
         for layer in self.layers:
             relative = layer.rules.get(agent)
@@ -276,8 +281,9 @@ class LayerStack:
                 text = (layer.root / relative).read_text(encoding="utf-8")
                 if MODE_SLOT in text:
                     prefix = "codex" if agent == "codex" and layer.name == "core" else "mode"
-                    mode_file = layer.localized(f"rules/{prefix}-{mode}.md", self.language)
-                    text = text.replace(MODE_SLOT, (layer.root / mode_file).read_text(encoding="utf-8").strip())
+                    files = [layer.root / layer.localized(f"rules/{prefix}-{name}.md", self.language)
+                             for name in (("native", "fast") if mode == "fast" else (mode,))]
+                    text = text.replace(MODE_SLOT, "\n".join(file.read_text(encoding="utf-8").strip() for file in files))
                 parts.append(renderer.render(text, f"{layer.name}/{relative}").strip())
         return "\n\n".join(parts) + "\n"
 

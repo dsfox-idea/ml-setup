@@ -5,7 +5,7 @@ edit gate, `/code-review` and `/security-review` instead of
 `review_evidence.py publish`, built-in permissions instead of the review gate hook. Both modes share every rule of
 `layers/core/rules/core.md`; only the part about tools differs (`layers/core/rules/mode-classic.md` and
 `mode-native.md`), so the bench compares the tools and nothing else. `setup.sh mode native` (or `/mode native`)
-installs it in place of the classic setup for Claude Code. The bench and a one-off try start plain Claude Code with
+installs it in place of the classic setup for Claude Code; `fast` is the same without pull requests (`mode-fast.md`, the hook `main_push.py`, see the main README). The bench and a one-off try start plain Claude Code with
 the rules the install would write. The command runs the setup's own Python (3.12 through uv), starts Claude only when
 the rules were written, and keeps the rules, which name the person, in a private temporary file that is removed when
 the subshell ends or is interrupted (Ctrl+C, a closed terminal), with Claude's exit code kept. Add `--language en` after `native` for the

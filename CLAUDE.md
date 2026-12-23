@@ -18,6 +18,7 @@ stronger wording.
 | A PR is opened, made ready and merged only through `review_evidence.py publish` / `merge`; the gate refuses the direct commands in both harnesses and asks no network for them | `layers/core/hooks/test_review_gate.py` |
 | Before a PR is published: tests on HEAD, a test that fails on the base, an independent review | `review_evidence.py publish`; `test_review_proof.py::PublishTest` |
 | A Bash permission rule has its PowerShell twin: without one Claude Code on Windows turns the PowerShell tool off | `tests/test_mode.py::NativePermissionsTest` |
+| In the fast mode a push to main goes out only from a personal repository, in commits of at most 500 lines (or with `Large-Commit: <reason>`), without merges and with a review on record | `layers/core/hooks/main_push.py`; `test_main_push.py` |
 | Shell commands are read with `review_common.ShellCommand` only | `layers/core/hooks/test_one_shell_parser.py` |
 | The task-pane list stays current: Claude is reminded after 15 tool calls without a change once a file was edited or a commit made, after a StateM step or a PR publication, and once after an approved plan; a subagent's calls neither count nor remind (BUILD-8) | `plugins/task-pane/hooks/logic.ts` (`Nudge`); `claude plugin test plugins/task-pane` |
 | No backtick inside a double-quoted interpreter script | `layers/core/hooks/shell_quoting.py` |
@@ -25,7 +26,7 @@ stronger wording.
 | `docs/pipeline.html` draws the path of a task: every hook of the core layer, every node of the dev-task runbook, every `review_evidence.py` command and the flow's constants, in Russian and English | `tests/test_pipeline_page.py` |
 | The layout of `docs/pipeline.html` comes from ELK (`docs/tools/build_layout.mjs`) for the page's current model; no arrow crosses a step, steps keep to their lanes | `docs/tools/build_layout.mjs` (refuses), `tests/test_pipeline_page.py` (sha256 of the model) |
 | A push does not run a suite again when a clean HEAD already has a passing receipt of the same command | `tests/test_publication_checks.py` |
-| The Windows VM runs the suites for a release only: `.githooks/release vX.Y.Z` tags `origin/main`'s commit and pushes the tag only after they pass there, and the pre-push hook refuses a `v` tag without such a run; every other push gets the commit status `windows`, which main requires, at once | `.githooks/release`, `.githooks/windows-check`; `tests/test_publication_checks.py` |
+| The Windows VM runs the suites for a release only: `.githooks/release vX.Y.Z` tags `origin/main`'s commit and pushes the tag only after they pass there, and the pre-push hook refuses a `v` tag without such a run; every other push gets the commit status `windows` at once | `.githooks/release`, `.githooks/windows-check`; `tests/test_publication_checks.py` |
 | The setup scripts install the newest release tag: the launcher's clone follows the stable channel forward only, `ml-setup.channel main` follows main, a developer's copy pulls its branch | `setup.sh`, `setup.ps1`; `tests/test_launchers.py` |
 
 Verification runs locally: `.claude/skills/verify-ml-setup` (both suites, a dry run on macOS, a Linux VM, a Windows VM).
