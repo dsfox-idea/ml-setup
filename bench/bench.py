@@ -429,17 +429,18 @@ class GithubRemote:
 
     def clean(self, repository: Repository, main: str | None = None) -> None:
         """Open PRs and issues closed, branches but main deleted; `main`: the commit main goes back to (a run's PR
-        may have been merged into it)."""
-        for number in self.gh("pr", "list", "--state", "open", "--json", "number", "-q", ".[].number").split():
+        may have been merged into it). Git gets the scratch repository's address: the agent may have pointed origin
+        somewhere else."""
+        for number in self.gh("pr", "list", "--state", "open", "--limit", "1000", "--json", "number", "-q", ".[].number").split():
             self.gh("pr", "close", number, "--delete-branch")
-        for number in self.gh("issue", "list", "--state", "open", "--json", "number", "-q", ".[].number").split():
+        for number in self.gh("issue", "list", "--state", "open", "--limit", "1000", "--json", "number", "-q", ".[].number").split():
             self.gh("issue", "close", number)
-        heads = [line.split("refs/heads/", 1)[1] for line in repository.git("ls-remote", "--heads", "origin").splitlines()]
+        heads = [line.split("refs/heads/", 1)[1] for line in repository.git("ls-remote", "--heads", self.url).splitlines()]
         stale = [f":refs/heads/{name}" for name in heads if name != "main"]
         if stale:
-            repository.git("push", "-q", "origin", *stale)
+            repository.git("push", "-q", self.url, *stale)
         if main:
-            repository.git("push", "-q", "--force", "origin", f"{main}:refs/heads/main")
+            repository.git("push", "-q", "--force", self.url, f"{main}:refs/heads/main")
 
     def published(self, head: str) -> dict | None:
         found = json.loads(self.gh("pr", "list", "--state", "all", "--base", "main", "--json", "number,url,headRefOid,state"))

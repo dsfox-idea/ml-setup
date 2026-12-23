@@ -774,7 +774,7 @@ class EvidenceCommands:
                                                       cwd, deadline)
                     fixed.extend(resolved)
                     if earlier_open and sandbox.worktree:  # the reviewer reads the commit, not what the proofs changed
-                        ReviewSandbox.reset(sandbox.worktree)
+                        ReviewSandbox.reset(sandbox.worktree, keep=DEPENDENCY_FOLDERS)
                     text, known = "", []
                     if number > 1:
                         text, known = self._known(earlier, previous, {entry["number"] for entry in fixed}, key)

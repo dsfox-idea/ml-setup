@@ -1283,12 +1283,13 @@ class ReviewRoundsTest(HermeticTest):
         original = review_evidence.ReviewerChoice.make.return_value.review_and_prove.side_effect
 
         def review_and_prove(description, patch, cwd, scratch=None, carried=(), deadline=None):
-            seen.append(((Path(cwd) / "b.py").read_text(), (Path(cwd) / "left.txt").exists()))
+            seen.append(((Path(cwd) / "b.py").read_text(), (Path(cwd) / "left.txt").exists(), (Path(cwd) / ".venv").is_dir()))
             return original(description, patch, cwd, scratch, carried, deadline)
 
         def recheck(items, cwd, deadline=None):
             (Path(cwd) / "b.py").write_text("changed by a proof\n")
             (Path(cwd) / "left.txt").write_text("a proof's output\n")
+            (Path(cwd) / ".venv").mkdir()
             return ["open"] * len(items)
         reviewer = review_evidence.ReviewerChoice.make.return_value
         reviewer.review_and_prove.side_effect = review_and_prove
@@ -1299,7 +1300,7 @@ class ReviewRoundsTest(HermeticTest):
         self.review()
         self.commit("c.py", "second = 2\n")
         self.review()
-        self.assertEqual(seen[-1], ("first = 1\n", False))
+        self.assertEqual(seen[-1], ("first = 1\n", False, True), "the dependencies a proof installed stay for the next one")
 
     def test_what_is_known_open_is_not_forgotten_by_a_third_round(self):
         self.blocker_of_round_one("fixed")

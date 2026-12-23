@@ -153,9 +153,11 @@ exit 0
 """
 FAKE_WINDOWS = """#!/bin/bash
 # windows.sh for the test: logs the scenario and the commit, takes FAKE_VM_SLEEP seconds, ends with FAKE_VM_EXIT.
+# While the file FAKE_VM_HOLD is there the suites go on, 30 seconds at most.
 [[ -n "${FAKE_VM_LOST:-}" ]] && { echo "no SSH to the VM"; exit 1; }
 printf '%s %s\\n' "$1" "$VERIFY_COMMIT" >> "{log}"
 sleep "${FAKE_VM_SLEEP:-0}"
+for _ in {1..300}; do [[ -e "${FAKE_VM_HOLD:-}" ]] || break; sleep 0.1; done
 printf 'end %s\\n' "$VERIFY_COMMIT" >> "{log}"
 [[ -n "${FAKE_VM_CODES:-}" ]] && { set -- $FAKE_VM_CODES; echo "unit wizard $1"; echo "unit hooks $2"; exit 1; }
 if [[ "${FAKE_VM_EXIT:-0}" != 0 ]]; then echo "unit wizard 0"; echo "unit hooks 1"; exit 1; fi
@@ -266,11 +268,13 @@ class WindowsStepTest(WindowsFixture):
     # windows-check itself: the release runs it on the commit it tags.
     def test_a_check_runs_in_the_background_and_sets_the_result(self):
         self.change("layers/core/hooks/new_hook.py")
-        started = time.time()
-        result = self.check(self.head, VERIFY_WINDOWS="fox@vm", FAKE_VM_SLEEP="3")
+        hold = self.temp / "hold"
+        hold.touch()
+        result = self.check(self.head, VERIFY_WINDOWS="fox@vm", FAKE_VM_HOLD=str(hold))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertLess(time.time() - started, 3)
         self.assertIn("background", result.stderr)
+        self.assertNotIn(f"end {self.head}", self.vm_runs(), "it returned before the suites were done")
+        hold.unlink()
         self.assertEqual(self.final(self.head), "success The suites pass on Windows")
         self.assertEqual(self.statuses(self.head)[:2], ["pending Waiting for the Windows VM", "pending Running the suites in the Windows VM"])
         self.assertEqual(self.vm_runs(), [f"unit {self.head}", f"end {self.head}"])
