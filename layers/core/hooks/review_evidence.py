@@ -1094,11 +1094,16 @@ class EvidenceCommands:
         self.store.put_review(receipt)
         disputed, task = receipt["findings"][number - 1], receipt.get("filed", {}).get(str(number))
         for one in self._receipts(receipt):
-            for index, item in enumerate(one["findings"], 1):
-                # An earlier round's report of the same waits in its receipt to be filed.
-                if index == number if one is receipt else not blocks(item) and (item["file"], item["title"]) == (disputed["file"], disputed["title"]):
-                    one.setdefault("disputes", {})[str(index)] = reason.strip()
-                    one.get("filed", {}).pop(str(index), None)
+            filed = one.setdefault("filed", {})
+            same = {number}
+            if one is not receipt:
+                # An earlier round's report of the same waits in its receipt to be filed; of two alike neither is taken for it.
+                alike = [index for index, item in enumerate(one["findings"], 1)
+                         if not blocks(item) and (item["file"], item["title"]) == (disputed["file"], disputed["title"])]
+                same = {*(alike if len(alike) == 1 else ()), *(int(index) for index, entry in filed.items() if entry == task)}
+            for index in same:
+                one.setdefault("disputes", {})[str(index)] = reason.strip()
+                filed.pop(str(index), None)
             self.store.update_review(one)
         if task:
             key = self._rounds_key(receipt["base"])

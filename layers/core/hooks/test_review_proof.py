@@ -259,10 +259,12 @@ class ReviewSandboxTest(HermeticTest):
         def status(observed: str, output: str) -> str:
             answer = {"results": [{"index": 1, "exit_code": 0, "output": output}]}
             return ProofCheck(lambda prompt, schema: answer).recheck([finding("P1", command="python check.py", observed=observed)])[0]
-        self.assertEqual(status("/tmp/copy-1/pkg/a.py: bad import", "checked\n/tmp/copy-2/pkg/a.py: bad import\n"), "open")
-        self.assertEqual(status("C:\\tmp\\one\\a.py: bad", "C:\\tmp\\two\\a.py: bad"), "open")
-        self.assertEqual(status("/tmp/copy-1/pkg/a.py: bad import", "/tmp/copy-2/pkg/a.py: fine"), "fixed")
-        self.assertEqual(status("/tmp/copy-1/", "fine"), "fixed")
+        one, two = "/var/t/review-worktree-a_1", "/private/var/t/review-worktree-b2"
+        self.assertEqual(status(f"{one}/pkg/a.py: bad import", f"checked\n{two}/pkg/a.py: bad import\n"), "open")
+        self.assertEqual(status("C:\\t\\review-worktree-a1\\a.py: bad", "C:\\t\\review-worktree-b2\\a.py: bad"), "open")
+        self.assertEqual(status(f"{one}/pkg/a.py: bad import", f"{two}/pkg/a.py: fine"), "fixed")
+        self.assertEqual(status(f"{one}/pkg/a.py: bad import", f"{two}/other/a.py: bad import"), "fixed", "the same in another file")
+        self.assertEqual(status(f"{one}/", "fine"), "fixed")
 
     def test_a_limit_during_the_rerun_is_named_and_keeps_the_findings_blocking(self):
         def out_of_limit(prompt, schema):
@@ -2024,6 +2026,28 @@ class PublishTest(HermeticTest):
         self.assertNotIn("false alarm", self.published[-1][1])
         self.assertIn("a nicety", self.published[-1][1])
         self.assertEqual(len(self.issues), 2)
+
+    def test_a_dispute_leaves_two_earlier_findings_of_one_title(self):
+        self.stopped_with({**finding("P2", title="not closed"), "line": 4}, {**finding("P2", title="not closed"), "line": 40})
+        self.commit({"m.py": "def f():\n    return 2  # fixed\n"})
+        self.answers.append({"completed": True, "summary": "s", "findings": [finding("P1", title="not closed", confirmed=False)]})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.commands().review(self.task.path("spec"))
+        self.dispute(1)
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(len(self.issues), 2)
+
+    def test_a_task_disputed_after_a_commit_of_tests_does_not_come_back(self):
+        self.stopped_with()
+        self.commit({"m.py": "def f():\n    return 2  # x\n"})
+        self.answers.append({"completed": True, "summary": "s", "findings": [finding("P1", title="left", confirmed=True)]})
+        self.assertEqual(self.publish(), 0, self.output)
+        self.commit({"test_m.py": self.unit_test(2) + "# note\n"})
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertIn("P1 a.py:1 left", self.published[-1][1])
+        self.dispute(1)
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertNotIn("P1 a.py:1 left", self.published[-1][1])
 
     def test_findings_of_a_review_run_before_publish_are_filed(self):
         self.commit({**self.TWO, "test_m.py": self.unit_test(2)})
