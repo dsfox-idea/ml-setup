@@ -59,14 +59,19 @@ OTHER_OPTIONS = (PUSH_OPTIONS_WITH_VALUE - {"--repo", "--receive-pack", "--exec"
 READERS = {"tail", "head", "cat", "grep", "rg", "wc", "tee", "echo", "printf", "true"}
 REVIEW_SECONDS = 1800
 BLOCKER = re.compile(r'\[P[01]\]|"priority"\s*:\s*[01]\b')
-# Codex may stop short and still exit 0: it is asked to end a review of the whole diff with these words.
-COMPLETE = re.compile(r"REVIEW COMPLETE\W*$", re.MULTILINE)
+# Codex may stop short and still exit 0: it is asked to end a review of the whole diff with these words,
+# a sentence of their own ("I cannot say REVIEW COMPLETE" is none).
+COMPLETE = re.compile(r"(?:^|[.!?:]\s+)\W*REVIEW COMPLETE\W*$", re.MULTILINE)
 
 
 def ls_remote(protected: ProtectedBranches, directory: Path, *arguments: str) -> subprocess.CompletedProcess:
     """An address may name a program to run (`ext::`): only plain protocols are allowed."""
-    return run(["git", "ls-remote", *arguments], directory if directory.is_dir() else Path.home(), 20,
-               env={**os.environ, "GIT_ALLOW_PROTOCOL": protected.allowed_protocols()})
+    command = ["git", "ls-remote", *arguments]
+    try:
+        return run(command, directory if directory.is_dir() else Path.home(), 20,
+                   env={**os.environ, "GIT_ALLOW_PROTOCOL": protected.allowed_protocols()})
+    except subprocess.TimeoutExpired:  # its text would show the address, which may hold a token
+        return subprocess.CompletedProcess(command, 124, "", "")
 
 
 class NotOwned(ProtectedBranches):
@@ -85,7 +90,7 @@ class NotOwned(ProtectedBranches):
         key = (str(directory), remote)
         if key not in self._defaults:
             answers = [ls_remote(self, directory, "--symref", "--", url, "HEAD") for url in self._addresses(directory, remote)]
-            if any(answer.returncode for answer in answers):
+            if any(answer.returncode or (answer.stdout and not answer.stdout.startswith("ref: ")) for answer in answers):
                 raise EvidenceError(tr("git ls-remote не ответил, какая ветка в {remote} основная", remote=remote))
             self._defaults[key] = {name for answer in answers for name in re.findall(r"^ref: refs/heads/(\S+)\tHEAD$", answer.stdout, re.MULTILINE)}
         return super().names(directory, remote) | self._defaults[key]
@@ -423,6 +428,9 @@ def review(directory: Path, to: str | None = None) -> int:
         print(tr("Проведи /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}", to=option), file=sys.stderr)
         return 2
     print(report)
+    now, digest_now = ready(directory, to)
+    if (now.repository.head(), digest_now) != (head, digest):
+        raise EvidenceError(tr("Пока шло ревью, коммиты изменились: отметки нет, проведи его заново."))
     if BLOCKER.search(report):
         ReviewRecord(digest).path.unlink(missing_ok=True)  # an earlier review of the same diff saw less
         print(tr("\nЕсть P0–P1: отметки о ревью нет. Сверь их с кодом, подтвержденные исправь, проведи второй круг /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}", to=option))

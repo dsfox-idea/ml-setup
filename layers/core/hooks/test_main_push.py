@@ -407,6 +407,13 @@ class DestinationTest(MainPushBase):
             with self.subTest(command=command):
                 self.assertIn("ls-remote", self.refusal(command))
 
+    def test_an_answer_without_the_default_branch_and_none_in_time_are_refusals(self):
+        with mock.patch.object(main_push, "run", side_effect=subprocess.TimeoutExpired(["git", "https://token@github.com/me/x"], 20)):
+            self.assertNotEqual(main_push.ls_remote(main_push.NotOwned(), self.repo, "x").returncode, 0)
+        for answer in (subprocess.CompletedProcess([], 0, "0" * 40 + "\tHEAD\n", ""), subprocess.CompletedProcess([], 124, "", "")):
+            with self.subTest(answer=answer), mock.patch.object(main_push, "ls_remote", lambda *_, answer=answer: answer):
+                self.assertIn("ls-remote", self.refusal("git push origin HEAD:develop"))
+
     def test_a_default_branch_this_copy_has_no_record_of_can_be_reviewed(self):
         self.git("push", "-q", self.server, "main:develop")
         self.git("-C", self.server, "symbolic-ref", "HEAD", "refs/heads/develop")
@@ -470,6 +477,16 @@ class ReviewTest(MainPushBase):
         self.reviewed()
         self.assertEqual(self.refusal(), "")
 
+    def test_what_changed_while_the_review_ran_is_not_recorded(self):
+        for name, change in (("a commit", lambda: self.commit("more", {"b.py": "y = 1\n"})),
+                             ("an edit", lambda: (self.repo / "a.py").write_text("x = 9\n", encoding="utf-8"))):
+            with self.subTest(change=name):
+                self.commit("change", {"a.py": f"x = '{name}'\n"})
+                with mock.patch.object(main_push, "codex_review", lambda _outgoing, change=change: change() and None or CLEAN):
+                    self.assertEqual(self.run_command("review")[0], 2)
+                self.git("restore", "a.py")
+                self.assertIn("main_push.py review", self.refusal())
+
     def test_a_blocker_found_later_takes_the_record_back(self):
         self.commit("change", {"a.py": "x = 1\n"})
         with self.codex():
@@ -529,7 +546,7 @@ class ReviewTest(MainPushBase):
         self.commit("change", {"a.py": "x = 1\n"})
         for case, text in ((dict(available=False), "не выполнен вход"), (dict(code=1, stderr="You've hit your usage limit."), "Лимит Codex"),
                            (dict(report=""), "не состоялось"), (dict(report="Reviewer failed to output a response."), "не состоялось"),
-                           (dict(report="I could not read the diff, so I cannot say REVIEW COMPLETE here."), "could not read")):
+                           (dict(report="I could not read the diff, so I cannot say REVIEW COMPLETE."), "could not read")):
             with self.subTest(case=case), self.codex(**case):
                 code, output = self.run_command("review")
                 self.assertEqual(code, 2)

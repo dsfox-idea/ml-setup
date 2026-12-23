@@ -324,6 +324,8 @@ ENGLISH = {
         "Push stopped: name the repository in it as git remote does. The check does not take an address, a variable or a remote that is not there yet.",
     "Push остановлен: перед push может стоять только -C. С другими параметрами git читает не те настройки, которые видит проверка.":
         "Push stopped: only -C may stand before push. With other options git reads other settings than the check sees.",
+    "Пока шло ревью, коммиты изменились: отметки нет, проведи его заново.":
+        "The commits changed while the review ran: nothing is recorded, run it again.",
     "git ls-remote не ответил, где сейчас {branch}":
         "git ls-remote did not say where {branch} is now",
     "Запись кода или веток через `gh api` остановлена: код попадает в репозиторий через git push.":
