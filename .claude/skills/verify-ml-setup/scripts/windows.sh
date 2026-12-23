@@ -18,13 +18,15 @@ SCENARIO=${1:?scenario: unit, hooks, install or all}
 case "$SCENARIO" in unit|hooks|install|all) ;; *) echo "unknown scenario $SCENARIO: unit, hooks, install or all" >&2; exit 2 ;; esac
 ANSWERS=${2:-tests/ci-answers-codex.json}
 STAMP=$(date +%Y%m%d-%H%M%S)
-EVIDENCE=/tmp/verify-ml-setup/$STAMP-windows
+EVIDENCE=${WINDOWS_CHECK_LOGS:-/tmp/verify-ml-setup}/$STAMP-windows
 COPY="verify-$STAMP"
 mkdir -p "$EVIDENCE"
 
-win() { ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "$@"; }
+# A VM that no longer answers ends the connection in a minute: neither a suite nor the cleanup waits for it forever.
+win() { ssh -i "$KEY" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 "$HOST" "$@"; }
 
 cleanup() {
+  rm -rf "$SNAPSHOT"
   win "rmdir /s /q %USERPROFILE%\\$COPY" >/dev/null 2>&1
   echo "cleanup: %USERPROFILE%\\$COPY removed; evidence in $EVIDENCE"
 }
@@ -36,15 +38,14 @@ win "ver" >/dev/null 2>&1 || { echo "no SSH to $HOST with $KEY" | tee "$EVIDENCE
 # COPYFILE_DISABLE keeps macOS ._* files out.
 REVISION=$(git -C "$REPO" rev-parse "${VERIFY_COMMIT:-HEAD}") || exit 1
 SNAPSHOT=$(mktemp -d)
+trap cleanup EXIT  # before the copies are made: a run stopped meanwhile leaves none
 mkdir "$SNAPSHOT/copy"
 git -C "$REPO" archive "$REVISION" | tar -x -C "$SNAPSHOT/copy" \
   && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_COMMON_DIR sh -c '
        cd "$1" && git init -q && git add -A && git -c user.name=verify -c user.email=verify@localhost commit -qm "$2"' _ "$SNAPSHOT/copy" "$REVISION" \
-  || { echo "cannot make a copy of $REVISION" | tee "$EVIDENCE/summary.txt"; rm -rf "$SNAPSHOT"; exit 1; }
+  || { echo "cannot make a copy of $REVISION" | tee "$EVIDENCE/summary.txt"; exit 1; }
 COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$SNAPSHOT/copy" -cf - . |
-  win "mkdir %USERPROFILE%\\$COPY && tar -x -f - -C %USERPROFILE%\\$COPY" || { rm -rf "$SNAPSHOT"; exit 1; }
-rm -rf "$SNAPSHOT"
-trap cleanup EXIT
+  win "mkdir %USERPROFILE%\\$COPY && tar -x -f - -C %USERPROFILE%\\$COPY" || exit 1
 
 in_vm() {  # runs a cmd.exe command in the copy, logs to the evidence folder, echoes the exit code
   local name=$1; shift
