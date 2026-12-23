@@ -59,8 +59,8 @@ OTHER_OPTIONS = (PUSH_OPTIONS_WITH_VALUE - {"--repo", "--receive-pack", "--exec"
 READERS = {"tail", "head", "cat", "grep", "rg", "wc", "tee", "echo", "printf", "true"}
 REVIEW_SECONDS = 1800
 BLOCKER = re.compile(r'\[P[01]\]|"priority"\s*:\s*[01]\b')
-# What Codex leaves as its answer when the review itself did not happen.
-NO_REVIEW = re.compile(r"reviewer failed to output a response|review was interrupted", re.IGNORECASE)
+# Codex may stop short and still exit 0: it is asked to end a review of the whole diff with these words.
+COMPLETE = re.compile(r"REVIEW COMPLETE\W*$", re.MULTILINE)
 
 
 def ls_remote(protected: ProtectedBranches, directory: Path, *arguments: str) -> subprocess.CompletedProcess:
@@ -385,7 +385,8 @@ def codex_review(outgoing: Outgoing) -> str:
         report = Path(folder) / "review.md"
         command = [shutil.which("codex") or "codex", "exec", "review", "--base", outgoing.target,
                    "-c", "model_reasoning_effort=medium", "-c", "sandbox_mode=read-only",
-                   "-c", 'developer_instructions="Review the diff yourself: start no other reviewer and no review skill"',
+                   "-c", 'developer_instructions="Review the diff yourself: start no other reviewer and no review skill. '
+                   'If you read the whole diff, end the overall explanation with the words REVIEW COMPLETE; if you could not, say why instead"',
                    "-o", str(report)]
         try:
             result = run_tree(command, "", REVIEW_SECONDS, {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1"},
@@ -393,7 +394,7 @@ def codex_review(outgoing: Outgoing) -> str:
         except subprocess.TimeoutExpired:
             raise RuntimeError(tr("Codex не закончил ревью за {minutes} мин", minutes=REVIEW_SECONDS // 60)) from None
         text = report.read_text(encoding="utf-8").strip() if report.is_file() else ""
-        if result.returncode != 0 or not text or NO_REVIEW.search(text):
+        if result.returncode != 0 or not (COMPLETE.search(text) or BLOCKER.search(text)):
             raise LimitReached.error("codex", result.returncode, (result.stderr or result.stdout or text).strip())
         return text
 

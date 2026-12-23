@@ -143,10 +143,9 @@ def published_branch_push(command: str, cwd: Path) -> str | None:
     """A branch with a PR that publish opened (its git config mark), which a plain `git push` of the line sends: its
     next commits go through publish, with tests and a review. Read from the local git config, no network."""
     for words, directory in ShellCommand(command).launched(cwd, {"git"}):
-        subcommand, push_directory = git_subcommand(words, directory)
+        subcommand, arguments, push_directory = git_arguments(words, directory)
         if subcommand != "push":
             continue
-        arguments = words[words.index("push") + 1:]
         if any(word in ("--dry-run", "-n", "--delete", "-d") for word in arguments):
             continue
         refspecs = [word for word in arguments if not word.startswith("-")][1:]
@@ -662,16 +661,15 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
         if program_name(words[0]) != "git":
             state.follow(words, directory)
             continue
-        subcommand, push_directory = git_subcommand(words, directory)
+        subcommand, arguments, push_directory = git_arguments(words, directory)
         if subcommand != "push":
             state.follow(words, directory)
             continue
-        arguments = words[words.index("push") + 1:]
         targets = push_targets(arguments)
         if not targets:
             continue
         remote = pushed_remote(arguments) or protected.push_remote(push_directory, state.current(push_directory))
-        overridden = overrides_destination(words[:words.index("push")])
+        overridden = overrides_destination(words[:len(words) - len(arguments) - 1])
         # The remote is chosen by settings when the line names none, whatever branches go; the branches when it
         # names no refspec.
         if remote is None or (overridden and (pushed_remote(arguments) is None or targets[:1] == [CONFIGURED])):
@@ -849,8 +847,12 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
                 index += 1
             if rest[index:index + 1] in (["create"], ["new"], ["ready"], ["merge"]):  # `new` is gh's alias of create
                 found.append(({"new": "create"}.get(rest[index], rest[index]), None, default_host, directory))
-        elif plain[1:3] == ["repo", "sync"] and any(not word.startswith("-") for word in plain[3:]):
-            found.append(("write", None, default_host, directory))  # with a repository it writes the branch on GitHub
+        elif plain[1:3] == ["repo", "sync"]:
+            named = [word for before, word in zip(plain[2:], plain[3:])
+                     if not word.startswith("-") and before not in ("-b", "--branch", "-s", "--source")]
+            if named:  # [HOST/]OWNER/REPO: its branch on GitHub is written; without it the local one
+                *host, owner, name = ["", *named[0].split("/")]
+                found.append(("write", f"{owner}/{name}", host[-1] if host[1:] else default_host, directory))
         elif words[1:2] == ["api"]:
             call = GhApiCall(words)
             action = call.action()

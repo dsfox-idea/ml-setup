@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -18,7 +19,7 @@ import hook_config  # noqa: E402
 import main_push  # noqa: E402
 from review_evidence import EvidenceError  # noqa: E402
 
-CLEAN = "The change is sound.\n\n- [P2] A nit — a.py:1"
+CLEAN = "The change is sound. REVIEW COMPLETE.\n\n- [P2] A nit — a.py:1"
 BLOCKED = "Full review comments:\n\n- [P1] It loses data — a.py:1"
 
 
@@ -211,7 +212,8 @@ class PushTest(MainPushBase):
         for command in ("gh repo edit --add-topic agent-direct-push", 'gh repo edit --add-topic "$TOPIC"', 'gh repo "$ACTION" me/repo x'):
             with self.subTest(command=command):
                 self.assertIn("agent-direct-push", self.refusal(command))
-        for command in ("gh api repos/me/repo/contents/f", "gh issue create --title x", "gh pr merge 5 --squash", "gh repo sync"):
+        for command in ("gh api repos/me/repo/contents/f", "gh issue create --title x", "gh pr merge 5 --squash", "gh repo sync",
+                        "gh repo sync -b main --source them/repo"):
             with self.subTest(command=command):
                 self.assertEqual(self.refusal(command), "")
 
@@ -220,6 +222,12 @@ class PushTest(MainPushBase):
         self.reviewed()
         self.git("config", "remote.origin.push", "refs/heads/other:refs/heads/main")
         self.assertIn("HEAD:<ветка>", self.refusal())
+
+    def test_a_directory_named_push_is_not_the_subcommand(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        shutil.copytree(self.repo, self.test_home / "copy")
+        shutil.move(self.test_home / "copy", self.repo / "push")
+        self.assertIn("main_push.py review", self.refusal("git -C push push origin"))
 
     def test_only_head_is_sent(self):
         self.commit("change", {"a.py": "x = 1\n"})
@@ -520,7 +528,8 @@ class ReviewTest(MainPushBase):
     def test_no_review_names_the_replacement_and_records_nothing(self):
         self.commit("change", {"a.py": "x = 1\n"})
         for case, text in ((dict(available=False), "не выполнен вход"), (dict(code=1, stderr="You've hit your usage limit."), "Лимит Codex"),
-                           (dict(report=""), "не состоялось"), (dict(report="Reviewer failed to output a response."), "не состоялось")):
+                           (dict(report=""), "не состоялось"), (dict(report="Reviewer failed to output a response."), "не состоялось"),
+                           (dict(report="I could not read the diff, so I cannot say REVIEW COMPLETE here."), "could not read")):
             with self.subTest(case=case), self.codex(**case):
                 code, output = self.run_command("review")
                 self.assertEqual(code, 2)
