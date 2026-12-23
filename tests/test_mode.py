@@ -202,10 +202,10 @@ class ModeInstallTest(InstallerBase):
 
     def test_a_replaced_hook_is_known_by_every_way_to_start_the_script(self):
         script = "~/.claude/hooks/statem_stop.py"
-        theirs = [script, f"python3 -u {script}", f"python3 -W ignore {script} --verbose", f"DEBUG=1 python3 {script}",
-                  f"/usr/bin/env DEBUG=1 python3.12 {script}", f"uv run --no-project --python 3.12 {script}",
-                  f'"C:\\Program Files\\Python312\\python.exe" "{self.home}/.claude/hooks/statem_stop.py"', f"py -3 {script}",
-                  f"pypy3 {script}"]
+        theirs = [script, f"python3 -u {script}", f"python3 -W ignore {script}", f"DEBUG=1 pypy3 {script}",
+                  f"/usr/bin/env -u VAR ~/.pyenv/shims/python3.12 {script}", f"uv run --python 3.12 --env-file .env {script}",
+                  f"timeout 10 python3 {script}", f'bash -c "python3 {script}"', f"/opt/My\\ Python/bin/python3 {script}",
+                  f"python3 \\\n  {script}", f'& "C:\\Program Files\\python.exe" "{self.home}/.claude/hooks/statem_stop.py"']
         self.add_hooks(".claude/settings.json", *theirs)
         for profile in (self.classic, self.native):
             self.install(profile)
@@ -217,8 +217,8 @@ class ModeInstallTest(InstallerBase):
         script = "~/.claude/hooks/statem_stop.py"
         theirs = [f"guard.sh && python3 {script}", f"guard.sh; python3 {script}", f"guard.sh | python3 {script}",
                   f"guard.sh\npython3 {script}", f"guard.py --protect {script}", f"python3 guard.py --protect {script}",
-                  f"python3 ~/mine/guard.py {script}", f"python3 -m guard {script}", f"python3 -u ~/mine/guard {script}",
-                  f"python3 -u guard {script} --verbose", f"SCRIPT={self.home}/.claude/hooks/statem_stop.py python3 guard.py"]
+                  f"python3 ~/mine/guard.py {script}", f"python3 -m guard {script}", f"bash -x guard.sh {script}",
+                  f"bash -lc 'guard.sh && python3 {script}'", f"SCRIPT={self.home}/.claude/hooks/statem_stop.py python3 guard.py"]
         self.add_hooks(".claude/settings.json", *theirs)
         for profile in (self.classic, self.native):
             self.install(profile)
@@ -561,12 +561,14 @@ class NativePermissionsTest(HermeticTest):
                         "git -c core.hooksPath=/dev/null reset --hard", "git reset -q --hard HEAD~1",
                         "gh api -X PUT repos/o/r/pulls/1/merge", "gh api repos/o/r/pulls/1/merge --method PUT",
                         "gh api --method=PUT repos/o/r/pulls/1/merge", "gh api repos/o/r/merges -f base=main -f head=topic",
-                        "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'"):
+                        "gh api -X put repos/o/r/pulls/1/merge", "gh api graphql -F query=@merge.graphql",
+                        "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+                        "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'"):
             self.assertTrue(self.denied(command), command)
         for command in ("git stash", "git stash pop", "git clean -n", "git checkout main", "git reset HEAD a.py",
                         'git commit -m "Document git reset --hard"', 'git grep -e "git reset --hard"', "git log --grep=--hard",
-                        "gh api repos/o/r/pulls/1/merge", "gh api repos/o/r/pulls/1 --jq .mergeable",
-                        "gh api repos/o/r/pulls/1 --jq .merged_at"):
+                        "gh api repos/o/r/pulls/1 --jq .mergeable", "gh api repos/o/r/pulls/1 --jq .merged",
+                        "gh api graphql -f query='query { repository { pullRequest { mergeStateStatus } } }'"):
             self.assertFalse(self.denied(command), command)
 
 

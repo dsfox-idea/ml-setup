@@ -13,11 +13,8 @@ log = logging.getLogger("ml_setup")
 MISSING = object()
 # The home folder as a shell expands it at the start of a word: ~/, $HOME/, ${HOME}/, the last two in double quotes too.
 HOME = re.compile(r'''(?<!\S)(?:~|"?\$(?:HOME|\{HOME\})"?)(?=/)''')
-# The words of a command, quotes kept, and between them the operators that join it to another command or a file.
-WORDS = re.compile(r'''(?:[^\s"'|&;<>]|"[^"]*"|'[^']*')+|[|&;<>\n]+''')
-ASSIGNMENT = re.compile(r"\w+=")
-LAUNCHER = re.compile(r"(?:pythonw?|pypy|py|uv|env|node|bash|sh|zsh|pwsh|powershell)[\d.]*t?(?:\.exe)?")
-VALUED = ("-w", "-x", "-p", "--python", "--with", "--project", "--directory", "-executionpolicy")  # options of these with a value
+# Before a script: a joined command, a module or another script that is given this one. The person's own part.
+OWN_PART = re.compile(r"""&&|[|;]|(?<!/)\n|\s-m\s|\.(?:py|sh|js|ts|rb|ps1|cmd|bat)["']?\s""")
 
 
 class JsonDocument:
@@ -59,31 +56,13 @@ class HookEntry:
 
 
 def runs_script(hook: dict, scripts: list[str], home: Path) -> bool:
-    """Whether the hook's command is a run of one of these scripts, whatever the interpreter and however its path to
-    the home folder is written. A command that does more (`guard.sh && python3 <script>`), or gives the script to
-    another program (`guard.py --protect <script>`), is the person's own."""
-    raw = WORDS.findall(str(hook.get("command", "")).replace("\\", "/").strip())
-    if any(word[0] in "|&;<>\n" for word in raw):
-        return False
-    words = [re.sub("[\"']", "", HOME.sub(lambda _match: home.as_posix(), word)) for word in raw]
-    at = next((index for index, word in enumerate(words) if word.endswith(tuple(scripts)) and not ASSIGNMENT.match(word)), None)
-    return at is not None and launches(words[:at])
-
-
-def launches(words: list[str]) -> bool:
-    """Whether these words before a script only start it: assignments, an interpreter and its options."""
-    launcher, value = "", False  # value: the next word belongs to the option before it
-    for word in words:
-        name = word.rsplit("/", 1)[-1].lower()
-        if value:
-            value = False
-        elif LAUNCHER.fullmatch(name):
-            launcher = name
-        elif launcher and word.startswith("-") and word not in ("-c", "-m"):
-            value = word.lower() in VALUED
-        elif not ASSIGNMENT.match(word) and (launcher, word) != ("uv", "run"):
-            return False
-    return True
+    """Whether the hook's command ends with one of these scripts, whatever the interpreter and however its path to
+    the home folder is written. One that does more (`guard.sh && python3 <script>`) or gives the script to another
+    (`guard.py --protect <script>`) is the person's own."""
+    command = str(hook.get("command", "")).replace("\\", "/").rstrip().rstrip("\"'")
+    command = HOME.sub(lambda _match: home.as_posix(), command)
+    script = next((script for script in scripts if command.endswith(script)), None)
+    return script is not None and not OWN_PART.search(command[:-len(script)])
 
 
 class HookTable:
