@@ -93,6 +93,10 @@ test('shell words: quotes, comments, here-documents, assignments and paths', asy
   expect(Nudge.worked('Read')).toBe(false)
   expect(Nudge.worked('Bash', 'git commit -qm x')).toBe(true)
   expect(Nudge.worked('Bash', 'rg x')).toBe(false)
+  expect(Nudge.worked('Bash', 'git commit -m x', true, '[main (root-commit) abc1234] x')).toBe(true)
+  expect(Nudge.worked('Bash', 'git commit -m x', true, '[main abc123] x')).toBe(true)
+  expect(Nudge.worked('Bash', 'git commit -m x', true, '[detached HEAD abc1234] x')).toBe(true)
+  expect(Nudge.worked('Bash', 'make lint', true, '[main abc1234] x')).toBe(false)
 })
 
 test('a title is cut by characters, never inside one', async () => {
@@ -214,6 +218,29 @@ test('a commit counts as work even when the rest of its line fails', async ($, o
     contexts.push(...(((await $.tool.call({ tool: 'Bash', command: 'ls' } as never)) as never as { context?: readonly string[] }).context ?? []))
   }
   expect(contexts.join(' ')).toMatch(/has not changed for 15 tool calls/)
+})
+
+test('a failed edit and a commit that was not made are not work', async ($, on) => {
+  engine(on)
+  let failure = ''
+  on('tool.call', (_, e) => e.tool === 'Edit' || String((e as { command?: string }).command).includes('commit')
+    ? { result: {}, isError: true, text: failure }
+    : { result: {}, text: 'ok' })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  for (const [call, text] of [
+    [{ tool: 'Edit', file_path: '/a.py' }, 'String to replace not found in file.'],
+    [{ tool: 'Bash', command: 'make test && git commit -m step' }, '[test] 3 failed\nmake: *** [test] Error 1'],
+    [{ tool: 'Bash', command: 'git commit -m step' }, 'On branch main\nnothing to commit, working tree clean'],
+  ] as const) {
+    failure = text
+    await $.tool.call({ tool: TOOL, steps: [] } as never)
+    await $.tool.call({ tool: TOOL, steps: STEPS } as never)
+    const contexts: string[] = []
+    for (const next of [call, ...Array.from({ length: REMIND_AFTER }, () => ({ tool: 'Bash', command: 'ls' }))]) {
+      contexts.push(...(((await $.tool.call(next as never)) as never as { context?: readonly string[] }).context ?? []))
+    }
+    expect(contexts).toEqual([])
+  }
 })
 
 test('finished rows stay in list order, dimmed and struck through', async ($, on) => {
