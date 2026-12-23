@@ -98,6 +98,18 @@ class PushTest(MainPushBase):
                 self.assertEqual(self.refusal(command), "")
         self.assertEqual(self.refusal("git push origin main", tool="PowerShell"), "")
 
+    def test_a_push_hidden_in_a_powershell_line_is_stopped_and_one_to_a_remote_named_gh_is_plain(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.reviewed()
+        for command in ("if ($a) {return}return git push origin main", "iex -ErrorAction Stop 'git push origin main'"):
+            with self.subTest(command=command):
+                self.assertNotEqual(self.refusal(command, tool="PowerShell"), "")
+        with mock.patch.object(main_push, "ls_remote", wraps=main_push.ls_remote) as asked:
+            self.assertEqual(self.refusal("git push origin feature", tool="PowerShell"), "")
+        self.assertEqual(asked.call_count, 1, "both readings use one answer of the remote")
+        self.git("remote", "add", "gh", self.git("remote", "get-url", "origin"))
+        self.assertNotIn("отдельной командой", self.refusal("git push gh main", tool="PowerShell"))
+
     def test_without_a_review_it_is_stopped(self):
         self.commit("change", {"a.py": "x = 1\n"})
         self.assertIn("main_push.py review", self.refusal())
