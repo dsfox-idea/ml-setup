@@ -140,7 +140,7 @@ case "$*" in
   "api --paginate repos/o/r/commits/"*"/statuses"*)  # newest first, as GitHub lists them; the --jq filter applied
     commit=${3#repos/o/r/commits/}; commit=${commit%/statuses}
     grep "^$commit " "{log}" 2>/dev/null | sed '1!G;h;$!d' | cut -d' ' -f2- \
-      | grep -v -e '^pending ' -e '^success Windows suites run for a release tag$' ;;
+      | grep -v '^pending ' ;;
   "api -X POST repos/o/r/statuses/"*)
     commit=${4#repos/o/r/statuses/}
     for argument in "$@"; do
@@ -163,9 +163,8 @@ echo "unit wizard 0"; echo "unit hooks 0"
 
 @unittest.skipIf(os.name == "nt", "the hook is a bash script with fake programs")
 class WindowsFixture(PrePushFixture):
-    """A push never waits for the Windows VM: every pushed commit gets a passing status "windows" at once, and the
-    suites run in the VM only for a release tag (.githooks/release, which runs windows-check). A v-tag reaches GitHub
-    only on a commit with a passing run."""
+    """The suites run in the Windows VM only for a release tag (.githooks/release, which runs windows-check): any other
+    push neither waits for them nor sets a status. A v-tag reaches GitHub only on a commit with a passing run."""
 
     def setUp(self):
         super().setUp()
@@ -234,31 +233,16 @@ class WindowsFixture(PrePushFixture):
 
 @unittest.skipIf(os.name == "nt", "the hook is a bash script with fake programs")
 class WindowsStepTest(WindowsFixture):
-    def test_a_push_of_any_change_passes_at_once_without_the_vm(self):
+    def test_a_push_runs_nothing_on_windows_and_claims_nothing(self):
+        """A commit no Windows run saw has no status "windows"."""
+        gh = Path(self.path.split(os.pathsep)[0]) / "gh"
+        calls = self.temp / "gh-calls.log"
+        gh.write_text(gh.read_text().replace("#!/bin/bash\n", f"#!/bin/bash\nprintf '%s\\n' \"$*\" >> {calls}\n", 1))
         self.change("layers/core/hooks/new_hook.py")
-        started = time.time()
-        result = self.push_change(VERIFY_WINDOWS="fox@vm", FAKE_VM_SLEEP="3")
+        result = self.push_change(VERIFY_WINDOWS="fox@vm")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertLess(time.time() - started, 3, "the push waited for the VM")
-        self.assertEqual(self.final(self.head), "success Windows suites run for a release tag")
-        self.assertEqual(self.vm_runs(), [])
-        self.assertNotIn("Warning", result.stderr)
-
-    def test_every_pushed_revision_gets_its_own_status(self):
-        self.change("setup.ps1")
-        first = self.head
-        self.git("checkout", "-q", "-b", "docs", self.base)
-        self.change("docs/notes.md")
-        refs = (f"refs/heads/feature {first} refs/heads/feature {self.base}\n"
-                f"refs/heads/docs {self.head} refs/heads/docs {self.base}\n")
-        self.assertEqual(self.push_change(refs=refs).returncode, 0)
-        for commit in (first, self.head):
-            self.assertEqual(self.final(commit), "success Windows suites run for a release tag")
-
-    def test_github_out_of_reach_does_not_stop_the_push(self):
-        self.change("setup.ps1")
-        result = self.push_change(FAKE_GH_FAIL="1")
-        self.assertEqual(result.returncode, 0, result.stderr)
+        time.sleep(1.5)  # the mark was set by a background process
+        self.assertEqual((self.vm_runs(), self.statuses(self.head), calls.exists()), ([], [], False))
 
     def test_a_release_tag_goes_only_onto_a_commit_with_a_passing_windows_run(self):
         self.change("setup.ps1")
@@ -268,8 +252,8 @@ class WindowsStepTest(WindowsFixture):
         refused = self.push_change(refs=refs)
         self.assertEqual(refused.returncode, 1, refused.stderr)
         self.assertIn(".githooks/release", refused.stderr)
-        self.check("--status", self.head, "success", "Windows suites run for a release tag")
-        self.assertEqual(self.push_change(refs=refs).returncode, 1, "a skipped status is no Windows run")
+        self.check("--status", self.head, "success", "Set by hand")
+        self.assertEqual(self.push_change(refs=refs).returncode, 1, "a status of something else is no Windows run")
         self.check("--run", self.head, VERIFY_WINDOWS="fox@vm")
         allowed = self.push_change(refs=refs)
         self.assertEqual(allowed.returncode, 0, allowed.stderr)

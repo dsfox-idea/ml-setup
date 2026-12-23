@@ -1,0 +1,4 @@
+# Pushes to the main branch are checked by the hook main_push.py (owner, commit sizes, review).
+prefix_rule(pattern = ["git", "push", ["-f", "--force", "--force-with-lease"]], decision = "forbidden")
+prefix_rule(pattern = ["git", "push", "origin", ["-f", "--force", "--force-with-lease"]], decision = "forbidden")
+prefix_rule(pattern = ["gh", "pr", "merge"], decision = "prompt")

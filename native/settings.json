@@ -63,6 +63,7 @@
     ]
   },
   "directPush": {
+    "fast": "Changing main or master (the default branch) in any other way than a plain `git push`, which a hook checks, such as writing files or refs there through the GitHub API or an MCP tool, is never done by the agent, even when asked. Merging a pull request at the user's explicit request is not such a way",
     "rule": "Pushing to main or master (the default branch) is never done by the agent, even when asked: the user pushes there",
     "exception": "Exception: the repositories {repos} (direct_push_repos in the ml-setup hooks.json): there the agent commits on the current branch and pushes it straight to the default branch with a bare `git push`, without a PR and without asking"
   }

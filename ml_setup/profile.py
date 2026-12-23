@@ -15,7 +15,7 @@ ADDRESS_FORMS = ("male", "female", "neutral")
 LANGUAGES = ("ru", "en")
 PERMISSION_MODES = ("auto", "default")
 # The original mode field belongs to Claude Code, including in older profiles.
-MODES = ("classic", "native")
+MODES = ("classic", "native", "fast")  # fast is native without pull requests
 REPOSITORY = Path(__file__).resolve().parent.parent
 
 
@@ -70,6 +70,9 @@ class Profile:
 
     def uses(self, agent: str) -> bool:
         return agent in self.agents
+
+    def mode_of(self, agent: str) -> str:
+        return self.codex_mode if agent == "codex" else self.mode
 
     @classmethod
     def load(cls, directory: Path) -> "Profile | None":

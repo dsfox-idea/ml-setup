@@ -33,7 +33,7 @@ from review_common import GIT_OPTIONS_WITH_VALUE, SCRIPT_BLOCK, SHELL_TOOLS, Git
 DEADLINE = 50  # seconds, inside the hook timeout of layer.json (tests/test_hook_budgets.py); decide_in_time's default
 
 
-PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--signed"}
+PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--recurse-submodules"}
 
 
 def history_rewrite(command: str, cwd: Path, protected=None) -> str | None:
@@ -143,10 +143,9 @@ def published_branch_push(command: str, cwd: Path) -> str | None:
     """A branch with a PR that publish opened (its git config mark), which a plain `git push` of the line sends: its
     next commits go through publish, with tests and a review. Read from the local git config, no network."""
     for words, directory in ShellCommand(command).launched(cwd, {"git"}):
-        subcommand, push_directory = git_subcommand(words, directory)
+        subcommand, arguments, push_directory = git_arguments(words, directory)
         if subcommand != "push":
             continue
-        arguments = words[words.index("push") + 1:]
         if any(word in ("--dry-run", "-n", "--delete", "-d") for word in arguments):
             continue
         refspecs = [word for word in arguments if not word.startswith("-")][1:]
@@ -480,22 +479,31 @@ def pushed_remote(arguments: list[str]) -> str | None:
     return None
 
 
+def without_option_values(arguments: list[str]) -> list[str]:
+    """`-o --dry-run origin` -> [`-o`, `origin`]: the value of an option is neither a switch nor a ref."""
+    kept, index = [], 0
+    while index < len(arguments):
+        kept.append(arguments[index])
+        index += 2 if arguments[index] in PUSH_OPTIONS_WITH_VALUE else 1
+    return kept
+
+
+def push_switches(arguments: list[str]) -> list[str]:
+    return [word for word in without_option_values(arguments) if word.startswith("-")]
+
+
+def push_positional(arguments: list[str]) -> list[str]:
+    return [word for word in without_option_values(arguments) if not word.startswith("-")]
+
+
 def push_targets(arguments: list[str]) -> list:
     """Destinations a `git push` writes to, as refspec patterns; None is the checked-out branch."""
-    words = set(arguments)
+    words = set(push_switches(arguments))
     if words & {"--dry-run", "-n", "--delete", "-d"}:
         return []
     if words & {"--all", "--mirror", "--branches"}:
         return [ALL_BRANCHES]
-    positional, index = [], 0
-    while index < len(arguments):
-        word = arguments[index]
-        if word in PUSH_OPTIONS_WITH_VALUE:
-            index += 2
-            continue
-        if not word.startswith("-"):
-            positional.append(word)
-        index += 1
+    positional = push_positional(arguments)
     refspecs = positional[1:]
     if not refspecs:
         return [] if "--tags" in words else [CONFIGURED]
@@ -653,16 +661,15 @@ def protected_push(command: str, cwd: Path, protected=None) -> str | None:
         if program_name(words[0]) != "git":
             state.follow(words, directory)
             continue
-        subcommand, push_directory = git_subcommand(words, directory)
+        subcommand, arguments, push_directory = git_arguments(words, directory)
         if subcommand != "push":
             state.follow(words, directory)
             continue
-        arguments = words[words.index("push") + 1:]
         targets = push_targets(arguments)
         if not targets:
             continue
         remote = pushed_remote(arguments) or protected.push_remote(push_directory, state.current(push_directory))
-        overridden = overrides_destination(words[:words.index("push")])
+        overridden = overrides_destination(words[:len(words) - len(arguments) - 1])
         # The remote is chosen by settings when the line names none, whatever branches go; the branches when it
         # names no refspec.
         if remote is None or (overridden and (pushed_remote(arguments) is None or targets[:1] == [CONFIGURED])):
@@ -712,9 +719,9 @@ class GhApiCall:
     """A `gh api` call that merges a pull request or writes code or refs around a pull request."""
 
     MERGE_PATHS = re.compile(r"pulls/[^/\s]+/merge\b")
-    WRITE_PATHS = re.compile(r"(?:^|/)(?:merges|git/refs(?:/|$)|contents/)")
+    WRITE_PATHS = re.compile(r"(?:^|/)(?:merges|merge-upstream|git/refs(?:/|$)|contents/)")
     MERGE_MUTATIONS = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b")
-    WRITE_MUTATIONS = re.compile(r"\b(?:mergeBranch|createCommitOnBranch|updateRefs?|createRef)\b")
+    WRITE_MUTATIONS = re.compile(r"\b(?:mergeBranch|createCommitOnBranch|updateRefs?|createRef|deleteRef)\b")
     FIELD_OPTIONS = {"-f", "-F", "--field", "--raw-field", "--input"}
     VALUE_OPTIONS = FIELD_OPTIONS | {"-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template", "-p",
                                      "--preview", "--hostname", "--cache"}
@@ -840,6 +847,12 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
                 index += 1
             if rest[index:index + 1] in (["create"], ["new"], ["ready"], ["merge"]):  # `new` is gh's alias of create
                 found.append(({"new": "create"}.get(rest[index], rest[index]), None, default_host, directory))
+        elif plain[1:3] == ["repo", "sync"]:
+            named = [word for before, word in zip(plain[2:], plain[3:])
+                     if not word.startswith("-") and before not in ("-b", "--branch", "-s", "--source")]
+            if named:  # [HOST/]OWNER/REPO: its branch on GitHub is written; without it the local one
+                *host, owner, name = ["", *named[0].split("/")]
+                found.append(("write", f"{owner}/{name}", host[-1] if host[1:] else default_host, directory))
         elif words[1:2] == ["api"]:
             call = GhApiCall(words)
             action = call.action()

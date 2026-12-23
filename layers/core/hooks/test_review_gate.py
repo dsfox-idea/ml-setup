@@ -414,6 +414,15 @@ class ReviewGateTest(HermeticTest):
                                       branches=Branches(exempt={"origin"})))
         self.assertTrue(self.denied(self.decide("gh api -X PUT repos/{owner}/{repo}/contents/a.txt -f message=x", self.present)))
 
+    def test_a_fork_synchronized_on_github_is_a_write_there(self):
+        for command in ("gh repo sync o/r -b main", "gh repo sync --source up/r o/r", "gh api -X POST repos/o/r/merge-upstream -f branch=main",
+                        "gh api graphql -f query='mutation { deleteRef(input: {}) { clientMutationId } }'"):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.decide(command, self.present)))
+        self.assertIsNone(self.decide("gh repo sync -b main --source up/r", self.present), "the local branch")
+        self.assertIsNone(self.decide("gh repo sync o/r", self.present, branches=Branches(exempt={"o/r"})))
+        self.assertTrue(self.denied(self.decide("gh repo sync them/r", self.present, branches=Branches(exempt={"origin", "o/r"}))))
+
     @staticmethod
     def denied(answer: dict | None) -> bool:
         return bool(answer) and answer["hookSpecificOutput"]["permissionDecision"] == "deny"

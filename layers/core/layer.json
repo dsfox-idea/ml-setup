@@ -37,7 +37,9 @@
     {"agent": "codex", "event": "Stop", "matcher": "", "script": "task_gate.py", "timeout": 10},
     {"agent": "codex", "event": "PostToolUse", "matcher": "request_user_input", "script": "task_gate.py", "timeout": 10},
     {"agent": "codex", "event": "PreToolUse", "matcher": "apply_patch", "script": "task_gate.py", "timeout": 10},
-    {"agent": "claude", "event": "Stop", "matcher": "", "script": "statem_stop.py", "timeout": 30}
+    {"agent": "claude", "event": "Stop", "matcher": "", "script": "statem_stop.py", "timeout": 30},
+    {"agent": "claude", "event": "PreToolUse", "matcher": "Bash|PowerShell", "script": "main_push.py", "timeout": 60, "modes": ["fast"]},
+    {"agent": "codex", "event": "PreToolUse", "matcher": "Bash", "script": "main_push.py", "timeout": 60, "modes": ["fast"]}
   ],
   "settings": {
     "claude": {

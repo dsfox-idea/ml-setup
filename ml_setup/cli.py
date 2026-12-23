@@ -3,9 +3,9 @@
     setup.sh [install] [--layer PATH]... [--answers FILE] [--dry-run] [--yes]
     setup.sh status
     setup.sh uninstall [--yes]
-    setup.sh mode classic|native [--agent claude|codex] [--dry-run]
+    setup.sh mode classic|native|fast [--agent claude|codex] [--dry-run]
 
-`mode` switches the selected agent between classic and native. With both installed it defaults to Claude Code.
+`mode` switches the selected agent between classic, native and fast. With both installed it defaults to Claude Code.
 
 A second `install` shows the current setup and asks only what to change; it also updates everything from the
 repository. `--answers FILE` answers the questions from JSON (keys as in tests/ci-answers.json).
@@ -256,7 +256,7 @@ class SetupCommand:
             self.prompter.show(tr("Пакет обновлен после последней установки: сначала запусти setup.sh, потом mode."))
             return 1
         if agent == "codex":
-            if target == "native":
+            if target != "classic":
                 installer.check_policy()
             profile.codex_mode = target
         else:
@@ -306,7 +306,7 @@ class SetupCommand:
 def parse(arguments: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="setup", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", nargs="?", default="install", choices=("install", "status", "uninstall", "mode", "rules"))
-    parser.add_argument("target", nargs="?", choices=MODES, help="mode or rules: classic or native")
+    parser.add_argument("target", nargs="?", choices=MODES, help="mode or rules: classic, native or fast")
     parser.add_argument("--agent", choices=AGENTS, help="mode or rules: select an agent")
     parser.add_argument("--language", choices=LANGUAGES, help="rules: the language of the printed rules")
     parser.add_argument("--layer", action="append", default=[], help="folder of an extra layer (layer.json)")
@@ -324,11 +324,11 @@ def main(arguments: list[str] | None = None) -> int:
     options = parse(sys.argv[1:] if arguments is None else arguments)
     if (options.command in ("mode", "rules")) != (options.target is not None):
         if options.command == "rules":
-            print(tr("Укажи режим: setup.sh rules classic|native"), file=sys.stderr)
+            print(tr("Укажи режим: setup.sh rules classic|native|fast"), file=sys.stderr)
         elif options.command == "mode":
-            print(tr("Укажи режим: setup.sh mode classic|native"), file=sys.stderr)
+            print(tr("Укажи режим: setup.sh mode classic|native|fast"), file=sys.stderr)
         else:
-            print(tr("Режим указывают только команды mode и rules: setup.sh mode|rules classic|native"), file=sys.stderr)
+            print(tr("Режим указывают только команды mode и rules: setup.sh mode|rules classic|native|fast"), file=sys.stderr)
         return EXIT_STOPPED
     Language.use(Language.detect())  # until the saved profile or the question says otherwise
     try:

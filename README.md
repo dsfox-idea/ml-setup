@@ -1,9 +1,9 @@
 # ml-setup
 
 One run sets up Claude Code and/or Codex on a clean machine with a tested working setup: one set of rules in
-two modes, MCP servers and plugins. Native, the default, relies on the agents' own plan mode, task list and
+three modes, MCP servers and plugins. Native, the default, relies on the agents' own plan mode, task list and
 permissions; classic adds phase rules and the hooks that bring them into context, StateM runbooks for
-multi-step work and an independent review before publishing. Switch at any time (see [Modes](#modes)). Runs on
+multi-step work and an independent review before publishing; fast is native without pull requests. Switch at any time (see [Modes](#modes)). Runs on
 macOS, Linux and Windows. The wizard asks only what it cannot see on the machine; run it again to change
 anything. The launcher installs the newest release, tested on Windows before it is tagged.
 
@@ -132,7 +132,7 @@ Answers, the record of what was installed, backups and `setup.log` live in `~/.c
 ## Modes
 
 A new install starts each agent in native. In Claude Code use `/mode classic`, in Codex use `$mode classic`.
-Replace `classic` with `native` to switch back. Omit the argument to see the current mode.
+Replace `classic` with `native` or `fast` to switch. Omit the argument to see the current mode.
 Open a new session after switching. Codex may ask you to trust hooks when returning to classic.
 In native, Claude Code reviews the branch with Codex (or `/code-review` without it) before the PR. The saved workflows `ml-review` (several reviewers in parallel, each finding checked by three skeptics) and `ml-publish` are installed in `~/.claude/workflows/` for you to run on request: `/ml-review` reviews any branch.
 
@@ -142,6 +142,7 @@ In native, Claude Code reviews the branch with Codex (or `/code-review` without 
 ~/ml-setup/setup.sh mode classic --agent codex
 ~/ml-setup/setup.sh rules classic --agent codex # preview the rules
 ~/ml-setup/setup.sh mode native --agent codex
+~/ml-setup/setup.sh mode fast                  # native without pull requests
 ```
 
 On Windows use `setup.ps1` with the same arguments. Reinstall after updating the package.
@@ -153,21 +154,44 @@ profile predates its mode.
 | Codex | Phase rules in AGENTS.md, StateM, edit and review gates | Plan mode, progress in the built-in plan when available, `/review` or `codex review`, command rules |
 | Claude Code | Phase hooks, StateM, edit and review gates, task-pane and bg-watch | Plan mode and its approval form, task-pane, review and permissions from `native/settings.json`. See [the Claude Code comparison](native/README.md). |
 
-Both agents should write the full plan in chat before each approval. Native Claude Code asks through plan mode's own form;
+### Fast: native without pull requests
+
+In `fast` the agent commits straight to the main branch and pushes on its own once the plan is approved, the tests pass
+and the review is done. What a pull request checked is a stage of the push: the hook `main_push.py` stops a `git push` to
+the main branch and names what is missing.
+
+| Checked | Refused when |
+| --- | --- |
+| Repository | it is not yours: not on github.com under your account or an organization you administer, nor in `direct_push_repos` or under the topic `agent-direct-push`. There the native rules apply: a working branch and a pull request |
+| Commit size | a commit changes over 500 lines, added and removed, over all files, and its message has no `Large-Commit: <reason>` line |
+| History | a merge is among the commits |
+| Review | no review is on record for the diff that goes out |
+| Command | another program runs before the push on its line, has options such as `--no-verify`, does not send `HEAD`, deletes the main branch, or goes to an address whose main branch is not at the commit last fetched |
+
+`python3 ~/.claude/hooks/main_push.py review` has Codex review the commits that are not pushed yet and records the review
+when it finds no P0–P1. Otherwise the agent fixes them, reviews again with `/code-review high` and records that with
+`main_push.py reviewed "<who reviewed, how the P0–P1 were settled>"`. The record is the agent's word: nothing proves that such a
+review took place. A forced push of any branch, a deletion of the main branch and a write through `gh api` are refused too, and so is a push of any
+branch in another form than the plain one, `git push <remote> <branch>`: to an address instead of a configured remote, with
+`git -c` or `--repo`, or on one line with `git config` or `git remote`. A script that pushes by itself is not seen. In Codex the hook
+works only after you trust it in `/hooks`; until then nothing checks a push to the main branch. Running the tests before the push is a rule, not a check of the hook, and a push from your own
+terminal is not checked. A branch protection that requires a pull request or a status check still rejects the push.
+
+Both agents should write the full plan in chat before each approval. Native and fast Claude Code asks through plan mode's own form;
 the others offer **Approve** and **Reject**. The setup turns a `plan-pane` plugin of another marketplace off (uninstall turns it
 back on): it shows the plan in a pane instead of that form.
 If the client cannot record a form answer against the plan, reply `approve plan` or `reject plan`. Classic checks approval through hooks.
 Native relies on the agent following the instructions. Shared StateM files under `~/.claude` do not require Claude Code.
 
-In native both agents lose only the core classic hooks: the hooks of other layers (a search guard, a publish gate) stay.
-Codex native also adds `rules/ml-setup.rules` under the Codex home.
+In native and fast both agents lose only the core classic hooks: the hooks of other layers (a search guard, a publish gate) stay.
+Codex native and fast also add `rules/ml-setup.rules` under the Codex home; fast leaves the pushes to the hook.
 The policy requests a decision for `git push` and `gh pr merge` and forbids common explicit pushes to
 main and master on origin and force flags. Prefix rules cannot infer the current branch or cover every
 command spelling. Enforcement depends on the client's sandbox and approval policy. The installer leaves
 those settings alone. The mode switch preserves other layers and the other agent's settings.
 
-In Claude Code with Codex signed in, both modes have it review your changes: the diff and any file of the repository it opens go to OpenAI
-through your Codex account. In native mode rule NAT-4 gives the agent this permission for every repository. To keep your code
+In Claude Code with Codex signed in, every mode has it review your changes: the diff and any file of the repository it opens go to OpenAI
+through your Codex account. In native and fast the rules (NAT-4, FAST-3) give the agent this permission for every repository. To keep your code
 from OpenAI there, write `Do not send code to Codex: review with /code-review only.` in your own part of `~/.claude/CLAUDE.md`,
 outside the setup's block. The other way round, in Codex with Claude Code installed a headless Claude reviews: the diff and
 the files it opens go to Anthropic through your Claude account.
@@ -237,7 +261,7 @@ that must stop with a report, the install that continues it, a rerun that must c
 started as the setup registers it, the install). That VM runs for a release only: `.githooks/release vX.Y.Z` puts
 the suites through it on `origin/main`'s commit (starting the VM itself, `git config verify.windowsVm`, UTM) and tags
 and pushes the version only when they pass; the pre-push hook refuses a `v` tag on a commit without such a run. A
-push of anything else gets the commit status `windows`, which main requires before a merge, at once.
+push of anything else runs nothing on Windows and says nothing about it.
 `.githooks/windows-check <commit>` runs the suites on any commit by hand. `tests/test_resilience.py`
 makes every external command of a full install fail, hang or get Ctrl+C in turn and checks that a rerun brings
 the machine to the same state as an install that never failed. Codex, signed-in agents, the GitHub MCP server and the answers to conflicts are covered by the

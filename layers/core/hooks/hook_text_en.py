@@ -92,10 +92,12 @@ ENGLISH = {
         "stdout and stderr word for word: the whole output if it is shorter than 12000 characters, otherwise the "
         "first 4000 and the last 8000 characters.\n\n{commands}\n",
     "перепроверка не прошла": "the rerun failed",
+    "P0–P1 — только для сценария, который случается при обычной работе человека или агента с этим кодом; дефекту, которому нужно надуманное состояние (вручную испорченные служебные файлы, команда, нарочно составленная в обход проверки, редкая настройка сервера или окружения), — не выше P2. Ошибка в безопасную сторону — лишний отказ, «не проверено», просьба подтвердить иначе — тоже не выше P2: P0–P1 — только если при обычной работе что-то ломается или дефект остается скрытым.":
+        "P0–P1 only for a scenario that happens when a person or an agent uses this code in an ordinary way; a defect that needs a contrived state (hand-corrupted service files, a command spelled on purpose to slip past a check, a rare server or environment setting) is P2 at most. An error on the safe side (an extra refusal, \"not checked\", a request to show it another way) is P2 at most too: P0–P1 only when ordinary work breaks or a defect stays hidden.",
     "Ты независимый ревьюер кода. Ниже дифф pull request перед публикацией ревьюерам и его описание — это источник "
     "требований. Найди реальные дефекты.\n\nНаходка — реальный дефект: дискретный и исправимый, внесенный этим "
     "изменением, влияющий на корректность, производительность, безопасность или сопровождаемость, с доказуемо "
-    "затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. P0–P1 — только для сценария, который случается при обычной работе человека или агента с этим кодом; дефекту, которому нужно надуманное состояние (вручную испорченные служебные файлы, команда, нарочно составленная в обход проверки, редкая настройка сервера или окружения), — не выше P2. Ошибка в безопасную сторону — лишний отказ, «не проверено», просьба подтвердить иначе — тоже не выше P2: P0–P1 — только если при обычной работе что-то ломается или дефект остается скрытым. Перечисли все "
+    "затронутым кодом, а не предположением. Уровни: P0 блокирует, P1 срочно, P2 обычно, P3 желательно. {scale} Перечисли все "
     "находки P0–P2; P3 — не больше трех самых полезных, по убыванию пользы, body одной строкой, proof пустой. Без похвал и пересказа диффа. Запуск неинтерактивный: собеседника нет, не жди согласования "
     "плана или ответов на вопросы, сразу выполни ревью и верни ответ по схеме.\n\n{checklist}\n\n{tools}\n\nОтвет — JSON по схеме: completed (true, если ты проверил "
     "весь дифф; false, если остановился раньше, например ждешь согласования или ответа), summary "
@@ -105,7 +107,7 @@ ENGLISH = {
         "reviewers, and its description: the source of the requirements. Find real defects.\n\nA finding is a real "
         "defect: discrete and fixable, introduced by this change, affecting correctness, performance, security or "
         "maintainability, with provably affected code rather than a guess. Levels: P0 blocks, P1 urgent, P2 normal, "
-        "P3 nice to have. P0–P1 only for a scenario that happens when a person or an agent uses this code in an ordinary way; a defect that needs a contrived state (hand-corrupted service files, a command spelled on purpose to slip past a check, a rare server or environment setting) is P2 at most. An error on the safe side (an extra refusal, \"not checked\", a request to show it another way) is P2 at most too: P0–P1 only when ordinary work breaks or a defect stays hidden. List every P0–P2 finding; P3: at most the three most useful, most useful first, body on one line, proof empty. "
+        "P3 nice to have. {scale} List every P0–P2 finding; P3: at most the three most useful, most useful first, body on one line, proof empty. "
         "No praise and no retelling of the diff. The run is non-interactive: nobody will answer, so do not wait for a "
         "plan approval or answers to questions; review right away and return the answer by the schema.\n\n{checklist}"
         "\n\n{tools}\n\nThe answer is JSON by the schema: completed (true if you checked the whole diff; false if you "
@@ -302,6 +304,63 @@ ENGLISH = {
         "working branch and a PR.",
     "Команда остановлена: гейт публикации не проверил ее за {deadline} с. Повтори команду.":
         "Command stopped: the publication gate did not check it within {deadline} s. Repeat the command.",
+    # main_push
+    "ветка {branch} с {remote} не скачана: сначала git fetch {remote}":
+        "the branch {branch} of {remote} is not fetched: run git fetch {remote} first",
+    "не найдена основная ветка {remote}: сделай git fetch {remote} или назови ее: --to {remote}/<ветка>":
+        "the main branch of {remote} is not found: run git fetch {remote} or name it: --to {remote}/<branch>",
+    "GitHub не ответил, чей это репозиторий: {error}": "GitHub did not say whose repository this is: {error}",
+    "push отправляет не текущий HEAD, а проверяется он: переключись на ветку {source}":
+        "the push does not send the current HEAD, which is what gets checked: switch to the branch {source}",
+    "репозиторий не личный: код попадает в {branch} через рабочую ветку и PR, как в режиме native":
+        "the repository is not the person's own: code reaches {branch} through a working branch and a PR, as in the native mode",
+    "{branch} там, куда уходит push, стоит не на том коммите, что {target} здесь: сделай git fetch {remote}, а если {remote} отправляет в другой репозиторий, публикуй через PR":
+        "{branch} where the push goes is not at the commit {target} is at here: run git fetch {remote}, and if {remote} pushes to another repository, publish through a PR",
+    "Push остановлен: настройки git могут отправить {ref} в другую ветку. Назови ее в команде: {ref}:<ветка>":
+        "Push stopped: the git settings may send {ref} to another branch. Name it in the command: {ref}:<branch>",
+    "git ls-remote не ответил, какая ветка в {remote} основная":
+        "git ls-remote did not say which branch of {remote} is the default one",
+    "Push остановлен: в этой же строке меняются настройки git, и проверка не видит, куда он уйдет. Запусти его отдельной командой.":
+        "Push stopped: the same line changes git settings, and the check does not see where it will go. Run it as a separate command.",
+    "Push остановлен: назови в нем репозиторий по имени из git remote. Адрес, переменную и remote, которого еще нет, проверка не принимает.":
+        "Push stopped: name the repository in it as git remote does. The check does not take an address, a variable or a remote that is not there yet.",
+    "Push остановлен: перед push может стоять только -C. С другими параметрами git читает не те настройки, которые видит проверка.":
+        "Push stopped: only -C may stand before push. With other options git reads other settings than the check sees.",
+    "Пока шло ревью, коммиты изменились: отметки нет, проведи его заново.":
+        "The commits changed while the review ran: nothing is recorded, run it again.",
+    "git ls-remote не ответил, где сейчас {branch}":
+        "git ls-remote did not say where {branch} is now",
+    "Запись кода или веток через `gh api` остановлена: код попадает в репозиторий через git push.":
+        "Writing code or branches through `gh api` stopped: code reaches the repository through git push.",
+    "Push остановлен: принудительная отправка переписывает историю, ее делает только человек.":
+        "Push stopped: a forced push rewrites history, only the person does that.",
+    "Push остановлен: агент не удаляет основную ветку.": "Push stopped: the agent does not delete the main branch.",
+    "среди коммитов есть слияние ({commits}): сделай git pull --rebase":
+        "there is a merge among the commits ({commits}): run git pull --rebase",
+    "в коммите {sha} «{subject}» {lines} строк, можно до {limit}: раздели его по смыслу, а если нельзя, добавь в сообщение строку Large-Commit: <причина>":
+        "the commit {sha} \"{subject}\" changes {lines} lines, at most {limit} are allowed: split it by meaning, or, if it cannot be split, add the line Large-Commit: <reason> to its message",
+    "для этих изменений нет ревью: python3 ~/.claude/hooks/main_push.py review --to {target}":
+        "these changes have no review: python3 ~/.claude/hooks/main_push.py review --to {target}",
+    "Push остановлен: параметр {option} проверка не принимает. Напиши его полностью или убери.":
+        "Push stopped: the check does not take the option {option}. Write it in full or drop it.",
+    "push в основную ветку запускай отдельной командой без других программ и лишних параметров: git push или git push origin HEAD:<ветка>":
+        "run a push to the main branch as a command of its own, without other programs or extra options: git push or git push origin HEAD:<branch>",
+    "проверка не удалась: {error}": "the check failed: {error}",
+    "Push в основную ветку остановлен:": "Push to the main branch stopped:",
+    "Codex не установлен или в него не выполнен вход": "Codex is not installed or not signed in",
+    "Codex не закончил ревью за {minutes} мин": "Codex did not finish the review in {minutes} min",
+    "есть незакоммиченные правки: ревью относится к коммитам, сначала закоммить их":
+        "there are uncommitted changes: a review covers commits, commit them first",
+    "нет коммитов, которых еще нет в {base}": "there are no commits that {base} does not have",
+    "Ревью Codex не состоялось: {error}": "Codex made no review: {error}",
+    "Лимит Codex исчерпан: сообщи об этом человеку.": "The limit of Codex is used up: tell the person.",
+    "Проведи /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}":
+        "Run /code-review high and record it: python3 ~/.claude/hooks/main_push.py reviewed \"<who reviewed, how the P0-P1 were settled>\"{to}",
+    "\nЕсть P0–P1: отметки о ревью нет. Сверь их с кодом, подтвержденные исправь, проведи второй круг /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}":
+        "\nThere are P0-P1: the review is not recorded. Check them against the code, fix the confirmed ones, run a second round with /code-review high and record it: python3 ~/.claude/hooks/main_push.py reviewed \"<who reviewed, how the P0-P1 were settled>\"{to}",
+    "\nP0–P1 нет: ревью записано для {head}.": "\nNo P0-P1: the review is recorded for {head}.",
+    "напиши, кто проверил и что решено по P0–P1": "say who reviewed and how the P0-P1 were settled",
+    "Ревью записано для {head}.": "The review is recorded for {head}.",
     # shell_quoting
     "Обратная кавычка внутри \"...\" у {program}: shell выполнит `{body}` как команду раньше, чем скрипт запустится. "
     "Запиши скрипт в файл (Write) и запусти {program} -I ФАЙЛ, или возьми его в одинарные кавычки.":

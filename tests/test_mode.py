@@ -11,6 +11,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,12 +20,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_installer import FOREIGN_RULES, REPOSITORY, InstallerBase  # noqa: E402
 from test_support import HermeticTest  # noqa: E402
 
+import main_push  # noqa: E402
+
 from ml_setup import cli  # noqa: E402
 from ml_setup import profile as profile_module  # noqa: E402
 from ml_setup.installer import Installer  # noqa: E402
-from ml_setup.layers import Layer, LayerStack  # noqa: E402
+from ml_setup.layers import Layer, LayerError, LayerStack  # noqa: E402
 from ml_setup.ledger import Journal, Ledger  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
+from ml_setup.prompter import AnswersPrompter  # noqa: E402
 from ml_setup.steps import SetupStopped  # noqa: E402
 
 NATIVE_SETTINGS = json.loads((REPOSITORY / "native" / "settings.json").read_text(encoding="utf-8"))
@@ -207,6 +211,64 @@ class ModeInstallTest(InstallerBase):
             left = self.hook_commands(self.settings())
             with self.subTest(mode=profile.mode):
                 self.assertEqual([command for command in theirs if command not in left], [])
+
+    def test_fast_is_native_with_the_push_hook_in_place_of_the_push_ban(self):
+        self.install(self.native)
+        native, rules = self.settings(), self.read(".claude/CLAUDE.md")
+        self.install(dataclasses.replace(self.classic, mode="fast"))
+        fast = self.settings()
+        [hook] = self.setup_hooks()
+        self.assertIn("main_push.py", hook)
+        lost = set(native["permissions"]["deny"]) - set(fast["permissions"]["deny"])
+        self.assertEqual(lost, {line for line in NATIVE_DENY if "main" in line or "master" in line})
+        self.assertEqual(set(fast["permissions"]["deny"]) - set(native["permissions"]["deny"]), set())
+        for command in ("git push --force", "git push origin +main", "git reset --hard"):
+            self.assertTrue(any(fnmatch.fnmatchcase(f"Bash({command})", line) for line in fast["permissions"]["deny"]), command)
+        self.assertNotIn(NATIVE_SETTINGS["directPush"]["rule"], str(fast["autoMode"]))
+        self.assertIn(NATIVE_SETTINGS["directPush"]["fast"], fast["autoMode"]["hard_deny"], "other ways to main stay closed")
+        self.assertEqual(fast["autoMode"]["soft_deny"], native["autoMode"]["soft_deny"])
+        self.assertEqual(fast["enabledPlugins"], native["enabledPlugins"])
+        self.assertIn("FAST-1. ", self.read(".claude/CLAUDE.md"))
+        self.assertIn("their-stop-hook", self.hook_commands(fast))
+        self.install(self.native)
+        again = self.settings()
+        for settings in (native, again):
+            settings["permissions"]["deny"].sort()  # what comes back stands after the lines that stayed
+            settings["autoMode"]["hard_deny"].sort()
+        self.assertEqual((again, self.read(".claude/CLAUDE.md")), (native, rules))
+
+    def test_fast_leaves_nothing_after_classic_and_after_uninstall(self):
+        before = self.files()
+        self.install(self.classic)
+        classic = self.settings()
+        self.install(dataclasses.replace(self.classic, mode="fast", codex_mode="fast"))
+        self.assertIn("main_push.py", self.read(".codex/hooks.json"))
+        self.install(self.classic)
+        self.assertEqual(self.settings(), classic)
+        self.assertNotIn("main_push.py", self.read(".codex/hooks.json"))
+        self.install(dataclasses.replace(self.classic, mode="fast", codex_mode="fast"))
+        self.uninstall()
+        after = self.files()
+        for path in (".claude/CLAUDE.md", ".claude/settings.json", ".codex/AGENTS.md", ".codex/hooks.json"):
+            left = [files.get(self.home / path) for files in (before, after)]
+            # The hooks.json of Codex stays as an empty table, as after classic.
+            self.assertEqual(*[json.loads(data or b"{}") if path.endswith(".json") else data for data in left], path)
+        self.assertFalse((self.home / ".codex/rules/ml-setup.rules").exists())
+
+    def test_a_layer_hook_may_name_its_modes(self):
+        folder = self.home / "team"
+        (folder / "hooks").mkdir(parents=True)
+        (folder / "hooks/own.py").write_text("", encoding="utf-8")
+        manifest = {"name": "team", "hooks": [{"agent": "claude", "event": "Stop", "script": "own.py", "modes": ["native"]}]}
+        (folder / "layer.json").write_text(json.dumps(manifest), encoding="utf-8")
+        installer = Installer(self.environment(), self.runner, AnswersPrompter({}), self.ledger)
+        stack = LayerStack([Layer.load(folder)], "ru")
+        for mode, registered in (("classic", 0), ("native", 1), ("fast", 0)):
+            self.assertEqual(len(installer._hook_entries(dataclasses.replace(self.classic, mode=mode), stack, "claude")), registered, mode)
+        manifest["hooks"][0]["modes"] = ["faster"]
+        (folder / "layer.json").write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaises(LayerError):
+            Layer.load(folder)
 
     def test_native_keeps_the_hooks_of_the_layers_and_drops_the_core_ones(self):
         """A layer's guard (a search guard, a publish gate) has no Claude Code feature in its place."""
@@ -485,7 +547,7 @@ class ModeProfileTest(HermeticTest):
             self.assertEqual(Profile.load(Path("/nowhere")).mode, "classic")
 
     def test_an_unknown_mode_is_refused(self):
-        profile = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", mode="fast")
+        profile = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", mode="faster")
         with self.assertRaises(ValueError):
             profile.validate()
 
@@ -573,12 +635,55 @@ class ModeRulesTest(HermeticTest):
                             self.assertNotIn("y/yes", rule)
 
     def test_the_english_mode_rules_carry_the_same_rules(self):
-        ids = re.compile(r"^((?:NAT-)?\d+)\. ", re.M)
-        for mode in ("classic", "native"):
+        ids = re.compile(r"^((?:NAT-|FAST-)?\d+)\. ", re.M)
+        for mode in ("classic", "native", "fast"):
             russian = (REPOSITORY / "layers/core/rules" / f"mode-{mode}.md").read_text(encoding="utf-8")
             english = (REPOSITORY / "layers/core/rules" / f"mode-{mode}.en.md").read_text(encoding="utf-8")
             with self.subTest(mode=mode):
+                self.assertTrue(ids.findall(russian))
                 self.assertEqual(ids.findall(english), ids.findall(russian))
+                codex = [(REPOSITORY / "layers/core/rules" / f"codex-{mode}{suffix}").read_text(encoding="utf-8") for suffix in (".md", ".en.md")]
+                self.assertEqual(*[re.findall(r"^([A-Z]+-\d+)\. ", text, re.M) for text in codex])
+
+    def test_fast_is_native_and_what_differs(self):
+        for language, suffix in (("ru", ".md"), ("en", ".en.md")):
+            profile = Profile(language=language)
+            stack = LayerStack([Layer.load(REPOSITORY / "layers/core")], language)
+            for agent, prefix in (("claude", "mode"), ("codex", "codex")):
+                with self.subTest(language=language, agent=agent):
+                    renderer = stack.renderer(profile.template_vars(), {})
+                    fast = stack.rules_text(renderer, agent, "fast")
+                    own = (REPOSITORY / "layers/core/rules" / f"{prefix}-fast{suffix}").read_text(encoding="utf-8").strip()
+                    self.assertIn(own, fast)
+                    self.assertEqual(fast.replace("\n" + own, ""), stack.rules_text(renderer, agent, "native"))
+
+    def test_a_layer_with_native_rules_only_keeps_them_in_fast(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "rules").mkdir()
+            for name, text in (("team.md", "T1.\n{{mode_rules}}"), ("mode-classic.md", "classic"), ("mode-native.md", "native")):
+                (folder / "rules" / name).write_text(text, encoding="utf-8")
+            (folder / "layer.json").write_text(json.dumps({"name": "team", "rules": "rules/team.md"}), encoding="utf-8")
+            stack = LayerStack([Layer.load(folder)], "ru")
+            self.assertEqual(stack.rules_text(stack.renderer({}, {}), "claude", "fast"), "T1.\nnative\n")
+
+    def test_the_header_of_a_skill_is_plain_yaml(self):
+        """An unquoted value with ": " or " #" in it is no YAML: the agent would not load the skill."""
+        for path in (REPOSITORY / "layers").glob("*/skills/*/SKILL.md"):
+            for line in path.read_text(encoding="utf-8").split("---")[1].strip().splitlines():
+                key, _, value = line.partition(": ")
+                with self.subTest(skill=path.parent.name, key=key):
+                    self.assertFalse(value[:1] not in ('"', "'", "") and re.search(r": | #", value), value)
+
+    def test_the_fast_rules_name_the_limit_and_the_commands_of_the_hook(self):
+        for name in ("mode-fast", "codex-fast"):
+            for suffix in (".md", ".en.md"):
+                text = (REPOSITORY / "layers/core/rules" / f"{name}{suffix}").read_text(encoding="utf-8")
+                with self.subTest(name=name, suffix=suffix):
+                    self.assertIn(f" {main_push.MAX_LINES} ", text)
+                    self.assertRegex(text, main_push.REASON.pattern.lstrip("^"))
+                    for command in ("review`", 'reviewed "'):
+                        self.assertIn(f"python3 ~/.claude/hooks/main_push.py {command}", text)
 
     def test_both_modes_share_every_rule_but_the_tools_part(self):
         for language in ("ru", "en"):
@@ -643,8 +748,10 @@ class ModeCommandTest(InstallerBase):
         self.ledger.save(self.layout.config_dir)
 
     def mode(self, *arguments: str) -> int:
-        with mock.patch("builtins.print"), mock.patch.object(cli.ConsolePrompter, "show"):
-            return cli.main(["mode", *arguments])
+        with mock.patch("builtins.print"), mock.patch.object(cli.ConsolePrompter, "show") as show:
+            code = cli.main(["mode", *arguments])
+        self.shown = "\n".join(str(call.args[0]) for call in show.call_args_list)
+        return code
 
     def test_classic_after_a_native_install_brings_the_classic_plugins(self):
         self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), mode="native"))
@@ -718,6 +825,33 @@ class ModeCommandTest(InstallerBase):
         self.assertEqual(self.read(".codex/AGENTS.md"), classic)
         self.assertEqual(json.loads(self.read(".codex/hooks.json")), hooks)
 
+    def test_codex_switches_between_native_and_fast(self):
+        self.setup(self.profile(["codex"], workplace=False))
+        policy = self.home / ".codex/rules/ml-setup.rules"
+        self.assertEqual(self.mode("native"), 0)
+        native = policy.read_text()
+        self.assertEqual(self.mode("fast"), 0)
+        self.assertIn("FAST-1. ", self.read(".codex/AGENTS.md"))
+        self.assertIn("main_push.py", self.read(".codex/hooks.json"))
+        self.assertNotIn("task_gate.py", self.read(".codex/hooks.json"))
+        self.assertNotIn('"main"', policy.read_text())
+        self.assertIn("/hooks", self.shown, "until the hook is trusted nothing checks a push to main")
+        self.assertIn('"--force"', policy.read_text())
+        self.assertEqual(self.mode("native"), 0)
+        self.assertEqual(policy.read_text(), native)
+        self.assertNotIn("main_push.py", self.read(".codex/hooks.json"))
+        self.assertEqual(self.mode("fast"), 0)
+        self.assertEqual(self.mode("classic"), 0)
+        self.assertFalse(policy.exists())
+
+    def test_a_switch_to_fast_killed_at_the_settings_write_is_finished_by_the_same_command(self):
+        self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), mode="native"))
+        with self.killed_at_settings():
+            self.assertNotEqual(self.mode("fast"), 0)
+        self.assertEqual(self.mode("fast"), 0)
+        self.assertIn("main_push.py", str(self.settings()["hooks"]))
+        self.assertNotIn("Bash(git push * main)", self.settings()["permissions"]["deny"])
+
     def test_codex_switch_recovers_and_restores_foreign_files(self):
         policy = self.home / ".codex/rules/ml-setup.rules"
         policy.parent.mkdir(parents=True)
@@ -781,10 +915,11 @@ class ModeCommandTest(InstallerBase):
         self.assertEqual([self.read(path) for path in paths], before)
         self.assertEqual(Profile.load(self.layout.config_dir).codex_mode, "native")
 
-    def test_the_command_takes_only_the_two_modes(self):
-        self.assertEqual(cli.parse(["mode", "native"]).target, "native")
+    def test_the_command_takes_only_the_known_modes(self):
+        for mode in ("classic", "native", "fast"):
+            self.assertEqual(cli.parse(["mode", mode]).target, mode)
         with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
-            cli.parse(["mode", "fast"])
+            cli.parse(["mode", "faster"])
         self.assertNotEqual(self.mode(), 0, "mode needs a target")
 
     def test_without_a_setup_it_refuses_and_writes_no_profile(self):
