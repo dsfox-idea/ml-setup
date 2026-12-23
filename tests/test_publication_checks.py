@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -156,6 +157,7 @@ FAKE_WINDOWS = """#!/bin/bash
 printf '%s %s\\n' "$1" "$VERIFY_COMMIT" >> "{log}"
 sleep "${FAKE_VM_SLEEP:-0}"
 printf 'end %s\\n' "$VERIFY_COMMIT" >> "{log}"
+[[ -n "${FAKE_VM_CODES:-}" ]] && { set -- $FAKE_VM_CODES; echo "unit wizard $1"; echo "unit hooks $2"; exit 1; }
 if [[ "${FAKE_VM_EXIT:-0}" != 0 ]]; then echo "unit wizard 0"; echo "unit hooks 1"; exit 1; fi
 echo "unit wizard 0"; echo "unit hooks 0"
 """
@@ -314,6 +316,56 @@ class WindowsStepTest(WindowsFixture):
         self.change("setup.ps1")
         self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", FAKE_VM_LOST="1")
         self.assertTrue(self.final(self.head).startswith("error The suites did not start"), self.statuses(self.head))
+
+    def test_a_lost_connection_is_no_failure_of_the_suites(self):
+        for codes, expected in (("255 255", "error The connection to the VM was lost"), ("0 255", "error The connection to the VM was lost"),
+                                ("1 255", "failure The suites fail on Windows: wizard")):
+            with self.subTest(codes=codes):
+                self.change("setup.ps1")
+                self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", FAKE_VM_CODES=codes)
+                self.assertTrue(self.final(self.head).startswith(expected), self.statuses(self.head))
+
+    def test_a_stopped_run_ends_at_once_with_its_suites_and_frees_the_vm(self):
+        self.change("setup.ps1")
+        run = subprocess.Popen(["bash", str(self.repo / ".githooks" / "windows-check"), "--run", self.head], cwd=self.repo,
+                               env={**os.environ, "PATH": self.path, **self.environment, "VERIFY_WINDOWS": "fox@vm", "FAKE_VM_SLEEP": "6"},
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(run.kill)
+        deadline = time.time() + 20
+        while not self.vm_runs() and time.time() < deadline:
+            time.sleep(0.1)
+        started = time.time()
+        run.terminate()
+        self.assertEqual(run.wait(timeout=20), 1)
+        self.assertLess(time.time() - started, 4)
+        self.assertTrue(self.final(self.head).startswith("error The Windows run was stopped"), self.statuses(self.head))
+        self.assertFalse((self.temp / "state" / "vm.lock").exists())
+        time.sleep(max(0.0, 6.5 - (time.time() - started)))
+        self.assertEqual(self.vm_runs(), [f"unit {self.head}"], "the suites went on after the stop")
+
+    def test_a_run_stopped_while_it_copies_leaves_no_copy(self):
+        """windows.sh itself, with an ssh that takes the upload and does not end."""
+        scripts, log, temp = self.repo / ".claude" / "skills" / "verify-ml-setup" / "scripts", self.temp / "ssh.log", self.temp / "tmp"
+        scripts.mkdir(parents=True)
+        temp.mkdir()
+        shutil.copy(REPOSITORY / ".claude" / "skills" / "verify-ml-setup" / "scripts" / "windows.sh", scripts)
+        bin_dir = Path(self.path.split(os.pathsep)[0])
+        ssh, mktemp = bin_dir / "ssh", bin_dir / "mktemp"
+        mktemp.write_text(f"#!/bin/bash\nmkdir {temp}/snapshot && echo {temp}/snapshot\n")  # macOS's own ignores TMPDIR
+        mktemp.chmod(0o755)
+        ssh.write_text(f"#!/bin/bash\nprintf '%s\\n' \"${{@: -1}}\" >> {log}\n[[ \"${{@: -1}}\" == mkdir* ]] && sleep 20\nexit 0\n")
+        ssh.chmod(0o755)
+        run = subprocess.Popen(["bash", str(scripts / "windows.sh"), "unit"], cwd=self.repo, start_new_session=True,
+                               env={**os.environ, "PATH": self.path, **self.environment, "VERIFY_WINDOWS": "fox@vm"},
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(run.kill)
+        deadline = time.time() + 20
+        while not (log.exists() and "mkdir" in log.read_text()) and time.time() < deadline:
+            time.sleep(0.1)
+        os.killpg(run.pid, signal.SIGTERM)
+        run.wait(timeout=20)
+        self.assertEqual(list(temp.iterdir()), [], "the local copy is left")
+        self.assertIn("rmdir /s /q", log.read_text().splitlines()[-1])
 
     def test_a_result_github_did_not_take_is_said_in_the_notification(self):
         self.change("setup.ps1")

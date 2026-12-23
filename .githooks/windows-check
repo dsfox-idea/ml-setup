@@ -77,11 +77,18 @@ take_vm() {  # one run at a time on the VM: a lock folder holding its owner's pi
   held_lock=$lock
 }
 
+stop_suites() {  # ends the running windows.sh with its children; it removes its copy in the VM before it is gone
+  [[ -n "$suites" ]] || return 0
+  kill -TERM -- "-$suites" 2>/dev/null
+  wait "$suites" 2>/dev/null
+  suites=""
+}
+
 run() {  # run <commit>: the background part; its exit code is this run's result, whatever GitHub shows
   local commit=$1 vm deadline output code failed
-  settled=false held_lock=""
-  trap '[[ -n "$held_lock" && "$(cat "$held_lock/pid" 2>/dev/null)" == "$$" ]] && rm -rf "$held_lock"' EXIT
-  trap '[[ "$settled" == false ]] && settle "$commit" error "The Windows run was stopped: .githooks/windows-check $commit"; exit 1' TERM INT
+  settled=false held_lock="" suites="" report=$(mktemp)
+  trap '[[ -n "$held_lock" && "$(cat "$held_lock/pid" 2>/dev/null)" == "$$" ]] && rm -rf "$held_lock"; rm -f "$report"' EXIT
+  trap 'stop_suites; [[ "$settled" == false ]] && settle "$commit" error "The Windows run was stopped: .githooks/windows-check $commit"; exit 1' TERM INT
   printf '%s\n' "--- $(date '+%F %T') ${commit:0:10}"
   arrived "$commit" || { settled=true; return 1; }
   status "$commit" pending "Waiting for the Windows VM" || true
@@ -100,14 +107,24 @@ run() {  # run <commit>: the background part; its exit code is this run's result
     done
   fi
   status "$commit" pending "Running the suites in the Windows VM" || true
-  output=$(VERIFY_WINDOWS=$vm VERIFY_COMMIT=$commit "$script" unit 2>&1)
+  # In a process group of its own and waited for: a stop does not wait for the suites and ends every process of theirs.
+  set -m
+  VERIFY_WINDOWS=$vm VERIFY_COMMIT=$commit "$script" unit >"$report" 2>&1 </dev/null &
+  suites=$!
+  set +m
+  wait "$suites"
   code=$?
+  suites=""
+  output=$(cat "$report")
   printf '%s\n' "$output"
-  failed=$(grep -E '^unit [a-z]+ [1-9][0-9]*$' <<<"$output" | awk '{print $2}' | paste -sd, -)
+  # 255 is the exit code of ssh itself: the connection was lost, which says nothing about the suite.
+  failed=$(awk '/^unit [a-z]+ [1-9][0-9]*$/ && $3 != 255 {print $2}' <<<"$output" | paste -sd, -)
   if (( code == 0 )); then
     settle "$commit" success "The suites pass on Windows"
   elif [[ -n "$failed" ]]; then
     settle "$commit" failure "The suites fail on Windows: $failed"
+  elif grep -qE '^unit [a-z]+ 255$' <<<"$output"; then
+    settle "$commit" error "The connection to the VM was lost: .githooks/windows-check $commit"
   else
     settle "$commit" error "The suites did not start in the VM: .githooks/windows-check $commit"
   fi
