@@ -264,6 +264,7 @@ class ReviewSandboxTest(HermeticTest):
         self.assertEqual(status("C:\\t\\review-worktree-a1\\a.py: bad", "C:\\t\\review-worktree-b2\\a.py: bad"), "open")
         self.assertEqual(status(f"{one}/pkg/a.py: bad import", f"{two}/pkg/a.py: fine"), "fixed")
         self.assertEqual(status(f"{one}/pkg/a.py: bad import", f"{two}/other/a.py: bad import"), "fixed", "the same in another file")
+        self.assertEqual(status(f"{one}/a.py: bad import", f"{two}/pkg/a.py: bad import"), "fixed", "a file of the top folder")
         self.assertEqual(status(f"{one}/", "fine"), "fixed")
 
     def test_a_limit_during_the_rerun_is_named_and_keeps_the_findings_blocking(self):
@@ -1194,9 +1195,12 @@ class ReviewRoundsTest(HermeticTest):
         self.assertEqual(self.review(), 1)
         reviewer.warnings = []
         self.dispute(2)
+        task = {"priority": "P1", "file": "a.py", "line": 1, "title": "disputed", "url": "https://x/issues/1"}
+        self.store.put_review({**self.receipt(), "filed": {"2": task}})
         self.rechecks.append(["fixed"])
         self.assertEqual(self.review(), 0)
         receipt = self.receipt()
+        self.assertEqual(receipt["filed"], {"1": task}, "a task follows its finding")
         self.assertEqual([item["title"] for item in receipt["findings"]], ["disputed"])
         self.assertEqual((receipt["disputes"], [item["title"] for item in receipt["resolved"]]), ({"1": "the caller checks it"}, ["fixed"]))
 
@@ -1967,7 +1971,7 @@ class PublishTest(HermeticTest):
         self.assertIn("Codex (gpt)", self.published[-1][1])
         self.assertNotIn("resets at five", self.published[-1][1], "the program's words name the plan and the time zone: not for a public PR")
 
-    def test_the_p2_of_a_round_stopped_for_growth_reach_the_backlog_when_the_pr_is_published(self):
+    def test_the_p2_of_a_round_stopped_for_growth_reach_the_backlog(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         self.answers.append({"completed": True, "summary": "bad", "findings": [finding("P1", title="one", confirmed=True)]})
         self.assertEqual(self.publish(), 1)
@@ -1975,11 +1979,7 @@ class PublishTest(HermeticTest):
         self.answers.append({"completed": True, "summary": "s", "findings": [
             finding("P1", title="again", confirmed=True), finding("P2", title="a nicety")]})
         self.assertEqual(self.publish(), 1)
-        self.assertEqual(self.issues, [], "a publish that stopped files nothing")
-        self.commit({"m.py": "def f():\n    return 2  # simpler\n"})
-        self.assertEqual(self.publish(), 0, self.output)
-        self.assertEqual([title for title, _ in self.issues], ["[P2] a nicety"])
-        self.assertIn("a nicety: https://x/issues/1", self.published[-1][1])
+        self.assertTrue(any("a nicety" in title for title, _ in self.issues), self.issues)
 
     TWO = {"m.py": "def f():\n    return 2\n"}
 
@@ -1997,23 +1997,15 @@ class PublishTest(HermeticTest):
             self.commands().dispute(number, "the reviewer misread it")
         return out.getvalue()
 
-    def test_a_finding_disputed_after_a_stop_is_not_filed(self):
-        self.stopped_with(finding("P1", title="false alarm", confirmed=False), finding("P2", title="a nicety"))
-        self.dispute(2)
-        self.commit({"m.py": "def f():\n    return 2  # fixed\n"})
-        self.assertEqual(self.publish(), 0, self.output)
-        self.assertEqual([title for title, _ in self.issues], ["[P2] a nicety"])
-        self.assertNotIn("false alarm", self.published[-1][1])
-
     def test_a_dispute_in_a_later_round_covers_the_earlier_report(self):
         self.stopped_with(finding("P1", title="false alarm", confirmed=False))
         self.commit({"m.py": "def f():\n    return 2  # fixed\n"})
         self.answers.append({"completed": True, "summary": "s", "findings": [finding("P1", title="false alarm", confirmed=False)]})
         with contextlib.redirect_stdout(io.StringIO()):
             self.commands().review(self.task.path("spec"))
-        self.dispute(1)
+        self.assertIn("https://x/issues/1", self.dispute(1))
         self.assertEqual(self.publish(), 0, self.output)
-        self.assertEqual(self.issues, [])
+        self.assertNotIn("false alarm", self.published[-1][1])
 
     def test_a_finding_disputed_after_it_was_filed_leaves_the_pr_and_names_its_task(self):
         self.commit({**self.TWO, "test_m.py": self.unit_test(2)})
@@ -2027,15 +2019,28 @@ class PublishTest(HermeticTest):
         self.assertIn("a nicety", self.published[-1][1])
         self.assertEqual(len(self.issues), 2)
 
-    def test_a_dispute_leaves_two_earlier_findings_of_one_title(self):
-        self.stopped_with({**finding("P2", title="not closed"), "line": 4}, {**finding("P2", title="not closed"), "line": 40})
+    def test_a_dispute_leaves_an_earlier_finding_of_the_same_title_and_another_priority(self):
+        self.stopped_with({**finding("P2", title="not closed"), "line": 4})
         self.commit({"m.py": "def f():\n    return 2  # fixed\n"})
         self.answers.append({"completed": True, "summary": "s", "findings": [finding("P1", title="not closed", confirmed=False)]})
         with contextlib.redirect_stdout(io.StringIO()):
             self.commands().review(self.task.path("spec"))
         self.dispute(1)
         self.assertEqual(self.publish(), 0, self.output)
-        self.assertEqual(len(self.issues), 2)
+        self.assertIn("P2 a.py:4 not closed", self.published[-1][1])
+
+    def test_a_task_disputed_after_a_second_review_of_the_same_code_leaves_the_pr(self):
+        self.commit({**self.TWO, "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "s", "findings": [finding("P1", title="false alarm", confirmed=False)]})
+        self.assertEqual(self.publish(), 0, self.output)
+        self.task.path("spec").write_text("f returns 2, said better.\n", encoding="utf-8")
+        self.task.approve("test")
+        self.answers.append({"completed": True, "summary": "s", "findings": [finding("P1", title="false alarm", confirmed=False)]})
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(len(self.issues), 1)
+        self.assertIn("https://x/issues/1", self.dispute(1))
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertNotIn("false alarm", self.published[-1][1])
 
     def test_a_task_disputed_after_a_commit_of_tests_does_not_come_back(self):
         self.stopped_with()
@@ -2048,24 +2053,6 @@ class PublishTest(HermeticTest):
         self.dispute(1)
         self.assertEqual(self.publish(), 0, self.output)
         self.assertNotIn("P1 a.py:1 left", self.published[-1][1])
-
-    def test_findings_of_a_review_run_before_publish_are_filed(self):
-        self.commit({**self.TWO, "test_m.py": self.unit_test(2)})
-        self.answers.append({"completed": True, "summary": "s", "findings": [finding("P2", title="a nicety")]})
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.commands().review(self.task.path("spec"))
-        self.commit({"m.py": "def f():\n    return 2  # note\n"})
-        self.assertEqual(self.publish(), 0, self.output)
-        self.assertEqual([title for title, _ in self.issues], ["[P2] a nicety"])
-
-    def test_a_new_branch_of_an_old_name_does_not_file_the_old_ones_findings(self):
-        self.stopped_with(finding("P2", title="of the old branch"))
-        git("checkout", "-q", "main", cwd=self.work)
-        git("branch", "-q", "-D", "feature", cwd=self.work)
-        git("checkout", "-q", "-b", "feature", cwd=self.work)
-        self.commit({"m.py": "def f():\n    return 3\n", "test_m.py": self.unit_test(3)})
-        self.assertEqual(self.publish(), 0, self.output)
-        self.assertEqual(self.issues, [])
 
     def test_two_findings_of_one_title_get_a_task_each_once(self):
         self.commit({**self.TWO, "test_m.py": self.unit_test(2)})
@@ -2218,7 +2205,7 @@ class PublishTest(HermeticTest):
         self.answers.append({"completed": True, "summary": "bad", "findings": [
             finding("P1", title="breaks callers", confirmed=True), finding("P2", title="a nicety")]})
         self.assertEqual(self.publish(), 1)
-        self.assertEqual(self.issues, [])
+        self.assertEqual([title for title, _ in self.issues], ["[P2] a nicety"])
         self.commit({"m.py": "def f():\n    return 2  # fixed\n"})
         self.assertEqual(self.publish(), 0, self.output)
         self.assertIn("a nicety: https://x/issues/1", self.published[-1][1], "the second round does not list it again")

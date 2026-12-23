@@ -1944,8 +1944,8 @@ class ProofCheck:
 
     @staticmethod
     def _without_copy(text: str) -> str:
-        """The text with the throwaway copy's own folder (ReviewSandbox) cut from each path: the path in the repository stays."""
-        return re.sub(r"(?:[A-Za-z]:)?(?:[/\\]+[^\s'\":/\\]+)*[/\\]+review-worktree-\w+[/\\]*", "", text)
+        """The text with the throwaway copy's own folder (ReviewSandbox) under one name in every path."""
+        return re.sub(r"(?:[A-Za-z]:)?(?:[/\\]+[^\s'\":/\\]+)*[/\\]+review-worktree-\w+[/\\]*", "<copy>/", text)
 
     CUT = 12000  # PROOF_PROMPT: an output this long comes back cut
     # What a shell prints when the proof itself cannot start: its script or program is missing.
@@ -1979,8 +1979,7 @@ class ProofCheck:
             output = str(result.get("output", ""))
             item["_check"] = {"exit_code": result.get("exit_code"), "output_tail": output[-1500:]}
             observed = self._flat(item["proof"]["observed"])
-            named = self._without_copy(observed)  # this round's copy has another name
-            if observed in self._flat(output) or named and named in self._without_copy(self._flat(output)):
+            if observed in self._flat(output) or self._without_copy(observed) in self._without_copy(self._flat(output)):
                 statuses[index] = "open"
             elif len(output) < self.CUT and result.get("exit_code") == 0 \
                     and not any(marker in output.lower() for marker in self.MISSING):
