@@ -58,7 +58,8 @@ OTHER_OPTIONS = (PUSH_OPTIONS_WITH_VALUE - {"--repo", "--receive-pack", "--exec"
 # Programs that may read what the push prints: none of them makes a commit.
 READERS = {"tail", "head", "cat", "grep", "rg", "wc", "tee", "echo", "printf", "true"}
 REVIEW_SECONDS = 1800
-BLOCKER = re.compile(r'\[P[01]\]|"priority"\s*:\s*[01]\b')
+# A finding starts its line with the priority; the text of a finding may quote another one.
+BLOCKER = re.compile(r'^[\s>*-]*(?:\d+[.)]\s*)?[*_]*\[P[01]\]|"priority"\s*:\s*[01]\b', re.MULTILINE)
 # Codex may stop short and still exit 0: it is asked to end a review of the whole diff with these words,
 # a sentence of their own ("I cannot say REVIEW COMPLETE" is none).
 COMPLETE = re.compile(r"(?:^|[.!?:]\s+)\W*REVIEW COMPLETE\W*$", re.MULTILINE)

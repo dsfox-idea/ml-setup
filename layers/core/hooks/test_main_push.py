@@ -480,8 +480,14 @@ class ReviewTest(MainPushBase):
                 self.assertIn(scale, instructions)
                 self.assertIn(scale, ReviewPrompt.inline().render("", ""))
 
+    def test_a_priority_quoted_in_a_smaller_finding_is_no_blocker(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        with self.codex("Sound. REVIEW COMPLETE\n\n- [P2] Fix parsing of [P1] titles — a.py:1\n  A report with `- [P2] Fix [P1] titles` blocks."):
+            self.assertEqual(self.run_command("review")[0], 0)
+        self.assertEqual(self.refusal(), "")
+
     def test_a_blocker_leaves_no_record_until_a_second_round_is_noted(self):
-        for report in (BLOCKED, '{"findings": [{"title": "It loses data", "priority": 1}]}', "- [P0] Boom"):
+        for report in (BLOCKED, "1. **[P1] It loses data** — a.py:1", "  * [P0] Boom", '{"findings": [{"title": "It loses data", "priority": 1}]}', "- [P0] Boom"):
             with self.subTest(report=report):
                 self.commit("change", {"a.py": f"x = {len(report)}\n"})
                 with self.codex(report):
