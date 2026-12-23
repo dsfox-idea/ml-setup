@@ -266,7 +266,7 @@ export class Nudge {
   }
 
   /** What git prints for a commit it made: `[main abc1234] title`, `[main (root-commit) abc1234] title`. */
-  static readonly COMMITTED = /^\[[^\]\n]* [0-9a-f]{7,40}\] /m
+  static readonly COMMITTED = /^\[[^\]\n]* [0-9a-f]{4,64}\] /m
 
   /** Whether a tool call did work after which the list may be stale: a file edit or a commit. A failed edit changed
    *  nothing. A failed line may have committed before it failed (`git commit && git push`) or never got to the commit

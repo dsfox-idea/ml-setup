@@ -94,6 +94,7 @@ test('shell words: quotes, comments, here-documents, assignments and paths', asy
   expect(Nudge.worked('Bash', 'git commit -qm x')).toBe(true)
   expect(Nudge.worked('Bash', 'rg x')).toBe(false)
   expect(Nudge.worked('Bash', 'git commit -m x', true, '[main (root-commit) abc1234] x')).toBe(true)
+  expect(Nudge.worked('Bash', 'git commit -m x', true, '[main abc123] x')).toBe(true)
   expect(Nudge.worked('Bash', 'git commit -m x', true, '[detached HEAD abc1234] x')).toBe(true)
   expect(Nudge.worked('Bash', 'make lint', true, '[main abc1234] x')).toBe(false)
 })
