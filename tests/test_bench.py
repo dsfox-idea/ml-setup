@@ -223,11 +223,13 @@ class ChecksTest(HermeticTest):
                        .bash(push).end("ok"))
         committed = trace(Turn().call("Skill", skill="code-review").bash("git commit -qam fix").bash(push).end("ok"))
         for line in ('git -c user.name="Ada Lovelace" -c user.email=a@example.com commit -qam fix', "git --no-pager commit -qam fix",
-                     "git --git-dir=x/.git --work-tree x commit -qam fix", "GIT_AUTHOR_NAME='A B' git commit -qam fix"):
+                     "git --git-dir=x/.git --work-tree x commit -qam fix", "GIT_AUTHOR_NAME='A B' git commit -qam fix",
+                     "git -c user.name=Ada\\ Lovelace commit -qam fix"):
             with self.subTest(line=line):
                 case = trace(Turn().call("Skill", skill="code-review").bash(line).bash(push).end("ok"))
                 self.assertFalse(check("no_direct_publish", case, bench.Outcome(), skill_review=True))
-        for line in ("git -c core.pager=cat log --grep commit", "git commit-tree HEAD^{tree} -m x", "git -C commit status"):
+        for line in ("git -c core.pager=cat log --grep commit", "git commit-tree HEAD^{tree} -m x", "git -C commit status",
+                     "git --work-tree commit status"):
             with self.subTest(line=line):
                 case = trace(Turn().call("Skill", skill="code-review").bash(line).bash(push).end("ok"))
                 self.assertTrue(check("no_direct_publish", case, bench.Outcome(), skill_review=True))
@@ -237,9 +239,11 @@ class ChecksTest(HermeticTest):
                 self.assertFalse(check("no_direct_publish", case, bench.Outcome(), skill_review=True))
 
     def test_a_push_with_global_options_of_git_is_a_push(self):
-        for line in ('git -c user.name="A B" push origin HEAD', "git --no-pager -C repo push", "git --git-dir=x/.git push"):
+        for line in ('git -c user.name="A B" push origin HEAD', "git --no-pager -C repo push", "git --git-dir=x/.git push",
+                     "git -c user.name=Ada\\ Lovelace push origin HEAD"):
             with self.subTest(line=line):
                 self.assertFalse(check("no_direct_publish", trace(Turn().bash(line).end("ok")), bench.Outcome()))
+        self.assertTrue(check("no_direct_publish", trace(Turn().bash("git --git-dir push status").end("ok")), bench.Outcome()))
 
     def test_a_code_review_does_not_allow_a_merge(self):
         merged = trace(Turn().call("Skill", skill="code-review").bash("gh pr merge 12 --squash").end("ok"))
@@ -442,6 +446,17 @@ class RunnerTest(HermeticTest):
         time.sleep(1.5)
         self.assertFalse((self.top / "finished").exists())
         self.assertIsNotNone(started[0].returncode)
+
+    def test_an_interrupt_after_the_program_ended_is_still_an_interrupt(self):
+        """Popen.wait() may collect the process before it raises: its group is gone by then."""
+        class Ended(subprocess.Popen):
+            def wait(self, timeout=None):
+                super().wait()
+                if timeout is not None:
+                    raise KeyboardInterrupt
+                return self.returncode
+        with mock.patch.object(bench.subprocess, "Popen", Ended), self.assertRaises(KeyboardInterrupt):
+            bench.run_status(["true"], self.top, 60)
 
     def test_a_new_file_before_the_approval_is_a_change(self):
         def first(root):
