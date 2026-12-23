@@ -561,6 +561,7 @@ class NativePermissionsTest(HermeticTest):
                         "git -c core.hooksPath=/dev/null reset --hard", "git reset -q --hard HEAD~1",
                         "gh api -X PUT repos/o/r/pulls/1/merge", "gh api repos/o/r/pulls/1/merge --method PUT",
                         "gh api --method=PUT repos/o/r/pulls/1/merge", "gh api repos/o/r/merges -f base=main -f head=topic",
+                        "gh api --hostname github.com graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
                         "gh api -X put repos/o/r/pulls/1/merge", "gh api graphql -F query=@merge.graphql",
                         "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
                         "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'"):
