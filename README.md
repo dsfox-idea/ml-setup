@@ -171,7 +171,8 @@ the main branch and names what is missing.
 `python3 ~/.claude/hooks/main_push.py review` has Codex review the commits that are not pushed yet and records the review
 when it finds no P0–P1. Otherwise the agent fixes them, reviews again with `/code-review high` and records that with
 `main_push.py reviewed "<who reviewed, how the P0–P1 were settled>"`. The record is the agent's word: nothing proves that such a
-review took place. Running the tests before the push is a rule, not a check of the hook, and a push from your own
+review took place. A forced push of any branch, a deletion of the main branch and a write through `gh api` are refused too. In Codex the hook
+works only after you trust it in `/hooks`; until then nothing checks a push to the main branch. Running the tests before the push is a rule, not a check of the hook, and a push from your own
 terminal is not checked. A branch protection that requires a pull request or a status check still rejects the push.
 
 Both agents should write the full plan in chat before each approval. Native and fast Claude Code asks through plan mode's own form;

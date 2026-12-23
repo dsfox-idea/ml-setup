@@ -39,7 +39,7 @@ class MainPushBase(HermeticTest):
         self.pushed()
         # The network: the remote has branches, and GitHub names me as the account.
         self.enterContext(mock.patch.object(main_push.NotOwned, "remote_has_branches", lambda *_: True))
-        self.answers = {"user": "me"}
+        self.answers = {"user": "me", "repos/me/repo": "me"}
         self.enterContext(mock.patch.object(main_push.Ownership, "_ask", staticmethod(self.github)))
         self.enterContext(mock.patch.object(main_push.ProtectedBranches, "exempt", lambda *_: False))
 
@@ -107,6 +107,40 @@ class PushTest(MainPushBase):
                         "git push origin +main", 'bash -c "git add -A; git push origin main"', "git push origin $BRANCH"):
             with self.subTest(command=command):
                 self.assertTrue(self.refusal(command))
+
+    def test_an_earlier_command_of_the_line_may_have_failed(self):
+        """`git remote add` on a remote that is there fails and the shell goes on: the push goes to the old address."""
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.assertIn("main_push.py review", self.refusal("gh repo create me/x --private --source=.\ngit push -u origin main"))
+        self.reviewed()
+        with mock.patch.object(main_push.ProtectedBranches, "url_has_branches", lambda *_, **__: False):
+            for command in ("git remote add origin https://github.com/me/new.git\ngit branch -M main\ngit push -u origin main",
+                            "git checkout -b feature\ngit push origin HEAD"):
+                with self.subTest(command=command):
+                    self.assertIn("отдельной командой", self.refusal(command))
+        self.assertEqual(self.refusal("git checkout -b feature && git push -u origin feature"), "")
+
+    def test_a_push_behind_a_wrapper_is_seen(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        for command in ("gtimeout 60 git push origin HEAD:main", "caffeinate -i git push origin HEAD:main", "git push --signed origin HEAD:main"):
+            with self.subTest(command=command):
+                self.assertTrue(self.refusal(command))
+
+    def test_no_branch_takes_a_forced_push(self):
+        for command in ("git push origin feature --force", "git push -uf origin feature", "git push --force-with-lease origin feature",
+                        "git push -u origin +feature", "git push --mirror origin"):
+            with self.subTest(command=command):
+                self.assertTrue(self.refusal(command))
+        self.assertEqual(self.refusal("git push --follow-tags origin feature"), "")
+
+    def test_writing_through_the_api_is_no_way_around_the_push(self):
+        for command in ("gh api -X PUT repos/me/repo/contents/f -f branch=main -f content=eA== -f message=m",
+                        "gh api -X PATCH repos/me/repo/git/refs/heads/main -f sha=1"):
+            with self.subTest(command=command):
+                self.assertIn("gh api", self.refusal(command))
+        for command in ("gh api repos/me/repo/contents/f", "gh issue create --title x", "gh pr merge 5 --squash"):
+            with self.subTest(command=command):
+                self.assertEqual(self.refusal(command), "")
 
     def test_a_refspec_of_the_settings_is_not_a_plain_push(self):
         self.commit("change", {"a.py": "x = 1\n"})
@@ -200,8 +234,13 @@ class OwnershipTest(MainPushBase):
         self.git("remote", "set-url", "origin", "git@github.com:Org/repo.git")
         for role, passes in (("active admin", True), ("active member", False), ("pending admin", False), ("", False)):
             with self.subTest(role=role):
-                self.answers["user/memberships/orgs/Org"] = role
+                self.answers.update({"repos/Org/repo": "Org", "user/memberships/orgs/Org": role})
                 self.assertEqual(self.refusal() == "", passes)
+
+    def test_a_repository_handed_over_is_its_new_owners(self):
+        """GitHub redirects a push from the old address, so the address says nothing of the owner."""
+        self.answers["repos/me/repo"] = "Company"
+        self.assertIn("PR", self.refusal())
 
     def test_a_foreign_repository_goes_through_a_pull_request(self):
         for url in ("https://github.com/them/repo.git", "https://gitlab.com/me/repo.git", "/srv/me/repo.git"):
@@ -220,7 +259,7 @@ class OwnershipTest(MainPushBase):
             self.assertEqual(self.refusal(), "")
 
     def test_no_answer_of_github_is_a_refusal(self):
-        self.answers["user"] = EvidenceError("no network")
+        self.answers["repos/me/repo"] = EvidenceError("no network")
         self.assertIn("no network", self.refusal())
 
 

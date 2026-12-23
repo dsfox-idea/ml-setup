@@ -9,6 +9,7 @@ default branch passes only when:
 - every commit that goes out changes at most MAX_LINES lines or says why not in a `Large-Commit: <reason>` line;
 - none of them is a merge;
 - the diff that goes out has a review on record.
+Refused too: a push that deletes the main branch or forces any branch, and a write to code or refs through `gh api`.
 Every other command passes. A failure to check stops the push: nothing else stands between it and the main branch.
 
     main_push.py review [--repo DIR]            Codex reviews the commits that are not in the main branch yet
@@ -25,6 +26,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -39,7 +41,7 @@ from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
 from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ShellCommand, posix_spelling, run, run_tree  # noqa: E402
 from review_evidence import EvidenceError, Repository, gate_dir  # noqa: E402
-from review_gate import DEADLINE, UNRESOLVED_PUSH, ProtectedBranches, command_of, deny, git_arguments, matches_branch, protected_push, push_positional, push_switches, repository_slug, unresolved, within  # noqa: E402
+from review_gate import DEADLINE, UNRESOLVED_PUSH, ProtectedBranches, command_of, deny, gh_actions, git_arguments, matches_branch, protected_push, push_positional, push_switches, repository_slug, unresolved, within  # noqa: E402
 
 MAX_LINES = 500  # added and removed in one commit, all files together
 REASON = re.compile(r"^Large-Commit:[ \t]*\S", re.MULTILINE)
@@ -158,7 +160,10 @@ class Ownership:
             return ""
         raise EvidenceError(tr("GitHub не ответил, чей это репозиторий: {error}", error=result.stderr.strip()[-200:]))
 
-    def _owner(self, owner: str) -> bool:
+    def _owner(self, slug: str) -> bool:
+        owner = self._ask(f"repos/{slug}", ".owner.login")  # GitHub redirects the old address of a repository handed over
+        if not owner:
+            return False
         if owner.lower() == self._ask("user", ".login").lower():
             return True
         return self._ask(f"user/memberships/orgs/{owner}", '.state + " " + .role') == "active admin"
@@ -169,7 +174,7 @@ class Ownership:
             return False
         slugs = [repository_slug(url) for url in urls]
         if all(slug and self.protected.on_github(url) for slug, url in zip(slugs, urls)) \
-                and all(self._owner(owner) for owner in dict.fromkeys(slug.split("/")[0] for slug in slugs)):
+                and all(self._owner(slug) for slug in dict.fromkeys(slugs)):
             return True
         return self.protected.exempt(directory, remote)
 
@@ -203,16 +208,32 @@ class Push:
         return None if own_refspec or len(configured) != 1 or configured[0] == "*" else cls(directory, remote, "HEAD")
 
 
-def deletes_main(command: str, cwd: Path, protected: ProtectedBranches) -> bool:
-    """`git push origin --delete main`: no ref is written, so protected_push does not see it."""
+def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | None:
+    """What no review makes acceptable."""
+    if any(action == "write" for action, _slug, _host, _directory in gh_actions(command, cwd)):
+        return tr("Запись кода или веток через `gh api` остановлена: код попадает в репозиторий через git push.")
     for words, directory in ShellCommand(command).launched(cwd, {"git"}):
         subcommand, arguments, directory = git_arguments(words, directory)
-        if subcommand != "push" or not any(word.startswith("--de") or re.match(r"-[a-z]*d", word) for word in push_switches(arguments)):
+        if subcommand != "push":
             continue
-        remote, *names = push_positional(arguments) or [""]
-        if any(unresolved(name) or any(matches_branch(name, main) for main in protected.names(directory, remote)) for name in names):
-            return True
-    return False
+        switches = push_switches(arguments)
+        remote, *refs = push_positional(arguments) or [""]
+        if any(word.startswith("--forc") or re.match(r"-[a-z]*f", word) for word in switches) or any(ref.startswith("+") for ref in refs):
+            return tr("Push остановлен: принудительная отправка переписывает историю, ее делает только человек.")
+        # Nothing is written, so protected_push does not see it.
+        if any(word.startswith("--de") or re.match(r"-[a-z]*d", word) for word in switches) and any(
+                unresolved(ref) or any(matches_branch(ref, main) for main in protected.names(directory, remote)) for ref in refs):
+            return tr("Push остановлен: агент не удаляет основную ветку.")
+    return None
+
+
+def main_branch(command: str, cwd: Path, protected: ProtectedBranches) -> str | None:
+    """The main branch the line pushes to. Each push is judged by the line, whose earlier commands may move HEAD or
+    the remote, and by the repository as it is: those commands may fail and the shell goes on."""
+    pushes = [(words, directory) for words, directory in ShellCommand(command).launched(cwd, {"git"})
+              if git_arguments(words, directory)[0] == "push"]
+    return protected_push(command, cwd, protected) or next(
+        filter(None, (protected_push(shlex.join(words), directory, protected) for words, directory in pushes)), None)
 
 
 def problems(push: Push, branch: str, protected: ProtectedBranches) -> list[str]:
@@ -247,13 +268,14 @@ def decide(payload: dict, protected: ProtectedBranches | None = None) -> dict | 
         return None
     tool_input = payload.get("tool_input") or {}
     command = posix_spelling(payload["tool_name"], command_of(tool_input))
-    if "push" not in command:
+    if "push" not in command and "api" not in command:
         return None
     cwd = Path(str(tool_input.get("workdir") or payload.get("cwd") or os.getcwd()))
     try:
-        if deletes_main(command, cwd, NotOwned()):
-            return deny(tr("Push остановлен: агент не удаляет основную ветку."))
-        branch = protected_push(command, cwd, NotOwned())
+        refused = forbidden(command, cwd, NotOwned())
+        if refused:
+            return deny(refused)
+        branch = main_branch(command, cwd, NotOwned())
         if not branch:
             return None
         push = Push.alone(command, cwd, protected or ProtectedBranches())

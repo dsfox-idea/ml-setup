@@ -594,7 +594,7 @@ class ShellCommand:
                 found.append((program, directory))
         return found
 
-    WRAPPERS = {"command", "env", "exec", "ionice", "nice", "nohup", "stdbuf", "sudo", "time", "timeout", "xargs"}
+    WRAPPERS = {"command", "env", "exec", "ionice", "nice", "nohup", "stdbuf", "sudo", "time", "timeout", "gtimeout", "caffeinate", "xargs"}
 
     @classmethod
     def _shell_behind_wrappers(cls, program: list[str]) -> list[str]:

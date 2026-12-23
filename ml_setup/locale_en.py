@@ -103,6 +103,8 @@ ENGLISH = {
     "В {path} после сетапа появился другой текст, поэтому прежний файл не возвращен поверх него: он лежит в {backup}":
         "{path} got other text after the setup, so the earlier file was not put back over it: it is in {backup}",
     "хуки Codex": "Codex hooks",
+    "Пока хук main_push.py не подтвержден в Codex (/hooks), push в основную ветку ничто не проверяет":
+        "Until the hook main_push.py is trusted in Codex (/hooks), nothing checks a push to the main branch",
     "Codex спросит подтверждение для новых хуков при первом запуске: это его защита, так и задумано":
         "Codex asks to confirm new hooks on its first start: that is its protection, as intended",
     "хуки сетапа убраны из Codex": "the setup's hooks removed from Codex",

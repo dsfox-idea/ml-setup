@@ -225,6 +225,7 @@ class ModeInstallTest(InstallerBase):
         for command in ("git push --force", "git push origin +main", "git reset --hard"):
             self.assertTrue(any(fnmatch.fnmatchcase(f"Bash({command})", line) for line in fast["permissions"]["deny"]), command)
         self.assertNotIn(NATIVE_SETTINGS["directPush"]["rule"], str(fast["autoMode"]))
+        self.assertIn(NATIVE_SETTINGS["directPush"]["fast"], fast["autoMode"]["hard_deny"], "other ways to main stay closed")
         self.assertEqual(fast["autoMode"]["soft_deny"], native["autoMode"]["soft_deny"])
         self.assertEqual(fast["enabledPlugins"], native["enabledPlugins"])
         self.assertIn("FAST-1. ", self.read(".claude/CLAUDE.md"))
@@ -747,8 +748,10 @@ class ModeCommandTest(InstallerBase):
         self.ledger.save(self.layout.config_dir)
 
     def mode(self, *arguments: str) -> int:
-        with mock.patch("builtins.print"), mock.patch.object(cli.ConsolePrompter, "show"):
-            return cli.main(["mode", *arguments])
+        with mock.patch("builtins.print"), mock.patch.object(cli.ConsolePrompter, "show") as show:
+            code = cli.main(["mode", *arguments])
+        self.shown = "\n".join(str(call.args[0]) for call in show.call_args_list)
+        return code
 
     def test_classic_after_a_native_install_brings_the_classic_plugins(self):
         self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), mode="native"))
@@ -832,6 +835,7 @@ class ModeCommandTest(InstallerBase):
         self.assertIn("main_push.py", self.read(".codex/hooks.json"))
         self.assertNotIn("task_gate.py", self.read(".codex/hooks.json"))
         self.assertNotIn('"main"', policy.read_text())
+        self.assertIn("/hooks", self.shown, "until the hook is trusted nothing checks a push to main")
         self.assertIn('"--force"', policy.read_text())
         self.assertEqual(self.mode("native"), 0)
         self.assertEqual(policy.read_text(), native)

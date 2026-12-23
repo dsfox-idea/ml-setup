@@ -314,6 +314,10 @@ ENGLISH = {
         "the repository is not the person's own: code reaches {branch} through a working branch and a PR, as in the native mode",
     "{remote} отправляет не туда, откуда скачан ({urls}): каких коммитов там нет, неизвестно. Отправь через PR":
         "{remote} pushes to another place than it is fetched from ({urls}): which commits are missing there is unknown. Publish through a PR",
+    "Запись кода или веток через `gh api` остановлена: код попадает в репозиторий через git push.":
+        "Writing code or branches through `gh api` stopped: code reaches the repository through git push.",
+    "Push остановлен: принудительная отправка переписывает историю, ее делает только человек.":
+        "Push stopped: a forced push rewrites history, only the person does that.",
     "Push остановлен: агент не удаляет основную ветку.": "Push stopped: the agent does not delete the main branch.",
     "среди коммитов есть слияние ({commits}): сделай git pull --rebase":
         "there is a merge among the commits ({commits}): run git pull --rebase",
