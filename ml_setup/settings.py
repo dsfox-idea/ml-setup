@@ -15,7 +15,9 @@ MISSING = object()
 HOME = re.compile(r'''(?<!\S)(?:~|"?\$(?:HOME|\{HOME\})"?)(?=/)''')
 # The words of a command, quotes kept, and between them the operators that join it to another command or a file.
 WORDS = re.compile(r'''(?:[^\s"'|&;<>]|"[^"]*"|'[^']*')+|[|&;<>\n]+''')
-LAUNCHER = re.compile(r"(?:python|pythonw|py|uv|env|node|bash|sh|zsh|pwsh|powershell)[\d.]*(?:\.exe)?")
+ASSIGNMENT = re.compile(r"\w+=")
+LAUNCHER = re.compile(r"(?:pythonw?|pypy|py|uv|env|node|bash|sh|zsh|pwsh|powershell)[\d.]*t?(?:\.exe)?")
+VALUED = ("-w", "-x", "-p", "--python", "--with", "--project", "--directory", "-executionpolicy")  # options of these with a value
 
 
 class JsonDocument:
@@ -64,24 +66,22 @@ def runs_script(hook: dict, scripts: list[str], home: Path) -> bool:
     if any(word[0] in "|&;<>\n" for word in raw):
         return False
     words = [re.sub("[\"']", "", HOME.sub(lambda _match: home.as_posix(), word)) for word in raw]
-    at = next((index for index, word in enumerate(words) if word.endswith(tuple(scripts))), None)
+    at = next((index for index, word in enumerate(words) if word.endswith(tuple(scripts)) and not ASSIGNMENT.match(word)), None)
     return at is not None and launches(words[:at])
 
 
 def launches(words: list[str]) -> bool:
-    """Whether these words before a script only start it: assignments, interpreters and their options."""
-    last = ""  # the interpreter or option the next word may belong to
+    """Whether these words before a script only start it: assignments, an interpreter and its options."""
+    launcher, value = "", False  # value: the next word belongs to the option before it
     for word in words:
         name = word.rsplit("/", 1)[-1].lower()
-        if LAUNCHER.fullmatch(name):
-            last = name
-        elif re.match(r"\w+=", word) or (last, word) == ("uv", "run"):
-            continue
-        elif last and word.startswith("-") and word not in ("-c", "-m"):
-            last = word
-        elif last.startswith("-") and not re.search(r"/|\.(?:py|sh|js|ts|ps1)$", word):
-            last = "value"  # of the option before it
-        else:
+        if value:
+            value = False
+        elif LAUNCHER.fullmatch(name):
+            launcher = name
+        elif launcher and word.startswith("-") and word not in ("-c", "-m"):
+            value = word.lower() in VALUED
+        elif not ASSIGNMENT.match(word) and (launcher, word) != ("uv", "run"):
             return False
     return True
 

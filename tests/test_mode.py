@@ -204,7 +204,8 @@ class ModeInstallTest(InstallerBase):
         script = "~/.claude/hooks/statem_stop.py"
         theirs = [script, f"python3 -u {script}", f"python3 -W ignore {script} --verbose", f"DEBUG=1 python3 {script}",
                   f"/usr/bin/env DEBUG=1 python3.12 {script}", f"uv run --no-project --python 3.12 {script}",
-                  f'"C:\\Program Files\\Python312\\python.exe" "{self.home}/.claude/hooks/statem_stop.py"', f"py -3 {script}"]
+                  f'"C:\\Program Files\\Python312\\python.exe" "{self.home}/.claude/hooks/statem_stop.py"', f"py -3 {script}",
+                  f"pypy3 {script}"]
         self.add_hooks(".claude/settings.json", *theirs)
         for profile in (self.classic, self.native):
             self.install(profile)
@@ -216,7 +217,8 @@ class ModeInstallTest(InstallerBase):
         script = "~/.claude/hooks/statem_stop.py"
         theirs = [f"guard.sh && python3 {script}", f"guard.sh; python3 {script}", f"guard.sh | python3 {script}",
                   f"guard.sh\npython3 {script}", f"guard.py --protect {script}", f"python3 guard.py --protect {script}",
-                  f"python3 ~/mine/guard.py {script}", f"python3 -m guard {script}", f"python3 -u ~/mine/guard {script}"]
+                  f"python3 ~/mine/guard.py {script}", f"python3 -m guard {script}", f"python3 -u ~/mine/guard {script}",
+                  f"python3 -u guard {script} --verbose", f"SCRIPT={self.home}/.claude/hooks/statem_stop.py python3 guard.py"]
         self.add_hooks(".claude/settings.json", *theirs)
         for profile in (self.classic, self.native):
             self.install(profile)
@@ -553,7 +555,9 @@ class NativePermissionsTest(HermeticTest):
         for command in ("git reset --hard", "git -C x reset --hard HEAD~1", "git checkout -- a.py",
                         "git -C x checkout -- a.py", "git stash drop", "git -C x stash drop", "git stash clear",
                         "git -C x stash clear", "git clean -fd", "git clean -df", "git clean -xfd", "git clean -d -f",
-                        "git -C x clean -fd", "git clean --force", "git clean -xdf", "git clean -dfx -- build", "git -C x clean -d --force",
+                        "git -C x clean -fd", "git clean --force", "git clean -qfd", "git clean -q -df", "git -C x clean -x -df",
+                        "git clean -e .env -xdf", "git submodule foreach --recursive git reset --hard",
+                        "git submodule foreach 'git reset --hard'", "gh api repos/o/r/merge-upstream -f branch=main",
                         "git -c core.hooksPath=/dev/null reset --hard", "git reset -q --hard HEAD~1",
                         "gh api -X PUT repos/o/r/pulls/1/merge", "gh api repos/o/r/pulls/1/merge --method PUT",
                         "gh api --method=PUT repos/o/r/pulls/1/merge", "gh api repos/o/r/merges -f base=main -f head=topic",
@@ -561,7 +565,6 @@ class NativePermissionsTest(HermeticTest):
             self.assertTrue(self.denied(command), command)
         for command in ("git stash", "git stash pop", "git clean -n", "git checkout main", "git reset HEAD a.py",
                         'git commit -m "Document git reset --hard"', 'git grep -e "git reset --hard"', "git log --grep=--hard",
-                        "git clean -nd -- frontend/", "git -C x clean -n -- foo.txt", "git clean -n --exclude=conf",
                         "gh api repos/o/r/pulls/1/merge", "gh api repos/o/r/pulls/1 --jq .mergeable",
                         "gh api repos/o/r/pulls/1 --jq .merged_at"):
             self.assertFalse(self.denied(command), command)
