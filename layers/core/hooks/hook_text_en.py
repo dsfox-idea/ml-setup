@@ -318,6 +318,10 @@ ENGLISH = {
         "Push stopped: the git settings may send {ref} to another branch. Name it in the command: {ref}:<branch>",
     "git ls-remote не ответил, какая ветка в {remote} основная":
         "git ls-remote did not say which branch of {remote} is the default one",
+    "Push остановлен: в этой же строке меняются настройки git, и проверка не видит, куда он уйдет. Запусти его отдельной командой.":
+        "Push stopped: the same line changes git settings, and the check does not see where it will go. Run it as a separate command.",
+    "Push остановлен: адрес {remote} подставит оболочка, и проверка его не видит. Напиши его прямо в команде.":
+        "Push stopped: the shell will fill in the address {remote}, and the check does not see it. Write it in the command itself.",
     "git ls-remote не ответил, где сейчас {branch}":
         "git ls-remote did not say where {branch} is now",
     "Запись кода или веток через `gh api` остановлена: код попадает в репозиторий через git push.":

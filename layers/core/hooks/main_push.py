@@ -278,20 +278,30 @@ def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | No
         return tr("`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`).")
     if "write" in actions:
         return tr("Запись кода или веток через `gh api` остановлена: код попадает в репозиторий через git push.")
+    # The settings are read here before the line runs; what it changes in them is not seen.
+    changed = bool(re.search(r"\bGIT_(?:CONFIG|DIR)\w*=", command))
     for words, directory in ShellCommand(command).launched(cwd, {"git"}):
         subcommand, arguments, directory = git_arguments(words, directory)
         if subcommand != "push":
+            changed = changed or subcommand in ("config", "remote") or (
+                subcommand == "branch" and any(word.startswith(("-u", "--set-up")) for word in arguments))
             continue
+        if changed:
+            return tr("Push остановлен: в этой же строке меняются настройки git, и проверка не видит, куда он уйдет. Запусти его отдельной командой.")
         switches = push_switches(arguments)
-        unknown = [word for word in switches if word.startswith("--") and "=" not in word and word not in PUSH_OPTIONS | OTHER_OPTIONS]
+        unknown = [word for word in switches if not (word in PUSH_OPTIONS | OTHER_OPTIONS or "=" in word if word.startswith("--")
+                                                     else re.fullmatch(r"-[vqndfu46]+|-o.*", word))]
         if unknown:
             return tr("Push остановлен: параметр {option} проверке неизвестен. Напиши его полностью или убери.", option=unknown[0])
         remote, *named = push_positional(arguments) or [protected.push_remote(directory, protected.current(directory)) or ""]
+        if unresolved(remote):
+            return tr("Push остановлен: адрес {remote} подставит оболочка, и проверка его не видит. Напиши его прямо в команде.", remote=remote)
+        flags = "".join(word[1:] for word in switches if not word.startswith(("--", "-o")))
         configured = protected._config(directory, f"remote.{remote}.push", "--get-all")
         refs = named or configured
-        if any(word.startswith("--forc") or re.match(r"-[a-z]*f", word) for word in switches) or any(ref.startswith("+") for ref in refs):
+        if "f" in flags or any(word.startswith("--forc") for word in switches) or any(ref.startswith("+") for ref in refs):
             return tr("Push остановлен: принудительная отправка переписывает историю, ее делает только человек.")
-        if any(word.startswith("--de") or re.match(r"-[a-z]*d", word) for word in switches):
+        if "d" in flags or any(word.startswith("--de") for word in switches):
             # Nothing is written, so protected_push does not see it.
             if any(unresolved(ref) or any(matches_branch(ref, main) for main in protected.names(directory, remote)) for ref in refs):
                 return tr("Push остановлен: агент не удаляет основную ветку.")

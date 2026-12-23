@@ -150,11 +150,25 @@ class PushTest(MainPushBase):
                 self.assertTrue(self.refusal(command))
 
     def test_no_branch_takes_a_forced_push(self):
-        for command in ("git push origin feature --force", "git push -uf origin feature", "git push --force-with-lease origin feature",
+        for command in ("git push origin feature --force", "git push -uf origin feature", "git push -4f origin feature", "git push --force-with-lease origin feature",
                         "git push -u origin +feature", "git push --mirror origin"):
             with self.subTest(command=command):
                 self.assertTrue(self.refusal(command))
-        self.assertEqual(self.refusal("git push --follow-tags origin feature"), "")
+        for command in ("git push --follow-tags origin feature", "git push -oflag origin feature", "git push -4q origin feature"):
+            with self.subTest(command=command):
+                self.assertEqual(self.refusal(command), "")
+        self.assertIn("-uo", self.refusal("git push -uo x origin"), "x is the value of -o and origin the remote")
+
+    def test_settings_changed_on_the_line_are_not_seen(self):
+        self.git("switch", "-q", "-c", "feature")
+        for command in ("git config remote.origin.push HEAD:main && git push", "git remote set-url origin https://github.com/me/x; git push origin HEAD:develop",
+                        "git branch -u origin/main && git push", "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=upstream git push origin feature"):
+            with self.subTest(command=command):
+                self.assertIn("отдельной командой", self.refusal(command))
+        for command in ('git push "$REMOTE" HEAD:develop', "git push $REMOTE --delete develop"):
+            with self.subTest(command=command):
+                self.assertIn("$REMOTE", self.refusal(command))
+        self.assertEqual(self.refusal("git commit --allow-empty -m x && git push -u origin feature && git config --list"), "")
 
     def test_a_forced_push_by_the_settings_is_seen(self):
         self.git("switch", "-q", "-c", "feature")
