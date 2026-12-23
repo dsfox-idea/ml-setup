@@ -7,6 +7,7 @@ through an optional `vcs_workplace.py` beside this file (see VcsRegistry).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -20,6 +21,7 @@ import threading
 import time
 import hashlib
 from collections import Counter
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -260,25 +262,66 @@ POWERSHELL_SPELLINGS = (
                 r"(?=(?:'[^'\n]*'|\"[^\"\n]*\"|[^\s;]+)[ \t]*(?:[;\n]|$))", re.IGNORECASE), r"\1 \2="),  # a value, not a command
     (re.compile(r"(^|[;\n{(])[ \t]*(?:\[[\w.\[\]]+\][ \t]*)?\$(?:\{[^}\n]*\}|\[[^]\n]*\]|[\w:.]|,[ \t]*\$)+[ \t]*\+?=(?!=)"),
      r"\1 "),  # $out = git push, $r.Url = ..., $r['x'] = ...
-    (re.compile(r"(^|[;|&\n{(])[ \t]*(?:Set-Location|Push-Location|sl|chdir|pushd|cd)(?![\w-])(?:\s+-(?:Literal)?Path\b)?", re.IGNORECASE),
+    (re.compile(r"(^|[;|&\n{}(])[ \t]*(?:Set-Location|Push-Location|sl|chdir|pushd|cd)(?![\w-])(?:\s+-(?:Literal)?Path\b)?", re.IGNORECASE),
      r"\1 cd"),
-    (re.compile(r"(^|[;|&\n{(])[ \t]*(?:Pop-Location|popd)(?![\w-])", re.IGNORECASE), r"\1 cd -"),
+    (re.compile(r"(^|[;|&\n{}(])[ \t]*(?:Pop-Location|popd)(?![\w-])", re.IGNORECASE), r"\1 cd -"),
     (re.compile(r"\*(?=>)"), ""),  # *> file, *>&1: every stream
 )
 SCRIPT_BLOCK = {"{": "__script_block_start__", "}": "__script_block_end__"}
 # `Url = ` in @{Url = gh pr create}: what follows the key is a command, as after an assignment. A key that PowerShell
 # evaluates ("$(...)") is not one of these: its own commands stay in the line.
 HASHTABLE_KEY = re.compile(r"""\s*(?:[\w.-]+|'[^'\n]*'|"[^"$\\\n]*")[ \t]*=(?!=)""")
-GIT_WORD = re.compile(r"(?<![\w./\\$@:-])(?:git|gh)(?:\.exe)?(?=[ \t])", re.IGNORECASE)
+# A word that may start a command git or gh runs in, wherever it stands: git, C:/Git/cmd/git.exe, iex, pwsh.
+COMMAND_WORD = re.compile(r"(?<![^\s;|&(){}=,])(?:[^\s'\";|&(){}=,]*/)?(?:git|gh|iex|invoke-expression|pwsh|powershell|cmd)"
+                          r"(?:\.exe)?(?=[ \t])", re.IGNORECASE)
+HIDDEN_COMMANDS: ContextVar[bool] = ContextVar("HIDDEN_COMMANDS", default=False)
 GIT_ARGUMENTS = re.compile(r"(?:^|[/\s&])(?:git|gh)(?:\.exe)?['\"]?\s", re.IGNORECASE)
+
+
+POWERSHELL = re.compile(r"\b(?:pwsh|powershell|iex|invoke-expression|cmd)\b", re.IGNORECASE)
+
+
+def reads_powershell(tool: str, command: str) -> bool:
+    """Whether PowerShell reads the line, or text the line gives to it."""
+    return tool == "PowerShell" or bool(POWERSHELL.search(command))
+
+
+@contextlib.contextmanager
+def hidden_commands():
+    """Inside, a PowerShell line is read with the commands its text patterns do not find (`} return git ...`,
+    `@{"$key" = git ...}`): a git, gh or shell name among the words of a command counts as one more command. The name
+    may also be plain text or an argument, so a gate reads the line as it is first and refuses what either reading
+    refuses."""
+    token = HIDDEN_COMMANDS.set(True)
+    try:
+        yield
+    finally:
+        HIDDEN_COMMANDS.reset(token)
+
+
+def with_hidden_commands(text: str) -> str:
+    """The respelled line, each command followed by those that start among its words."""
+    lines, start, added = [], 0, []  # added: [first position, open brackets, end]
+    for index, char, single, double in ShellCommand.scan(text + "\n"):
+        if single or double:
+            continue
+        for item in added:
+            if item[2] is None and char in ")}" and item[1] == 0:
+                item[2] = index  # the bracket around the command, not one of its own
+            elif item[2] is None:
+                item[1] += (char in "({") - (char in ")}")
+        if char in ";|\n" or char == "&" and text[index - 1:index] != ">":  # `&` of 2>&1 ends no command
+            lines += [text[start:index], *("\n" + text[begin:end or index] for begin, _open, end in added), text[index:index + 1]]
+            start, added = index + 1, []
+        elif COMMAND_WORD.match(text, index) and text[start:index].strip():
+            added.append([index, 0, None])
+    return "".join([*lines, text[start:]])
 
 
 def posix_spelling(tool: str, command: str) -> str:
     """The command of a shell tool as ShellCommand reads it. PowerShell escapes with a backtick, its backslash is a path
     separator, script blocks and hashtable values hold commands of their own, and `(...)` among the arguments is what bash
-    writes `$(...)`. Words of their own mark where a script block starts and ends: its commands may not run.
-    PowerShell has more places for a command than the spellings know (`} return git ...`, `@{"$key" = git ...}`), so the
-    name of git or gh outside quotes starts a command wherever it stands."""
+    writes `$(...)`. Words of their own mark where a script block starts and ends: its commands may not run."""
     if tool != "PowerShell":
         return command
     command = command.replace("\r\n", "\n")
@@ -306,23 +349,8 @@ def posix_spelling(tool: str, command: str) -> str:
             start = index + 1
         elif char == "(" and text[index - 1:index] in (" ", "=") and GIT_ARGUMENTS.search(text[start:index]):
             characters[index] = "$("
-    return with_git_commands("".join(characters))
-
-
-def with_git_commands(text: str) -> str:
-    """The line with each command that starts at the name of git or gh among the words of another one added after that
-    one. The other command stays whole: the name may be its argument (`git push gh main`)."""
-    lines, start, added = [], 0, []
-    for index, char, single, double in ShellCommand.scan(text + "\n"):
-        if single or double:
-            continue
-        # `&` of 2>&1 ends no command.
-        if char in ";|\n()" or char == "&" and text[index - 1:index] != ">":
-            lines += [text[start:index], *("\n" + text[begin:index] for begin in added), text[index:index + 1]]
-            start, added = index + 1, []
-        elif GIT_WORD.match(text, index) and text[start:index].strip():
-            added.append(index)
-    return "".join([*lines, text[start:]])
+    text = "".join(characters)
+    return with_hidden_commands(text) if HIDDEN_COMMANDS.get() else text
 
 
 GIT_OPTIONS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
@@ -734,14 +762,13 @@ class ShellCommand:
             return " ".join(program[1:])
         if name in ("iex", "invoke-expression"):
             body = program[1:]
+            # Behind other parameters (-Verbose, -ErrorAction Stop) the command is one of the words: each is read.
+            texts = [re.sub(r"^-c[a-z]*:", "", word, flags=re.IGNORECASE) for word in body] if HIDDEN_COMMANDS.get() else []
             option = re.fullmatch(r"-c[a-z]*(?::(.*))?", body[0], re.IGNORECASE | re.DOTALL) if body else None
             if option:  # -Command TEXT, -Command:TEXT
                 body = [option.group(1), *body[1:]] if option.group(1) else body[1:]
-            if not body:
-                return None
-            # Behind other parameters (-Verbose, -ErrorAction Stop) the command is one of the words: each is read.
-            texts = [word for word in body if re.search(r"\s", word)] if len(body) > 1 else []
-            return posix_spelling("PowerShell", "\n".join([self._line_of(body), *texts]))
+            texts = [text for text in texts if re.search(r"\s", text) and text != self._line_of(body)]
+            return posix_spelling("PowerShell", "\n".join([self._line_of(body), *texts])) if body else None
         if name in self.WINDOWS_SHELLS:
             options = [word.lower() for word in program]
             position = next((index for index, word in enumerate(options) if word in self.WINDOWS_SHELLS[name]), None)

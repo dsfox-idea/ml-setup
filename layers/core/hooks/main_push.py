@@ -41,7 +41,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ReviewPrompt, ShellCommand, posix_spelling, program_name, run, run_tree  # noqa: E402
+from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ReviewPrompt, ShellCommand, hidden_commands, posix_spelling, program_name, reads_powershell, run, run_tree  # noqa: E402
 from review_evidence import EvidenceError, Repository, gate_dir  # noqa: E402
 from review_gate import DEADLINE, DIRECT_PUSH_TOPIC, PUSH_OPTIONS_WITH_VALUE, UNRESOLVED_PUSH, GhApiCall, ProtectedBranches, command_of, deny, gh_actions, git_arguments, matches_branch, protected_push, push_positional, push_switches, repository_slug, unresolved, within  # noqa: E402
 
@@ -361,27 +361,37 @@ def problems(push: Push, branch: str, protected: ProtectedBranches) -> list[str]
 def decide(payload: dict, protected: ProtectedBranches | None = None) -> dict | None:
     if payload.get("tool_name") not in SHELL_TOOLS:
         return None
-    tool_input = payload.get("tool_input") or {}
-    command = posix_spelling(payload["tool_name"], command_of(tool_input))
+    command = command_of(payload.get("tool_input") or {})
     if not re.search(r"push|\bgh\b", command):
         return None
-    cwd = Path(str(tool_input.get("workdir") or payload.get("cwd") or os.getcwd()))
     try:
-        branches = NotOwned()
-        refused = forbidden(command, cwd, branches)
-        if refused:
-            return deny(refused)
-        branch = main_branch(command, cwd, branches)
-        if not branch:
-            return None
-        push = Push.alone(command, cwd, protected or ProtectedBranches())
-        if push is None or branch == UNRESOLVED_PUSH:
-            found = [tr("push в основную ветку запускай отдельной командой без других программ и лишних параметров: git push или git push origin HEAD:<ветка>")]
-        else:
-            found = problems(push, branch, protected or ProtectedBranches())
+        found = refusals(payload, protected or ProtectedBranches())
+        if found is None and reads_powershell(payload["tool_name"], command):  # no push to main in the line as it is
+            with hidden_commands():
+                found = refusals(payload, protected or ProtectedBranches(), hidden=True)
     except Exception as error:  # noqa: BLE001 - nothing else checks this push
         found = [tr("проверка не удалась: {error}", error=f"{type(error).__name__}: {error}")]
+    if isinstance(found, str):
+        return deny(found)
     return deny(tr("Push в основную ветку остановлен:") + "".join(f"\n- {problem}" for problem in found)) if found else None
+
+
+def refusals(payload: dict, protected: ProtectedBranches, hidden: bool = False) -> str | list[str] | None:
+    """Why the line is refused: a ready answer or the problems of its push to main; None when it has no such push."""
+    tool_input = payload.get("tool_input") or {}
+    command = posix_spelling(payload["tool_name"], command_of(tool_input))
+    cwd = Path(str(tool_input.get("workdir") or payload.get("cwd") or os.getcwd()))
+    branches = NotOwned()
+    refused = forbidden(command, cwd, branches)
+    if refused:
+        return refused
+    branch = main_branch(command, cwd, branches)
+    if not branch:
+        return None
+    push = None if hidden else Push.alone(command, cwd, protected)
+    if push is None or branch == UNRESOLVED_PUSH:
+        return [tr("push в основную ветку запускай отдельной командой без других программ и лишних параметров: git push или git push origin HEAD:<ветка>")]
+    return problems(push, branch, protected)
 
 
 def codex_review(outgoing: Outgoing) -> str:

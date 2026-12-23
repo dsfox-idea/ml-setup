@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import GIT_OPTIONS_WITH_VALUE, SCRIPT_BLOCK, SHELL_TOOLS, GitAdapter, ShellCommand, posix_spelling, program_name, run, windows_drive_path  # noqa: E402
+from review_common import GIT_OPTIONS_WITH_VALUE, SCRIPT_BLOCK, SHELL_TOOLS, GitAdapter, ShellCommand, hidden_commands, posix_spelling, program_name, reads_powershell, run, windows_drive_path  # noqa: E402
 
 DEADLINE = 50  # seconds, inside the hook timeout of layer.json (tests/test_hook_budgets.py); decide_in_time's default
 
@@ -892,9 +892,18 @@ def within(seconds: float, work):
 
 
 def decide(payload: dict, protected=None) -> dict | None:
-    """Only what the line says decides, except a push to the default branch of a repository that may be exempt."""
+    """Only what the line says decides, except a push to the default branch of a repository that may be exempt.
+    A PowerShell line is read twice (hidden_commands): what either reading refuses is refused."""
     if payload.get("tool_name") not in SHELL_TOOLS:
         return None
+    refused = decide_reading(payload, protected)
+    if refused or not reads_powershell(payload["tool_name"], command_of(payload.get("tool_input") or {})):
+        return refused
+    with hidden_commands():
+        return decide_reading(payload, protected)
+
+
+def decide_reading(payload: dict, protected=None) -> dict | None:
     protected = protected or ProtectedBranches()
     tool_input = payload.get("tool_input") or {}
     cwd = Path(str(tool_input.get("workdir") or payload.get("cwd") or os.getcwd()))

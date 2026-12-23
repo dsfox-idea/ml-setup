@@ -142,7 +142,13 @@ class ReviewGateTest(HermeticTest):
                         "Write-Information -Tags git -MessageData @{Url = gh pr create --fill}",
                         "iex -ErrorAction Stop 'git push origin main'", "iex 'if ($a) {return}return gh pr merge 5'",
                         "pwsh -Command 'if ($a) {return}return git push origin main'",
-                        # git and gh as arguments: the command around them stays whole
+                        '@{"$branch" = git push origin main}', '@{"$k" = git reset --hard}',
+                        "iex -ErrorAction Stop -Command:'gh pr merge 5'", "if ($a) {return}return C:\\Git\\cmd\\git.exe push origin main",
+                        "if ($a) {return}return iex 'gh pr merge 5'", "if ($a) { return } $url = pwsh -c 'git push origin main'",
+                        # git and gh as arguments or text: the reading of the line as it is still holds
+                        'git push gh -o $(Get-Date) main', "sudo -u git bash -c 'git push origin main'",
+                        'Write-Host git "$(Get-Date)"; git push origin main; Write-Host git "$(Get-Date)"',
+                        "Write-Host Tip: gh repo create x --source .; git push origin main",
                         "git push git main", "git push gh HEAD:main 2>&1", "git -C gh push origin main",
                         "git push git feature; git push origin main", "$x = (git -C git push origin main)"):
             with self.subTest(command=command):
@@ -154,6 +160,11 @@ class ReviewGateTest(HermeticTest):
                         "iex -Verbose 'git status'", "git push git feature", "git -C gh push origin feature 2>&1 | Out-Null"):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, tool="PowerShell"))
+
+    def test_a_printed_switch_of_the_branch_is_not_relied_on(self):
+        for command in ("Write-Host git switch -c topic; git push origin HEAD", "iex Write-Host 'git switch -c topic'; git push"):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.decide(command, tool="PowerShell", branches=Branches(current="main"))))
 
     def test_a_branch_switched_to_under_a_condition_is_not_relied_on(self):
         on_main = Branches(current="main")
@@ -171,7 +182,8 @@ class ReviewGateTest(HermeticTest):
                 self.assertIsNone(self.decide(command, tool="PowerShell", branches=on_main))
 
     def test_powershell_directory_commands_are_followed(self):
-        for line, expected in (("Push-Location C:/other; try { git push } finally { Pop-Location }", "other"), ("sl C:/other; git push", "other"), ("pushd -Path C:/other; git push", "other"),
+        for line, expected in (("Push-Location C:/other; try { git push } finally { Pop-Location }", "other"), ("if ($v) { 1 } Set-Location C:/other; git push", "$unknown_cd"),
+                               ("sl C:/other; git push", "other"), ("pushd -Path C:/other; git push", "other"),
                                ("Push-Location C:/other; Pop-Location; git push", "$unknown_cd"), ("popd; git push", "$unknown_cd")):
             with self.subTest(line=line):
                 command = review_gate.ShellCommand(review_gate.posix_spelling("PowerShell", line))
