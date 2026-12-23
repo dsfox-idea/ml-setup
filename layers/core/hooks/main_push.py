@@ -3,7 +3,7 @@
 Without arguments it is a PreToolUse hook for Claude Code and Codex. A `git push` to main, master or the remote's
 default branch passes only when:
 - the push stands alone and sends HEAD (the hook sees the repository as it is before the line runs);
-- it goes where the main branch was fetched from: the commits are counted from there;
+- every address it goes to has the main branch where this copy last saw it: the commits are counted from there;
 - the repository is the person's: on github.com, owned by their account or by an organization they administer, or
   exempt in review_gate's terms (`direct_push_repos`, the topic agent-direct-push). Any other takes code through a PR;
 - every commit that goes out changes at most MAX_LINES lines or says why not in a `Large-Commit: <reason>` line;
@@ -68,6 +68,11 @@ class NotOwned(ProtectedBranches):
     def exempt(self, directory: Path, remote_or_url: str) -> bool:
         return False
 
+    def remote_has_branches(self, directory: Path, remote: str) -> bool:
+        """Only a first push is free, so the addresses that get it are asked: the fetched one may be another."""
+        listed = self._git(directory, ["remote", "get-url", "--push", "--all", remote])
+        return not listed or any(self.url_has_branches(directory, url) for url in listed.splitlines())
+
 
 @dataclass
 class Commit:
@@ -85,7 +90,8 @@ class Outgoing:
         self.repository = Repository(directory)
         self.root = self.repository.root
         self.base = f"refs/remotes/{remote}/{branch}"
-        if self._git("rev-parse", "--verify", "--quiet", self.base + "^{commit}").returncode != 0:
+        self.fetched = self._git("rev-parse", "--verify", "--quiet", self.base + "^{commit}").stdout.strip()
+        if not self.fetched:
             raise EvidenceError(tr("ветка {branch} с {remote} не скачана: сначала git fetch {remote}", branch=branch, remote=remote))
 
     @classmethod
@@ -151,23 +157,27 @@ class ReviewRecord:
 
 
 class Ownership:
-    """Whether every repository a remote pushes to is the person's."""
+    """The repositories a remote pushes to: whether all are the person's, and what their branch is at."""
 
     def __init__(self, protected: ProtectedBranches):
         self.protected = protected
 
     @staticmethod
-    def _urls(directory: Path, remote: str, *options: str) -> list[str]:
-        listed = run(["git", "remote", "get-url", *options, "--all", remote], directory, 20)
+    def _urls(directory: Path, remote: str) -> list[str]:
+        listed = run(["git", "remote", "get-url", "--push", "--all", remote], directory, 20)
         return listed.stdout.splitlines() if listed.returncode == 0 else []
 
-    def elsewhere(self, directory: Path, remote: str) -> list[str]:
-        """The addresses a push goes to that are not the repository the remote is fetched from."""
-        def repository(url: str) -> tuple:
-            slug = repository_slug(url)
-            return (slug.lower(), self.protected.on_github(url)) if slug else (url, False)
-        fetched = {repository(url) for url in self._urls(directory, remote)[:1]}
-        return [url for url in self._urls(directory, remote, "--push") if repository(url) not in fetched]
+    def _published(self, directory: Path, url: str, branch: str) -> str:
+        """The commit the branch is at there, "" when there is no such branch."""
+        result = run(["git", "ls-remote", "--", url, f"refs/heads/{branch}"], directory, 20,
+                     env={**os.environ, "GIT_ALLOW_PROTOCOL": self.protected.allowed_protocols()})
+        if result.returncode != 0:
+            raise EvidenceError(tr("git ls-remote не ответил, где сейчас {branch}", branch=branch))  # its error may show the address with a token
+        return result.stdout.partition("\t")[0]
+
+    def at(self, commit: str, directory: Path, remote: str, branch: str) -> bool:
+        """Whether the branch is at this commit at every address of the push."""
+        return all(self._published(directory, url, branch) == commit for url in self._urls(directory, remote))
 
     @staticmethod
     def _ask(path: str, field: str) -> str | None:
@@ -188,7 +198,7 @@ class Ownership:
         return self._ask(f"user/memberships/orgs/{owner}", '.state + " " + .role') == "active admin"
 
     def personal(self, directory: Path, remote: str) -> bool:
-        urls = self._urls(directory, remote, "--push")
+        urls = self._urls(directory, remote)
         if not urls:
             return False
         slugs = [repository_slug(url) for url in urls]
@@ -210,9 +220,10 @@ class Push:
     def alone(cls, command: str, cwd: Path, protected: ProtectedBranches) -> "Push | None":
         """The push of the line when nothing but `cd` runs before it, only readers of its output after it, and it
         plainly sends one ref; None otherwise. A program before it may make a commit this check does not see."""
-        programs = ShellCommand(command).programs(cwd)
+        line = ShellCommand(command)
+        programs = line.programs(cwd)
         names = [program_name(words[0]) for words, _directory in programs]
-        if names.count("git") != 1 or re.search(r"\bGIT_\w+=|\$\(|`", command):
+        if names.count("git") != 1 or line.substitutions() or re.search(r"\bGIT_\w+=", command):
             return None
         position = names.index("git")
         if set(names[:position]) - {"cd"} or set(names[position + 1:]) - READERS:
@@ -251,7 +262,8 @@ def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | No
         unknown = [word for word in switches if word.startswith("--") and "=" not in word and word not in PUSH_OPTIONS | OTHER_OPTIONS]
         if unknown:
             return tr("Push остановлен: параметр {option} проверке неизвестен. Напиши его полностью или убери.", option=unknown[0])
-        remote, *refs = push_positional(arguments) or [""]
+        remote, *refs = push_positional(arguments) or [protected.push_remote(directory, protected.current(directory)) or ""]
+        refs = refs or protected._config(directory, f"remote.{remote}.push", "--get-all")
         if any(word.startswith("--forc") or re.match(r"-[a-z]*f", word) for word in switches) or any(ref.startswith("+") for ref in refs):
             return tr("Push остановлен: принудительная отправка переписывает историю, ее делает только человек.")
         # Nothing is written, so protected_push does not see it.
@@ -275,10 +287,9 @@ def problems(push: Push, branch: str, protected: ProtectedBranches) -> list[str]
     outgoing = Outgoing(push.directory, push.remote, branch)
     if not outgoing.sends_head(push.source):
         return [tr("push отправляет не текущий HEAD, а проверяется он: переключись на ветку {source}", source=push.source)]
-    elsewhere = Ownership(protected).elsewhere(push.directory, push.remote)
-    if elsewhere:
-        return [tr("{remote} отправляет не туда, откуда скачан ({urls}): каких коммитов там нет, неизвестно. Отправь через PR",
-                   remote=push.remote, urls=", ".join(elsewhere))]
+    if not Ownership(protected).at(outgoing.fetched, push.directory, push.remote, branch):
+        return [tr("{branch} там, куда уходит push, стоит не на том коммите, что {target} здесь: сделай git fetch {remote}, а если {remote} отправляет в другой репозиторий, публикуй через PR",
+                   branch=branch, target=outgoing.target, remote=push.remote)]
     commits = outgoing.commits()
     if not commits:
         return []
@@ -303,7 +314,7 @@ def decide(payload: dict, protected: ProtectedBranches | None = None) -> dict | 
         return None
     tool_input = payload.get("tool_input") or {}
     command = posix_spelling(payload["tool_name"], command_of(tool_input))
-    if "push" not in command and "api" not in command:
+    if not re.search(r"push|\bgh\b", command):
         return None
     cwd = Path(str(tool_input.get("workdir") or payload.get("cwd") or os.getcwd()))
     try:

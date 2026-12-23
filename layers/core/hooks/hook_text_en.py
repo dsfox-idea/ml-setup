@@ -312,8 +312,10 @@ ENGLISH = {
         "the push does not send the current HEAD, which is what gets checked: switch to the branch {source}",
     "репозиторий не личный: код попадает в {branch} через рабочую ветку и PR, как в режиме native":
         "the repository is not the person's own: code reaches {branch} through a working branch and a PR, as in the native mode",
-    "{remote} отправляет не туда, откуда скачан ({urls}): каких коммитов там нет, неизвестно. Отправь через PR":
-        "{remote} pushes to another place than it is fetched from ({urls}): which commits are missing there is unknown. Publish through a PR",
+    "{branch} там, куда уходит push, стоит не на том коммите, что {target} здесь: сделай git fetch {remote}, а если {remote} отправляет в другой репозиторий, публикуй через PR":
+        "{branch} where the push goes is not at the commit {target} is at here: run git fetch {remote}, and if {remote} pushes to another repository, publish through a PR",
+    "git ls-remote не ответил, где сейчас {branch}":
+        "git ls-remote did not say where {branch} is now",
     "Запись кода или веток через `gh api` остановлена: код попадает в репозиторий через git push.":
         "Writing code or branches through `gh api` stopped: code reaches the repository through git push.",
     "Push остановлен: принудительная отправка переписывает историю, ее делает только человек.":

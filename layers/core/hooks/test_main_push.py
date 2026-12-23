@@ -38,8 +38,13 @@ class MainPushBase(HermeticTest):
         self.git("config", "branch.main.remote", "origin")
         self.git("config", "branch.main.merge", "refs/heads/main")
         self.pushed()
-        # The network: the remote has branches, and GitHub names me as the account.
+        self.network()
+
+    def network(self) -> None:
+        """Every address has the main branch where this copy last saw it, and GitHub names me as the account."""
         self.enterContext(mock.patch.object(main_push.NotOwned, "remote_has_branches", lambda *_: True))
+        self.enterContext(mock.patch.object(main_push.Ownership, "_published", lambda _self, _directory, _url, branch:
+                                            self.git("rev-parse", f"origin/{branch}")))
         self.answers = {"user": "me", "repos/me/repo": "me"}
         self.enterContext(mock.patch.object(main_push.Ownership, "_ask", staticmethod(self.github)))
         self.enterContext(mock.patch.object(main_push.ProtectedBranches, "exempt", lambda *_: False))
@@ -150,13 +155,25 @@ class PushTest(MainPushBase):
                 self.assertTrue(self.refusal(command))
         self.assertEqual(self.refusal("git push --follow-tags origin feature"), "")
 
+    def test_a_forced_push_by_the_settings_is_seen(self):
+        self.git("switch", "-q", "-c", "feature")
+        self.git("config", "remote.origin.push", "+refs/heads/feature:refs/heads/feature")
+        for command in ("git push", "git push origin"):
+            with self.subTest(command=command):
+                self.assertIn("принудительная", self.refusal(command))
+        self.assertEqual(self.refusal("git push origin feature"), "")
+        self.git("config", "remote.origin.push", "refs/heads/feature:refs/heads/feature")
+        self.assertEqual(self.refusal(), "")
+
     def test_writing_through_the_api_is_no_way_around_the_push(self):
         for command in ("gh api -X PUT repos/me/repo/contents/f -f branch=main -f content=eA== -f message=m",
                         "gh api -X PATCH repos/me/repo/git/refs/heads/main -f sha=1"):
             with self.subTest(command=command):
                 self.assertIn("gh api", self.refusal(command))
         self.assertTrue(self.refusal('gh api -X PUT "$path"'))
-        self.assertIn("agent-direct-push", self.refusal("gh repo edit --add-topic agent-direct-push"))
+        for command in ("gh repo edit --add-topic agent-direct-push", 'gh repo edit --add-topic "$TOPIC"', 'gh repo "$ACTION" me/repo x'):
+            with self.subTest(command=command):
+                self.assertIn("agent-direct-push", self.refusal(command))
         for command in ("gh api repos/me/repo/contents/f", "gh issue create --title x", "gh pr merge 5 --squash"):
             with self.subTest(command=command):
                 self.assertEqual(self.refusal(command), "")
@@ -225,13 +242,6 @@ class PushTest(MainPushBase):
                 self.assertTrue(self.refusal(command))
         self.assertEqual(self.refusal("git push --dry-run origin main"), "")
 
-    def test_a_push_address_other_than_the_fetched_one_is_stopped(self):
-        """The commits are counted from what was fetched: another repository may lack more of them."""
-        self.git("remote", "set-url", "--push", "origin", "https://github.com/me/fork.git")
-        self.assertIn("me/fork", self.refusal())
-        self.git("remote", "set-url", "--push", "origin", "git@github.com:me/repo.git")
-        self.assertEqual(self.refusal(), "")
-
     def test_an_unfetched_main_branch_is_a_refusal(self):
         self.commit("change", {"a.py": "x = 1\n"})
         self.git("update-ref", "-d", "refs/remotes/origin/main")
@@ -270,7 +280,7 @@ class OwnershipTest(MainPushBase):
     def test_every_push_url_counts(self):
         self.git("remote", "set-url", "--add", "--push", "origin", self.URL)
         self.git("remote", "set-url", "--add", "--push", "origin", "https://github.com/them/repo.git")
-        self.assertIn("them/repo", self.refusal())
+        self.assertIn("PR", self.refusal())
 
     def test_a_repository_the_person_listed_is_theirs(self):
         self.git("remote", "set-url", "origin", "https://gitlab.com/team/repo.git")
@@ -287,6 +297,51 @@ class OwnershipTest(MainPushBase):
     def test_no_answer_of_github_is_a_refusal(self):
         self.answers["repos/me/repo"] = EvidenceError("no network")
         self.assertIn("no network", self.refusal())
+
+
+class DestinationTest(MainPushBase):
+    """The commits are counted from what this copy fetched: the addresses of the push may lack more of them."""
+
+    def network(self) -> None:
+        """Real repositories on this disk, all of them the person's."""
+        self.enterContext(mock.patch.object(main_push.Ownership, "personal", lambda *_: True))
+        self.server, self.other = self.bare("server"), self.bare("other")
+        self.git("remote", "set-url", "origin", self.server)
+        self.git("push", "-q", self.server, "main")
+
+    def bare(self, name: str) -> str:
+        path = (self.test_home / f"{name}.git").as_posix()
+        self.git("init", "-q", "--bare", "-b", "main", path)
+        return path
+
+    def test_a_branch_moved_since_the_fetch_is_stopped(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.git("push", "-q", "origin", "main")
+        self.assertEqual(self.refusal(), "", "nothing to send")
+        self.git("-C", self.server, "update-ref", "refs/heads/main", "main~1")
+        self.assertIn("git fetch origin", self.refusal())
+
+    def test_every_address_of_the_push_is_asked(self):
+        self.git("push", "-q", self.other, "main")
+        self.git("remote", "set-url", "--add", "--push", "origin", self.server)
+        self.git("remote", "set-url", "--add", "--push", "origin", self.other)
+        self.assertEqual(self.refusal(), "")
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.git("push", "-q", self.server, "main")
+        self.pushed()
+        self.assertIn("git fetch origin", self.refusal(), "the other one lacks the commit")
+
+    def test_an_empty_fetched_repository_frees_no_push_to_another(self):
+        self.git("push", "-q", self.other, "main")
+        self.git("remote", "set-url", "origin", self.bare("empty"))
+        self.assertEqual(self.refusal(), "", "the first push")
+        self.git("remote", "set-url", "--push", "origin", self.other)
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.assertIn("main_push.py review", self.refusal())
+
+    def test_an_address_that_does_not_answer_is_a_refusal(self):
+        self.git("remote", "set-url", "origin", (self.test_home / "gone.git").as_posix())
+        self.assertIn("ls-remote", self.refusal())
 
 
 class GitHubAnswerTest(HermeticTest):
