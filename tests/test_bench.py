@@ -434,15 +434,18 @@ class RunnerTest(HermeticTest):
 
     def test_an_interrupted_program_is_killed_with_its_children(self):
         started = []
+        child = "import pathlib, time; time.sleep(1); pathlib.Path('finished').touch()"
+        parent = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}])"
 
         class Interrupted(subprocess.Popen):
             def wait(self, timeout=None):
                 if not started:
                     started.append(self)
+                    time.sleep(0.5)  # the child is running by now
                     raise KeyboardInterrupt
                 return super().wait(timeout)
         with mock.patch.object(bench.subprocess, "Popen", Interrupted), self.assertRaises(KeyboardInterrupt):
-            bench.run_status(["sh", "-c", "(sleep 1 && touch finished) & wait"], self.top, 60)
+            bench.run_status([sys.executable, "-c", parent], self.top, 60)
         time.sleep(1.5)
         self.assertFalse((self.top / "finished").exists())
         self.assertIsNotNone(started[0].returncode)
@@ -455,11 +458,12 @@ class RunnerTest(HermeticTest):
                 if timeout is not None:
                     raise KeyboardInterrupt
                 return self.returncode
+        ends = [sys.executable, "-c", ""]
         with mock.patch.object(bench.subprocess, "Popen", Ended), self.assertRaises(KeyboardInterrupt):
-            bench.run_status(["true"], self.top, 60)
+            bench.run_status(ends, self.top, 60)
         with mock.patch.object(bench.subprocess, "Popen", Ended), self.assertRaises(KeyboardInterrupt), \
-                mock.patch.object(bench.os, "killpg", side_effect=PermissionError):
-            bench.run_status(["true"], self.top, 60)
+                mock.patch.object(bench.os, "killpg", side_effect=PermissionError, create=True):
+            bench.run_status(ends, self.top, 60)
 
     def test_a_new_file_before_the_approval_is_a_change(self):
         def first(root):

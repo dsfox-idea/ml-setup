@@ -74,7 +74,9 @@ class CommandRunner:
             else:
                 returncode, output = self._quiet(argv, cwd, env, timeout, shown)
         except (OSError, subprocess.SubprocessError) as error:
-            raise CommandError(f"{shown}: {error}", shown, str(error)) from error
+            # Windows does not say which program it did not find.
+            named = not isinstance(error, OSError) or argv[0] in str(error)
+            raise CommandError(f"{shown}: {error}", shown, str(error) if named else f"{argv[0]}: {error}") from error
         if not secret_output:
             log.debug("output of %s:\n%s", shown, output[-4000:])
         if returncode not in ok:
