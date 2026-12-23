@@ -13,6 +13,8 @@ log = logging.getLogger("ml_setup")
 MISSING = object()
 # The home folder as a shell expands it at the start of a word: ~/, $HOME/, ${HOME}/, the last two in double quotes too.
 HOME = re.compile(r'''(?<!\S)(?:~|"?\$(?:HOME|\{HOME\})"?)(?=/)''')
+# Before a script: a joined command, a module or another script that is given this one. The person's own part.
+OWN_PART = re.compile(r"""&&|[|;]|(?<!/)\n|\s-m\s|\.(?:py|sh|js|ts|rb|ps1|cmd|bat)["']?\s""")
 
 
 class JsonDocument:
@@ -55,10 +57,12 @@ class HookEntry:
 
 def runs_script(hook: dict, scripts: list[str], home: Path) -> bool:
     """Whether the hook's command ends with one of these scripts, whatever the interpreter and however its path to
-    the home folder is written."""
+    the home folder is written. One that does more (`guard.sh && python3 <script>`) or gives the script to another
+    (`guard.py --protect <script>`) is the person's own."""
     command = str(hook.get("command", "")).replace("\\", "/").rstrip().rstrip("\"'")
     command = HOME.sub(lambda _match: home.as_posix(), command)
-    return any(command.endswith(script) for script in scripts)
+    script = next((script for script in scripts if command.endswith(script)), None)
+    return script is not None and not OWN_PART.search(command[:-len(script)])
 
 
 class HookTable:

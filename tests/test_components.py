@@ -59,6 +59,28 @@ class CommandRunnerTest(HermeticTest):
         lines = "".join(call.args[0] for call in stderr.write.call_args_list)
         self.assertIn("еще идет:", lines)
 
+    def test_a_hung_command_with_a_secret_output_does_not_show_it(self):
+        code = "import time; print('hunter2', flush=True); time.sleep(30)"
+        with self.assertLogs("ml_setup", "DEBUG") as logged, self.assertRaisesRegex(CommandError, "не ответила за 1 с") as caught:
+            CommandRunner().run([sys.executable, "-I", self.script(code)], timeout=1, secret_output=True)
+        self.assertNotIn("hunter2", f"{caught.exception} {caught.exception.reason} {logged.output}")
+
+    def script(self, code: str) -> str:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / "program.py"
+        path.write_text(code, encoding="utf-8")
+        return str(path)
+
+    @unittest.skipIf(os.name == "nt", "Windows gives no output with the timeout")
+    def test_what_a_hung_command_printed_is_kept_when_a_child_holds_the_pipe(self):
+        child = "import time; time.sleep(8)"
+        code = ("import subprocess, sys, time; print('first line', flush=True); "
+                f"subprocess.Popen([sys.executable, '-c', {child!r}], start_new_session=True); time.sleep(30)")
+        with self.assertRaises(CommandError) as caught:
+            CommandRunner().run([sys.executable, "-I", self.script(code)], timeout=1)
+        self.assertIn("first line", caught.exception.reason)
+
     def test_a_failing_command_says_its_exit_code_and_output(self):
         with self.assertRaisesRegex(CommandError, "завершилась с кодом 3: boom"):
             CommandRunner().run(self.python("import sys; print('boom'); sys.exit(3)"), timeout=20)
