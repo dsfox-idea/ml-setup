@@ -197,7 +197,7 @@ class Installer:
         questions; without one an optional step that fails is skipped, a required one stops the setup, and no
         sign-in starts unasked. `between(results)` runs after the main part, before the sign-ins (the report of
         the main part). `package`: package_digest from when the layers were read, "" when it had changed by then."""
-        package = package_digest(stack) if package is None else package
+        self._package = package_digest(stack) if package is None else package
         self._renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
         self._ask = ask
         if not self.runner.dry_run:
@@ -221,8 +221,8 @@ class Installer:
         if not self.runner.dry_run:
             # The steps read their files at different times, and a sign-in waits for the person: a package updated
             # meanwhile is not the one these files came from.
-            if package_digest(stack) == package:
-                self.ledger.package = package
+            if package_digest(stack) == self._package:
+                self.ledger.package = self._package
             else:
                 self.warnings.append(tr("Пакет сетапа обновился во время установки, файлы могли остаться от прежней версии: "
                                         "запусти setup снова. До этого mode режим не переключит"))
@@ -395,6 +395,15 @@ class Installer:
 
     def _step_layer_commands(self, profile: Profile, stack: LayerStack) -> StepResult:
         """Each layer's commands in order; all run even when one fails, and the failures fail the step."""
+        before, setup = package_digest(stack), package_digest()
+        try:
+            return self._run_layer_commands(profile, stack)
+        finally:
+            # A command may write into its layer's folder: that is this install at work, not an update.
+            if before == self._package and package_digest() == setup:
+                self._package = package_digest(stack)
+
+    def _run_layer_commands(self, profile: Profile, stack: LayerStack) -> StepResult:
         done, failures = [], []
         # A retry runs every command again: what the attempt before said no longer holds.
         self.warnings = [warning for warning in self.warnings if warning not in self._command_failures]

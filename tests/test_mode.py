@@ -29,6 +29,7 @@ from ml_setup.layers import Layer, LayerError, LayerStack  # noqa: E402
 from ml_setup.ledger import Journal, Ledger  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
+from ml_setup.runner import CommandError  # noqa: E402
 from ml_setup.steps import SetupStopped  # noqa: E402
 
 NATIVE_SETTINGS = json.loads((REPOSITORY / "native" / "settings.json").read_text(encoding="utf-8"))
@@ -1226,6 +1227,34 @@ class ModeCommandTest(InstallerBase):
         self.assertEqual(self.install_with_an_update(""), 0)
         self.assertTrue(self.ledger_now().package)
         self.assertNotIn("Пакет сетапа обновился", self.shown)
+
+    def test_a_layer_whose_command_writes_into_its_own_folder_is_no_update(self):
+        layer = self.home / "work-layer"
+        layer.mkdir()
+        (layer / "layer.json").write_text(json.dumps({"name": "work", "commands": [{"title": "Tool", "run": ["tool", "{{layer}}"]}]}))
+        profile = dataclasses.replace(self.profile(["claude"], workplace=False), layers=[str(layer)])
+        real, digest, updated = self.runner.run, installer.package_digest, []
+
+        def run(argv, **options):
+            if argv[0] != "tool":
+                return real(argv, **options)
+            (layer / "stamp").write_text(f"{len(list(layer.iterdir()))} {updated}")
+            if "fails" in updated:
+                raise CommandError("tool: simulated failure")
+            return ""
+
+        def package_digest(stack=None):  # the package itself changes while the command runs, or it does not
+            return digest(stack) + ("new" if "package" in updated and (layer / "stamp").exists() else "")
+
+        with mock.patch.object(self.runner, "run", run), mock.patch.object(installer, "package_digest", package_digest):
+            for case in ("", "fails", "package"):
+                with self.subTest(case):
+                    (layer / "stamp").unlink(missing_ok=True)
+                    updated[:] = [case]
+                    self.setup(profile)
+                    self.assertEqual(bool(self.ledger.package), case != "package")
+                    if case == "":
+                        self.assertEqual(self.mode("native"), 0)
 
     def test_an_install_that_stopped_leaves_no_package_to_switch_from(self):
         self.setup(self.profile(["claude"], workplace=False))
