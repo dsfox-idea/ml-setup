@@ -110,6 +110,13 @@ class PushTest(MainPushBase):
         self.git("remote", "add", "gh", self.git("remote", "get-url", "origin"))
         self.assertNotIn("отдельной командой", self.refusal("git push gh main", tool="PowerShell"))
 
+    def test_a_command_with_a_nul_byte_is_stopped(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.reviewed()
+        for command in ("git push origin main\0", "git pu\0sh origin main", "git status\0; git push", "cd /tmp/\ud800; git push"):
+            with self.subTest(command=command):
+                self.assertIn("NUL", self.refusal(command))
+
     def test_without_a_review_it_is_stopped(self):
         self.commit("change", {"a.py": "x = 1\n"})
         self.assertIn("main_push.py review", self.refusal())

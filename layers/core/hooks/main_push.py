@@ -43,7 +43,7 @@ from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
 from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ReviewPrompt, ShellCommand, hidden_commands, posix_spelling, program_name, reads_powershell, run, run_tree  # noqa: E402
 from review_evidence import EvidenceError, Repository, gate_dir  # noqa: E402
-from review_gate import DEADLINE, DIRECT_PUSH_TOPIC, PUSH_OPTIONS_WITH_VALUE, UNRESOLVED_PUSH, GhApiCall, ProtectedBranches, command_of, deny, gh_actions, git_arguments, matches_branch, protected_push, push_positional, push_switches, repository_slug, unresolved, within  # noqa: E402
+from review_gate import DEADLINE, DIRECT_PUSH_TOPIC, PUSH_OPTIONS_WITH_VALUE, UNREADABLE, UNRESOLVED_PUSH, GhApiCall, ProtectedBranches, command_of, deny, gh_actions, git_arguments, matches_branch, protected_push, push_positional, push_switches, repository_slug, unreadable, unresolved, within  # noqa: E402
 
 MAX_LINES = 500  # added and removed in one commit, all files together
 REASON = re.compile(r"^Large-Commit:[ \t]*\S", re.MULTILINE)
@@ -361,6 +361,8 @@ def problems(push: Push, branch: str, protected: ProtectedBranches) -> list[str]
 def decide(payload: dict, protected: ProtectedBranches | None = None) -> dict | None:
     if payload.get("tool_name") not in SHELL_TOOLS:
         return None
+    if unreadable(command_of(payload.get("tool_input") or {})):
+        return deny(tr(UNREADABLE))
     command = command_of(payload.get("tool_input") or {})
     if not re.search(r"push|\bgh\b", command):
         return None

@@ -301,6 +301,14 @@ class InPlaceTest(OnRequestTest):
                     self.assertEqual(self.review("42")[0], 1)
                 self.assertEqual(self.adapter.calls, [("checkout", "42"), ("restore", "saved-branch")])
 
+    def test_a_copy_that_was_not_restored_is_a_failure_that_names_what_it_was_on(self):
+        failure = RuntimeError("git checkout saved-branch failed (1): local changes")
+        with mock.patch.object(self.adapter, "pr_restore", side_effect=failure):
+            code, _, err = self.review("42")
+        self.assertEqual(code, 1)
+        self.assertIn("it was on saved-branch", err)
+        self.assertIn("git checkout saved-branch failed", err)
+
     def test_an_interrupted_checkout_is_restored(self):
         def interrupted():
             raise KeyboardInterrupt

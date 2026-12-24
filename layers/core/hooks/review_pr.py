@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from review_common import DESCRIPTION_CHARS, GitAdapter, LimitReached, PatchSet, PrSource, ReviewSandbox, run  # noqa: E402
+from review_common import DESCRIPTION_CHARS, GitAdapter, LimitReached, PatchSet, PrSource, ReviewSandbox, forget_git_context, run  # noqa: E402
 from review_evidence import (  # noqa: E402
     REVIEW_SECONDS, SPLIT_LINES, EvidenceError, Repository, ReviewerChoice, gate_dir, log, show_findings,
 )
@@ -74,14 +74,21 @@ class OnRequestReview:
         try:
             log(f"review-pr {label}: checking out in place, restore {saved}")
             self.adapter.pr_checkout(self.root, number)
-            return self._review(label, text, patches, "HEAD")
+            code = self._review(label, text, patches, "HEAD")
         finally:
-            try:
-                self.adapter.pr_restore(self.root, saved)
-                log(f"review-pr {label}: restored {saved}")
-            except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-                log(f"review-pr {label}: restore of {saved} failed: {error}")
-                print(f"! the working copy is still on {label}; bring it back by hand ({error})", file=sys.stderr)
+            restored = self._restore(label, saved)
+        return code if restored else 1
+
+    def _restore(self, label: str, saved: str) -> bool:
+        try:
+            self.adapter.pr_restore(self.root, saved)
+            log(f"review-pr {label}: restored {saved}")
+            return True
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            log(f"review-pr {label}: restore of {saved} failed: {error}")
+            print(f"! the working copy {self.root} is still on {label}; before the review it was on {saved}, bring it back "
+                  f"by hand: {error}", file=sys.stderr)
+            return False
 
     def _branch(self) -> PrSource:
         """The diff, the messages and the reviewed tree are of one commit: HEAD is read once and checked after."""
@@ -172,6 +179,7 @@ def main(arguments: list[str]) -> int:
     parser.add_argument("--repo", default=os.getcwd(), help="a folder of the working copy (default: the current one)")
     parser.add_argument("--requirements", type=Path, help="a file to use instead of the PR description")
     options = parser.parse_args(arguments)
+    forget_git_context()
     try:
         requirements = options.requirements.expanduser().resolve() if options.requirements else None
         if requirements and (not requirements.is_file() or requirements.stat().st_size == 0):
