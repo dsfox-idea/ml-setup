@@ -140,6 +140,15 @@ class PublicationChecksTest(PrePushFixture):
                 self.assertEqual(self.push(refs=refs).returncode, 0)
                 self.assertEqual(len(self.suite_runs()), 2)
 
+    def test_a_source_with_spaces_is_no_deletion(self):
+        """git gives the source as it was typed: `HEAD^{/Fix 0 bugs}`."""
+        sent = f"HEAD^{{/Fix 0 bugs}} {self.head} refs/heads/feature {'0' * 40}\n"
+        self.assertEqual(self.push(refs=sent, fail=True).returncode, 1)
+        self.assertEqual(len(self.suite_runs()), 1)
+        tag = f"HEAD^{{/Fix 0 bugs}} {self.head} refs/tags/v9.9.9 {'0' * 40}\n"
+        self.assertIn("no passing Windows run", self.push(refs=tag).stderr)
+        self.assertEqual(self.push(refs=f"(delete) {'0' * 40}\n").returncode, 1, "a line it cannot read")
+
     def test_a_failing_suite_refuses_the_push(self):
         result = self.push(fail=True)
         self.assertEqual(result.returncode, 1)

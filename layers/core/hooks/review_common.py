@@ -247,6 +247,13 @@ def run(args: list[str], cwd: Path, timeout: int = 300, env: dict[str, str] | No
     return subprocess.CompletedProcess(args, result.returncode, decoded(result.stdout), decoded(result.stderr))
 
 
+def forget_git_context() -> None:
+    """git names its repository to what it starts (`rebase --exec`, an alias, a hook in a linked worktree), and every git
+    command in a throwaway copy would then work on that repository instead: its HEAD and its index. The folder decides."""
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_PREFIX"):
+        os.environ.pop(name, None)
+
+
 def decoded(output: bytes) -> str:
     text = output.decode("utf-8", errors="replace")
     return text.replace("\r\n", "\n") if os.name == "nt" else text  # programs on Windows end their lines with CRLF

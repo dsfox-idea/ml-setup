@@ -323,8 +323,10 @@ ENGLISH = {
         "working branch and a PR.",
     "Команда остановлена: гейт публикации не проверил ее за {deadline} с. Повтори команду.":
         "Command stopped: the publication gate did not check it within {deadline} s. Repeat the command.",
-    "Команда с байтом NUL заблокирована: гейт не может ее прочитать. Убери этот байт и повтори.":
-        "A command with a NUL byte is refused: the gate cannot read it. Remove the byte and repeat.",
+    "Команда с байтом NUL или половиной суррогатной пары заблокирована: гейт не может ее прочитать. Убери этот символ и повтори.":
+        "A command with a NUL byte or half of a surrogate pair is refused: the gate cannot read it. Remove the character and repeat.",
+    "после круга {round} менялись тесты, их никто не читал: запусти review еще раз":
+        "tests changed after round {round} and nobody read them: run review again",
     # main_push
     "ветка {branch} с {remote} не скачана: сначала git fetch {remote}":
         "the branch {branch} of {remote} is not fetched: run git fetch {remote} first",

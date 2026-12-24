@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from review_common import DESCRIPTION_CHARS, GitAdapter, LimitReached, PatchSet, PrSource, ReviewSandbox, run  # noqa: E402
+from review_common import DESCRIPTION_CHARS, GitAdapter, LimitReached, PatchSet, PrSource, ReviewSandbox, forget_git_context, run  # noqa: E402
 from review_evidence import (  # noqa: E402
     REVIEW_SECONDS, SPLIT_LINES, EvidenceError, Repository, ReviewerChoice, gate_dir, log, show_findings,
 )
@@ -179,6 +179,7 @@ def main(arguments: list[str]) -> int:
     parser.add_argument("--repo", default=os.getcwd(), help="a folder of the working copy (default: the current one)")
     parser.add_argument("--requirements", type=Path, help="a file to use instead of the PR description")
     options = parser.parse_args(arguments)
+    forget_git_context()
     try:
         requirements = options.requirements.expanduser().resolve() if options.requirements else None
         if requirements and (not requirements.is_file() or requirements.stat().st_size == 0):

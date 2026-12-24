@@ -43,7 +43,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import shutil  # noqa: E402
 
 from review_common import (  # noqa: E402
-    BLOCKING, DESCRIPTION_CHARS, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, LimitReached, PatchSet, Publication, PullRequestSource, ShellCommand,
+    BLOCKING, DESCRIPTION_CHARS, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, LimitReached, PatchSet, Publication, PullRequestSource, ShellCommand, forget_git_context,
     ReviewPrompt, ReviewSandbox, SandboxSupport, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
 from hook_text import tr  # noqa: E402
@@ -308,6 +308,12 @@ class BaseRun:
         return (tr("тесты `{command}` проходят и на базе {base}: они не проверяют изменение. Добавь тест, который падает на "
                    "старом коде, или, если поведение не меняется, запусти test --no-behavior-change '<почему>' -- <раннер>",
                    command=" ".join(receipt["command"]), base=base_run["base"][:10]))
+
+
+def unread_tests(receipt: dict) -> bool:
+    """A receipt that a commit of tests alone took over (`read`: what its round read) while P0-P1 held it. Once they are
+    disputed, nothing else would show those tests to a reviewer. After the last round they need none."""
+    return bool(receipt.get("read")) and receipt.get("round", 1) < MAX_ROUNDS and not EvidenceCommands._open(receipt)
 
 
 def show_findings(warnings: list[str], findings: list[dict]) -> None:
@@ -575,6 +581,9 @@ class Evidence:
         if receipt.get("truncated"):
             verdict.warnings.append(tr("дифф длиннее {limit} символов: ревьюер видел только его начало ({files} файлов в диффе)",
                                        limit=MAX_PATCH_CHARS, files=len(receipt["files"])))
+        if unread_tests(receipt):
+            verdict.problems.append(tr("после круга {round} менялись тесты, их никто не читал: запусти review еще раз",
+                                       round=receipt.get("round", 1)))
         findings = receipt["findings"]
         disputes = receipt.get("disputes", {})
         open_blocking = [index for index, item in enumerate(findings, 1) if blocks(item) and str(index) not in disputes]
@@ -693,28 +702,27 @@ class EvidenceCommands:
             raise EvidenceError(tr("дифф {size} строк кода (больше {split_lines}): раздели PR по темам, ревью меньшего диффа "
                                    "сходится за 1-2 круга; если разделить нельзя, запусти publish --large-diff '<почему>'",
                                    size=size, split_lines=SPLIT_LINES))
-        known = self.store.review_by_digest(patches.digest())
         key, identity = self._rounds_key(base), self.repository.rounds_key(base)
+        # A detached HEAD has no name to share: its earlier rounds are found by its history (_recorded).
+        branches = [name for name in (self.repository.branch_key(),) if name]
+        digest, known, foreign = self._recorded(patches, key, branches)
+        branches = [*dict.fromkeys([*(known or {}).get("branches", []), *branches])]
         previous, earlier = self._previous_round(key, head)
-        moved = bool(previous) and previous.get("identity", identity) != identity
+        rebased = bool(previous) and previous.get("identity", identity) != identity
+        moved = rebased or bool(previous) and previous["lost"]  # the next round reads the whole diff
         # The same digest can hide a merge of the base, which leaves the diff as it was, and a change of documents, which
         # the digest leaves out: the next round below runs the proofs again and reads what changed. Of the documents only
         # those a P0-P1 is about count: any other edit would spend the round that holds an open one.
-        reread = bool(previous) and earlier["digest"] == patches.digest() \
-            and (moved or self._blocked_documents_changed(earlier, previous["head"], head)) \
+        reread = bool(previous) and earlier["digest"] == digest \
+            and (rebased or self._blocked_documents_changed(earlier, previous["head"], head)) \
             and not any(entry["head"] == head and entry.get("identity") == identity for entry in self.store.rounds(key))
         if known and not reread:
             self._rerun_unchecked(known, patches, head, base)
         requirements_sha = hashlib.sha256(requirements.read_bytes()).hexdigest()
         open_before = self._open(known) if known else []
-        # The digest leaves the documents out: on the branch reviewed they may change after the review, but another branch
-        # with the same code and other documents was never reviewed. Receipts from before `branches` do not tell.
-        branches = [name for name in (self.repository.branch_key(), identity) if name]
-        unread = bool(known) and "branches" in known and known["documents"] != patches.documents_digest() \
-            and bool(branches) and not set(branches) & set(known["branches"])
-        branches = [*dict.fromkeys([*(known or {}).get("branches", []), *branches])]
         # Open P0-P1 hold also while a rerun fails: a new review for the same requirements would only miss or repeat them.
-        if known and not unread and (open_before or not known.get("proof_problem")) and not (reread and (open_before or not moved)) \
+        if known and (open_before or not known.get("proof_problem")) and not (reread and (open_before or not rebased)) \
+                and not unread_tests(known) \
                 and known.get("behavior_reason", "") == stated_reason(self.store, head) and known.get("requirements_sha") == requirements_sha:
             known.update(head=head, base=base, large_diff=large)
             if "branches" in known:
@@ -728,19 +736,26 @@ class EvidenceCommands:
             return self._held(known)
         # What stands from the review of the same diff, with the reason of a dispute: a reviewer that does not name a
         # defect does not fix it. When the diff is read again the open ones go through the next round's rerun (earlier_open).
-        reasons = known.get("disputes", {}) if known else {}
-        standing = [(item, reasons.get(str(index), "")) for index, item in enumerate(known["findings"] if known else [], 1)
-                    if str(index) in reasons or (blocks(item) and not reread)]
+        # So does what another branch's review found in the same code; its documents, and what it moved to its backlog, are
+        # its own.
+        source = known or foreign or {"findings": []}
+        reasons = {number: reason for number, reason in source.get("disputes", {}).items()
+                   if known or number not in source.get("filed", {})}
+        standing = [(item, reasons.get(str(index), "")) for index, item in enumerate(source["findings"], 1)
+                    if (known or Path(item["file"]).suffix.lower() not in DOC_SUFFIXES)
+                    and (str(index) in reasons or (blocks(item) and not (known and reread)))]
         delta = self.repository.patch_between(previous["head"], head) if previous and earlier is not None else None
         # Tests alone changed since the last round: they fix no defect of the code, so the round's open P0-P1 stand and the
         # next round, the last one before the backlog, is not spent. One about a test or a document changed here may be fixed.
-        untouched = delta is not None and not moved and self._tests_alone(delta) and bool(self._open(earlier)) and \
-            {item["file"] for item in self._open(earlier)}.isdisjoint([*delta.files, *delta.doc_files])
-        if delta is not None and (untouched and known is None or previous["round"] >= MAX_ROUNDS and self._tests_alone(delta)):
-            # The round that reviewed the code stands for this HEAD too.
-            return self._reuse(earlier, previous["head"], head, base,
+        tests_alone, held = delta is not None and self._tests_alone(delta), self._open(known or earlier or source)
+        untouched = tests_alone and not rebased and bool(held) and \
+            {item["file"] for item in held}.isdisjoint([*delta.files, *delta.doc_files])
+        if tests_alone and (known or not standing) and (untouched and known is None or previous["round"] >= MAX_ROUNDS):
+            # The round that reviewed the code stands for this HEAD too. What is on record for this very diff (with its
+            # disputes, or with a P0-P1 another branch found) goes before it.
+            return self._reuse(known or earlier, earlier["read"] if previous["lost"] else previous["head"], head, base,
                                tr("после круга {round} менялись только тесты и документы", round=previous['round']), large,
-                               patches.digest(), branches)
+                               {"digest": digest, "code": patches.digest(), "branches": branches})
         reviewed, requirements_text = patches, self._requirements(requirements, head)
         if large:
             # First: the reviewer sees only the start of a long description.
@@ -751,7 +766,7 @@ class EvidenceCommands:
         requirements_text = requirements_text[:DESCRIPTION_CHARS]
         number, convergence, earlier_open = 1, None, []
         if delta is not None:
-            if delta.parts and not untouched or moved:
+            if delta.parts and not untouched or rebased:
                 number = previous["round"] + 1
                 # Only what changed since the last round, and whether its findings are fixed. After a merge of the
                 # base into the branch that delta holds the base's own code (or nothing, when the branch's change
@@ -842,9 +857,10 @@ class EvidenceCommands:
         read = getattr(reviewer, "skills_read", None)
         observed = {"skills_read": [item for item in read if isinstance(item, str)]} if isinstance(read, list) else {}
         receipt = {
-            "kind": "review", "head": head, "base": base, "digest": patches.digest(), "files": patches.files,
-            # What the digest leaves out, and the branches this review stands for whatever their documents become.
-            "documents": patches.documents_digest(), "branches": branches,
+            "kind": "review", "head": head, "base": base, "digest": digest, "files": patches.files,
+            # The code's own digest, the documents it leaves out, and the branches this review stands for whatever their
+            # documents become (_recorded).
+            "code": patches.digest(), "documents": patches.documents_digest(), "branches": branches,
             "truncated": patches.truncated,
             "reviewer": reviewer.label,
             # Who reviewed each round: a later round sees only the changes since the earlier one.
@@ -894,6 +910,23 @@ class EvidenceCommands:
         print(f"round {number}; receipt {path}")
         return 1 if blocking else 0
 
+    def _recorded(self, patches: PatchSet, key: str | None, branches: list[str]) -> tuple[str, dict | None, dict | None]:
+        """(digest, known, foreign): the digest a review of this diff is kept under, the review on record there, and
+        another branch's review of the same code. The digest is of the code alone: the documents of a reviewed branch may
+        change after its review. A branch with the same code and other documents was never reviewed, so it gets a record
+        of its own, under both: neither branch's findings and disputes decide about the other. A receipt from before
+        `branches` does not tell whose it is and stands for all."""
+        code, documents = patches.digest(), patches.documents_digest()
+        for entry in reversed(self.store.rounds(key) if key else []):
+            receipt = self.store.review_by_digest(entry["digest"])
+            if receipt and receipt.get("code") == code and self.repository.is_ancestor(entry["head"]):
+                return entry["digest"], receipt, None
+        known = self.store.review_by_digest(code)
+        if known is None or "branches" not in known or known["documents"] == documents or set(branches) & set(known["branches"]):
+            return code, known, None
+        own = hashlib.sha256(f"{code}\n{documents}".encode()).hexdigest()
+        return own, self.store.review_by_digest(own), known
+
     def _held(self, receipt: dict) -> int:
         """The exit code of a review that ran nothing new, with the open P0-P1 that hold the publication."""
         if not self._open(receipt):
@@ -926,7 +959,8 @@ class EvidenceCommands:
         """Whether a document that an open P0-P1 names changed since the round, or one whose P0-P1 the round found fixed
         (the fix may be gone again)."""
         named = {item["file"] for item in [*self._open(earlier), *earlier.get("resolved", [])]}
-        return bool(named) and not named.isdisjoint(self.repository.patch_between(since, head).files)
+        delta = self.repository.patch_between(since, head)
+        return bool(named) and not named.isdisjoint([*delta.files, *delta.doc_files])  # tests may have changed beside them
 
     @staticmethod
     def _open(receipt: dict) -> list[dict]:
@@ -979,15 +1013,13 @@ class EvidenceCommands:
             known["convergence"]["now"] = len(self._open(known))
         self.store.put_review(known)
 
-    def _reuse(self, earlier: dict, read: str, head: str, base: str, note: str, large: str, digest: str, branches: list[str]) -> int:
+    def _reuse(self, earlier: dict, read: str, head: str, base: str, note: str, large: str, names: dict) -> int:
         """The receipt of the round that reviewed the code, recorded for HEAD under HEAD's whole diff: the publish
         hook finds a review by the diff it publishes. `read` is the commit that round read: the next one starts there and
-        reads the tests too."""
+        reads the tests too. `names`: the digests and branches of HEAD's diff (_recorded)."""
         warnings = [warning for warning in earlier.get("warnings", []) if warning != note]
-        receipt = {**earlier, "head": head, "base": base, "warnings": [*warnings, note], "large_diff": large, "digest": digest,
-                   "read": read}
-        if "branches" in receipt:
-            receipt["branches"] = [*dict.fromkeys([*receipt["branches"], *branches])]
+        receipt = {**earlier, "head": head, "base": base, "warnings": [*warnings, note], "large_diff": large, "read": read, **names}
+        receipt.setdefault("documents", "")  # reviewed before receipts named their documents: known for no other branch
         self.store.put_review(receipt)
         key = self._rounds_key(base)
         if key:
@@ -1021,9 +1053,11 @@ class EvidenceCommands:
             return None, None
         # The receipt is shared by every working copy and the local history is not: a full review elsewhere (for
         # example the first one after receipts began to record `completed`) restarts the count.
-        # A receipt reused after a change of tests names the commit its round read (`read`).
+        # A receipt reused after a change of tests names the commit its round read (`read`). `lost`: the history was
+        # rewritten since, and what that round did not read can no longer be told.
         read = earlier.get("read")
-        return {**previous, "head": read if read and self.repository.is_ancestor(read) else previous["head"],
+        lost = bool(read) and not self.repository.is_ancestor(read)
+        return {**previous, "head": previous["head"] if lost or not read else read, "lost": lost,
                 "round": earlier.get("round", previous["round"])}, earlier
 
     @staticmethod
@@ -1280,6 +1314,7 @@ class EvidenceCommands:
         with tempfile.TemporaryDirectory() as folder:
             body_file = Path(folder) / "body.md"
             body_file.write_text(body, encoding="utf-8")
+            self._still(head)  # filing the tasks takes a while, and the push sends HEAD
             try:
                 url = self.repository.adapter.publish(self.repository.root, title or heading or head[:10], body_file)
             except (RuntimeError, NotImplementedError) as error:
@@ -1413,6 +1448,7 @@ def main(arguments: list[str]) -> int:
         if name == "check":
             sub.add_argument("kind", choices=("test", "review", "all"))
     options = parser.parse_args(arguments)
+    forget_git_context()
     if options.action in ("approved", "no-spec"):
         return task_command(options)
     try:

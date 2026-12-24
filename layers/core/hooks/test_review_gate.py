@@ -113,7 +113,7 @@ class ReviewGateTest(HermeticTest):
 
     def test_a_command_with_a_nul_byte_is_refused(self):
         for command in ("git push origin main\0", "git push \0 origin main", "git -C /tmp/a\0b push origin main",
-                        "cd /tmp/\0x && git push", "git status \0"):
+                        "cd /tmp/\0x && git push", "git status \0", "cd /tmp/\ud800; git push origin main"):
             for tool in ("Bash", "PowerShell"):
                 with self.subTest(command=command, tool=tool):
                     self.assertIn("NUL", self.decide(command, tool=tool)["hookSpecificOutput"]["permissionDecisionReason"])

@@ -864,6 +864,17 @@ class TestsFailOnBaseTest(HermeticTest):
         self.assertTrue(review_evidence.TEST_FILE.search("src/__tests__/x.js"))
         self.assertTrue(review_evidence.TEST_FILE.search("spec/models/user_spec.rb"))
 
+    def test_a_run_started_by_git_leaves_its_repository_alone(self):
+        """`git rebase --exec` and a hook of a linked worktree pass GIT_DIR on: the copies' commands would work there."""
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        state = [git(*command, cwd=self.work) for command in (("rev-parse", "--abbrev-ref", "HEAD"), ("rev-parse", "HEAD"))]
+        self.enterContext(mock.patch.dict(os.environ, {"GIT_DIR": str(self.work / ".git"), "GIT_INDEX_FILE": str(self.work / ".git" / "index")}))
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = review_evidence.main(["test", "--repo", str(self.work), "--", sys.executable, "-m", "unittest", "discover", "-s", "."])
+        self.assertEqual(code, 0)
+        self.assertEqual([git(*command, cwd=self.work) for command in (("rev-parse", "--abbrev-ref", "HEAD"), ("rev-parse", "HEAD"))], state)
+        self.assertEqual(git("status", "--porcelain", cwd=self.work), "")
+
     def test_a_copy_of_the_base_git_cannot_put_back_gives_no_receipt(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         with mock.patch.object(ReviewSandbox, "reset", side_effect=RuntimeError("git clean: broken")), \
@@ -1551,13 +1562,102 @@ class ReviewRoundsTest(HermeticTest):
         self.commit("test_c.py", "import unittest\n")
         self.assertEqual(self.review(), 1)
         self.dispute(1)
-        self.assertEqual((self.review(), len(self.calls)), (0, 1))
-        self.requirements.write_text("other words\n")
-        self.assertEqual((self.review(), self.receipt()["round"]), (0, 1), "other requirements spend no round either")
+        repository = review_evidence.Repository(self.work)
+        verdict = review_evidence.Evidence(repository, self.store).verdict(("review",))
+        self.assertEqual(len(verdict.problems), 1, "nobody has read the tests yet")
+        self.assertEqual((self.review(), len(self.calls)), (0, 2), "nothing holds the round now: it reads them")
+        self.assertIn("test_c.py", self.calls[-1][1])
+        self.assertNotIn("b.py", self.calls[-1][1])
+        self.assertTrue(review_evidence.Evidence(repository, self.store).verdict(("review",)).passed)
+        self.assertEqual((self.review(), len(self.calls)), (0, 2))
         self.commit("c.py", "second = 2\n")
         self.assertEqual(self.review(), 0)
-        self.assertEqual(self.receipt()["round"], 2)
         self.assertEqual(self.rechecked, [], "the disputed one is not open")
+
+    def test_a_rewritten_history_does_not_hide_the_tests_no_round_has_read(self):
+        self.commit("b.py", "first = 1\n")
+        self.reviewed_with_a_blocker()
+        self.commit("test_c.py", "import unittest\n")
+        self.assertEqual(self.review(), 1)
+        git("reset", "--soft", "origin/main", cwd=self.work)
+        git("commit", "-qm", "the same in one commit", cwd=self.work)
+        self.assertEqual((self.review(), len(self.calls)), (1, 1), "the same diff")
+        self.commit("test_d.py", "import unittest\n")
+        self.assertEqual((self.review(), len(self.calls)), (1, 1), "tests alone again")
+        self.commit("b.py", "first = 2\n")
+        self.rechecks.append(["fixed"])
+        self.assertEqual((self.review(), self.receipt()["round"]), (0, 2))
+        for name in ("b.py", "test_c.py", "test_d.py"):
+            self.assertIn(f"+++ b/{name}", self.calls[-1][1])
+
+    def test_a_document_fixed_after_a_commit_of_tests_gets_the_next_round(self):
+        self.blocker_in_the_rules()
+        self.commit("test_c.py", "import unittest\n")
+        self.assertEqual((self.review(), len(self.calls)), (1, 1))
+        self.commit("docs/RULES.md", "REV-9. A rule put right.\n")
+        self.rechecks.append(["fixed"])
+        self.assertEqual((self.review(), len(self.calls)), (0, 2))
+
+    def branch_with(self, name: str, document: str, code: str = "first = 1\n") -> None:
+        git("checkout", "-q", "-b", name, "origin/main", cwd=self.work)
+        (self.work / "README.md").write_text(document)
+        self.commit("b.py", code)
+
+    def verdict(self) -> bool:
+        return review_evidence.Evidence(review_evidence.Repository(self.work), self.store).verdict(("review",)).passed
+
+    def test_two_branches_of_one_code_and_other_documents_keep_their_own_findings(self):
+        self.branch_with("one", "good words\n")
+        self.assertEqual(self.review(), 0)
+        self.branch_with("two", "worse words\n")
+        self.answers.append({"summary": "s", "findings": [{**finding("P1", title="wrong words", confirmed=True), "file": "README.md"}]})
+        self.assertEqual(self.review(), 1)
+        git("checkout", "-q", "one", cwd=self.work)
+        self.assertEqual((self.verdict(), self.review(), len(self.calls)), (True, 0, 2), "the finding of the other branch is not its own")
+        git("checkout", "-q", "two", cwd=self.work)
+        self.assertFalse(self.verdict())
+        self.dispute(1)
+        self.commit("README.md", "words of two, later\n")
+        self.assertEqual((self.review(), len(self.calls)), (0, 2), "its documents may change after its review")
+
+    def test_a_blocker_in_the_code_follows_the_code_to_another_branch(self):
+        self.branch_with("one", "good words\n")
+        self.reviewed_with_a_blocker()
+        self.branch_with("two", "other words\n")
+        self.assertEqual((self.review(), len(self.calls)), (1, 2))
+        self.assertEqual([item["title"] for item in self.receipt()["findings"]], ["a blocker"])
+        self.dispute(1)
+        self.assertTrue(self.verdict())
+        git("checkout", "-q", "one", cwd=self.work)
+        self.assertFalse(self.verdict(), "a dispute on one branch decides nothing on the other")
+
+    def test_a_commit_of_tests_after_the_last_round_does_not_drop_a_blocker_on_record_for_the_same_diff(self):
+        for documents in ("the same words\n", "other words\n"):
+            with self.subTest(documents):
+                self.store = review_evidence.ReceiptStore(self.work.parent / f"receipts-{documents[:5].strip()}")
+                git("checkout", "-q", "--detach", "origin/main", cwd=self.work)
+                git("branch", "-D", "-q", "one", "two", cwd=self.work) if documents[0] == "o" else None
+                self.branch_with("one", "the same words\n")
+                self.commit("c.py", "second = 2\n")
+                self.commit("test_c.py", "import unittest\n")
+                self.reviewed_with_a_blocker()
+                self.branch_with("two", documents)
+                self.assertEqual(self.review(), 0)
+                self.commit("c.py", "second = 2\n")
+                self.assertEqual(self.review(), 0)
+                self.commit("test_c.py", "import unittest\n")
+                self.requirements.write_text(f"other requirements {documents}")
+                self.assertEqual(self.review(), 1)
+                git("checkout", "-q", "one", cwd=self.work)
+                self.assertFalse(self.verdict())
+
+    def test_detached_heads_do_not_share_a_review_of_other_documents(self):
+        for document in ("good words\n", "other words\n"):
+            git("checkout", "-q", "--detach", "origin/main", cwd=self.work)
+            (self.work / "README.md").write_text(document)
+            self.commit("b.py", "first = 1\n")
+            self.review()
+        self.assertEqual(len(self.calls), 2)
 
     def test_other_requirements_after_a_commit_of_tests_do_not_spend_the_round(self):
         self.commit("b.py", "first = 1\n")
@@ -2280,6 +2380,19 @@ class PublishTest(HermeticTest):
                 with mock.patch.object(self.reviewer, "review_and_prove", side_effect=moved), \
                         self.assertRaisesRegex(review_evidence.EvidenceError, "HEAD"):
                     self.publish()
+        self.assertEqual(self.published, [])
+
+    def test_a_head_that_moves_while_the_tasks_are_filed_is_not_pushed(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.answers.append({"completed": True, "summary": "s", "findings": [finding("P2", title="a nicety")]})
+
+        def filed(*arguments):
+            self.commit({"m.py": "def f():\n    return 2  # nobody read this\n"})
+            return "https://x/issues/1"
+
+        with mock.patch.object(review_common.GitAdapter, "backlog", side_effect=filed), \
+                self.assertRaisesRegex(review_evidence.EvidenceError, "HEAD"):
+            self.publish()
         self.assertEqual(self.published, [])
 
     def test_the_author_may_accept_the_growth_with_a_reason_shown_in_the_pr(self):

@@ -1056,6 +1056,15 @@ def command_of(tool_input: dict) -> str:
     return shlex.join(command) if isinstance(command, list) else str(command)
 
 
+UNREADABLE = "Команда с байтом NUL или половиной суррогатной пары заблокирована: гейт не может ее прочитать. Убери этот символ и повтори."
+
+
+def unreadable(command: str) -> bool:
+    """A NUL byte or a lone surrogate: a shell drops or replaces it and runs the rest, while the gate would end on it (and
+    let the command through) or read another branch."""
+    return "\0" in command or any("\ud800" <= char <= "\udfff" for char in command)
+
+
 def within(seconds: float, work):
     """(True, work()) when work finishes in `seconds`, else (False, None). Its exceptions are raised here."""
     outcome: dict = {}
@@ -1081,9 +1090,8 @@ def decide(payload: dict, protected=None) -> dict | None:
     A PowerShell line is read twice (hidden_commands): what either reading refuses is refused."""
     if payload.get("tool_name") not in SHELL_TOOLS:
         return None
-    if "\0" in command_of(payload.get("tool_input") or {}):
-        # A shell drops the byte and runs the rest; the parsing below would end on it, or read another branch.
-        return deny(tr("Команда с байтом NUL заблокирована: гейт не может ее прочитать. Убери этот байт и повтори."))
+    if unreadable(command_of(payload.get("tool_input") or {})):
+        return deny(tr(UNREADABLE))
     protected = protected or ProtectedBranches()
     refused = decide_reading(payload, protected)
     if refused or not reads_powershell(payload["tool_name"], command_of(payload.get("tool_input") or {})):
