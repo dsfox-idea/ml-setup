@@ -530,6 +530,19 @@ class DroppedServersTest(InstallerBase):
         self.assertFalse([warning for warning in installer.warnings if "MCP" in warning])
         self.assertNotIn("figma", self.runner.codex_servers)
 
+    def test_a_github_server_no_longer_chosen_is_removed_by_its_own_step_once(self):
+        profile = self.profile(["codex"], workplace=False)
+        self.install(profile)
+        self.runner.codex_commands["github"] = "github-mcp"
+        self.ledger.mcp["codex"].append("github")
+        self.runner.fail_on = ("mcp", "remove", "github")
+        installer = self.install(profile)
+        self.assertEqual(len([warning for warning in installer.warnings if "MCP" in warning]), 1)
+        self.assertIn("github", self.ledger.mcp["codex"], "the warning and the record say the same")
+        self.assertIn("github", self.runner.codex_servers)
+        self.install(profile)
+        self.assertNotIn("github", {*self.runner.codex_servers, *self.ledger.mcp["codex"]})
+
     def test_the_servers_of_an_agent_that_was_dropped_stay_on_record_until_they_are_removed(self):
         both, claude = self.profile(["claude", "codex"], workplace=False), self.profile(["claude"], workplace=False)
         listing = self.runner.probe
@@ -751,8 +764,9 @@ class CodexHomeTest(InstallerBase):
                     self.install(profile)
                     rules = self.read(f"{folder}/AGENTS.md")
                     command = re.search(r"`(python3 [^`]*env_keys\.py'?)", rules)[1]
-                    self.assertEqual(shlex.split(command), ["python3", str(self.home / folder / "hooks/env_keys.py")])
-                    self.assertTrue(Path(shlex.split(command)[1]).is_file())
+                    _python, script = shlex.split(command)
+                    self.assertEqual(Path(script), self.home / folder / "hooks/env_keys.py")
+                    self.assertTrue(Path(script).is_file())
                     for text in (rules, self.read(".claude/phases/review.md")):
                         self.assertNotIn("~/.codex/", text)
 

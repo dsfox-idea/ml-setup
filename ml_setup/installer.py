@@ -358,10 +358,9 @@ class Installer:
         return {entry["name"] for entry in McpCatalog().entries if entry["choice"] == "github"}
 
     def _step_mcp(self, profile: Profile) -> StepResult:
-        # GitHub MCP is its own step after the logins; here it is only kept, never removed.
+        # GitHub MCP is its own step after the logins, which also removes it; here it is only kept.
         github = self._github_names()
-        changes = self._changes_during(lambda: self._apply_mcp(profile, github=False, without=github,
-                                                               keep=github if profile.github_mcp else set()))
+        changes = self._changes_during(lambda: self._apply_mcp(profile, github=False, without=github, keep=github))
         return self._result(changes, tr("уже подключены"), mcp_summary(changes))
 
     def _step_github_mcp(self, profile: Profile) -> StepResult:
