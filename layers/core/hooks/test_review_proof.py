@@ -1651,13 +1651,50 @@ class ReviewRoundsTest(HermeticTest):
                 git("checkout", "-q", "one", cwd=self.work)
                 self.assertFalse(self.verdict())
 
-    def test_detached_heads_do_not_share_a_review_of_other_documents(self):
-        for document in ("good words\n", "other words\n"):
-            git("checkout", "-q", "--detach", "origin/main", cwd=self.work)
-            (self.work / "README.md").write_text(document)
-            self.commit("b.py", "first = 1\n")
-            self.review()
-        self.assertEqual(len(self.calls), 2)
+    def test_a_disputed_blocker_of_the_same_diff_leaves_a_branch_past_its_last_round_a_way_out(self):
+        self.branch_with("one", "words\n")
+        self.commit("c.py", "second = 2\n")
+        self.commit("test_c.py", "import unittest\n")
+        self.reviewed_with_a_blocker()
+        self.branch_with("two", "words\n")
+        self.assertEqual(self.review(), 0)
+        self.commit("c.py", "second = 2\n")
+        self.assertEqual(self.review(), 0)
+        self.commit("test_c.py", "import unittest\n")
+        self.requirements.write_text("other requirements\n")
+        self.assertEqual(self.review(), 1)
+        self.dispute(1)
+        self.assertEqual(self.review(), 0)
+        self.assertTrue(self.verdict(), "the diff was reviewed whole on the other branch: its tests too")
+
+    def test_a_commit_of_tests_that_meets_another_branchs_review_keeps_its_own_blocker(self):
+        self.branch_with("one", "good words\n")
+        self.commit("test_c.py", "import unittest\n")
+        self.reviewed_with_a_blocker("found on one")
+        self.branch_with("two", "other words\n")
+        self.reviewed_with_a_blocker("found on two")
+        self.commit("test_c.py", "import unittest\n")
+        self.assertEqual(self.review(), 1)
+        self.assertEqual(sorted(item["title"] for item in self.receipt()["findings"]), ["found on one", "found on two"])
+        self.assertEqual(self.receipt()["round"], 1)
+
+    def test_an_amended_commit_with_another_document_keeps_the_branchs_own_blocker(self):
+        self.branch_with("one", "good words\n")
+        self.assertEqual(self.review(), 0)
+        self.branch_with("two", "worse words\n")
+        self.answers.append({"summary": "s", "findings": [{**finding("P1", title="wrong words", confirmed=True), "file": "README.md"}]})
+        self.assertEqual(self.review(), 1)
+        for name in ("two", None):
+            with self.subTest(branch=name):
+                if name is None:  # a detached HEAD: nobody can tell whose the review on record is
+                    self.store = review_evidence.ReceiptStore(self.work.parent / "receipts-detached")
+                    git("checkout", "-q", "--detach", cwd=self.work)
+                    self.reviewed_with_a_blocker("wrong words")
+                (self.work / "README.md").write_text(f"worse words, amended on {name}\n")
+                git("commit", "-qa", "--amend", "--no-edit", cwd=self.work)
+                calls = len(self.calls)
+                self.assertEqual((self.review(), len(self.calls)), (1, calls))
+                self.assertEqual([item["title"] for item in self.receipt()["findings"]], ["wrong words"])
 
     def test_other_requirements_after_a_commit_of_tests_do_not_spend_the_round(self):
         self.commit("b.py", "first = 1\n")

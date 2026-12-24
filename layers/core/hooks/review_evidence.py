@@ -703,10 +703,9 @@ class EvidenceCommands:
                                    "сходится за 1-2 круга; если разделить нельзя, запусти publish --large-diff '<почему>'",
                                    size=size, split_lines=SPLIT_LINES))
         key, identity = self._rounds_key(base), self.repository.rounds_key(base)
-        # A detached HEAD has no name to share: its earlier rounds are found by its history (_recorded).
-        branches = [name for name in (self.repository.branch_key(),) if name]
-        digest, known, foreign = self._recorded(patches, key, branches)
-        branches = [*dict.fromkeys([*(known or {}).get("branches", []), *branches])]
+        branch = self.repository.branch_key()
+        digest, known, foreign = self._recorded(patches, branch)
+        branches = [*dict.fromkeys([*(known or {}).get("branches", []), *([branch] if branch else [])])]
         previous, earlier = self._previous_round(key, head)
         rebased = bool(previous) and previous.get("identity", identity) != identity
         moved = rebased or bool(previous) and previous["lost"]  # the next round reads the whole diff
@@ -750,12 +749,17 @@ class EvidenceCommands:
         tests_alone, held = delta is not None and self._tests_alone(delta), self._open(known or earlier or source)
         untouched = tests_alone and not rebased and bool(held) and \
             {item["file"] for item in held}.isdisjoint([*delta.files, *delta.doc_files])
-        if tests_alone and (known or not standing) and (untouched and known is None or previous["round"] >= MAX_ROUNDS):
-            # The round that reviewed the code stands for this HEAD too. What is on record for this very diff (with its
-            # disputes, or with a P0-P1 another branch found) goes before it.
-            return self._reuse(known or earlier, earlier["read"] if previous["lost"] else previous["head"], head, base,
-                               tr("после круга {round} менялись только тесты и документы", round=previous['round']), large,
-                               {"digest": digest, "code": patches.digest(), "branches": branches})
+        # The round that reviewed the code stands for this HEAD too. What is on record for this very diff (with its disputes,
+        # or with a P0-P1 another branch found) goes before it.
+        names = {"digest": digest, "branches": branches}
+        note = tr("после круга {round} менялись только тесты и документы", round=previous['round']) if tests_alone else ""
+        if tests_alone and known and previous["round"] >= MAX_ROUNDS and not unread_tests(known):
+            return self._reuse(known, known.get("read"), head, base, note, large, names)
+        if tests_alone and not known and not standing and (untouched or previous["round"] >= MAX_ROUNDS):
+            return self._reuse(earlier, earlier["read"] if previous["lost"] else previous["head"], head, base, note, large, names)
+        if untouched and not known:
+            # Read again whole for what another branch found: this branch's own open P0-P1 stand beside it.
+            standing += [(item, "") for item in held if not any(self._same_finding(item, other) for other, _ in standing)]
         reviewed, requirements_text = patches, self._requirements(requirements, head)
         if large:
             # First: the reviewer sees only the start of a long description.
@@ -858,9 +862,9 @@ class EvidenceCommands:
         observed = {"skills_read": [item for item in read if isinstance(item, str)]} if isinstance(read, list) else {}
         receipt = {
             "kind": "review", "head": head, "base": base, "digest": digest, "files": patches.files,
-            # The code's own digest, the documents it leaves out, and the branches this review stands for whatever their
-            # documents become (_recorded).
-            "code": patches.digest(), "documents": patches.documents_digest(), "branches": branches,
+            # The documents the digest leaves out, and the branches this review stands for whatever theirs become
+            # (_recorded).
+            "documents": patches.documents_digest(), "branches": branches,
             "truncated": patches.truncated,
             "reviewer": reviewer.label,
             # Who reviewed each round: a later round sees only the changes since the earlier one.
@@ -910,22 +914,22 @@ class EvidenceCommands:
         print(f"round {number}; receipt {path}")
         return 1 if blocking else 0
 
-    def _recorded(self, patches: PatchSet, key: str | None, branches: list[str]) -> tuple[str, dict | None, dict | None]:
+    def _recorded(self, patches: PatchSet, branch: str | None) -> tuple[str, dict | None, dict | None]:
         """(digest, known, foreign): the digest a review of this diff is kept under, the review on record there, and
         another branch's review of the same code. The digest is of the code alone: the documents of a reviewed branch may
         change after its review. A branch with the same code and other documents was never reviewed, so it gets a record
-        of its own, under both: neither branch's findings and disputes decide about the other. A receipt from before
-        `branches` does not tell whose it is and stands for all."""
-        code, documents = patches.digest(), patches.documents_digest()
-        for entry in reversed(self.store.rounds(key) if key else []):
-            receipt = self.store.review_by_digest(entry["digest"])
-            if receipt and receipt.get("code") == code and self.repository.is_ancestor(entry["head"]):
-                return entry["digest"], receipt, None
+        of its own, under its name: neither branch's findings and disputes decide about the other. Where a branch has no
+        name (a detached HEAD, a system that tells none), and in a receipt from before `branches`, nobody can tell whose
+        the review is: it stands for all, so no finding is lost."""
+        code = patches.digest()
+        own = hashlib.sha256(f"{code}\n{branch}".encode()).hexdigest()
+        if branch and (record := self.store.review_by_digest(own)):
+            return own, record, None
         known = self.store.review_by_digest(code)
-        if known is None or "branches" not in known or known["documents"] == documents or set(branches) & set(known["branches"]):
+        if not known or not branch or not known.get("branches") or branch in known["branches"] \
+                or known["documents"] == patches.documents_digest():
             return code, known, None
-        own = hashlib.sha256(f"{code}\n{documents}".encode()).hexdigest()
-        return own, self.store.review_by_digest(own), known
+        return own, None, known
 
     def _held(self, receipt: dict) -> int:
         """The exit code of a review that ran nothing new, with the open P0-P1 that hold the publication."""
@@ -1013,10 +1017,10 @@ class EvidenceCommands:
             known["convergence"]["now"] = len(self._open(known))
         self.store.put_review(known)
 
-    def _reuse(self, earlier: dict, read: str, head: str, base: str, note: str, large: str, names: dict) -> int:
+    def _reuse(self, earlier: dict, read: str | None, head: str, base: str, note: str, large: str, names: dict) -> int:
         """The receipt of the round that reviewed the code, recorded for HEAD under HEAD's whole diff: the publish
         hook finds a review by the diff it publishes. `read` is the commit that round read: the next one starts there and
-        reads the tests too. `names`: the digests and branches of HEAD's diff (_recorded)."""
+        reads the tests too. `names`: the digest and branches of HEAD's diff (_recorded)."""
         warnings = [warning for warning in earlier.get("warnings", []) if warning != note]
         receipt = {**earlier, "head": head, "base": base, "warnings": [*warnings, note], "large_diff": large, "read": read, **names}
         receipt.setdefault("documents", "")  # reviewed before receipts named their documents: known for no other branch
