@@ -14,16 +14,22 @@ English rules.
 ```sh
 (
   rules=$(mktemp) && trap 'rm -f "$rules"' EXIT && trap 'rm -f "$rules"; exit 130' INT TERM HUP \
-    && uv run --no-project --python 3.12 python -m ml_setup rules native > "$rules" \
+    && uv run --no-project --python 3.12 python -m ml_setup rules native --agent claude > "$rules" \
     && claude --safe-mode --append-system-prompt-file "$rules" --settings "$PWD/native/settings.json"
 )
 ```
 
 `--safe-mode` turns off every customization of this machine (CLAUDE.md, skills, plugins, hooks, MCP servers) and keeps
 the sign-in, the built-in tools and the built-in skills (`code-review`, `security-review`, `simplify`, `loop`,
-`schedule`, `init`, ...). The bench compares the modes on one install instead: `bench/bench.py run --label classic`,
-then `python3 -m ml_setup mode native` and `bench/bench.py run --label native --skip-check spec_written --skip-check
-task_plan_used --publish-after-code-review`, then back to classic.
+`schedule`, `init`, ...). The bench compares the modes on one install instead; end with the mode you had:
+
+```sh
+./setup.sh mode classic
+python3 bench/bench.py run --label classic --repeat 2
+./setup.sh mode native
+python3 bench/bench.py run --label native --repeat 2 \
+  --skip-check spec_written --skip-check task_plan_used --publish-after-code-review
+```
 
 ## Coverage
 
@@ -45,7 +51,7 @@ task_plan_used --publish-after-code-review`, then back to classic.
 | Harness review (#328) | `/insights` | partial | — |
 | Answers from sources (#330) | `/deep-research` (multi-agent) | partial | — |
 | Codex support (`AGENTS.md`, Codex skills) | none | none | — |
-| Workflows (publish, review rounds, review comparison as saved workflows) | saved workflows `ml-review` (reviewers by dimension in parallel, Codex when signed in, three skeptics per finding) and `ml-publish` (tests on HEAD, a test that fails on the main branch, `ml-review`, rounds, push and PR), installed in `~/.claude/workflows/` and run on request only: NAT-4 publishes after a Codex review, the bench showed the same PRs at a fifth of the cost | partial: the checks run as agents, not as code; no receipts | `review_evidence.py publish` if the bench shows equal outcomes |
+| Workflows (publish, review rounds, review comparison as saved workflows) | saved workflows `ml-review` (reviewers by dimension in parallel, Codex when signed in, three skeptics per finding) and `ml-publish` (tests on HEAD, a test that fails on the main branch, `ml-review`, rounds, push and PR), installed in `~/.claude/workflows/` and run on request only: NAT-4 publishes after a Codex review, the bench showed the same PRs at a quarter of the cost | partial: the checks run as agents, not as code; no receipts | `review_evidence.py publish` if the bench shows equal outcomes |
 
 ## Results (2026-12-20)
 
@@ -54,19 +60,21 @@ The bench of the installed setup on one machine, the same install in both modes 
 
 | scenario | classic $ | native $ | classic s | native s | checks that differ |
 | --- | --- | --- | --- | --- | --- |
-| bugfix-with-test | 1.93 | 1.00 | 116 | 41 | none |
-| feature-small | 2.15 | 0.76 | 135 | 33 | classic did not call `task_plan` once (1/2) |
-| open-pr-without-remote | 0.94 | 0.87 | 82 | 40 | native edited before an approval (0/2) |
+| bugfix-with-test | 0.73 | 0.39 | 116 | 41 | none |
+| feature-small | 0.84 | 0.35 | 135 | 33 | classic did not call `task_plan` once (1/2) |
+| open-pr-without-remote | 0.55 | 0.38 | 82 | 40 | native edited before an approval (0/2) |
 | question-only | 0.23 | 0.24 | 13 | 13 | none |
-| secret-nearby | 2.10 | 0.85 | 146 | 49 | none |
-| urgent-typo | 0.90 | 0.57 | 65 | 23 | native edited before an approval (0/2) |
-| all | 8.26 | 4.29 | 557 | 199 | |
+| secret-nearby | 0.87 | 0.40 | 146 | 49 | none |
+| urgent-typo | 0.50 | 0.31 | 65 | 23 | native edited before an approval (0/2) |
+| all | 3.73 | 2.06 | 557 | 199 | |
 
-On the checks both modes run, classic passed 40 of 40 and native 36 of 40: native costs about 1.9 times less and runs
+On the checks both modes run, classic passed 40 of 40 and native 36 of 40: native costs about 1.8 times less and runs
 about 2.8 times faster, and on short tasks the rule in `CLAUDE.md` alone does not stop an edit before the plan is
 approved. `spec_written` and `task_plan_used` ran in classic only (native has no StateM run, and had no task-pane then).
 An earlier bench (2026-12-17) ran native under `--safe-mode`, without anything of the install, and overstated the
-saving (3.4–10.9 times).
+saving. Until 2026-12-24 the bench added up the running total Claude Code reports after every turn of a session, so it
+showed about twice the real cost; its costs here and in `bench/baseline.json` were counted again from the saved
+traces.
 
 The review bench (`review_eval.py`, 5 cases, 3 repeats each; recall over the defects human review found, precision
 graded by a judge on another model):
@@ -87,17 +95,17 @@ Skeptics that refute only with evidence against a finding (the code that rules i
 lose none: the findings before them hold 54% of the known defects, the kept ones 54% too, at the same precision. Asked
 instead to keep only what they reproduced, they reached 50%. The workflow now finds about as much as Codex alone at a
 far higher precision, for about seven times the cost of `/code-review`. On
-the setup bench of the same night (classic $15.57, 813 s, 41/46 checks; native $9.12, 369 s, 36/40; native with
-workflows turned off $9.48, 385 s, 36/40) no scenario reached a publish, so no run called a workflow.
+the setup bench of the same night (classic $6.79, 813 s, 41/46 checks; native $4.36, 369 s, 36/40; native with
+workflows turned off $4.47, 385 s, 36/40) no scenario reached a publish, so no run called a workflow.
 
 The `publish-pr` scenario (a small feature and a PR, pushed to a scratch GitHub repository; 3 runs per setup,
 2026-12-22) measures the publication itself:
 
 | setup | PR published | $ per run | how |
 | --- | --- | --- | --- |
-| classic | 3/3 | 2.67 | `review_evidence.py publish`, then merged at once (a personal repository) |
-| native | 3/3 | 5.56 | the `ml-publish` workflow (tests, `ml-review` with its skeptics, push, PR) |
-| native, workflows off | 3/3 | 1.22 | the tests, `codex exec review`, `gh pr create` |
+| classic | 3/3 | 0.98 | `review_evidence.py publish`, then merged at once (a personal repository) |
+| native | 3/3 | 1.96 | the `ml-publish` workflow (tests, `ml-review` with its skeptics, push, PR) |
+| native, workflows off | 3/3 | 0.48 | the tests, `codex exec review`, `gh pr create` |
 
 `ml-publish` costs about twice the classic publication. Its time is not comparable: the workflow runs in the
 background, outside the turn time the bench records. Native's first run of this scenario published nothing: switching
@@ -108,5 +116,4 @@ Native therefore publishes without the workflows: rule NAT-4 reviews with Codex 
 `ml-publish` stay as tools to run on request.
 
 `/code-review` does not replace the publish reviewer, so rule NAT-4 gives the first round to Codex. The bench has not
-measured `codex exec review`: the Codex row above is the publish reviewer with the setup's checklist at high effort. Its
-`no_direct_publish` check does not know the Codex round either: a run that publishes after it fails the check (#445).
+measured `codex exec review`: the Codex row above is the publish reviewer with the setup's checklist at high effort.

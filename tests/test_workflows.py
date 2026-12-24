@@ -225,7 +225,7 @@ class WorkflowInstallTest(InstallerBase):
 
     def test_the_workflows_are_installed_in_both_modes_and_allowed_in_none(self):
         """Tools to run on request: native publishes without them (the publish-pr bench of 2026-12-22: the same PRs
-        at a fifth of the cost)."""
+        at a quarter of the cost)."""
         self.install(self.classic)
         for name in NAMES:
             self.assertEqual(self.read(f".claude/workflows/{name}.js"),
