@@ -22,13 +22,14 @@ from test_support import HermeticTest  # noqa: E402
 
 import main_push  # noqa: E402
 
-from ml_setup import cli  # noqa: E402
+from ml_setup import cli, installer  # noqa: E402
 from ml_setup import profile as profile_module  # noqa: E402
 from ml_setup.installer import Installer  # noqa: E402
 from ml_setup.layers import Layer, LayerError, LayerStack  # noqa: E402
 from ml_setup.ledger import Journal, Ledger  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
+from ml_setup.runner import CommandError  # noqa: E402
 from ml_setup.steps import SetupStopped  # noqa: E402
 
 NATIVE_SETTINGS = json.loads((REPOSITORY / "native" / "settings.json").read_text(encoding="utf-8"))
@@ -1112,8 +1113,11 @@ class ModeCommandTest(InstallerBase):
             if path.name == "settings.json":
                 raise KeyboardInterrupt
 
-        with mock.patch.object(Journal, "write_text", written_then_killed):
-            self.mode("native")
+        # The layer as installed now: what the switch writes over is the point here, not the refusal of an updated one.
+        with mock.patch.object(Journal, "write_text", written_then_killed), \
+                mock.patch.object(cli, "package_digest", return_value=self.ledger.package):
+            self.assertEqual(self.mode("native"), cli.EXIT_INTERRUPTED)
+        self.assertIs(self.settings()["enabledPlugins"][key], True, "killed after the new value was written")
         self.ledger = Ledger.load(self.layout.config_dir)
         self.uninstall()
         self.assertNotIn(key, self.settings().get("enabledPlugins", {}))
@@ -1176,6 +1180,81 @@ class ModeCommandTest(InstallerBase):
         self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), layers=[str(layer)]))
         (layer / "layer.json").write_text(json.dumps({"name": "work", "hook_config": {"review_effort": "high"}}))
         self.assertEqual(self.mode("native"), 1)
+
+    def install_with_an_update(self, moment: str) -> int:
+        """`setup install` while the package (or the layer, for a step) is updated at `moment`: the questions or a step."""
+        layer = self.home / "work-layer"
+        layer.mkdir(exist_ok=True)
+        (layer / "layer.json").write_text(json.dumps({"name": "work", "hook_config": {"review_effort": "medium"}}))
+        dataclasses.replace(self.profile(["claude"], workplace=False), layers=[str(layer)]).save(self.layout.config_dir)
+        version = ["old"]
+
+        def updating(real):
+            def updated(*arguments, **options):
+                if moment.startswith("_step"):
+                    (layer / "layer.json").write_text(json.dumps({"name": "work", "hook_config": {"review_effort": "high"}}))
+                else:
+                    version[0] = "new"
+                return real(*arguments, **options)
+            return updated
+
+        owner, name = (Installer, moment) if moment.startswith("_step") else (cli.Wizard, "sections")
+        update = mock.patch.object(owner, name, updating(getattr(owner, name))) if moment else contextlib.nullcontext()
+        digest = installer.package_digest
+
+        def package_digest(stack=None):
+            return version[0] + (digest(stack) if stack else "")
+
+        answers = self.home / "answers.json"
+        answers.write_text("{}", encoding="utf-8")
+        shown = []
+        with update, mock.patch.object(cli, "package_digest", package_digest), \
+                mock.patch.object(installer, "package_digest", package_digest), \
+                mock.patch("builtins.print", lambda *words, **_options: shown.append(" ".join(map(str, words)))):
+            code = cli.main(["install", "--answers", str(answers), "--yes"])
+        self.shown = "\n".join(shown)
+        return code
+
+    def test_a_package_updated_while_the_install_ran_is_not_recorded_as_installed(self):
+        for moment in ("questions", "_step_files", "_step_logins"):
+            with self.subTest(moment):
+                self.assertEqual(self.install_with_an_update(moment), 0)
+                self.assertEqual(self.ledger_now().package, "")
+                self.assertIn("Пакет сетапа обновился во время установки", self.shown)
+                self.assertEqual(self.mode("native"), 1)
+
+    def test_an_install_of_a_package_that_stayed_records_it(self):
+        self.assertEqual(self.install_with_an_update(""), 0)
+        self.assertTrue(self.ledger_now().package)
+        self.assertNotIn("Пакет сетапа обновился", self.shown)
+
+    def test_a_layer_whose_command_writes_into_its_own_folder_is_no_update(self):
+        layer = self.home / "work-layer"
+        layer.mkdir()
+        (layer / "layer.json").write_text(json.dumps({"name": "work", "commands": [{"title": "Tool", "run": ["tool", "{{layer}}"]}]}))
+        profile = dataclasses.replace(self.profile(["claude"], workplace=False), layers=[str(layer)])
+        real, digest, updated = self.runner.run, installer.package_digest, []
+
+        def run(argv, **options):
+            if argv[0] != "tool":
+                return real(argv, **options)
+            (layer / "stamp").write_text(f"{len(list(layer.iterdir()))} {updated}")
+            if "fails" in updated:
+                raise CommandError("tool: simulated failure")
+            return ""
+
+        def package_digest(stack=None):  # the package itself changes while the command runs, or it does not
+            return digest(stack) + ("new" if "package" in updated and (layer / "stamp").exists() else "")
+
+        with mock.patch.object(self.runner, "run", run), mock.patch.object(installer, "package_digest", package_digest):
+            for case in ("", "fails", "package"):
+                with self.subTest(case):
+                    (layer / "stamp").unlink(missing_ok=True)
+                    updated[:] = [case]
+                    self.setup(profile)
+                    self.assertEqual(bool(self.ledger.package), case != "package")
+                    if case == "":
+                        self.assertEqual(self.mode("native"), 0)
 
     def test_an_install_that_stopped_leaves_no_package_to_switch_from(self):
         self.setup(self.profile(["claude"], workplace=False))

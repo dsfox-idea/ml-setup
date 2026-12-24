@@ -22,6 +22,10 @@ ENGLISH = {
     "Режим {mode}:": "The {mode} mode:",
     "Пакет обновлен после последней установки: сначала запусти setup.sh, потом mode.":
         "The package changed after the last install: run setup.sh first, then mode.",
+    "Пакет сетапа обновился во время установки, файлы могли остаться от прежней версии: запусти setup снова. "
+    "До этого mode режим не переключит":
+        "The setup's package changed during the install, the files may be of the version before: run setup again. "
+        "Until then mode will not switch",
     "Режим {mode} уже стоит, ничего не изменено.": "The {mode} mode is already on, nothing changed.",
     "Укажи режим: setup.sh rules classic|native|fast": "Name the mode: setup.sh rules classic|native|fast",
     "Укажи режим: setup.sh mode classic|native|fast": "Name the mode: setup.sh mode classic|native|fast",
@@ -156,8 +160,10 @@ ENGLISH = {
     # mcp
     "{path} не разбирается как TOML ({error}): исправь его или убери и запусти setup снова":
         "{path} does not parse as TOML ({error}): fix or remove it and run setup again",
-    "{agent}: MCP {name} не удален: список серверов не прочитан, следующий запуск сетапа повторит":
-        "{agent}: MCP {name} not removed: the server list could not be read, the next setup run tries again",
+    "{agent}: MCP {names} не удалены: список серверов не прочитан. Следующий запуск повторит":
+        "{agent}: MCP {names} not removed: the server list could not be read. The next run tries again",
+    "{agent}: MCP {name} не удален: {reason}. Следующий запуск повторит, или удали сам: {command}":
+        "{agent}: MCP {name} not removed: {reason}. The next run tries again, or remove it yourself: {command}",
     "{agent}: MCP {name} удален": "{agent}: MCP {name} removed",
     "{agent}: MCP {name} обновлен": "{agent}: MCP {name} updated",
     "{agent}: MCP {name} добавлен": "{agent}: MCP {name} added",

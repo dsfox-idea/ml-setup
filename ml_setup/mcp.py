@@ -15,7 +15,8 @@ from .detect import Environment
 from .changes import Change, ChangeKind
 from .ledger import Journal, Ledger
 from .prompter import Prompter
-from .runner import QUICK, CommandRunner
+from .runner import QUICK, CommandError, CommandRunner
+from .steps import describe
 
 log = logging.getLogger("ml_setup")
 REPOSITORY = Path(__file__).resolve().parent.parent
@@ -68,6 +69,7 @@ class McpInstaller:
         self.journal, self.backups = journal or Journal(ledger, None, runner.dry_run), backups
         self.agent, self.environment, self.runner, self.ledger, self.prompter = agent, environment, runner, ledger, prompter
         self.changes: list[str] = []
+        self.warnings: list[str] = []
 
     def _cli(self) -> str:
         return self.environment.tools.get(self.agent, self.agent)
@@ -109,14 +111,7 @@ class McpInstaller:
         existing = listed or {}
         wanted = {server.name for server in desired}
         dropped = owned - wanted - set(keep)
-        # Without the list nobody knows whether they are still there: they stay on record for the next run.
-        postponed = dropped - set(adopted) if listed is None else set()
-        for name in sorted(postponed):
-            self.changes.append(Change(ChangeKind.KEPT, tr("{agent}: MCP {name} не удален: список серверов не прочитан, следующий запуск сетапа повторит", agent=self.agent, name=name)))
-        for name in sorted(dropped):
-            if name in existing and name not in adopted:
-                self._remove(name)
-                self.changes.append(Change(ChangeKind.REMOVED, tr("{agent}: MCP {name} удален", agent=self.agent, name=name)))
+        postponed = self._drop(dropped - set(adopted), listed)
         adopted[:] = [name for name in adopted if name in wanted or name in keep]
         # Recorded as each command succeeds: a failed run must not leave added servers looking like the person's.
         kept = self.ledger.mcp[self.agent] = [name for name in owned if name in wanted or name in keep or name in postponed]
@@ -163,13 +158,35 @@ class McpInstaller:
                                         else tr("{agent}: MCP {name} добавлен", agent=self.agent, name=server.name))))
 
     def remove_all(self) -> None:
-        existing = self.existing() or {}
-        adopted = set(self.ledger.mcp_adopted.get(self.agent, []))
-        for name in self.ledger.mcp.get(self.agent, []):
-            if name in existing and name not in adopted:
-                self._remove(name)
+        owned = set(self.ledger.mcp.get(self.agent, [])) - set(self.ledger.mcp_adopted.get(self.agent, []))
+        postponed = self._drop(owned, self.existing())
         self.ledger.mcp.pop(self.agent, None)
         self.ledger.mcp_adopted.pop(self.agent, None)
+        if postponed:
+            self.ledger.mcp[self.agent] = sorted(postponed)
+
+    def _drop(self, names: set[str], listed: dict[str, str] | None) -> set[str]:
+        """Removes the setup's servers `names`. A server left behind does no harm, so a failure stops nothing: the
+        ones not removed are returned to stay on record for the next run, and a warning says why."""
+        if listed is None:  # nobody knows whether they are still there
+            if names:
+                log.info("%s: the MCP list could not be read, not removed: %s", self.agent, ", ".join(sorted(names)))
+                self.warnings.append(tr("{agent}: MCP {names} не удалены: список серверов не прочитан. Следующий запуск повторит",
+                                        agent=self.agent, names=", ".join(sorted(names))))
+            return names
+        postponed = set()
+        for name in sorted(names & set(listed)):
+            try:
+                self._remove(name)
+            except CommandError as error:
+                log.info("%s: MCP %s not removed: %s", self.agent, name, error)
+                self.warnings.append(tr("{agent}: MCP {name} не удален: {reason}. Следующий запуск повторит, или удали сам: {command}",
+                                        agent=self.agent, name=name, reason=describe(error),
+                                        command=" ".join([self.agent, *self._remove_arguments(name)])))
+                postponed.add(name)
+                continue
+            self.changes.append(Change(ChangeKind.REMOVED, tr("{agent}: MCP {name} удален", agent=self.agent, name=name)))
+        return postponed
 
     def _add(self, server: McpServer) -> bool:
         """Adds the server; False when it turned out to be there already."""
@@ -212,6 +229,7 @@ class McpInstaller:
         return True
 
     def _remove(self, name: str) -> None:
-        cli = self._cli()
-        argv = [cli, "mcp", "remove", "--scope", "user", name] if self.agent == "claude" else [cli, "mcp", "remove", name]
-        self.runner.run(argv, timeout=QUICK)
+        self.runner.run([self._cli(), *self._remove_arguments(name)], timeout=QUICK)
+
+    def _remove_arguments(self, name: str) -> list[str]:
+        return ["mcp", "remove", *(["--scope", "user"] if self.agent == "claude" else []), name]

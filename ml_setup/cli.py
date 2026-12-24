@@ -101,6 +101,7 @@ class SetupCommand:
                           profile.language)
 
     def install(self) -> int:
+        started = package_digest()  # the wizard waits for the person: an update meanwhile is not what runs here
         environment = Environment.detect(self.layout, self.runner)
         # The first install that gets through, also when it continues a stopped one: /doctor follows it. An
         # install made by an older wizard (no last_run yet, files on record) is not a first one.
@@ -120,6 +121,7 @@ class SetupCommand:
         sections = wizard.sections()
         profile = wizard.build(sections, [Path(path) for path in self.options.layer])
         stack = self.stack(profile)
+        package = package_digest(stack) if package_digest() == started else ""
         wizard.layer_answers(profile, stack.layers[1:], sections)
         self.prompter.show(wizard.summary(profile))
         if not self.options.yes and not self.options.dry_run and not self.prompter.confirm("apply", tr("Применить?"), True):
@@ -140,7 +142,8 @@ class SetupCommand:
             self.prompter.show(Report(results, self.log_path, dry_run=self.runner.dry_run).text(main_part=True))
 
         try:
-            results = installer.install(profile, stack, ask=self._ask_on_failure(), between=main_part_done)
+            results = installer.install(profile, stack, ask=self._ask_on_failure(), between=main_part_done,
+                                        package=package)
         except SetupStopped as stop:
             stopped, results = stop, stop.results
         finally:

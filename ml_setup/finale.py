@@ -127,10 +127,14 @@ class Finale:
                 variant = None
             frame = None
             if variant is not None:
-                frame = next(stream, None)
-                if frame is None:  # the first frame, or a pass over: the animation starts again
-                    stream = frames(self.animation, variant)
+                try:
                     frame = next(stream, None)
+                    if frame is None:  # the first frame, or a pass over: the animation starts again
+                        stream = frames(self.animation, variant)
+                        frame = next(stream, None)
+                except (BrlError, OSError) as error:  # the install is done: a broken animation leaves the text alone
+                    log.info("finale animation %s: %s", self.animation, error)
+                    variant = None
             if frame is not None:
                 lines = [pad + row for row in self._rows(variant, *frame)] + [""]
             else:

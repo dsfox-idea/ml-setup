@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 # How the rules, skills and runbooks name a script of the hooks.
 HOOK_COMMAND = re.compile(r"python3? ~/\.(claude|codex)/hooks/(\w+\.py)")
+CODEX_PATH = re.compile(r"~/\.codex(/[\w./-]*\w)")
 BARE_PATH = re.compile(r"[\w./:~-]+")
 
 
@@ -71,12 +73,17 @@ class OsLayout:
         return venv / ("Scripts/python.exe" if self.is_windows else "bin/python")
 
     def runnable(self, text: str) -> str:
-        """`text` with its hook commands as this system runs them. On Windows `python3` is often only the Microsoft
+        """`text` with its hook commands as this system runs them, and the paths of Codex's folder where CODEX_HOME has
+        it. On Windows `python3` is often only the Microsoft
         Store's stub, and PowerShell 5.1 leaves `~` to the program: the hooks' own Python and full paths work in both
         shells. The hooks do the same for their messages (hook_text.tr)."""
-        if not self.is_windows:
+        if self.is_windows:
+            text = self._windows_commands(text)
+        if self.codex_dir == self.home / ".codex":
             return text
+        return CODEX_PATH.sub(lambda match: shlex.quote(self.codex_dir.as_posix() + match.group(1)), text)
 
+    def _windows_commands(self, text: str) -> str:
         def spelled(match: re.Match) -> str:
             agent = {"claude": self.claude_dir, "codex": self.codex_dir}[match.group(1)]
             python, script = self.venv_python(self.venv).as_posix(), (agent / "hooks" / match.group(2)).as_posix()

@@ -155,6 +155,29 @@ class FinaleTest(BrlTest):
         self.assertIn("press any key", text)
         self.assertNotIn(chr(0x2801), text)
 
+    def test_frames_that_cannot_be_read_leave_the_text(self):
+        whole = brl2(10, 3, 2)
+        second = brl2(10, 3, 1)[brl.HEADER.size:]  # a block of its own, without the header
+        for name, data in (("cut", whole[:-9]), ("damaged", whole[:40] + b"\0" * 9 + whole[49:]),
+                           ("cut after a good block", whole + second[:-9])):
+            with self.subTest(name):
+                pressed, text = self.play(self.write("bad.brl", data), FakeKeys(after=6))
+                self.assertTrue(pressed)
+                self.assertIn("press any key", text)
+                self.assertTrue(text.endswith("\x1b[?25h"), "the cursor comes back")
+        with self.subTest("the file is gone after its header was read"):
+            path, real = self.write("gone.brl", whole), finale.fitting
+
+            def fitting(*arguments):
+                found = real(*arguments)
+                path.unlink()
+                return found
+
+            with mock.patch.object(finale, "fitting", fitting):
+                pressed, text = self.play(path, FakeKeys(after=6))
+            self.assertTrue(pressed)
+            self.assertNotIn(chr(0x2801), text)
+
     def test_without_escape_sequences_the_text_waits_for_a_key(self):
         out = io.StringIO()
         with mock.patch.object(finale.shutil, "get_terminal_size", return_value=(40, 20)):
