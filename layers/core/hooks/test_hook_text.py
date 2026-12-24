@@ -143,8 +143,9 @@ class Utf8OutputTest(HermeticTest):
         self.assertEqual(json.loads(result.stdout.decode("utf-8"))["reason"], "отказ")
 
     def test_tool_output_is_read_as_utf8(self):
-        from unittest import mock
+        code = "import sys; sys.stdout.buffer.write('отказ'.encode() + b' \\xff')"
+        self.assertEqual(review_common.run([sys.executable, "-c", code], Path(".")).stdout, "отказ \ufffd")
 
-        with mock.patch.object(review_common.subprocess, "run") as run:
-            review_common.run(["git", "status"], Path("."))
-        self.assertEqual(run.call_args.kwargs["encoding"], "utf-8")
+    def test_a_lone_carriage_return_of_a_program_is_no_new_line(self):
+        code = "import sys; sys.stdout.buffer.write(b'one\\rtwo\\n')"
+        self.assertEqual(review_common.run([sys.executable, "-c", code], Path(".")).stdout, "one\rtwo\n")

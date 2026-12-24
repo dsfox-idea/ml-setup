@@ -240,9 +240,16 @@ def run_tree(command: list[str], input_text: str, timeout: int, env: dict[str, s
 
 
 def run(args: list[str], cwd: Path, timeout: int = 300, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
-    # git, gh and arc speak UTF-8; Windows would decode their output in its ANSI code page without UTF-8 mode.
-    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                          env=env)
+    # git, gh and arc speak UTF-8; Windows would decode their output in its ANSI code page without UTF-8 mode. Decoded
+    # here and not by subprocess: its text mode makes a newline of a lone CR, and a line of code in a diff could then
+    # start with `diff --git`.
+    result = subprocess.run(args, cwd=cwd, capture_output=True, timeout=timeout, env=env)
+    return subprocess.CompletedProcess(args, result.returncode, decoded(result.stdout), decoded(result.stderr))
+
+
+def decoded(output: bytes) -> str:
+    text = output.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n") if os.name == "nt" else text  # programs on Windows end their lines with CRLF
 
 
 def program_name(word: str) -> str:
@@ -1226,7 +1233,7 @@ class PatchSet:
         self.parts: list[str] = []
         self.files: list[str] = []
         self.doc_parts: list[str] = []
-        doc_files: list[str] = []
+        self.doc_files: list[str] = []
         for chunk in re.split(r"(?=^diff --git )", patch, flags=re.MULTILINE):
             if not chunk.startswith("diff --git "):
                 continue
@@ -1235,12 +1242,12 @@ class PatchSet:
                 name = chunk.split("\n", 1)[0][len("diff --git "):]
             elif Path(name).suffix.lower() in DOC_SUFFIXES:
                 self.doc_parts.append(chunk)
-                doc_files.append(name)
+                self.doc_files.append(name)
                 continue
             self.parts.append(chunk)
             self.files.append(name)
         if not self.parts:
-            self.parts, self.files, self.doc_parts = self.doc_parts, doc_files, []
+            self.parts, self.files, self.doc_parts, self.doc_files = self.doc_parts, self.doc_files, [], []
 
     @staticmethod
     def name(chunk: str) -> str | None:
@@ -1307,6 +1314,10 @@ class PatchSet:
     def digest(self) -> str:
         """Over the whole diff, so a change past the truncation point is a different diff."""
         return hashlib.sha256("".join(self.parts).encode()).hexdigest()
+
+    def documents_digest(self) -> str:
+        """Over the documents the digest leaves out: another branch may have the same code and other documents."""
+        return hashlib.sha256("".join(self.doc_parts).encode()).hexdigest()
 
     def workdir(self, repo: Path) -> Path:
         """The narrowest directory holding the changed files: no search from a monorepo root."""
@@ -1709,7 +1720,8 @@ class HeadlessClaude:
 
     The child sees user hooks (guards stay on); REVIEW_CHILD keeps phase_context quiet, and a workplace
     layer's review_child_env (hook_config) keeps its session recorders from recording the child.
-    `tools` is the read-only allowlist; an empty string removes all built-in tools.
+    `tools` are the only tools it has (an empty string: none). --allowedTools alone would add them to what the person's
+    and the project's settings allow, and --tools does not reach MCP tools: those are denied.
     """
 
     def __init__(self, model: str, effort: str, tools: str, cwd: Path, timeout: int = 1800, settings: dict | None = None,
@@ -1722,7 +1734,8 @@ class HeadlessClaude:
             shutil.which("claude") or "claude", "-p", "--model", self.model, "--effort", self.effort,
             "--permission-mode", "dontAsk", "--permission-prompts", "none",
             "--output-format", "json", "--json-schema", schema, "--no-session-persistence",
-        ] + (["--allowedTools", self.tools] if self.tools else ["--tools", ""]) + (
+            "--tools", self.tools, "--disallowedTools", "mcp__*",
+        ] + (["--allowedTools", self.tools] if self.tools else []) + (
             ["--settings", json.dumps(self.settings, separators=(",", ":"))] if self.settings else []) + (
             ["--add-dir", str(self.writable)] if self.writable else [])
         environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
@@ -2070,18 +2083,24 @@ class ReviewSandbox:
             run(["git", "worktree", "prune"], self.root, 60)
 
     @staticmethod
-    def reset(worktree: Path, keep: tuple[str, ...] = ()) -> None:
-        """Puts a copy back to its commit: what tests or proofs changed or made goes, ignored files too, except the
-        folders named in `keep`. The project's hooks stay off, as when the copy was made."""
+    def reset(worktree: Path, revision: str, keep: tuple[str, ...] = ()) -> None:
+        """Puts a copy back to `revision`, the commit it was made at: what tests or proofs changed, staged, committed or
+        made goes, ignored files and nested repositories too, except the folders named in `keep`. A copy that git could
+        not put back is an error: what runs in it next would read the leftovers. The project's hooks stay off, as when
+        the copy was made."""
         with tempfile.TemporaryDirectory(prefix="review-no-hooks-") as no_hooks:
-            run(["git", "-c", f"core.hooksPath={no_hooks}", "checkout", "--quiet", "--", "."], worktree, 120)
-        run(["git", "clean", "-fdxq", *[option for name in keep for option in ("-e", name)]], worktree, 120)
+            GitAdapter._checked(run(["git", "-c", f"core.hooksPath={no_hooks}", "checkout", "--quiet", "--force", "--detach",
+                                     revision], worktree, 120), "git checkout")
+        GitAdapter._checked(run(["git", "clean", "-ffdxq", *[option for name in keep for option in ("-e", name)]],
+                                worktree, 120), "git clean")
 
     @staticmethod
     def changed(worktree: Path) -> list[str]:
-        """The files a copy has added or changed against its commit, ignored ones and caches any run leaves aside."""
-        output = run(["git", "status", "--porcelain", "--untracked-files=all"], worktree, 120).stdout
-        return [line[3:] for line in output.splitlines()
+        """The files a copy has added or changed against its commit, ignored ones and caches any run leaves aside. A
+        failed status is an error, not "none"."""
+        result = run(["git", "status", "--porcelain", "--untracked-files=all"], worktree, 120)
+        GitAdapter._checked(result, "git status")
+        return [line[3:] for line in result.stdout.splitlines()
                 if line.strip() and not re.search(r"(^|/)(__pycache__|\.pytest_cache)/", line[3:])]
 
     def _enter_worktree(self) -> Path:

@@ -9,6 +9,7 @@ import json
 import re
 import os
 import shutil
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -52,6 +53,25 @@ class ChangedLinesTest(HermeticTest):
                  "+s = \"a\u2028+b\"\n---x;\n"
                  "diff --git a/b.py b/b.py\nnew file mode 100644\n--- /dev/null\n+++ b/b.py\n@@ -0,0 +1 @@\n+y = 1\n")
         self.assertEqual(PatchSet(patch).changed_lines(), 5)
+
+
+class CarriageReturnTest(HermeticTest):
+    def test_a_lone_cr_in_code_does_not_pass_the_rest_for_a_document(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        repo = Path(directory.name)
+        git("init", "-q", cwd=repo)
+        digests = []
+        for number in range(3):
+            (repo / "a.py").write_bytes(b"x = '\rdiff --git a/x.md b/x.md'\ny = %d\n" % number)
+            git("add", "-A", cwd=repo)
+            git("commit", "-qm", str(number), cwd=repo)
+            if number:
+                patches = review_common.PatchSet(GitAdapter().patch(review_common.Publication("git", "layer", repo, None, "HEAD~1", None, head="HEAD")))
+                self.assertEqual((patches.files, patches.doc_files), (["a.py"], []))
+                self.assertIn(f"+y = {number}", "".join(patches.parts))
+                digests.append(patches.digest())
+        self.assertNotEqual(*digests)
 
 
 class SpacedPathsTest(HermeticTest):
@@ -195,13 +215,53 @@ class ReviewSandboxTest(HermeticTest):
             (cwd / "node_modules").mkdir()
             cwd.parent.joinpath("node_modules").mkdir()
             self.assertEqual(sorted(ReviewSandbox.changed(cwd.parent)), ["pkg/a.py", "pkg/repro.py"])
-            ReviewSandbox.reset(cwd.parent, keep=("node_modules",))
+            ReviewSandbox.reset(cwd.parent, "HEAD", keep=("node_modules",))
             self.assertEqual((cwd / "a.py").read_text(), "committed\n")
             self.assertFalse((cwd / "repro.py").exists())
             self.assertFalse((cwd / "state.db").exists(), "an ignored file a proof made goes too")
             self.assertFalse((cwd / "hooked.db").exists(), "the project's post-checkout hook did not run")
             self.assertTrue((cwd / "node_modules").is_dir())
             self.assertEqual(ReviewSandbox.changed(cwd.parent), [])
+
+    def test_a_reset_undoes_what_a_proof_staged_committed_or_made_a_repository_of(self):
+        head = git("rev-parse", "HEAD", cwd=self.repo).strip()
+        with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
+            def stage(name: str, content: str) -> None:
+                (cwd / name).write_text(content)
+                git("add", "-A", cwd=cwd)
+
+            def commit() -> None:
+                stage("a.py", "committed by a proof\n")
+                git("commit", "-qm", "proof", cwd=cwd)
+
+            def nested() -> None:
+                (cwd / "nested").mkdir()
+                git("init", "-q", cwd=cwd / "nested")
+                (cwd / "nested" / "f.py").write_text("x\n")
+
+            for name, spoil in (("staged edit", lambda: stage("a.py", "staged\n")), ("staged new file", lambda: stage("new.py", "x\n")),
+                                ("commit", commit), ("nested repository", nested)):
+                with self.subTest(name):
+                    spoil()
+                    ReviewSandbox.reset(cwd.parent, head)
+                    self.assertEqual((cwd / "a.py").read_text(), "committed\n")
+                    self.assertEqual(sorted(path.name for path in cwd.iterdir()), ["a.py"])
+                    self.assertEqual(git("rev-parse", "HEAD", cwd=cwd).strip(), head)
+                    self.assertEqual(git("status", "--porcelain", cwd=cwd), "")
+        self.assertEqual(git("rev-parse", "HEAD", cwd=self.repo).strip(), head, "the repository's own branch stays")
+
+    def test_a_copy_git_cannot_put_back_or_read_is_an_error(self):
+        real = review_common.run
+        for broken, call in (("checkout", lambda top: ReviewSandbox.reset(top, "HEAD")), ("clean", lambda top: ReviewSandbox.reset(top, "HEAD")),
+                             ("status", ReviewSandbox.changed)):
+            def run(args, *rest, **options):
+                if broken in args:
+                    return subprocess.CompletedProcess(args, 1, "", f"fatal: {broken} is broken")
+                return real(args, *rest, **options)
+
+            with self.subTest(broken), ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd, \
+                    mock.patch.object(review_common, "run", run), self.assertRaisesRegex(RuntimeError, f"{broken} is broken"):
+                call(cwd.parent)
 
     def test_the_worktree_goes_away_also_when_the_review_fails(self):
         with self.assertRaises(RuntimeError):
@@ -317,6 +377,20 @@ class EvidenceVerdictTest(HermeticTest):
 
     def test_a_confirmed_p1_stops_it(self):
         self.assertFalse(self.verdict([finding(confirmed=True)]).passed)
+
+    def test_the_commands_it_names_run_in_a_folder_with_a_space(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / "my repo"
+            root.mkdir()
+            git("init", "-q", cwd=root)
+            (root / "a.py").write_text("x = 1\n")
+            git("add", "-A", cwd=root)
+            git("commit", "-qm", "one", cwd=root)
+            evidence = review_evidence.Evidence(review_evidence.Repository(root), review_evidence.ReceiptStore(Path(directory) / "receipts"))
+            problems = evidence.verdict().problems
+        self.assertEqual(len(problems), 2)
+        for problem in problems:
+            self.assertIn(f"--repo {shlex.quote(str(root))} ", problem)
 
 
 class ReviewAfterPushTest(HermeticTest):
@@ -789,6 +863,13 @@ class TestsFailOnBaseTest(HermeticTest):
     def test_tests_in_a_jest_folder_count_as_tests(self):
         self.assertTrue(review_evidence.TEST_FILE.search("src/__tests__/x.js"))
         self.assertTrue(review_evidence.TEST_FILE.search("spec/models/user_spec.rb"))
+
+    def test_a_copy_of_the_base_git_cannot_put_back_gives_no_receipt(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        with mock.patch.object(ReviewSandbox, "reset", side_effect=RuntimeError("git clean: broken")), \
+                self.assertRaisesRegex(review_evidence.EvidenceError, "git clean: broken"):
+            self.run_tests()
+        self.assertEqual(self.store.tests(git("rev-parse", "HEAD", cwd=self.work).strip()), [])
 
     def test_a_change_of_tests_alone_needs_no_run_on_the_base(self):
         self.commit({"test_m.py": self.unit_test(1) + "\n# one more note\n"})
@@ -1447,6 +1528,139 @@ class ReviewRoundsTest(HermeticTest):
         whole = repository.patch(repository.default_base()).digest()
         self.assertEqual(self.store.review_by_digest(whole)["head"], repository.head())
 
+    def test_tests_alone_after_the_first_round_leave_its_blocker_and_the_second_round(self):
+        self.commit("b.py", "first = 1\n")
+        self.reviewed_with_a_blocker()
+        for content in ("import unittest\n", "import unittest  # more\n"):
+            self.commit("test_c.py", content)
+            self.assertEqual((self.review(), len(self.calls)), (1, 1), "no round is spent")
+            self.assertIn("a blocker", self.output)
+            self.assertEqual((self.receipt()["round"], len(self.receipt()["warnings"])), (1, 1))
+        self.commit("README.md", "a word\n")
+        self.assertEqual((self.review(), len(self.calls)), (1, 1))
+        self.commit("b.py", "first = 2\n")
+        self.rechecks.append(["fixed"])
+        self.assertEqual(self.review(), 0)
+        self.assertEqual(self.receipt()["round"], 2)
+        self.assertIn("b.py", self.calls[-1][1])
+        self.assertIn("test_c.py", self.calls[-1][1], "the round reads the tests no round has read")
+
+    def test_a_dispute_made_after_a_commit_of_tests_holds_in_the_next_round(self):
+        self.commit("b.py", "first = 1\n")
+        self.reviewed_with_a_blocker()
+        self.commit("test_c.py", "import unittest\n")
+        self.assertEqual(self.review(), 1)
+        self.dispute(1)
+        self.assertEqual((self.review(), len(self.calls)), (0, 1))
+        self.requirements.write_text("other words\n")
+        self.assertEqual((self.review(), self.receipt()["round"]), (0, 1), "other requirements spend no round either")
+        self.commit("c.py", "second = 2\n")
+        self.assertEqual(self.review(), 0)
+        self.assertEqual(self.receipt()["round"], 2)
+        self.assertEqual(self.rechecked, [], "the disputed one is not open")
+
+    def test_other_requirements_after_a_commit_of_tests_do_not_spend_the_round(self):
+        self.commit("b.py", "first = 1\n")
+        self.reviewed_with_a_blocker()
+        self.commit("test_c.py", "import unittest\n")
+        self.review()
+        self.requirements.write_text("other words\n")
+        self.assertEqual(self.review(), 1)
+        self.assertEqual(self.receipt()["round"], 1)
+
+    def test_a_blocker_about_the_changed_test_or_document_gets_its_round(self):
+        for name in ("test_b.py", "RULES.md"):
+            with self.subTest(name):
+                self.commit("b.py", f"first = '{name}'\n")
+                self.store = review_evidence.ReceiptStore(self.work.parent / f"receipts-{name}")
+                self.calls.clear()
+                self.answers.append({"summary": "s", "findings": [{**finding("P1", title="wrong", confirmed=True), "file": name}]})
+                self.review()
+                (self.work / "test_b.py").write_text(f"import unittest  # {name}\n")
+                self.commit(name, f"import unittest  # {name}, put right\n")
+                self.rechecks.append(["fixed"])
+                self.assertEqual((self.review(), len(self.calls)), (0, 2))
+
+    def test_the_fix_of_one_finding_does_not_hide_another_of_its_title(self):
+        self.commit("b.py", "first = 1\n")
+        self.answers.append({"summary": "s", "findings": [
+            {**finding("P1", title="not closed", confirmed=True), "line": 4}, {**finding("P2", title="not closed"), "line": 40}]})
+        self.review()
+        self.commit("c.py", "second = 2\n")
+        self.rechecks.append(["fixed"])
+        self.review()
+        self.assertIn("- P2 a.py not closed", self.calls[1][0])
+        self.assertNotIn("- P1 a.py not closed", self.calls[1][0])
+
+    def test_the_same_code_with_other_documents_on_another_branch_is_reviewed(self):
+        def branch(name: str, document: str) -> None:
+            git("checkout", "-q", "-b", name, "origin/main", cwd=self.work)
+            (self.work / "README.md").write_text(document)
+            self.commit("b.py", "first = 1\n")
+
+        branch("one", "good words\n")
+        self.assertEqual(self.review(), 0)
+        branch("two", "good words\n")
+        self.assertEqual((self.review(), len(self.calls)), (0, 1), "the same documents: the review stands")
+        self.commit("README.md", "words of two\n")
+        self.assertEqual((self.review(), len(self.calls)), (0, 1), "and stands while they change on the branch")
+        branch("three", "worse words\n")
+        self.answers.append({"summary": "s", "findings": [{**finding("P1", title="wrong words", confirmed=True), "file": "README.md"}]})
+        self.assertEqual((self.review(), len(self.calls)), (1, 2), "nobody has read these documents")
+        self.assertIn("worse words", self.calls[-1][1])
+        self.assertEqual((self.receipt()["round"], self.review(), len(self.calls)), (1, 1, 2))
+
+    def test_a_head_that_moves_while_the_diff_is_read_is_refused(self):
+        self.commit("b.py", "first = 1\n")
+        real = review_evidence.Repository.patch
+
+        def patch(repository, base):
+            found = real(repository, base)
+            self.commit("c.py", "someone = 1\n")
+            return found
+
+        with mock.patch.object(review_evidence.Repository, "patch", patch), \
+                self.assertRaisesRegex(review_evidence.EvidenceError, "HEAD"):
+            self.review()
+        self.assertEqual(self.calls, [])
+
+    def test_a_copy_used_in_place_that_moved_during_the_review_voids_it(self):
+        self.commit("b.py", "first = 1\n")
+        head = git("rev-parse", "HEAD", cwd=self.work).strip()
+        reviewer = review_evidence.ReviewerChoice.make.return_value
+
+        def moved(*arguments, **options):
+            self.commit("c.py", "someone = 1\n")
+            return {"summary": "s", "findings": []}
+
+        def in_place(sandbox):
+            sandbox.before = sandbox._snapshot()
+            return sandbox.workdir
+
+        with mock.patch.object(ReviewSandbox, "__enter__", in_place), \
+                mock.patch.object(reviewer, "review_and_prove", side_effect=moved), \
+                self.assertRaisesRegex(review_evidence.EvidenceError, "HEAD"):
+            self.review()
+        self.assertIsNone(self.store.review_pointer(head))
+
+    def test_when_git_cannot_name_the_reviewers_files_its_proofs_are_not_run_again(self):
+        self.commit("b.py", "first = 1\n")
+        with mock.patch.object(ReviewSandbox, "changed", side_effect=RuntimeError("git status: broken")):
+            self.reviewed_with_a_blocker()
+        self.commit("c.py", "second = 2\n")
+        self.assertEqual(self.review(), 1, "its proof may have failed for a file that is gone: it is not fixed")
+        self.assertEqual(self.rechecked, [])
+        self.assertTrue(self.receipt()["findings"][0]["proof_unchecked"])
+
+    def test_a_review_whose_copy_git_cannot_put_back_is_not_recorded(self):
+        self.commit("b.py", "first = 1\n")
+        self.reviewed_with_a_blocker()
+        self.commit("c.py", "second = 2\n")
+        with mock.patch.object(ReviewSandbox, "reset", side_effect=RuntimeError("git clean: broken")), \
+                self.assertRaisesRegex(review_evidence.EvidenceError, "git clean: broken"):
+            self.review()
+        self.assertEqual(len(self.calls), 1)
+
     def test_a_long_description_does_not_hide_the_earlier_findings(self):
         # A round can leave dozens of findings: the next round must see every one to mark it fixed.
         self.requirements.write_text("context " * 3000)
@@ -1804,6 +2018,16 @@ class SecondReviewOfProofTest(HermeticTest):
         command = run_tree.call_args.args[0]
         self.assertEqual(command[command.index("--add-dir") + 1], str(Path("/tmp/scratch")))  # \\tmp\\scratch on Windows
 
+    def test_a_headless_claude_has_only_the_tools_it_was_given(self):
+        for tools in ("Read,Grep,Glob", ""):
+            with self.subTest(tools), mock.patch.object(review_common, "run_tree", side_effect=RuntimeError("stop")) as run_tree:
+                with self.assertRaises(RuntimeError):
+                    review_common.HeadlessClaude("m", "low", tools, Path("/tmp")).ask("p", "{}")
+                command = run_tree.call_args.args[0]
+                self.assertEqual(command[command.index("--tools") + 1], tools)
+                self.assertEqual(command[command.index("--disallowedTools") + 1], "mcp__*")
+                self.assertEqual("--allowedTools" in command, bool(tools))
+
 
 class CodexHookFailureTest(HermeticTest):
     """A failure of the publication check: before a publication is recognised it lets the command through,
@@ -2018,10 +2242,45 @@ class PublishTest(HermeticTest):
         self.assertEqual(self.round_two(self.GROWN, blockers=1), 0, self.output)
         self.assertNotIn("--accept-growth", self.output)
 
-    def test_a_fix_that_removes_more_than_it_adds_or_touches_only_tests_goes_on(self):
-        for fix in ({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2) + "\n# more\n" * 30},):
-            with self.subTest(fix=list(fix)):
-                self.assertEqual(self.round_two(fix, blockers=2), 0, self.output)
+    def test_a_fix_that_grows_only_the_tests_goes_on(self):
+        fix = {"m.py": "def f():\n    return 1 + 1\n", "test_m.py": self.unit_test(2) + "\n# more\n" * 30}
+        self.assertEqual(self.round_two(fix, blockers=2), 0, self.output)
+
+    def test_a_commit_of_tests_alone_does_not_publish_an_open_blocker(self):
+        self.assertEqual(self.round_two({"test_m.py": self.unit_test(2) + "# more\n"}, blockers=0), 1, self.output)
+        self.assertEqual((self.published, self.issues), ([], []))
+        self.assertIn("P1 a.py:1 — one", self.output)
+        self.commit({"m.py": "def f():\n    return 1 + 1\n"})
+        self.answers[:] = [{"completed": True, "summary": "s", "findings": []}]
+        self.reviewer.recheck.side_effect = lambda items, cwd, deadline=None: ["fixed"] * len(items)
+        self.assertEqual(self.publish(), 0, self.output)
+
+    def test_a_dispute_after_the_round_makes_the_blockers_fewer(self):
+        self.assertEqual(self.round_two(self.GROWN, blockers=2), 1)
+        self.dispute(1)
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertNotIn("--accept-growth", self.output)
+
+    def test_a_publish_cut_short_after_the_growth_was_accepted_goes_on_without_the_reason(self):
+        self.assertEqual(self.round_two(self.GROWN, blockers=2), 1)
+        with mock.patch.object(review_evidence.EvidenceCommands, "_backlog", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.publish(accept_growth="the parser is the feature")
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertIn("the parser is the feature", self.published[-1][1])
+
+    def test_a_head_that_moves_during_the_review_stops_publish(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        for found in ([], [finding("P1", title="one", confirmed=True)]):
+            with self.subTest(findings=len(found)):
+                def moved(*arguments, **options):
+                    self.commit({"m.py": f"def f():\n    return 2  # {len(found)}\n"})
+                    return {"completed": True, "summary": "s", "findings": found}
+
+                with mock.patch.object(self.reviewer, "review_and_prove", side_effect=moved), \
+                        self.assertRaisesRegex(review_evidence.EvidenceError, "HEAD"):
+                    self.publish()
+        self.assertEqual(self.published, [])
 
     def test_the_author_may_accept_the_growth_with_a_reason_shown_in_the_pr(self):
         self.assertEqual(self.round_two(self.GROWN, blockers=2, accept_growth="the parser is the feature"), 0, self.output)
