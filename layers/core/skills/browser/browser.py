@@ -14,6 +14,7 @@ Values reach AppleScript as arguments, never as a part of its text.
 
 An address can carry a text out, and a page can talk an agent into opening one. So `open` takes only known sites: those of
 `browser_hosts` in hooks.json, and those the person agreed to at `allow` (a line each in `browser-hosts` next to it).
+Where a known site sends the browser on is not checked.
 """
 
 from __future__ import annotations
@@ -280,7 +281,8 @@ class KnownHosts:
 
     def _agreed(self) -> list[str]:
         try:
-            return self.file.read_text(encoding="utf-8").split()
+            lines = [line.strip().lower() for line in self.file.read_text(encoding="utf-8").splitlines()]
+            return [line for line in lines if line and not line.startswith("#")]
         except FileNotFoundError:
             return []
         except (OSError, ValueError) as error:

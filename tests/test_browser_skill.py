@@ -289,10 +289,11 @@ class BrowserSkillTest(HermeticTest):
             self.assertIn("is a new site", self.call("open", other)[1], other)
 
     def test_a_list_the_person_edited_by_hand_stays_readable(self):
-        (browser.config_dir() / "browser-hosts").write_text("a.example\n\n.team.example", encoding="utf-8")
+        (browser.config_dir() / "browser-hosts").write_text("A.example\n\n# evil.example no\n.team.example", encoding="utf-8")
         self.call("allow", "b.example")
         for host in ("a.example", "b.example", "x.team.example"):
             self.assertEqual(self.call("open", f"https://{host}")[0], 0, host)
+        self.assertIn("is a new site", self.call("open", "https://evil.example")[1])
 
     def test_a_layer_names_sites_and_whole_domains(self):
         self.configure("org.example.chromium", browser_hosts=[".Corp.example", "one.example"])
@@ -382,10 +383,11 @@ class BrowserSkillInstallTest(HermeticTest):
     def test_the_person_is_asked_about_a_new_site_in_every_mode(self):
         core = json.loads((REPOSITORY / "layers" / "core" / "layer.json").read_text(encoding="utf-8"))
         ask = core["settings"]["claude"]["permissions"]["ask"]
-        command = "python3 ~/.claude/skills/browser/browser.py {} a.example"
-        for tool in ("Bash", "PowerShell"):
-            self.assertTrue(any(fnmatch.fnmatchcase(f"{tool}({command.format('allow')})", rule) for rule in ask), tool)
-            self.assertFalse(any(fnmatch.fnmatchcase(f"{tool}({command.format('open')})", rule) for rule in ask), tool)
+        path = "~/.claude/skills/browser/browser.py"
+        for command, asked in ((f"python3 {path} allow a.example", True), (f"python3 {path}  allow a.example", True), (f"python3 {path} -- allow a.example", True),
+                               (f"python3 '{path}' 'allow' a.example", True), (f"python3 {path} open https://a.example", False)):
+            for tool in ("Bash", "PowerShell"):
+                self.assertEqual(any(fnmatch.fnmatchcase(f"{tool}({command})", rule) for rule in ask), asked, command)
 
     @unittest.skipUnless(sys.platform == "darwin" and Path("/Applications/Safari.app").exists(), "needs Safari's dictionary")
     def test_safaris_scripts_compile(self):

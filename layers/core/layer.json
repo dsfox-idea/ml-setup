@@ -46,7 +46,7 @@
   "settings": {
     "claude": {
       "permissions": {"allow": ["Read", "Glob", "Grep"], "ask": ["Bash(gh pr merge *)", "PowerShell(gh pr merge *)",
-                                                                         "Bash(*browser.py allow *)", "PowerShell(*browser.py allow *)"],
+                                                                         "Bash(*browser.py*allow*)", "PowerShell(*browser.py*allow*)"],
                       "deny": ["Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.netrc)", "Read(~/.config/gh/hosts.yml)",
                                "Read(.env)", "Read(.env.local)", "Read(.env.*.local)", "Read(.env.production)"]},
       "modelSettings": {"claude-opus-5-5": {"effortLevel": "high"}},
