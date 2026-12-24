@@ -1081,6 +1081,9 @@ def decide(payload: dict, protected=None) -> dict | None:
     A PowerShell line is read twice (hidden_commands): what either reading refuses is refused."""
     if payload.get("tool_name") not in SHELL_TOOLS:
         return None
+    if "\0" in command_of(payload.get("tool_input") or {}):
+        # A shell drops the byte and runs the rest; the parsing below would end on it, or read another branch.
+        return deny(tr("Команда с байтом NUL заблокирована: гейт не может ее прочитать. Убери этот байт и повтори."))
     protected = protected or ProtectedBranches()
     refused = decide_reading(payload, protected)
     if refused or not reads_powershell(payload["tool_name"], command_of(payload.get("tool_input") or {})):

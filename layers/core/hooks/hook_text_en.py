@@ -216,10 +216,16 @@ ENGLISH = {
     "\n\nЭто круг {number} ревью. После круга {round} база ветки сменилась, поэтому дифф ниже — весь дифф PR: ищи дефекты во всем диффе.":
         "\n\nThis is review round {number}. The branch's base changed after round {round}, so the diff below is the whole "
         "diff of the PR: look for defects in all of it.",
-    "P0–P1 этого диффа открыты, повторное ревью их не снимет: исправь (новый коммит) или оспорь, "
-    "review_evidence.py dispute <номер> --reason '...'":
-        "the P0–P1 of this diff are open, another review does not clear them: fix them (a new commit) or dispute them, "
-        "review_evidence.py dispute <number> --reason '...'",
+    "P0–P1 этого диффа открыты, повторное ревью их не снимет: исправь код (новый коммит) или оспорь, "
+    "review_evidence.py dispute <номер> --reason '...'. Исправление в другом файле, только в документе или "
+    "только в тестах, тоже закрывается спором: назови его в причине":
+        "the P0–P1 of this diff are open, another review does not clear them: fix the code (a new commit) or dispute them, "
+        "review_evidence.py dispute <number> --reason '...'. A fix in another file, in a document alone or in tests alone, "
+        "is closed by a dispute as well: name it in the reason",
+    "HEAD сдвинулся с {head}, пока шла команда: она читала другой код, запусти снова":
+        "HEAD moved from {head} while the command ran: it read other code, run it again",
+    "копия базы {base} не вернулась к своему коммиту ({error}): прогон не засчитан, повтори test":
+        "the copy of the base {base} did not get back to its commit ({error}): the run does not count, repeat test",
     "\nУже известно — не сообщай это снова:\n{listed}": "\nAlready known: do not report these again:\n{listed}",
     "исправлена после круга {round}, ревьюер ее не видел: {priority} {file} — {title}":
         "fixed after round {round}, not shown to the reviewer: {priority} {file} — {title}",
@@ -317,6 +323,8 @@ ENGLISH = {
         "working branch and a PR.",
     "Команда остановлена: гейт публикации не проверил ее за {deadline} с. Повтори команду.":
         "Command stopped: the publication gate did not check it within {deadline} s. Repeat the command.",
+    "Команда с байтом NUL заблокирована: гейт не может ее прочитать. Убери этот байт и повтори.":
+        "A command with a NUL byte is refused: the gate cannot read it. Remove the byte and repeat.",
     # main_push
     "ветка {branch} с {remote} не скачана: сначала git fetch {remote}":
         "the branch {branch} of {remote} is not fetched: run git fetch {remote} first",

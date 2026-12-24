@@ -111,6 +111,14 @@ class ReviewGateTest(HermeticTest):
                     self.assertIn("review_evidence.py", reason)
         self.assertIn("merge", self.decide("gh pr merge 5")["hookSpecificOutput"]["permissionDecisionReason"])
 
+    def test_a_command_with_a_nul_byte_is_refused(self):
+        for command in ("git push origin main\0", "git push \0 origin main", "git -C /tmp/a\0b push origin main",
+                        "cd /tmp/\0x && git push", "git status \0"):
+            for tool in ("Bash", "PowerShell"):
+                with self.subTest(command=command, tool=tool):
+                    self.assertIn("NUL", self.decide(command, tool=tool)["hookSpecificOutput"]["permissionDecisionReason"])
+        self.assertFalse(self.denied(self.decide("printf 'a\\0b' | xargs -0 ls")), "the two characters are no NUL byte")
+
     def test_powershell_is_read_like_bash(self):
         for command in ("git push origin main", "Set-Location C:\\dev\\repo; git push origin main",
                         "& 'C:\\Program Files\\Git\\cmd\\git.exe' push origin main", "if ($?) { git push origin main }",

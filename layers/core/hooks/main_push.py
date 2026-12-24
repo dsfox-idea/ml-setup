@@ -361,6 +361,9 @@ def problems(push: Push, branch: str, protected: ProtectedBranches) -> list[str]
 def decide(payload: dict, protected: ProtectedBranches | None = None) -> dict | None:
     if payload.get("tool_name") not in SHELL_TOOLS:
         return None
+    if "\0" in command_of(payload.get("tool_input") or {}):
+        # A shell drops the byte and runs the rest; the parsing below would end on it, or read another branch.
+        return deny(tr("Команда с байтом NUL заблокирована: гейт не может ее прочитать. Убери этот байт и повтори."))
     command = command_of(payload.get("tool_input") or {})
     if not re.search(r"push|\bgh\b", command):
         return None
