@@ -470,7 +470,7 @@ class ReceiptStore:
     def put_review(self, receipt: dict) -> Path:
         path = self._write(self.root / "review" / f"{receipt['digest']}.json", receipt)
         for name in filter(None, (receipt["head"], receipt.get("exact"), *receipt.get("branches", []))):
-            self._write(self.root / "heads" / f"{name}.json", {"digest": receipt["digest"], "base": receipt["base"]})
+            self._write(self.root / "heads" / f"{name}.json", {"digest": receipt["digest"], "base": receipt["base"], "exact": receipt.get("exact")})
         return path
 
     def review_by_digest(self, digest: str) -> dict | None:
@@ -481,6 +481,13 @@ class ReceiptStore:
 
     def review_pointer(self, head: str) -> dict | None:
         return self._read(self.root / "heads" / f"{head}.json")
+
+    def review_at(self, name: str) -> dict | None:
+        """The review a commit, a branch or a whole diff leads to. A review of other documents under the same digest has
+        replaced the one this name was written for: it says nothing about the documents here."""
+        pointer = self.review_pointer(name) or {}
+        receipt = self.review_by_digest(pointer.get("digest", ""))
+        return receipt if receipt and receipt.get("exact") == pointer.get("exact") else None
 
     def rounds(self, key: str) -> list[dict]:
         return (self._read(self.root / "rounds" / f"{key}.json") or {}).get("rounds", [])
@@ -528,7 +535,7 @@ class Evidence:
             return None
         if pointer.get("base") != self.repository.default_base() and not self.repository.covers(pointer.get("base", "")):
             return None
-        return self.store.review_by_digest(pointer["digest"])
+        return self.store.review_at(head)
 
     def verdict(self, kinds: tuple[str, ...] = ("test", "review"), head: str | None = None) -> Verdict:
         head = head or self.repository.head()
@@ -926,7 +933,7 @@ class EvidenceCommands:
                     "branches": [*dict.fromkeys([*(known or {}).get("branches", []), *filter(None, [own])])]}
 
         for name in filter(None, (own, head, exact)):
-            record = self.store.review_by_digest((self.store.review_pointer(name) or {}).get("digest", ""))
+            record = self.store.review_at(name)
             if record and record.get("code") == code:
                 return names(record["digest"], record), record, None
         known = self.store.review_by_digest(code)
@@ -1277,13 +1284,12 @@ class EvidenceCommands:
         # A HEAD already reviewed for these requirements (a publish that pushed and then failed, a retry) is not
         # reviewed again: its diff from the pushed head may be empty by now.
         earlier = Evidence(self.repository, self.store).verdict(("test", "review"))
-        pointer = self.store.review_pointer(self.repository.head())
-        reviewed = self.store.review_by_digest(pointer["digest"]) if pointer else None
+        reviewed = self.store.review_at(self.repository.head())
         if earlier.passed and reviewed and reviewed.get("requirements_sha") == hashlib.sha256(requirements.read_bytes()).hexdigest():
             print(tr("ревью этого HEAD по этим требованиям уже есть: публикую без нового круга"))
         elif self.review(requirements, None, large_diff) != 0:
             self._still(head)
-            receipt = self.store.review_by_digest(self.store.review_pointer(head)["digest"]) or {}
+            receipt = self.store.review_at(head) or {}
             if self._grows(receipt, accept_growth):
                 self._backlog(receipt, self._follow_ups(receipt))  # the P2-P3 do not wait for the simpler solution
                 return 1
@@ -1302,7 +1308,7 @@ class EvidenceCommands:
         if not verdict.passed:
             print(tr("publish остановлен:") + "\n- " + "\n- ".join(verdict.problems))
             return 1
-        receipt = self.store.review_by_digest(self.store.review_pointer(head)["digest"]) or {}
+        receipt = self.store.review_at(head) or {}
         # A receipt shared with another branch names its P0-P1 moved to the backlog: this PR lists them too.
         self._backlog(receipt, sorted({*self._follow_ups(receipt), *map(int, receipt.get("filed", {}))}))
         text = (description or requirements).read_text(encoding="utf-8", errors="replace").strip()

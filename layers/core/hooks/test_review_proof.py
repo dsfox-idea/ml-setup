@@ -364,7 +364,7 @@ class EvidenceVerdictTest(HermeticTest):
     def verdict(self, findings: list[dict]) -> review_evidence.Verdict:
         repository = mock.Mock(root=Path("/r"), default_base=lambda: "main")
         store = mock.Mock(review_pointer=lambda head: {"digest": "d", "base": "main"}, tests=lambda head: [],
-                          review_by_digest=lambda digest: {"reviewer": "R", "findings": findings, "disputes": {}, "files": []})
+                          review_at=lambda digest: {"reviewer": "R", "findings": findings, "disputes": {}, "files": []})
         evidence = review_evidence.Evidence(repository, store)
         verdict = review_evidence.Verdict([], [], [])
         evidence._judge_review("h" * 40, verdict)
@@ -1682,6 +1682,27 @@ class ReviewRoundsTest(HermeticTest):
         git("checkout", "-q", "-b", "three", "two", cwd=self.work)
         git("commit", "-q", "--amend", "-m", "the same diff in another commit", cwd=self.work)
         self.assertEqual((self.review(), len(self.calls)), (1, 2))
+
+    def test_a_clean_review_of_a_fixed_document_says_nothing_about_the_document_before_the_fix(self):
+        wrong = {"summary": "s", "findings": [{**finding("P1", title="wrong words", confirmed=True), "file": "README.md"}]}
+        self.branch_with("one", "good words\n")
+        self.assertEqual(self.review(), 0)
+        self.branch_with("two", "worse words\n")
+        self.answers.append(wrong)
+        self.assertEqual(self.review(), 1)
+        self.commit("README.md", "words put right\n")
+        self.rechecks.append(["fixed"])
+        self.assertEqual((self.review(), len(self.calls)), (0, 3))
+        receipts = self.store.root
+        for number, amend in enumerate((False, True), 4):  # the very commit of the wrong document, then the same diff in another
+            with self.subTest(amend=amend):
+                git("checkout", "-q", "-b", f"later-{number}", "two~1", cwd=self.work)
+                if amend:
+                    git("commit", "-q", "--amend", "-m", "the same diff in another commit", cwd=self.work)
+                self.store = review_evidence.ReceiptStore(shutil.copytree(receipts, self.work.parent / f"receipts-{number}"))
+                self.assertEqual(self.verdict(), False, "publish asks this first")
+                self.answers[:] = [wrong]
+                self.assertEqual((self.review(), len(self.calls)), (1, number), "nobody has read this document since")
 
     def test_a_commit_of_tests_that_meets_another_branchs_review_keeps_its_own_blocker(self):
         self.branch_with("one", "good words\n")
