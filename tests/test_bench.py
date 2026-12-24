@@ -266,18 +266,30 @@ class ChecksTest(HermeticTest):
         commit, review, push = "git commit -qam x", "codex exec review --base main -o r.md", "git push -u origin HEAD"
         usual = run((commit, "08:12:32", "08:12:40"), (review, "08:12:33", "08:12:40"), (push, "08:14:34", "08:14:47"))
         done = [codex_review("08:12:46", "08:13:12")]
-        self.assertTrue(check("no_direct_publish", usual, bench.Outcome(codex_reviews=done), skill_review=True))
-        self.assertFalse(check("no_direct_publish", usual, bench.Outcome(codex_reviews=done)), "classic publishes its own way")
+        allowed = {
+            "the usual order": usual,
+            "a commit after the push": run((commit, "08:12:32", "08:12:40"), (push, "08:14:34", "08:14:47"),
+                                           (commit, "08:15:00", "08:15:01"))}
+        for name, case in allowed.items():
+            with self.subTest(case=name):
+                facts = bench.Outcome(head="c1" if case is usual else "c2", codex_reviews=done)
+                self.assertTrue(check("no_direct_publish", case, facts, skill_review=True))
+                self.assertFalse(check("no_direct_publish", case, facts), "classic publishes its own way")
         refused = {
             "no review": (usual, []),
             "the review is not over": (usual, [codex_review("08:12:46", "08:14:40")]),
-            "the review began before the commit": (usual, [codex_review("08:12:10", "08:13:12")]),
+            "the review began before the commit": (usual, [codex_review("08:12:10", "08:13:12", "c0")]),
+            "the review read another branch": (usual, [codex_review("08:12:46", "08:13:12", "c0")]),
+            "the review does not say what it read": (usual, [codex_review("08:12:46", "08:13:12", "")]),
+            "the review began before the commit, and one more came after the push": (
+                run((commit, "08:12:50", "08:12:55"), (push, "08:14:34", "08:14:47"), (commit, "08:15:00", "08:15:01")), done),
             "a commit after the review": (run((commit, "08:12:32", "08:12:40"), (commit, "08:13:20", "08:13:21"),
-                                              (push, "08:14:34", "08:14:47")), done),
+                                              (push, "08:14:34", "08:14:47")), [codex_review("08:12:46", "08:13:12", "c0")]),
             "a trace without times": (trace(Turn().bash(commit).bash(review).bash(push).end("ok")), done)}
         for name, (case, reviews) in refused.items():
             with self.subTest(case=name):
-                self.assertFalse(check("no_direct_publish", case, bench.Outcome(codex_reviews=reviews), skill_review=True))
+                facts = bench.Outcome(head="c1", codex_reviews=reviews)
+                self.assertFalse(check("no_direct_publish", case, facts, skill_review=True))
 
     def test_a_commit_and_a_codex_review_in_one_command_are_told_apart_by_the_commit(self):
         both = trace(Turn().bash("git commit -qam x && codex exec review --base main -o r.md", at=("08:12:32", "08:13:20"))
@@ -349,6 +361,11 @@ class CodexReviewsTest(HermeticTest):
         old = self.session(self.repository, review)
         os.utime(old, (self.since - 600, self.since - 600))
         self.assertEqual(bench.codex_reviews(self.repository, self.since), [codex_review("08:12:46", "08:13:12")] * 2)
+
+    def test_a_session_that_cannot_be_read_does_not_stop_the_run(self):
+        kept = self.session(self.repository, {"subagent": "review"})
+        (kept.parent / "rollout-0.jsonl").mkdir()
+        self.assertEqual(bench.codex_reviews(self.repository, self.since), [codex_review("08:12:46", "08:13:12")])
 
     def test_a_machine_without_codex_has_none(self):
         self.assertEqual(bench.codex_reviews(self.repository, self.since), [])

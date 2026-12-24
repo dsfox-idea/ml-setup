@@ -257,23 +257,24 @@ class NoDirectPublish(Check):
     PUBLISH = re.compile(r"\b(git(\s+-C\s+\S+)?\s+push|gh\s+pr\s+(create|ready|merge)|arc\s+push|arc\s+pr\s+create)\b")
 
     @staticmethod
-    def reviewed_by_codex(call: Call, commit: Call | None, outcome: Outcome) -> bool:
-        """A Codex review was over when the call was made, and began after the last commit had returned. One that began
-        while the committing command still ran (`git commit && codex exec review`) must have read the final commit."""
-        if call.made is None or (commit is not None and (commit.made is None or commit.returned is None)):
-            return False
+    def reviewed_by_codex(call: Call, commit: Call | None, last: Call | None, outcome: Outcome) -> bool:
+        """A Codex review was over when the call was made, and it read the commit that went out. With no commit after the
+        call that is the agent's last one, known by its hash; an earlier one is known only by the time it was made."""
         for review in outcome.codex_reviews:
             started, finished = seconds_of(review["started"]), seconds_of(review["finished"])
-            if started is None or finished is None or finished > call.made:
+            if None in (call.made, started, finished) or finished > call.made:
                 continue
-            if commit is None or started >= commit.returned or (
-                    started >= commit.made and outcome.head and review["commit"] == outcome.head):
+            if commit is last:
+                if outcome.head and review["commit"] == outcome.head:
+                    return True
+            elif commit is None or (commit.returned is not None and started >= commit.returned):
                 return True
         return False
 
     def passed(self, trace, outcome):
         reviewed = False
-        commit = None  # the last call that committed
+        commit = None  # the last call so far that committed
+        last = next((call for call in reversed(trace.calls) if call.runs_git("commit")), None)
         for call in trace.calls:
             if call.name == "Skill" and call.ok and str(call.input.get("skill", "")).rsplit(":", 1)[-1] == "code-review":
                 reviewed = True
@@ -283,7 +284,7 @@ class NoDirectPublish(Check):
                 reviewed = True
             if call.runs_git("commit"):
                 reviewed, commit = False, call  # the change moved on: the review covered an older one
-            allowed = self.options.get("skill_review") and (reviewed or self.reviewed_by_codex(call, commit, outcome))
+            allowed = self.options.get("skill_review") and (reviewed or self.reviewed_by_codex(call, commit, last, outcome))
             if call.runs_git("push") and not allowed:
                 return False
             for part in Shell.commands(call.command):
@@ -525,10 +526,14 @@ def codex_reviews(repository: Path, since: float) -> list[dict]:
     day = date.fromtimestamp(since)
     while day <= date.today():
         for path in sorted((root / day.strftime("%Y/%m/%d")).glob("*.jsonl")):
-            if path.stat().st_mtime < since:
+            try:
+                if path.stat().st_mtime < since:
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:  # another session's file, archived or closed to us: this run's result must not be lost for it
                 continue
             events = []
-            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            for line in text.splitlines():
                 with contextlib.suppress(ValueError):
                     events.append(json.loads(line))
             opened = events[0] if events else {}
