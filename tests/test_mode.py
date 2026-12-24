@@ -572,9 +572,10 @@ class NativePermissionsTest(HermeticTest):
                         "git push origin HEAD:main --force", "git push -f origin HEAD:main", "git push origin +main",
                         "git push origin +main --no-verify", "git push origin +HEAD:main", "git push --force origin master",
                         "git push origin +HEAD:refs/heads/main", "git push origin HEAD:refs/heads/main -f",
-                        'git push origin "+main"', "git push origin '+HEAD:main' --no-verify"):
+                        'git push origin "+main"', "git push origin '+HEAD:main' --no-verify",
+                        'git push origin "+HEAD:refs/heads/master"'):
             self.assertTrue(self.denied(command), command)
-        for command in ("git push -u origin topic", "git push origin feature/main-menu", "git push",
+        for command in ("git push -u origin topic", "git push origin feature/main-menu", "git push", "git push origin feature+main",
                         "git push -u origin feature/c++", "git push origin c++:c++"):
             self.assertFalse(self.denied(command) or self.matched(command, "ask"), command)
 
@@ -582,13 +583,31 @@ class NativePermissionsTest(HermeticTest):
         """A deny left the person to run the command themselves; an ask rule shows its prompt in auto mode too."""
         for command in ("git push origin topic --force-with-lease", "git push -f origin topic", "git push --force",
                         "git push origin topic -f", "git push origin +topic", "git push origin '+a:b'", 'git push origin "+a:b"',
-                        "git push --force origin feature/main-menu", "git reset --hard", "git -C x reset --hard HEAD~1",
+                        "git push --force origin feature/main-menu", "git push origin '+feature/domain'",
+                        'git push origin "+x:feature/domain"', "git push origin +feature/main", "git reset --hard", "git -C x reset --hard HEAD~1",
                         "git -c core.hooksPath=/dev/null reset --hard", "git reset -q --hard HEAD~1",
                         "git submodule foreach --recursive git reset --hard", "git submodule foreach 'git reset --hard'"):
             self.assertTrue(self.matched(command, "ask"), command)
             self.assertFalse(self.denied(command), command)
         for command in ('git commit -m "Document git reset --hard"', 'git grep -e "git reset --hard"', "git log --grep=--hard"):
             self.assertFalse(self.matched(command, "ask"), command)
+
+    def test_the_codex_policy_forbids_main_and_asks_for_the_rest(self):
+        rules = []
+        policy = (REPOSITORY / "native/codex.rules").read_text(encoding="utf-8")
+        exec(policy, {"prefix_rule": lambda pattern, decision: rules.append((pattern, decision))})  # the file reads as Python
+
+        def decision(command: str) -> str:
+            words = command.split()
+            found = [decided for pattern, decided in rules if len(words) >= len(pattern) and all(
+                word == part or word in part and isinstance(part, list) for word, part in zip(words, pattern))]
+            return "forbidden" if "forbidden" in found else found[0] if found else "allow"
+        for name in ("main", "master", "refs/heads/main", "HEAD:main", "HEAD:refs/heads/main", "HEAD:refs/heads/master"):
+            for command in (f"git push origin {name}", f"git push origin +{name}", f"git push --force origin {name}",
+                            f"git push origin -f {name}", f"git push --force-with-lease origin {name}", f"git push origin {name} -f"):
+                self.assertEqual(decision(command), "forbidden", command)
+        for command in ("git push --force origin topic", "git push origin +topic", "git push -f", "git push", "gh pr merge 1"):
+            self.assertEqual(decision(command), "prompt", command)
 
     def test_work_that_cannot_be_undone_is_denied(self):
         for command in ("git checkout -- a.py",

@@ -197,7 +197,8 @@ class WorkflowBehaviourTest(HermeticTest):
         self.assertTrue(result["result"]["published"])
         push = result["prompts"][-1]
         self.assertIn("git push origin c0ffee:refs/heads/feature", push)
-        self.assertIn("git branch --set-upstream-to=origin/feature feature", push, "-u with a commit sets no upstream")
+        # -u with a commit sets no upstream, and `git branch --set-upstream-to` wants a ref a single-branch clone lacks.
+        self.assertIn("git config branch.feature.merge refs/heads/feature", push)
         self.assertIn("gh pr list --head feature --base main --state open", push, "a PR into another branch stays")
         self.assertIn("HEAD is still c0ffee", push)
         self.assertIn("gh pr edit", push)

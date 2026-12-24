@@ -117,7 +117,8 @@ const pr = await agent(
   `Publish the commit ${head.commit} of the branch ${head.branch}. First check that HEAD is still ${head.commit}; if it ` +
   'is not, return an error and do nothing. Push exactly that commit ' +
   `(\`git push origin ${head.commit}:refs/heads/${head.branch}\`, no force), then set the upstream ` +
-  `(\`git branch --set-upstream-to=origin/${head.branch} ${head.branch}\`). Write the PR body to a file outside ` +
+  `(\`git config branch.${head.branch}.remote origin\` and \`git config branch.${head.branch}.merge ` +
+  `refs/heads/${head.branch}\`; a failure there does not stop the PR). Write the PR body to a file outside ` +
   `the repository: the text of ${options.description}` +
   (followUps.length ? ` followed by a section "## Follow-ups" with these lines:\n${followUps.join('\n')}\n` : '. ') +
   `If this repository's own branch ${head.branch} already has an open PR into ${base} (\`gh pr list --head ` +
