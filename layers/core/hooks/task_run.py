@@ -66,8 +66,10 @@ class TaskRun:
         except (OSError, subprocess.SubprocessError) as error:
             raise RuntimeError(f"{type(error).__name__}: {error}") from error
         run = cls.active(cwd)
-        if result.returncode != 0 or run is None:
+        if result.returncode != 0:
             raise RuntimeError((result.stderr or result.stdout).strip()[-300:] or f"exit {result.returncode}")
+        if run is None or run.directory.name != run_id:  # another session's task: the exception is not for its edits
+            raise RuntimeError(f"{run_id} is not the active run: {run.directory if run else None}")
         return run
 
     def node(self) -> str | None:

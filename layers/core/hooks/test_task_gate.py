@@ -322,6 +322,22 @@ class TaskGateTest(HermeticTest):
         self.assertIn("bad spec", err)
         self.assertTrue(self.denied(self.edit()))
 
+    def test_no_spec_is_not_recorded_in_the_run_another_session_started_meanwhile(self):
+        self.statem()
+        started = subprocess.run
+
+        def run(command, *args, **kwargs):
+            result = started(command, *args, **kwargs)
+            if command[0] == str(task_run.statem_command()):
+                self.start_run()
+            return result
+
+        with mock.patch.object(subprocess, "run", run):
+            code, _, err = self.no_spec(self.repo)
+        self.assertEqual(code, 1)
+        self.assertIn("is not the active run", err)
+        self.assertIsNone(TaskRun.active(self.repo).exception())
+
     def test_a_refusal_names_the_working_copy_of_the_file(self):
         other = self.repo.parent / "other repo"
         (other / "src").mkdir(parents=True)

@@ -167,8 +167,9 @@ def evidence_file(path: Path) -> bool:
     return receipts == resolved or receipts in resolved.parents or (resolved.name in RUN_RECORDS and "runs" in resolved.parts)
 
 
-def gated_folder(path: Path) -> Path | None:
-    """The existing folder of a file inside a working copy that is not an agent home; None when it is not gated."""
+def gated_folder(path: Path) -> tuple[Path, Path] | None:
+    """The existing folder of a file inside a working copy that is not an agent home, and that copy's root; None when it
+    is not gated."""
     folder = path.parent
     while not folder.is_dir() and folder != folder.parent:
         folder = folder.parent
@@ -179,7 +180,7 @@ def gated_folder(path: Path) -> Path | None:
     homes = [(Path.home() / name).resolve() for name in AGENT_HOMES]
     if any(resolved == home or home in resolved.parents for home in homes):
         return None
-    return folder
+    return folder, root
 
 
 PROSE = {".md", ".txt", ".rst"}
@@ -203,9 +204,9 @@ def free_to_edit(path: Path, folder: Path) -> bool:
     return ignored.returncode == 0
 
 
-def refusal(path: Path, folder: Path, run: TaskRun | None) -> str:
+def refusal(path: Path, copy: Path, run: TaskRun | None) -> str:
     """The commands name the working copy of the file: a run started in another folder does not open it."""
-    root = shlex.quote(str(ProjectState(folder).root()))
+    root = shlex.quote(str(copy))
     if run is None:
         return tr("Правка {path} остановлена: у задачи нет запуска StateM с утвержденным планом (правило 41). "
                   "Начни запуск: cd {root} && statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог "
@@ -250,13 +251,14 @@ def decide(payload: dict) -> dict | None:
             if evidence_file(path):
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                "permissionDecisionReason": tr("{path} пишут только review_evidence.py и хуки: квитанции и утверждения человека не правятся вручную.", path=str(path))}}
-            folder = gated_folder(path)
-            if folder is None or free_to_edit(path, folder):
+            gated = gated_folder(path)
+            if gated is None or free_to_edit(path, gated[0]):
                 continue
+            folder, root = gated
             run = TaskRun.active(folder)
             if run is None or not run.ready_to_edit():
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                               "permissionDecisionReason": refusal(path, folder, run)}}
+                                               "permissionDecisionReason": refusal(path, root, run)}}
     return None
 
 
