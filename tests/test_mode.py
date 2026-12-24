@@ -238,6 +238,25 @@ class ModeInstallTest(InstallerBase):
             with self.subTest(mode=profile.mode):
                 self.assertEqual([command for command in theirs if command not in left], [])
 
+    def test_a_ban_that_became_a_question_leaves_an_installed_native_and_the_persons_own_stays(self):
+        with tempfile.TemporaryDirectory() as folder:
+            before = json.loads(json.dumps(NATIVE_SETTINGS))
+            before["permissions"]["deny"] += [rule for rule in before["permissions"]["ask"] if "gh pr" not in rule]
+            before["permissions"]["ask"] = [rule for rule in before["permissions"]["ask"] if "gh pr" in rule]
+            (Path(folder) / "settings.json").write_text(json.dumps(before), encoding="utf-8")
+            with mock.patch("ml_setup.installer.NATIVE", Path(folder)):
+                self.install(dataclasses.replace(self.native, agents=["claude"]))
+        rule, own = "Bash(git reset *--hard*)", "Bash(git push * release)"
+        settings = self.settings()
+        self.assertIn(rule, settings["permissions"]["deny"])
+        settings["permissions"]["deny"].append(own)
+        (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        self.install(dataclasses.replace(self.native, agents=["claude"]))
+        permissions = self.settings()["permissions"]
+        self.assertNotIn(rule, permissions["deny"], "a deny would win over the question")
+        self.assertIn(rule, permissions["ask"])
+        self.assertIn(own, permissions["deny"])
+
     def test_fast_is_native_with_the_push_hook_in_place_of_the_push_ban(self):
         self.install(self.native)
         native, rules = self.settings(), self.read(".claude/CLAUDE.md")
@@ -248,8 +267,8 @@ class ModeInstallTest(InstallerBase):
         lost = set(native["permissions"]["deny"]) - set(fast["permissions"]["deny"])
         self.assertEqual(lost, {line for line in NATIVE_DENY if "main" in line or "master" in line})
         self.assertEqual(set(fast["permissions"]["deny"]) - set(native["permissions"]["deny"]), set())
-        for command in ("git push --force", "git push origin +main", "git reset --hard"):
-            self.assertTrue(any(fnmatch.fnmatchcase(f"Bash({command})", line) for line in fast["permissions"]["deny"]), command)
+        for command in ("git push --force", "git push origin +main", "git reset --hard"):  # the hook refuses the pushes itself
+            self.assertTrue(any(fnmatch.fnmatchcase(f"Bash({command})", line) for line in fast["permissions"]["ask"]), command)
         self.assertNotIn(NATIVE_SETTINGS["directPush"]["rule"], str(fast["autoMode"]))
         self.assertIn(NATIVE_SETTINGS["directPush"]["fast"], fast["autoMode"]["hard_deny"], "other ways to main stay closed")
         self.assertEqual(fast["autoMode"]["soft_deny"], native["autoMode"]["soft_deny"])
@@ -531,8 +550,13 @@ class SetupCommandTest(HermeticTest):
 
 
 class NativePermissionsTest(HermeticTest):
+    @staticmethod
+    def matched(command: str, kind: str) -> bool:
+        return any(fnmatch.fnmatchcase(command, rule[len("Bash("):-1]) for rule in NATIVE_SETTINGS["permissions"][kind]
+                   if rule.startswith("Bash("))
+
     def denied(self, command: str) -> bool:
-        return any(fnmatch.fnmatchcase(command, rule[len("Bash("):-1]) for rule in NATIVE_DENY if rule.startswith("Bash("))
+        return self.matched(command, "deny")
 
     def test_powershell_has_every_rule_of_bash(self):
         """A Bash deny without a PowerShell rule makes Claude Code on Windows turn its PowerShell tool off."""
@@ -542,23 +566,36 @@ class NativePermissionsTest(HermeticTest):
                 inner = {tool: [rule.partition("(")[2] for rule in rules if rule.startswith(f"{tool}(")] for tool in ("Bash", "PowerShell")}
                 self.assertEqual(inner["Bash"], inner["PowerShell"], kind)
 
-    def test_pushes_to_main_and_force_pushes_are_denied(self):
+    def test_pushes_to_main_are_denied_forced_ones_too(self):
         for command in ("git push origin main", "git push -u origin main", "git push origin main --tags",
-                        "git push origin HEAD:main", "git push origin topic --force-with-lease", "git push -f origin topic",
-                        "git push origin topic -f", "git push origin +topic", "git push origin '+a:b'", 'git push origin "+a:b"'):
+                        "git push origin HEAD:main", "git push --force origin main", "git push origin main --force",
+                        "git push origin HEAD:main --force", "git push -f origin HEAD:main", "git push origin +main",
+                        "git push origin +main --no-verify", "git push origin +HEAD:main", "git push --force origin master",
+                        "git push origin +HEAD:refs/heads/main", "git push origin HEAD:refs/heads/main -f",
+                        'git push origin "+main"', "git push origin '+HEAD:main' --no-verify"):
             self.assertTrue(self.denied(command), command)
         for command in ("git push -u origin topic", "git push origin feature/main-menu", "git push",
                         "git push -u origin feature/c++", "git push origin c++:c++"):
+            self.assertFalse(self.denied(command) or self.matched(command, "ask"), command)
+
+    def test_rewriting_history_asks_the_person_every_time(self):
+        """A deny left the person to run the command themselves; an ask rule shows its prompt in auto mode too."""
+        for command in ("git push origin topic --force-with-lease", "git push -f origin topic", "git push --force",
+                        "git push origin topic -f", "git push origin +topic", "git push origin '+a:b'", 'git push origin "+a:b"',
+                        "git push --force origin feature/main-menu", "git reset --hard", "git -C x reset --hard HEAD~1",
+                        "git -c core.hooksPath=/dev/null reset --hard", "git reset -q --hard HEAD~1",
+                        "git submodule foreach --recursive git reset --hard", "git submodule foreach 'git reset --hard'"):
+            self.assertTrue(self.matched(command, "ask"), command)
             self.assertFalse(self.denied(command), command)
+        for command in ('git commit -m "Document git reset --hard"', 'git grep -e "git reset --hard"', "git log --grep=--hard"):
+            self.assertFalse(self.matched(command, "ask"), command)
 
     def test_work_that_cannot_be_undone_is_denied(self):
-        for command in ("git reset --hard", "git -C x reset --hard HEAD~1", "git checkout -- a.py",
+        for command in ("git checkout -- a.py",
                         "git -C x checkout -- a.py", "git stash drop", "git -C x stash drop", "git stash clear",
                         "git -C x stash clear", "git clean -fd", "git clean -df", "git clean -xfd", "git clean -d -f",
                         "git -C x clean -fd", "git clean --force", "git clean -qfd", "git clean -q -df", "git -C x clean -x -df",
-                        "git clean -e .env -xdf", "git submodule foreach --recursive git reset --hard",
-                        "git submodule foreach 'git reset --hard'", "gh api repos/o/r/merge-upstream -f branch=main",
-                        "git -c core.hooksPath=/dev/null reset --hard", "git reset -q --hard HEAD~1",
+                        "git clean -e .env -xdf", "gh api repos/o/r/merge-upstream -f branch=main",
                         "gh api -X PUT repos/o/r/pulls/1/merge", "gh api repos/o/r/pulls/1/merge --method PUT",
                         "gh api --method=PUT repos/o/r/pulls/1/merge", "gh api repos/o/r/merges -f base=main -f head=topic",
                         "gh api --hostname github.com graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",

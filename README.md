@@ -185,10 +185,11 @@ approved steps only.
 If the client cannot record a form answer against the plan, reply `approve plan` or `reject plan`. Classic checks approval through hooks.
 Native relies on the agent following the instructions. Shared StateM files under `~/.claude` do not require Claude Code.
 
-In native and fast both agents lose only the core classic hooks: the hooks of other layers (a search guard, a publish gate) stay.
+In native and fast both agents lose only the core classic hooks: the hooks of other layers stay,
+except those a layer registers for classic only (`modes` of a hook in `layer.json`).
 Codex native and fast also add `rules/ml-setup.rules` under the Codex home; fast leaves the pushes to the hook.
-The policy requests a decision for `git push` and `gh pr merge` and forbids common explicit pushes to
-main and master on origin and force flags. Prefix rules cannot infer the current branch or cover every
+The native policy requests a decision for `git push`, forced ones included, and for `gh pr merge`, and forbids common
+explicit pushes to main and master on origin; the fast one forbids force flags. Prefix rules cannot infer the current branch or cover every
 command spelling. Enforcement depends on the client's sandbox and approval policy. The installer leaves
 those settings alone. The mode switch preserves other layers and the other agent's settings.
 

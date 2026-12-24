@@ -2,6 +2,6 @@
 
 {{about_user_section}}NAT-1. Use /plan when available. Track multi-step work with update_plan when available, otherwise report progress in chat.
 NAT-2. Run tests for the main case and boundaries. Verify a behaviour change with a test that fails on the base.
-PUB-3. Use a working branch and a pull request for the default branch, except for direct_push_repos in the ml-setup hook configuration. No force pushes. Merge only on request.
+PUB-3. Use a working branch and a pull request for the default branch, except for direct_push_repos in the ml-setup hook configuration. A forced push only at my request and never to the default branch. Merge only on request.
 NAT-4. Before pushing, review the branch against its base using /review interactively or `codex review --base <base>` in the terminal. Respect data permissions. If review fails, stop publication. Fix confirmed issues and repeat review.
 NAT-5. {{git_identity_rule}}

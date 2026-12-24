@@ -1,5 +1,6 @@
-# Other remotes, refspecs and option orders require a decision too.
+# Other remotes, refspecs and option orders require a decision too; so does a forced push of a working branch.
 prefix_rule(pattern = ["git", "push"], decision = "prompt")
-prefix_rule(pattern = ["git", "push", ["-f", "--force", "--force-with-lease"]], decision = "forbidden")
-prefix_rule(pattern = ["git", "push", "origin", ["main", "master", "HEAD:main", "HEAD:master", "-f", "--force", "--force-with-lease"]], decision = "forbidden")
+prefix_rule(pattern = ["git", "push", "origin", ["main", "master", "HEAD:main", "HEAD:master", "+main", "+master", "+HEAD:main", "+HEAD:master"]], decision = "forbidden")
+prefix_rule(pattern = ["git", "push", "origin", ["-f", "--force", "--force-with-lease"], ["main", "master", "HEAD:main", "HEAD:master"]], decision = "forbidden")
+prefix_rule(pattern = ["git", "push", ["-f", "--force", "--force-with-lease"], "origin", ["main", "master", "HEAD:main", "HEAD:master"]], decision = "forbidden")
 prefix_rule(pattern = ["gh", "pr", "merge"], decision = "prompt")
