@@ -10,6 +10,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -354,8 +355,44 @@ class ReviewGateTest(HermeticTest):
                 self.assertTrue(self.denied(answer))
                 self.assertIn("только через PR", answer["hookSpecificOutput"]["permissionDecisionReason"])
 
+    def test_creating_a_branch_that_exists_leaves_the_old_one_checked_out(self):
+        for create in ("git switch -c fix", "git switch --create fix", "git switch --create=fix", "git checkout -b fix",
+                       "git checkout -bfix", "git checkout --orphan fix"):
+            command = f"{create}; git push origin HEAD"
+            with self.subTest(command=command):
+                answer = self.decide(command, self.present, branches=Branches(current="main"))
+                self.assertTrue(self.denied(answer), "the create fails and HEAD is still main")
+                self.assertIn("Назови ветку явно", answer["hookSpecificOutput"]["permissionDecisionReason"])
+                self.assertIsNone(self.decide(command, self.present, branches=Branches(current="main", local=("main",))))
+                self.assertIsNone(self.decide(command, self.present, branches=Branches(current="fix")), "on it already")
+                self.assertIsNone(self.decide(f"{create}; git push origin fix", self.present, branches=Branches(current="main")))
+        for reset in ("git switch -C fix", "git switch --force-create=fix", "git checkout -B fix"):
+            with self.subTest(command=reset):
+                self.assertIsNone(self.decide(f"{reset}; git push origin HEAD", self.present, branches=Branches(current="main")))
+
+    def test_a_branch_only_the_remote_has_can_be_created(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo = Path(folder)
+            identity = ["-c", "user.name=T", "-c", "user.email=t@example.org"]
+            for argv in (["init", "-q", "-b", "main"], [*identity, "commit", "-q", "--allow-empty", "-m", "x"],
+                         ["update-ref", "refs/remotes/origin/topic", "HEAD"], ["branch", "old"]):
+                subprocess.run(["git", *argv], cwd=repo, check=True, timeout=30)
+            state = review_gate.LineState(review_gate.ProtectedBranches())
+            self.assertEqual(state._switched_to("switch", ["-c", "topic"], repo), "topic")
+            self.assertEqual(state._switched_to("switch", ["-c", "old"], repo), review_gate.UNKNOWN)
+
+    def test_a_check_that_hangs_refuses_the_command(self):
+        stdout, released = io.StringIO(), threading.Event()
+        self.addCleanup(released.set)
+        with mock.patch.object(review_gate, "decide", side_effect=lambda payload: released.wait(30)), \
+                mock.patch.object(review_gate.decide_in_time, "__defaults__", (0.1, None)), \
+                mock.patch.object(sys, "stdin", io.StringIO('{"tool_name": "Bash", "tool_input": {"command": "git push"}}')), \
+                contextlib.redirect_stdout(stdout):
+            review_gate.main()
+        self.assertTrue(self.denied(json.loads(stdout.getvalue())))
+
     def test_pushes_that_do_not_send_code_to_a_protected_branch_pass(self):
-        on_main = Branches(current="main")
+        on_main = Branches(current="main", local=("main", "feature"))
         for command, branches in (("git push -u origin feature", on_main), ("git push", Branches()), ("git push --tags", on_main),
                                   ("git push origin v1.2", Branches()), ("git push --dry-run", on_main), ("git push --all -n", on_main),
                                   ("git push origin --delete old", on_main), ("git push -u origin main", Branches(remote_empty=True)),
