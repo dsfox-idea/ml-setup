@@ -729,6 +729,30 @@ class ModeRulesTest(HermeticTest):
                     for mark in marks[language]:
                         self.assertIn(mark, rule)
 
+    def test_documentation_needs_no_run_and_new_behaviour_updates_the_plan_in_every_mode(self):
+        marks = {
+            ("ru", "classic"): ("Без ТЗ, запуска StateM и `no-spec` можно: правку документации",
+                                "новое поведение сначала допиши в `spec.md` и `plan.md`, затем",
+                                "кроме правок, для которых по правилу 41 ТЗ не нужно, веди через StateM"),
+            ("en", "classic"): ("Without a spec, a StateM run and `no-spec`: edits of documentation",
+                                "write new behaviour into `spec.md` and `plan.md` first, then",
+                                "except the edits rule 41 frees from a spec, through StateM"),
+            ("ru", "native"): ("новое поведение сначала допиши в план, затем",),
+            ("en", "native"): ("write new behaviour into the plan first, then",)}
+        published = {"ru": "команда принимает и без запуска StateM", "en": "is accepted without a StateM run too"}
+        for language in ("ru", "en"):
+            profile = Profile(language=language)
+            stack = LayerStack([Layer.load(REPOSITORY / "layers/core")], language)
+            texts = {(agent, mode): stack.rules_text(stack.renderer(profile.template_vars(), {}), agent, mode)
+                     for agent in ("claude", "codex") for mode in ("classic", "native")}
+            for (agent, mode), text in texts.items():
+                for mark in marks[language, mode]:
+                    with self.subTest(language=language, agent=agent, mode=mode, mark=mark):
+                        self.assertIn(mark, text)
+            phases = REPOSITORY / "layers/core" / ("phases" if language == "ru" else "phases.en")
+            for text in (texts["codex", "classic"], (phases / "review.md").read_text(encoding="utf-8")):
+                self.assertIn(published[language], text)
+
     def test_all_installed_modes_ask_for_approval_after_the_full_plan(self):
         """Native Claude asks through plan mode's own form, whose options Claude Code names; the others offer two."""
         for language, full, choices, replies in (

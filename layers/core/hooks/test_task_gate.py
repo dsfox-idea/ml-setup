@@ -370,6 +370,40 @@ class TaskGateTest(HermeticTest):
             with self.subTest(name=name):
                 self.assertTrue(self.denied(self.edit(self.repo / name)))
 
+    def test_only_the_path_inside_the_repository_is_judged(self):
+        self.repo = self.repo.parent / "agents" / "rules" / "client"
+        self.repo.mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True, timeout=30)
+        for name in ("README.md", "new/folder/guide.md", "docs/../README.md"):
+            self.assertIsNone(self.edit(self.repo / name), name)
+        for name in ("AGENTS.md", "rules/core.md", "docs/../rules/core.md", "app.py"):
+            self.assertTrue(self.denied(self.edit(self.repo / name)), name)
+
+    def test_a_link_is_judged_by_the_file_it_changes_and_by_its_own_name(self):
+        try:
+            (self.repo / "probe").symlink_to("nothing")
+        except OSError as error:
+            self.skipTest(f"no symlinks here: {error}")
+        for folder in ("docs", "rules", ".cache"):
+            (self.repo / folder).mkdir()
+        (self.repo / ".gitignore").write_text(".cache/\n", encoding="utf-8")
+        for name in ("AGENTS.md", "rules/core.md", "docs/real.md", "app.py"):
+            (self.repo / name).write_text("text\n", encoding="utf-8")
+        outside = self.repo.parent / "outside.md"
+        outside.write_text("text\n", encoding="utf-8")
+        for link, target, free in (("docs/agents-link.md", "../AGENTS.md", False), ("docs/rule.md", "../rules/core.md", False),
+                                   ("docs/more", "../rules", False), (".cache/code.txt", "../app.py", False),
+                                   ("docs/new.md", "../rules/not-yet.md", False),
+                                   ("CLAUDE.md", "docs/real.md", False), ("SKILL.md", "../outside.md", False),
+                                   ("docs/same.md", "real.md", True), ("docs/away.md", "../../outside.md", True)):
+            (self.repo / link).symlink_to(target)
+            path = self.repo / link / "core.md" if link == "docs/more" else self.repo / link
+            with self.subTest(link=link, target=target):
+                self.assertEqual(self.edit(path) is None, free)
+        into = self.repo.parent / "shortcut.md"  # the link itself stands outside any working copy
+        into.symlink_to(self.repo / "app.py")
+        self.assertTrue(self.denied(self.edit(into)))
+
     def test_files_git_ignores_need_no_run(self):
         (self.repo / ".gitignore").write_text(".cache/\n*.log\n", encoding="utf-8")
         for name in (".cache/tonight.sh", "run.log"):

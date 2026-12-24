@@ -1278,6 +1278,16 @@ class PatchSet:
                     return name[1:-1] if len(name) > 1 and name[0] == name[-1] == '"' else name
         return None
 
+    def paths(self) -> list[str]:
+        """Every path the diff touches, the one a file is moved from too; "" for a header that does not parse."""
+        found = []
+        for chunk in self.parts + self.doc_parts:
+            found.append(self.name(chunk) or "")
+            for line in chunk.split("\n@@", 1)[0].split("\n")[1:]:
+                if line.startswith("rename from "):
+                    found.append(line[len("rename from "):].strip('"'))
+        return found
+
     @property
     def truncated(self) -> bool:
         return len("".join(self.parts + self.doc_parts)) > MAX_PATCH_CHARS
