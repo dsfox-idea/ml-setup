@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -25,7 +26,6 @@ sys.path.insert(0, str(REPOSITORY))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
 from test_support import HermeticTest  # noqa: E402
 
-from ml_setup.changes import ChangeKind  # noqa: E402
 from ml_setup.detect import AgentLogin, Environment  # noqa: E402
 from ml_setup.files import BLOCK_START  # noqa: E402
 from ml_setup.installer import Installer  # noqa: E402
@@ -485,11 +485,79 @@ class DroppedServersTest(InstallerBase):
                     answer if argv[1:4] == ["mcp", "list", "--json"] else listing(argv, timeout))
                 installer = self.install(profile)
                 self.assertLessEqual(set(self.DROPPED), set(self.ledger.mcp["codex"]))
-                self.assertTrue(any("figma" in change and change.kind is ChangeKind.KEPT for change in installer.changes))
+                (warning,) = [warning for warning in installer.warnings if "MCP" in warning]
+                self.assertIn("figma", warning)
+                self.assertIn("список серверов не прочитан", warning)
+                self.assertFalse([change for change in installer.changes if "figma" in change], "not a server of the person")
         self.runner.probe = listing
         self.install(profile)
         self.assertEqual(set(self.runner.codex_servers), {"context7", "playwright"})
         self.assertEqual(set(self.ledger.mcp["codex"]), {"context7", "playwright"})
+
+    def with_dropped_servers(self, profile: Profile) -> None:
+        self.install(profile)
+        self.runner.codex_commands.update(self.DROPPED)
+        self.ledger.mcp["codex"].extend(self.DROPPED)
+
+    def test_a_server_that_cannot_be_removed_stops_neither_the_install_nor_its_other_servers(self):
+        profile = self.profile(["claude", "codex"], workplace=False)
+        self.with_dropped_servers(profile)
+        self.runner.fail_on = ("mcp", "remove", "figma")
+        installer = self.install(profile)
+        self.assertEqual(set(self.runner.codex_servers), {"context7", "playwright", "figma"})
+        self.assertEqual(set(self.ledger.mcp["codex"]), {"context7", "playwright", "figma"})
+        (warning,) = [warning for warning in installer.warnings if "MCP" in warning]
+        self.assertIn("simulated failure", warning)
+        self.assertIn("codex mcp remove figma", warning)
+        self.assertTrue(self.ledger.package, "the install went through")
+        self.assertFalse([warning for warning in self.install(profile).warnings if "MCP" in warning])
+        self.assertNotIn("figma", self.runner.codex_servers)
+
+    def test_a_retry_of_the_step_forgets_the_removal_that_failed_before(self):
+        profile = self.profile(["codex"], workplace=False)
+        self.with_dropped_servers(profile)
+        self.runner.codex_commands.pop("playwright")
+        real, failing = self.runner.run, ["figma", "playwright"]
+
+        def run(argv, **options):
+            if argv[1:2] == ["mcp"] and failing and failing[0] in argv:
+                raise CommandError(f"{failing.pop(0)}: simulated failure")
+            return real(argv, **options)
+
+        with mock.patch.object(self.runner, "run", run):
+            installer = self.install(profile, {"failure:mcp": "retry"})
+        self.assertEqual(failing, [])
+        self.assertFalse([warning for warning in installer.warnings if "MCP" in warning])
+        self.assertNotIn("figma", self.runner.codex_servers)
+
+    def test_the_servers_of_an_agent_that_was_dropped_stay_on_record_until_they_are_removed(self):
+        both, claude = self.profile(["claude", "codex"], workplace=False), self.profile(["claude"], workplace=False)
+        listing = self.runner.probe
+        for name in ("no list", "a failed command"):
+            with self.subTest(name):
+                self.install(both)
+                if name == "no list":
+                    self.runner.probe = lambda argv, timeout=30: None if argv[1:3] == ["mcp", "list"] else listing(argv, timeout)
+                else:
+                    self.runner.fail_on = ("mcp", "remove", "playwright")
+                installer = self.install(claude)
+                self.assertIn("playwright", self.ledger.mcp["codex"])
+                self.assertEqual(len([warning for warning in installer.warnings if "MCP" in warning]), 1)
+                self.runner.probe = listing
+                self.install(claude)
+                self.assertEqual(self.runner.codex_servers, {})
+                self.assertNotIn("codex", self.ledger.mcp)
+
+    def test_uninstall_goes_on_past_a_server_it_cannot_remove(self):
+        self.install(self.profile(["claude", "codex"], workplace=False))
+        self.runner.fail_on = ("mcp", "remove", "playwright")
+        installer = self.uninstall()
+        self.assertEqual(self.read(".claude/CLAUDE.md"), FOREIGN_RULES)
+        self.assertEqual(self.ledger.mcp, {"claude": ["playwright"]})
+        self.assertIn("claude mcp remove --scope user playwright", "\n".join(installer.warnings))
+        self.uninstall()
+        self.assertEqual(self.ledger.mcp, {})
+        self.assertEqual(json.loads(self.read(".claude.json"))["mcpServers"], {})
 
     def test_an_unreadable_claude_config_keeps_the_servers_on_record(self):
         (self.home / ".claude.json").write_text("{broken", encoding="utf-8")
@@ -670,6 +738,30 @@ class WindowsInstallTest(InstallerBase):
             command = OsLayout(Path(home), "win32").runnable("python3 ~/.claude/hooks/env_keys.py --add X")
             self.assertEqual(command, f'uv run --no-project --python "{home}/.local/share/ml-setup/venv/Scripts/python.exe" python '
                                       f'"{home}/.claude/hooks/env_keys.py" --add X')
+
+
+class CodexHomeTest(InstallerBase):
+    def test_the_texts_name_the_folder_codex_really_has(self):
+        for folder in ("codex-home", "codex home"):
+            for mode in ("classic", "native"):
+                with self.subTest(folder=folder, mode=mode), \
+                        mock.patch.dict(os.environ, {"CODEX_HOME": str(self.home / folder)}):
+                    profile = self.profile(["claude", "codex"], workplace=False)
+                    profile.mode = profile.codex_mode = mode
+                    self.install(profile)
+                    rules = self.read(f"{folder}/AGENTS.md")
+                    command = re.search(r"`(python3 [^`]*env_keys\.py'?)", rules)[1]
+                    self.assertEqual(shlex.split(command), ["python3", str(self.home / folder / "hooks/env_keys.py")])
+                    self.assertTrue(Path(shlex.split(command)[1]).is_file())
+                    for text in (rules, self.read(".claude/phases/review.md")):
+                        self.assertNotIn("~/.codex/", text)
+
+    def test_the_texts_stay_as_written_for_the_usual_folder(self):
+        text = "python3 ~/.codex/hooks/env_keys.py <file>, ~/.codex/skills/a/SKILL.md, ~/.codex-other/x"
+        self.assertEqual(self.layout.runnable(text), text)
+        with mock.patch.dict(os.environ, {"CODEX_HOME": "/srv/codex"}):
+            self.assertEqual(self.layout.runnable(text), "python3 /srv/codex/hooks/env_keys.py <file>, /srv/codex/skills/a/SKILL.md, ~/.codex-other/x")
+            self.assertIn(" /srv/codex/skills/a/SKILL.md,", OsLayout(self.home, "win32").runnable(text))
 
 
 class InstallerTest(InstallerBase):

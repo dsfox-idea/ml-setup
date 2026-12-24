@@ -44,10 +44,11 @@ PACKAGE_PARTS = ("layers", "native", "plugins", "mcp", "ml_setup")
 NOT_PACKAGE = {"__pycache__", ".git", ".DS_Store"}  # change without a change of the layer (.git: a layer that is a repository)
 
 
-def package_digest(stack: LayerStack) -> str:
+def package_digest(stack: LayerStack | None = None) -> str:
     """One hash of everything an install reads: this package and every layer of the setup, also one kept outside it.
-    Any change asks for an install before a switch."""
-    roots = sorted({MCP_REPOSITORY / part for part in PACKAGE_PARTS} | {layer.root.resolve() for layer in stack.layers})
+    Any change asks for an install before a switch. Without `stack`: this package alone."""
+    layers = stack.layers if stack else []
+    roots = sorted({MCP_REPOSITORY / part for part in PACKAGE_PARTS} | {layer.root.resolve() for layer in layers})
     hasher = hashlib.sha256()
     for root in roots:
         for path in sorted(root.rglob("*")):
@@ -112,6 +113,7 @@ class Installer:
         self.changes: list[str] = []
         self.warnings: list[str] = []
         self._command_failures: list[str] = []  # the warnings of the last attempt at the layer commands
+        self._mcp_failures: list[str] = []  # the same for the MCP step
         # The last run did not get to its report (stopped, or killed): its notes are repeated.
         self.continues_unfinished_run = False
 
@@ -190,11 +192,12 @@ class Installer:
         return steps
 
     def install(self, profile: Profile, stack: LayerStack, ask: bool = False,
-                between=None) -> list[tuple[Step, StepResult]]:
+                between=None, package: str | None = None) -> list[tuple[Step, StepResult]]:
         """Runs every step; raises SetupStopped when one fails and is not skipped. `ask`: a person answers failure
         questions; without one an optional step that fails is skipped, a required one stops the setup, and no
         sign-in starts unasked. `between(results)` runs after the main part, before the sign-ins (the report of
-        the main part)."""
+        the main part). `package`: package_digest from when the layers were read, "" when it had changed by then."""
+        package = package_digest(stack) if package is None else package
         self._renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
         self._ask = ask
         if not self.runner.dry_run:
@@ -216,7 +219,13 @@ class Installer:
             stop.results = results + stop.results
             raise
         if not self.runner.dry_run:
-            self.ledger.package = package_digest(stack)
+            # The steps read their files at different times, and a sign-in waits for the person: a package updated
+            # meanwhile is not the one these files came from.
+            if package_digest(stack) == package:
+                self.ledger.package = package
+            else:
+                self.warnings.append(tr("Пакет сетапа обновился во время установки, файлы могли остаться от прежней версии: "
+                                        "запусти setup снова. До этого mode режим не переключит"))
             self.ledger.pending_modes.clear()
         return results
 
@@ -853,8 +862,13 @@ class Installer:
         github_binary = self.toolchain.github_mcp_server(self.journal) if github else None
         servers = McpCatalog().desired(self.environment, github, self.hook_python,
                                        github_binary, self.layout.data_dir / "mcp")
-        if only is not None:
-            keep = {server.name for server in servers if server.name not in only}
+        if only is None:
+            # A retry removes again what the attempt before could not: what that said no longer holds.
+            self.warnings = [warning for warning in self.warnings if warning not in self._mcp_failures]
+            self._mcp_failures = []
+        else:
+            recorded = {name for names in self.ledger.mcp.values() for name in names}
+            keep = recorded.union(server.name for server in servers) - only
             servers = [server for server in servers if server.name in only]
         servers = [server for server in servers if server.name not in without]
         for agent in ("claude", "codex"):
@@ -862,11 +876,13 @@ class Installer:
             try:
                 if profile.uses(agent):
                     installer.apply(servers, keep)
-                elif self.ledger.mcp.get(agent) and self.environment.has(agent):
+                elif only is None and self.ledger.mcp.get(agent) and self.environment.has(agent):
                     installer.remove_all()
             finally:
                 # Recorded as they happen: a server added before a later failure is still in the report.
                 self.changes += installer.changes
+                self._mcp_failures += installer.warnings
+                self.warnings += installer.warnings
 
     # ---- uninstall -----------------------------------------------------------------------------------------------
 
@@ -887,7 +903,9 @@ class Installer:
         self.journal.save()  # before anything is removed: `mode` must not switch what a killed run left
         for agent in ("claude", "codex"):
             if self.ledger.mcp.get(agent) and self.environment.has(agent):
-                McpInstaller(agent, self.environment, self.runner, self.ledger, self.prompter).remove_all()
+                servers = McpInstaller(agent, self.environment, self.runner, self.ledger, self.prompter)
+                servers.remove_all()
+                self.warnings += servers.warnings
         if (self.ledger.plugins or self.ledger.marketplaces) and self.environment.has("claude"):
             plugins = PluginInstaller(self.environment, self.runner, self.ledger)
             plugins.remove_all()
