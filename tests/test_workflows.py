@@ -1,5 +1,5 @@
-"""The saved workflows of the native mode: ml-review and ml-publish (rule NAT-4) — scripts that parse, installed with
-the setup, allowed to run unasked in native only."""
+"""The saved workflows ml-review and ml-publish: scripts that parse, installed with the setup in every mode, run on request
+only (rule NAT-4 publishes without them)."""
 
 from __future__ import annotations
 
@@ -182,9 +182,9 @@ class WorkflowBehaviourTest(HermeticTest):
     PUBLISH_ARGS = {"tests": ["make test"], "title": "T", "description": "/tmp/d.md"}
     HEAD = "{branch: 'feature', commit: 'c0ffee', clean: true}"
 
-    def publish_answer(self) -> str:
+    def publish_answer(self, caught: str = "caught: true, test: 'test_new'") -> str:
         return (f"(p, o) => o.phase === 'Scope' ? {self.HEAD} : o.phase === 'Tests' ? "
-                "{passed: true, caught: true, applies: true, output: 'ok'} : {url: 'https://x/pull/1'}")
+                f"{{passed: true, applies: true, output: 'ok', {caught}}} : {{url: 'https://x/pull/1'}}")
 
     def test_publish_stops_when_the_review_did_not_finish(self):
         result = self.run_script("ml-publish", self.publish_answer(), "{complete: false, findings: []}", self.PUBLISH_ARGS)
@@ -196,7 +196,9 @@ class WorkflowBehaviourTest(HermeticTest):
         result = self.run_script("ml-publish", self.publish_answer(), review, self.PUBLISH_ARGS)
         self.assertTrue(result["result"]["published"])
         push = result["prompts"][-1]
-        self.assertIn("git push -u origin c0ffee:refs/heads/feature", push)
+        self.assertIn("git push origin c0ffee:refs/heads/feature", push)
+        self.assertIn("git branch --set-upstream-to=origin/feature feature", push, "-u with a commit sets no upstream")
+        self.assertIn("gh pr list --head feature --base main --state open", push, "a PR into another branch stays")
         self.assertIn("HEAD is still c0ffee", push)
         self.assertIn("gh pr edit", push)
         self.assertIn("- P2 a.py:3 nicety", push)
@@ -208,10 +210,41 @@ class WorkflowBehaviourTest(HermeticTest):
         self.assertIn("- P2 a.py:10 lost write; also line 80: leaked handle\n", "\n".join(prompts))
 
     def test_publish_refuses_a_dirty_copy_or_the_main_branch(self):
-        for head in ("{branch: 'feature', commit: 'c', clean: false}", "{branch: 'main', commit: 'c', clean: true}"):
+        for head, reason in (("{branch: 'feature', commit: 'c', clean: false}", "has changes"),
+                             ("{branch: 'main', commit: 'c', clean: true}", "HEAD is on main"),
+                             ("{branch: '', commit: 'c', clean: true}", "on no branch"),
+                             ("{branch: 'HEAD', commit: 'c', clean: true}", "on no branch")):
             with self.subTest(head=head):
-                answer = f"(p, o) => o.phase === 'Scope' ? {head} : {{passed: true}}"
-                self.assertFalse(self.run_script("ml-publish", answer, "null", self.PUBLISH_ARGS)["result"]["published"])
+                answer = self.publish_answer().replace(self.HEAD, head)
+                ran = self.run_script("ml-publish", answer, "{complete: true, findings: []}", self.PUBLISH_ARGS)
+                self.assertFalse(ran["result"]["published"])
+                self.assertIn(reason, ran["result"]["stop"])
+                self.assertEqual(len(ran["prompts"]), 1, "nothing runs after the scope")
+
+    def test_publish_wants_the_name_of_the_branchs_test_that_fails_on_the_base(self):
+        """A test that was red on the main branch already proves nothing about the change."""
+        for caught in ("caught: false, test: ''", "caught: true, test: ''"):
+            with self.subTest(caught=caught):
+                ran = self.run_script("ml-publish", self.publish_answer(caught), "{complete: true, findings: []}", self.PUBLISH_ARGS)
+                self.assertIn("no test fails on the main branch", ran["result"].get("stop", ""))
+        self.assertIn("a test this branch changes or adds", "\n".join(ran["prompts"]))
+
+    def test_a_branch_without_a_common_base_is_not_reviewed_and_not_published(self):
+        """An empty diff there is no proof that nothing changed."""
+        for scope in ("{base: '', files: [], summary: 'shallow clone'}", "{base: ' ', files: ['a.py'], summary: 'shallow clone'}"):
+            with self.subTest(scope=scope):
+                review = self.run_script("ml-review", f"(p, o) => o.phase === 'Scope' ? {scope} : {{findings: []}}")["result"]
+                self.assertFalse(review["complete"])
+                self.assertIn("shallow clone", review["note"])
+                ran = self.run_script("ml-publish", self.publish_answer(), json.dumps(review), self.PUBLISH_ARGS)["result"]
+                self.assertFalse(ran["published"])
+                self.assertIn("no common base", ran["stop"])
+
+    def test_a_review_that_ends_early_returns_every_field_it_promises(self):
+        for scope in ("null", "{base: '', files: [], summary: ''}", "{base: 'abc', files: [], summary: ''}"):
+            with self.subTest(scope=scope):
+                review = self.run_script("ml-review", f"() => ({scope})")["result"]
+                self.assertEqual((review["findings"], review["refuted"], review["dropped"]), ([], 0, []))
 
 
 class WorkflowInstallTest(InstallerBase):

@@ -32,14 +32,19 @@ const CATCH = {
   type: 'object',
   properties: {
     caught: { type: 'boolean', description: 'some changed or new test fails on the code of the main branch' },
+    test: { type: 'string', description: 'the name of that changed or new test; empty when none fails' },
     applies: { type: 'boolean', description: 'false when the branch changes only tests and documents' },
     output: { type: 'string' },
   },
-  required: ['caught', 'applies', 'output'],
+  required: ['caught', 'test', 'applies', 'output'],
 }
 const HEAD = {
   type: 'object',
-  properties: { branch: { type: 'string' }, commit: { type: 'string' }, clean: { type: 'boolean' } },
+  properties: {
+    branch: { type: 'string', description: 'empty when HEAD is detached' },
+    commit: { type: 'string' },
+    clean: { type: 'boolean' },
+  },
   required: ['branch', 'commit', 'clean'],
 }
 const PR = {
@@ -50,10 +55,14 @@ const PR = {
 
 phase('Scope')
 // The commit tested and reviewed is the commit pushed: a later commit stops the publication.
-const head = await agent('In the current git repository, return the current branch, the full HEAD commit and whether ' +
-  'the working copy is clean (`git status --porcelain` empty). Change nothing.', { phase: 'Scope', schema: HEAD, effort: 'low' })
+const head = await agent('In the current git repository, return the current branch (`git branch --show-current`; empty ' +
+  'when HEAD is detached), the full HEAD commit and whether the working copy is clean (`git status --porcelain` ' +
+  'empty). Change nothing.', { phase: 'Scope', schema: HEAD, effort: 'low' })
 if (!head) return { published: false, stop: 'the branch could not be read' }
 if (!head.clean) return { published: false, stop: 'the working copy has changes: commit them first' }
+if (['', 'HEAD'].includes(head.branch.trim())) {
+  return { published: false, stop: 'HEAD is on no branch: publish from a working branch' }
+}
 if ([base, 'master', 'main'].includes(head.branch)) {
   return { published: false, stop: `HEAD is on ${head.branch}: publish from a working branch` }
 }
@@ -74,11 +83,13 @@ if (!options.unchanged) {
     `Check that the tests of this branch catch its change. Take the merge base of HEAD with origin/${base} (or ` +
     `${base}). If the branch changes only tests and documents, say applies=false. Otherwise make a temporary git ` +
     'worktree at that merge base outside the repository, copy into it the test files the branch changes or adds, ' +
-    `run there the same commands (${tests.map(command => '`' + command + '`').join(', ')}) and say whether some test ` +
-    'fails there (caught=true). Remove the worktree afterwards; change nothing in the working copy.',
+    `run there the same commands (${tests.map(command => '`' + command + '`').join(', ')}). Say caught=true only when ` +
+    'a test this branch changes or adds fails there because the change is missing, and name it in test. A failure of ' +
+    'any other test, or of the environment (a missing dependency, no network), is caught=false. Remove the ' +
+    'worktree afterwards; change nothing in the working copy.',
     { phase: 'Tests', label: 'tests:on-base', schema: CATCH })
   if (!caught) return { published: false, stop: 'the check on the main branch did not finish' }
-  if (caught.applies && !caught.caught) {
+  if (caught.applies && !(caught.caught && caught.test.trim())) {
     return { published: false, stop: 'no test fails on the main branch: add one that the old code fails, or give ' +
       'args.unchanged with the reason the behaviour does not change', output: caught.output }
   }
@@ -87,7 +98,8 @@ if (!options.unchanged) {
 phase('Review')
 const review = await workflow('ml-review', { base, spec: options.description })
 if (!review || !review.complete) {
-  return { published: false, stop: 'the review did not finish (an agent was skipped or failed): run ml-publish again',
+  return { published: false, stop: review && review.note ? `the review did not finish: ${review.note}`
+    : 'the review did not finish (an agent was skipped or failed): run ml-publish again',
     findings: (review && review.findings) || [] }
 }
 const findings = review.findings
@@ -104,11 +116,14 @@ const followUps = findings.map(finding => `- ${finding.priority} ${finding.file}
 const pr = await agent(
   `Publish the commit ${head.commit} of the branch ${head.branch}. First check that HEAD is still ${head.commit}; if it ` +
   'is not, return an error and do nothing. Push exactly that commit ' +
-  `(\`git push -u origin ${head.commit}:refs/heads/${head.branch}\`, no force). Write the PR body to a file outside ` +
+  `(\`git push origin ${head.commit}:refs/heads/${head.branch}\`, no force), then set the upstream ` +
+  `(\`git branch --set-upstream-to=origin/${head.branch} ${head.branch}\`). Write the PR body to a file outside ` +
   `the repository: the text of ${options.description}` +
   (followUps.length ? ` followed by a section "## Follow-ups" with these lines:\n${followUps.join('\n')}\n` : '. ') +
-  `If a PR for the branch is open, replace its body with that file (\`gh pr edit <number> --body-file <file>\`) and ` +
-  `return its URL; otherwise run \`gh pr create --base ${base} --head ${head.branch} --title ` +
+  `If this repository's own branch ${head.branch} already has an open PR into ${base} (\`gh pr list --head ` +
+  `${head.branch} --base ${base} --state open --json number,url,isCrossRepository\`, with isCrossRepository false), ` +
+  `replace its body with that file (\`gh pr edit <number> --body-file <file>\`) and return its URL; leave a PR into ` +
+  `another branch as it is. Otherwise run \`gh pr create --base ${base} --head ${head.branch} --title ` +
   `${JSON.stringify(options.title)} --body-file <file>\`. Do not merge the PR.`,
   { phase: 'Publish', label: 'publish', schema: PR, effort: 'low' })
 return { published: Boolean(pr && pr.url && !pr.error), url: pr ? pr.url : '', error: pr ? pr.error || '' : 'no answer',
