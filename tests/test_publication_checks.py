@@ -68,12 +68,15 @@ class PrePushFixture(HermeticTest):
                 "exit_code": exit_code, "clean": clean})
             time.sleep(0.01)  # receipts are named by the millisecond
 
-    def push(self, pushed: str | None = None, fail: bool = False) -> subprocess.CompletedProcess:
-        refs = f"refs/heads/feature {pushed or self.head} refs/heads/feature {'0' * 40}\n"
+    DELETION = f"(delete) {'0' * 40} refs/heads/old {'1' * 40}\n"
+
+    def push(self, pushed: str | None = None, fail: bool = False, refs: str | None = None,
+             url: str = "https://github.com/dsfox-idea/ml-setup.git") -> subprocess.CompletedProcess:
+        refs = refs or f"refs/heads/feature {pushed or self.head} refs/heads/feature {'0' * 40}\n"
         environment = {**{key: value for key, value in os.environ.items() if key != "VERIFY_WINDOWS"}, "PATH": self.path,
                        **({"FAKE_EXIT": "1"} if fail else {})}
         return subprocess.run(["bash", str(self.repo / ".githooks" / "publication-checks"), "origin",
-                               "https://github.com/dsfox-idea/ml-setup.git"], cwd=self.repo, input=refs, env=environment,
+                               url], cwd=self.repo, input=refs, env=environment,
                               capture_output=True, text=True, timeout=120)
 
     def suite_runs(self) -> list[str]:
@@ -123,6 +126,19 @@ class PublicationChecksTest(PrePushFixture):
         self.push()
         self.assertEqual(len(self.suite_runs()), 1)
         self.assertIn("discover -s tests", self.suite_runs()[0])
+
+    def test_a_push_that_only_deletes_branches_runs_nothing(self):
+        result = self.push(refs=self.DELETION * 2, fail=True)
+        self.assertEqual((result.returncode, self.suite_runs()), (0, []), result.stderr)
+        self.assertEqual(self.push(refs=self.DELETION, url="https://github.com/someone/else.git").returncode, 1)
+
+    def test_a_deletion_beside_a_pushed_commit_runs_the_suites(self):
+        sent = f"refs/heads/feature {self.head} refs/heads/feature {'0' * 40}\n"
+        for refs in (self.DELETION + sent, sent + self.DELETION):
+            with self.subTest(refs=refs.split()[0]):
+                self.log.unlink(missing_ok=True)
+                self.assertEqual(self.push(refs=refs).returncode, 0)
+                self.assertEqual(len(self.suite_runs()), 2)
 
     def test_a_failing_suite_refuses_the_push(self):
         result = self.push(fail=True)

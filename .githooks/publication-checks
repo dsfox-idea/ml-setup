@@ -21,8 +21,14 @@ export PYTHONUTF8=1
 # below>) is not run again. Only when every pushed commit is HEAD and the copy is clean.
 head=$(git rev-parse HEAD)
 reuse=true
+deletes=false
+sends=false
 while read -r local_ref local_sha remote_ref remote_sha; do
-  [[ "$local_sha" =~ ^0+$ ]] && continue
+  if [[ "$local_sha" =~ ^0+$ ]]; then
+    deletes=true
+    continue
+  fi
+  sends=true
   commit=$(git rev-parse -q --verify "$local_sha^{commit}" 2>/dev/null || printf '%s' "$local_sha")
   [[ "$commit" == "$head" ]] || reuse=false
   # The suites run in the Windows VM only for a release (.githooks/release): a v-tag goes only onto a commit they
@@ -32,6 +38,10 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     exit 1
   fi
 done
+if [[ "$deletes" == true && "$sends" == false ]]; then
+  printf '%s\n' 'Only deletions: no code goes out, nothing to check.' >&2
+  exit 0
+fi
 [[ -z "$(git status --porcelain)" ]] || reuse=false
 
 suite() {  # suite <folder> <what fails>
