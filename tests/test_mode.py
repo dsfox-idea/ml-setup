@@ -578,13 +578,14 @@ class NativePermissionsTest(HermeticTest):
                         "git push -f origin HEAD:heads/main", "git push origin +heads/main", 'git push origin +HEAD:"main"'):
             self.assertTrue(self.denied(command), command)
         for command in ("git push -u origin topic", "git push origin feature/main-menu", "git push", "git push origin feature+main",
-                        "git push -u origin feature/c++", "git push origin c++:c++"):
+                        "git push -u origin feature/c++", "git push origin c++:c++", "git push origin fix-f", "git push -u origin half-f x"):
             self.assertFalse(self.denied(command) or self.matched(command, "ask"), command)
 
     def test_rewriting_history_asks_the_person_every_time(self):
         """A deny left the person to run the command themselves; an ask rule shows its prompt in auto mode too."""
         for command in ("git push origin topic --force-with-lease", "git push -f origin topic", "git push --force",
-                        "git push origin topic -f", "git push origin +topic", "git push origin '+a:b'", 'git push origin "+a:b"',
+                        "git push origin topic -f", "git push -fu origin topic", "git push -uf origin topic", "git push origin topic -fu",
+                        "git push origin -qf topic", "git push -vf", "git push origin +topic", "git push origin '+a:b'", 'git push origin "+a:b"',
                         "git push --force origin feature/main-menu", "git push origin '+feature/domain'",
                         'git push origin "+x:feature/domain"', "git push origin +feature/main", "git reset --hard", "git -C x reset --hard HEAD~1",
                         "git -c core.hooksPath=/dev/null reset --hard", "git reset -q --hard HEAD~1",
@@ -593,6 +594,16 @@ class NativePermissionsTest(HermeticTest):
             self.assertFalse(self.denied(command), command)
         for command in ('git commit -m "Document git reset --hard"', 'git grep -e "git reset --hard"', "git log --grep=--hard"):
             self.assertFalse(self.matched(command, "ask"), command)
+
+    def test_github_tools_that_cannot_be_undone_are_held_in_every_mode(self):
+        """The person's own GitHub MCP server has them all: only the setup's wrapper leaves the write tools out."""
+        core = json.loads((REPOSITORY / "layers/core/layer.json").read_text(encoding="utf-8"))["settings"]["claude"]["permissions"]
+        held = {kind: {rule.removeprefix("mcp__github__") for rule in core[kind] if rule.startswith("mcp__")} for kind in core}
+        self.assertEqual(held, {"allow": set(), "ask": {"merge_pull_request"},
+                                "deny": {"delete_repository", "delete_file", "push_files", "create_or_update_file"}})
+        wrapper = (REPOSITORY / "mcp/github_mcp.py").read_text(encoding="utf-8")
+        excluded = next(line for line in wrapper.splitlines() if line.startswith("EXCLUDED_TOOLS")).split('"')[1]
+        self.assertEqual(set(excluded.split(",")), held["ask"] | held["deny"])
 
     def test_the_codex_policy_forbids_main_and_asks_for_the_rest(self):
         rules = []

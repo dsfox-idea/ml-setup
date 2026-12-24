@@ -45,8 +45,10 @@
   ],
   "settings": {
     "claude": {
-      "permissions": {"allow": ["Read", "Glob", "Grep"], "ask": ["Bash(gh pr merge *)", "PowerShell(gh pr merge *)"],
-                      "deny": ["Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.netrc)", "Read(~/.config/gh/hosts.yml)",
+      "permissions": {"allow": ["Read", "Glob", "Grep"], "ask": ["Bash(gh pr merge *)", "PowerShell(gh pr merge *)", "mcp__github__merge_pull_request"],
+                      "deny": ["mcp__github__delete_repository", "mcp__github__delete_file", "mcp__github__push_files",
+                               "mcp__github__create_or_update_file",
+                               "Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.netrc)", "Read(~/.config/gh/hosts.yml)",
                                "Read(.env)", "Read(.env.local)", "Read(.env.*.local)", "Read(.env.production)"]},
       "modelSettings": {"claude-opus-5-5": {"effortLevel": "high"}},
       "skillListingBudgetFraction": 0.05,
