@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import plistlib
 import re
 import subprocess
@@ -34,6 +35,7 @@ APPLE_EVENT_SECONDS = 20
 LOAD_SECONDS = 30
 JS_SECONDS = 30
 SHORTEST_FILTER = 4
+MOST_TABS = 10
 SAFARI = "com.apple.safari"
 FIELD, RECORD = "\x1f", "\x1e"
 COOKIES = re.compile(r"document\s*\.\s*cookie|cookieStore", re.I)
@@ -67,6 +69,7 @@ class Chromium:
     """A tab is its id. Windows that are not `normal` (private ones) are skipped. A new tab opens behind the one the
     person is looking at."""
 
+    # By id throughout: the person may move or close a tab between two Apple events, and positions shift.
     TAB = re.compile(r"\d+")
     OPEN = """
         set target to missing value
@@ -89,12 +92,12 @@ class Chromium:
         end if
         return (id of t) as text"""
     FIND = """
-        repeat with w in windows
+        repeat with w in (get windows)
             if mode of w is "normal" then
                 set ids to id of tabs of w
-                repeat with i from 1 to count of ids
-                    if ((item i of ids) as text) is item 1 of argv then
-                        set t to tab i of w
+                repeat with candidate in ids
+                    if (candidate as text) is item 1 of argv then
+                        set t to tab id (contents of candidate) of w
                         %s
                     end if
                 end repeat
@@ -121,12 +124,17 @@ class Chromium:
 
 
 class Safari:
-    """Safari's tabs have no id: a tab is `<window id>/<position>`, and `open` makes a window of its own."""
+    """Safari's tabs have no id: a tab is `<window id>/<position>`, and `open` makes a window of its own. Another tab may
+    come to that position, so `open` leaves a mark in the page (window.name) and `close` wants to see it."""
 
     TAB = re.compile(r"\d+/\d+")
     OPEN = """
+        set known to id of windows
         make new document with properties {URL:item 1 of argv}
-        return ((id of front window) as text) & "/1" """
+        repeat with w in windows
+            if known does not contain (id of w) then return ((id of w) as text) & "/1"
+        end repeat
+        error "Safari made no window of its own" number 9003"""
     FIND = """
         set AppleScript's text item delimiters to "/"
         set place to text items of (item 1 of argv)
@@ -140,8 +148,7 @@ class Safari:
     STATE = """set loadingNow to (do JavaScript "document.readyState" in t) is not "complete"
         return (loadingNow as text) & fieldMark & (URL of t) & fieldMark & (name of t)"""
     RUN = "return do JavaScript (item 2 of argv) in t"
-    # The person may have moved tabs of their own into the window: then its first tab is no longer surely ours.
-    CLOSE = """if (count of tabs of window id windowId) > 1 then error "shared window" number 9002
+    CLOSE = """if (do JavaScript "window.name" in t) is not item 2 of argv then error "not our page" number 9002
         close t
         return "closed" """
     LIST = """
@@ -184,8 +191,7 @@ class Application:
             for path in sorted(folder.glob("*.app")):
                 info = cls.info(path)
                 if str(info.get("CFBundleIdentifier", "")).lower() == wanted.lower():
-                    copies.append((path, info, next((pid for pid, program in running
-                                                     if program.startswith(f"{path}/Contents/MacOS/")), None)))
+                    copies.append((path, info, cls.process_of(path, running)))
         if not copies:
             raise BrowserError(f"the browser {wanted} is not installed in {' or '.join(map(str, cls.folders()))}")
         return cls(*next((copy for copy in copies if copy[2] is not None), copies[0]))
@@ -208,6 +214,12 @@ class Application:
                      if item.get("LSHandlerURLScheme") == "https" and item.get("LSHandlerRoleAll")), SAFARI)
 
     @staticmethod
+    def process_of(path: Path, running: list[tuple[int, str]]) -> int | None:
+        """Safari in /Applications is a link, and `ps` names the program behind it."""
+        folder = os.path.join(os.path.realpath(path), "Contents", "MacOS", "")
+        return next((pid for pid, program in running if os.path.realpath(program).startswith(folder)), None)
+
+    @staticmethod
     def running() -> list[tuple[int, str]]:
         try:
             listed = subprocess.run(["ps", "-axo", "pid=,comm="], capture_output=True, text=True, timeout=10).stdout
@@ -218,7 +230,7 @@ class Application:
 
 
 class OwnTabs:
-    """The tabs `open` made, one empty file each, for the running copy of the browser: ids start over with it."""
+    """The tabs `open` made, one file each with the mark of the page, for the running copy of the browser: ids start over with it."""
 
     def __init__(self, process: int | None):
         self.process, self.folder = process, Path.home() / ".cache" / "ml-setup" / "browser-tabs"
@@ -226,12 +238,15 @@ class OwnTabs:
     def _file(self, tab: str) -> Path:
         return self.folder / f"{self.process}-{tab.replace('/', '_')}"
 
-    def add(self, tab: str) -> None:
+    def add(self, tab: str, mark: str) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
         for old in self.folder.iterdir():
             if time.time() - old.stat().st_mtime > 30 * 86400:
                 old.unlink(missing_ok=True)
-        self._file(tab).touch()
+        self._file(tab).write_text(mark, encoding="utf-8")
+
+    def mark(self, tab: str) -> str:
+        return self._file(tab).read_text(encoding="utf-8")
 
     def __contains__(self, tab: str) -> bool:
         return self.process is not None and self._file(tab).exists()
@@ -275,10 +290,12 @@ class Browser:
         code = re.search(r"\((-?\d+)\)\s*$", message)
         code = int(code.group(1)) if code else 0
         if code == 9002:
-            return "the window holds other tabs too: leave the tab to the person"
+            return "another page is in its place now: leave the tab to the person"
         if code == -1743:
             return (f"macOS does not let this terminal control {name}: the person allows it in System Settings > Privacy & "
                     f"Security > Automation")
+        if code == -10827:
+            return f"{name} cannot be reached from a sandbox: run the command outside it (Codex: with escalated permissions)"
         if code == -1712:
             return f"{name} did not answer in {APPLE_EVENT_SECONDS} seconds"
         if "JavaScript" in message and "Apple" in message:
@@ -289,13 +306,17 @@ class Browser:
     # Commands
 
     def open(self, address: str) -> str:
-        if urlsplit(address).scheme.lower() not in ("http", "https"):
+        try:
+            scheme = urlsplit(address).scheme.lower()
+        except ValueError as error:
+            raise BrowserError(f"this is no address: {error}") from None
+        if scheme not in ("http", "https"):
             raise BrowserError("only http:// and https:// addresses are opened")
         tab = self._apple(self.dialect.OPEN, address)
         if self.application.process is None:  # the call started the browser
-            program = f"{self.application.path}/Contents/MacOS/"
-            self.application.process = next((pid for pid, name in Application.running() if name.startswith(program)), None)
-        OwnTabs(self.application.process).add(tab)
+            self.application.process = Application.process_of(self.application.path, Application.running())
+        mark = f"browser-{uuid.uuid4().hex}"
+        OwnTabs(self.application.process).add(tab, mark)
         head = f"tab {tab}"
         deadline = time.monotonic() + LOAD_SECONDS
         try:
@@ -303,6 +324,8 @@ class Browser:
                 loading, url, title = self._state(tab)
                 # A tab just made is not loading yet and has no address.
                 if not loading and url not in ("", "missing value", "about:blank"):
+                    if self.dialect is Safari:
+                        self._apple(self.dialect.FIND % self.dialect.RUN, tab, f"window.name = {json.dumps(mark)}")
                     return f"{head}\n{url}\n{title}"
                 if time.monotonic() > deadline:
                     return f"{head}\n{url}\n{title}\nstill loading after {LOAD_SECONDS} seconds"
@@ -371,6 +394,9 @@ class Browser:
         rows = [record.split(FIELD, 2) for record in self._apple(self.dialect.LIST).split(RECORD) if FIELD in record]
         # Without the scheme: "https" would list every tab.
         found = [row for row in rows if part.lower() in row[1].split("://", 1)[-1].lower()]
+        if len(found) > MOST_TABS:
+            raise BrowserError(f"{len(found)} tabs have this in their address: name a longer part, so that the person's "
+                               "other tabs are not listed")
         return "\n".join(f"tab {tab}  {url}  {title}" for tab, url, title in found) or "no open tab has this in its address"
 
     def close(self, tab: str) -> str:
@@ -378,7 +404,7 @@ class Browser:
         if tab not in own:
             raise BrowserError("this tab was not opened by `open`: it is the person's, leave it")
         try:
-            self._apple(self.dialect.FIND % self.dialect.CLOSE, tab)
+            self._apple(self.dialect.FIND % self.dialect.CLOSE, tab, own.mark(tab))
         except NoSuchTab:
             own.remove(tab)
             return f"tab {tab} was already closed"
@@ -397,6 +423,8 @@ def main(arguments: list[str] | None = None) -> int:
     commands.add_parser("tabs", help="find open tabs by a part of the address").add_argument("part")
     commands.add_parser("close", help="close a tab that `open` made").add_argument("tab")
     options = parser.parse_args(arguments)
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")  # half of an emoji at the cut, or a page's own broken text
     try:
         if sys.platform != "darwin":
             raise BrowserError("the browser is driven through AppleScript, which only macOS has")

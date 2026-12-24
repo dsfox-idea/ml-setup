@@ -32,6 +32,7 @@ class FakeMac:
         self.answers: list[str] = []  # what the next runs of page code return, "started" of each run aside
         self.scripts: list[list[str]] = []
         self.failure = ""
+        self.name = ""  # window.name of the page in Safari's tab
 
     def run(self, command, **options):
         assert options.get("timeout"), command
@@ -44,6 +45,14 @@ class FakeMac:
         self.scripts.append([script, *arguments])
         if self.failure:
             return subprocess.CompletedProcess(command, 1, "", self.failure)
+        if "make new document" in script:
+            self.tabs["5/1"] = [arguments[0], "New page"]
+            return self.done("5/1\n")
+        if "do JavaScript (item 2 of argv)" in script:
+            self.name = json.loads(arguments[1].removeprefix("window.name = "))
+            return self.done("\n")
+        if 'do JavaScript "window.name"' in script and self.name != arguments[1]:
+            return subprocess.CompletedProcess(command, 1, "", "1:2: execution error: not our page (9002)")
         if "make new tab" in script:
             self.tabs["9"] = [arguments[0], "New page"]
             return self.done("9\n")
@@ -180,6 +189,49 @@ class BrowserSkillTest(HermeticTest):
         self.assertEqual(self.call("tabs", "https"), (0, "no open tab has this in its address"))
         self.assertEqual(self.call("tabs", "DOCS.example"), (0, "tab 8  https://docs.example/a  Docs"))
 
+    def test_a_part_that_many_addresses_have_lists_none(self):
+        self.mac.tabs = {str(n): [f"https://private{n}.example/", "Private"] for n in range(11)}
+        status, said = self.call("tabs", ".example")
+        self.assertEqual(status, 1)
+        self.assertIn("11 tabs", said)
+        self.assertNotIn("private1", said)
+
+    def safari(self) -> None:
+        real = self.install("Cryptex", {"CFBundleIdentifier": "com.apple.Safari", "OSAScriptingDefinition": "Safari.sdef"})
+        hidden = self.test_home / "Cryptex.app"
+        real.rename(hidden)
+        (self.applications / "Safari.app").symlink_to(hidden)
+        self.mac.running.append(f"{hidden.resolve()}/Contents/MacOS/Safari")
+        self.configure("com.apple.Safari")
+
+    @unittest.skipIf(sys.platform == "win32", "links")
+    def test_safari_behind_a_link_closes_its_own_page_and_never_the_one_that_took_its_place(self):
+        self.safari()
+        self.assertEqual(self.call("open", "https://a.example")[0], 0)
+        ours, self.mac.name = self.mac.name, ""
+        status, said = self.call("close", "5/1")
+        self.assertEqual(status, 1)
+        self.assertIn("leave the tab to the person", said)
+        self.assertIn("5/1", self.mac.tabs)
+        self.mac.name = ours
+        self.assertEqual(self.call("close", "5/1"), (0, "closed tab 5/1"))
+
+    def test_a_chromium_tab_is_addressed_by_its_id(self):
+        self.assertIn("tab id (contents of candidate) of w", browser.Chromium.FIND)
+        self.assertNotIn("tab i of w", browser.Chromium.FIND)
+
+    def test_broken_text_and_a_broken_address_are_no_crash(self):
+        self.assertIn("no address", self.call("open", "http://[")[1])
+        self.mac.answers = ['{"value": "\\ud83d"}']
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stdin", io.StringIO("return 1")):
+            self.assertEqual(browser.main(["js", "8"]), 0)
+
+    def test_the_skill_puts_addresses_in_single_quotes(self):
+        # "$(...)" of a link taken from a page would run in the shell.
+        text = (Path(browser.__file__).with_name("SKILL.md")).read_text(encoding="utf-8")
+        self.assertNotRegex(text, r'B (?:open|tabs) "')
+
     def test_only_web_addresses_are_opened(self):
         for address in ("file:///etc/hosts", "javascript:alert(1)", "example.com", "chrome://settings"):
             self.assertEqual(self.call("open", address), (1, "browser: only http:// and https:// addresses are opened"))
@@ -217,7 +269,8 @@ class BrowserSkillTest(HermeticTest):
         for failure, expected in (("0:1: execution error: Not authorized (-1743)", "Privacy & Security > Automation"),
                                   ("0:1: execution error: Executing JavaScript through AppleScript is turned off. (12)",
                                    "Allow JavaScript from Apple Events"),
-                                  ("0:1: execution error: AppleEvent timed out. (-1712)", "did not answer")):
+                                  ("0:1: execution error: AppleEvent timed out. (-1712)", "did not answer"),
+                                  ("0:1: execution error: error of type -10827. (-10827)", "outside it")):
             self.mac.failure = failure
             status, said = self.call("js", "8", code="return 1")
             self.assertEqual(status, 1)

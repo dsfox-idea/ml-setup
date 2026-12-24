@@ -11,18 +11,22 @@ allowed-tools: Bash(python3 ~/.claude/skills/browser/browser.py open *) Bash(pyt
 
 | Command | What it does |
 | --- | --- |
-| `B open "<address>"` | opens a new tab in the background, waits for it to load, prints its id, address and title |
+| `B open '<address>'` | opens a new tab in the background, waits for it to load, prints its id, address and title |
 | `B text <tab>` | the page's visible text once it stops growing; `--limit N` characters (20000) |
 | `B js <tab> <<'JS'` … `JS` | runs JavaScript on the page and prints what it returns as JSON |
-| `B tabs "<part of an address>"` | the open tabs whose address contains this text |
+| `B tabs '<part of an address>'` | the open tabs whose address contains this text |
 | `B close <tab>` | closes a tab that `open` made |
 
+- Addresses go in single quotes, with a `'` in them written as `%27`: the shell would run `$(...)` of a link taken
+  from a page inside double quotes.
 - The code for `js` is the body of an async function: `return document.title`,
   `return await (await fetch('/api/items')).json()`. Return only what you need. An error comes back as its text.
 - The address and title `open` prints show whether the page asks to sign in: then ask
   the person to sign in in that tab.
 - In Codex run it outside the sandbox from the first call (escalated permissions): the sandbox does not let
   AppleScript reach the browser.
+- In Safari `open` makes a window in front instead of a background tab, and private windows are not told apart: do not
+  read a tab there that the person did not name.
 - The browser is the one the setup names, otherwise the system's default. macOS asks the person once to let the
   terminal control it. When a command says that JavaScript is turned off, pass on the menu item it names.
 
