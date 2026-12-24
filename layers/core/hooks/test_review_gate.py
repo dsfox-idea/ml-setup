@@ -67,6 +67,9 @@ class Branches:
     def only_copy(self, directory: Path, name: str, gone: set[str]) -> bool:
         return False
 
+    def holds(self, directory: Path, revision: str, branch: str) -> bool:
+        return False
+
     def unsaved_changes(self, directory: Path, name: str) -> bool:
         return False
 
@@ -930,8 +933,8 @@ class LostWorkTest(HermeticTest):
                 self.assertEqual(kept, [], "refused, and yet it keeps the change")
 
     def test_the_same_commands_without_the_loss_pass(self):
-        for command in ("rm a", "rm --cached a", "rm -f --cached a", "rm -nf a", "mv a c", "checkout-index a",
-                        "checkout-index -f --prefix=out/ a", "read-tree --reset HEAD", "read-tree HEAD", "reset", "reset --keep HEAD"):
+        for command in ("rm a", "rm --cached a", "rm -nf a", "mv a c", "checkout-index a", "checkout-index --prefix=out/ a",
+                        "read-tree --reset HEAD", "read-tree HEAD", "reset", "reset --keep HEAD"):
             with self.subTest(command=command):
                 self.git("reset", "-q", "--hard")
                 self.git("clean", "-fdq")
@@ -939,6 +942,14 @@ class LostWorkTest(HermeticTest):
                 self.assertEqual(self.refused(f"git {command}"), "")
                 self.git(*command.split())
                 self.assertTrue(any("MINE" in path.read_text() for path in self.repo.iterdir() if path.is_file()), "it was let through and lost the change")
+
+    def test_a_forced_command_that_looks_harmless_loses_them_too(self):
+        (self.repo / "a").write_text("MINE\n")
+        self.git("add", "a")
+        (self.repo / "a").write_text("other\n")
+        self.assertNotEqual(self.git("rm", "--cached", "a").returncode, 0, "git itself keeps what is only staged")
+        self.assertIn("PUB-2", self.refused("git rm -f --cached a"))
+        self.assertIn("PUB-2", self.refused("git checkout-index -f --prefix=./ a"))
 
     def test_an_aborted_merge_passes_and_keeps_earlier_changes(self):
         self.commit("topic", "one")
@@ -964,6 +975,7 @@ class LostWorkTest(HermeticTest):
         copy = self.root / "copy"
         self.git("worktree", "add", "-q", "-b", "side", str(copy))
         self.assertEqual(self.refused("git worktree remove --force ../copy"), "")
+        self.git("config", "status.showUntrackedFiles", "no")
         (copy / "new").write_text("MINE")
         for command in (f"git worktree remove --force {copy.as_posix()}", "git worktree remove -f ../copy", "git worktree remove copy --force",
                         'git worktree remove --force "$COPY"'):
@@ -987,15 +999,26 @@ class LostWorkTest(HermeticTest):
                         "switch -c other", "checkout -B other", "branch -M main", "branch -v"):
             with self.subTest(command=command):
                 self.assertEqual(self.refused(f"git {command}"), "")
+        self.assertEqual(self.refused("git switch -C topic topic"), "", "it stays where it is")
         self.git("switch", "-q", "topic")
-        self.assertEqual(self.refused("git switch -C topic"), "", "it stays where it is")
+        for command in ("switch -C topic", "branch -M topic"):
+            self.assertEqual(self.refused(f"git {command}"), "", command)
         self.assertIn("PUB-2", self.refused("git switch -C topic main"))
+        self.assertIn("PUB-2", self.refused("git switch main; git switch -C topic"), "HEAD is another commit by then")
+        self.git("switch", "-q", "--detach")
+        self.git("commit", "-q", "--allow-empty", "-m", "ahead")
+        self.assertEqual(self.refused("git branch -f topic HEAD"), "", "it moves forward")
+
+    def test_a_branch_git_cannot_be_asked_about_stays(self):
+        with mock.patch.object(review_gate.ProtectedBranches, "_git", return_value=None):
+            self.assertIn("PUB-2", self.refused("git branch -D topic"))
 
     def test_a_branch_whose_commits_are_kept_elsewhere_goes(self):
         self.commit("topic", "one")
         self.git("branch", "copy", "topic")
         self.assertEqual(self.refused("git branch -D topic"), "")
-        for command in ("git branch -D topic copy", "git branch -D topic; git branch -D copy"):
+        for command in ("git branch -D topic copy", "git branch -D topic; git branch -D copy", "git branch -f topic main; git branch -D copy",
+                        "git branch -f copy main; git branch -f topic copy"):
             self.assertIn("PUB-2", self.refused(command), "both copies go")
         self.git("branch", "-D", "copy")
         self.git("tag", "kept", "topic")
@@ -1010,6 +1033,7 @@ class LostWorkTest(HermeticTest):
         self.assertEqual(self.refused("git branch -D topic"), "")
         for push in ("git push origin --delete topic", "git push -d origin topic", "git push origin :topic", "git push origin :refs/heads/topic"):
             self.assertIn("PUB-2", self.refused(f"{push} && git branch -D topic"), push)
+            self.assertIn("PUB-2", self.refused(f"git branch -D topic && {push}"), push)
 
     def test_a_push_from_an_unknown_branch_is_judged_by_every_remote_it_may_take(self):
         self.commit("topic", "one")

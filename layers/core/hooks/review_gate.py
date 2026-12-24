@@ -44,7 +44,8 @@ def history_rewrite(command: str, cwd: Path, protected=None) -> str | None:
     them over changes they would drop, and without them an agent stays in the middle of a merge."""
     protected = protected or ProtectedBranches()
     switched = False  # an earlier command of the line may have moved HEAD: the current branch is no longer known
-    gone: set[str] = set()  # refs the line has deleted by now: they keep no commits
+    gone: set[str] = set()  # refs the line deletes or moves: they keep no commits, whichever goes first
+    moved: list[tuple[str, Path, str]] = []
     for words, directory in ShellCommand(command).launched(cwd, {"git"}):
         subcommand, rest, directory = git_arguments(words, directory)
         if subcommand is None:
@@ -60,11 +61,14 @@ def history_rewrite(command: str, cwd: Path, protected=None) -> str | None:
                     or any(word.startswith("+") for word in rest)):
                 return "push --force"
             gone |= deleted_on_remote(rest)
-        dropped = (dropped_work(subcommand, rest, directory, protected, switched) or forced_loss(subcommand, rest, directory, protected)
-                   or lost_commits(subcommand, rest, directory, protected, switched, gone))
+        dropped = dropped_work(subcommand, rest, directory, protected, switched) or forced_loss(subcommand, rest, directory, protected)
         if dropped:
             return dropped
+        moved += moved_branches(subcommand, rest, directory, protected, switched, gone)
         switched = switched or subcommand in ("checkout", "switch")
+    for operation, directory, name in moved:
+        if opaque(name) or protected.only_copy(directory, name, gone):
+            return tr("{operation} (коммитов ветки {name} больше нигде нет)", operation=operation, name=name)
     return None
 
 
@@ -87,13 +91,12 @@ def has_option(words: list[str], name: str, letter: str = "", valued: str = "") 
 
 
 def forced_loss(subcommand: str, rest: list[str], directory: Path, protected) -> str | None:
-    """The command that overwrites or deletes changed files because it is told to: git refuses the same one without the
-    force. Tried on real repositories (#402)."""
+    """The command that overwrites or deletes changed files because it is told to: without the force git refuses the same
+    one or leaves the files alone. Tried on real repositories (#402)."""
     forced = has_option(rest, "--force", "f")
-    if subcommand in ("rm", "mv") and forced and not has_option(rest, "--dry-run", "n") and not has_option(rest, "--cached"):
-        return f"{subcommand} -f"
-    if subcommand == "checkout-index" and forced and not has_option(rest, "--temp") \
-            and not any(word.startswith("--prefix=") and word != "--prefix=" for word in rest):
+    if subcommand in ("rm", "mv") and forced and not has_option(rest, "--dry-run", "n"):
+        return f"{subcommand} -f"  # `rm -f --cached` drops what is only staged
+    if subcommand == "checkout-index" and forced:
         return "checkout-index -f"
     if subcommand == "read-tree" and has_option(rest, "--reset") and has_option(rest, "", "u") and not has_option(rest, "--dry-run", "n"):
         return "read-tree -u --reset"
@@ -114,46 +117,38 @@ def deleted_on_remote(arguments: list[str]) -> set[str]:
     return {f"refs/remotes/{remote}/{name.removeprefix('refs/heads/')}" for name in names if name}
 
 
-def lost_commits(subcommand: str, rest: list[str], directory: Path, protected, switched: bool, gone: set[str]) -> str | None:
-    """A branch deleted, moved or overwritten while its commits are on no other branch, remote-tracking ref or tag. Adds
-    the branches it deletes to `gone`."""
+def moved_branches(subcommand: str, rest: list[str], directory: Path, protected, switched: bool, gone: set[str]) -> list[tuple[str, Path, str]]:
+    """The branches a command deletes, moves or overwrites, as (command, directory, name); their refs are added to `gone`.
+    A branch moved to a commit that holds its old one loses nothing and is left out."""
     names: list[str] = []
     operands = [word for word in rest if not word.startswith("-")]
+    start = "HEAD"  # what the branch will point to; empty when it is deleted
     if subcommand == "branch":
         forced = has_option(rest, "--force", "f")
         if has_option(rest, "--remotes", "r"):
-            return None  # a remote-tracking ref: the server keeps the branch
+            return []  # a remote-tracking ref: the server keeps the branch
         if has_option(rest, "", "D") or (has_option(rest, "--delete", "d") and forced):
-            names, operation = operands, "branch -D"
+            operation, names, start = "branch -D", operands, ""
         elif has_option(rest, "", "M") or has_option(rest, "", "C") or (forced and (
                 has_option(rest, "--move", "m") or has_option(rest, "--copy", "c"))):
-            if len(operands) == 1 and not switched and operands == [protected.current(directory)]:
-                return None  # `git branch -M main` on main
-            names, operation = operands[-1:], "branch -M"
+            operation, names, start = "branch -M", operands[-1:], "HEAD" if len(operands) < 2 else operands[0]
         elif forced:
-            names, operation = operands[:1], "branch -f"
+            operation, names, start = "branch -f", operands[:1], "".join(operands[1:2]) or "HEAD"
     elif subcommand in ("checkout", "switch"):
         letter = "B" if subcommand == "checkout" else "C"
         for index, word in enumerate(rest):
             if word in (f"-{letter}", "--force-create"):
-                names, start = rest[index + 1:index + 2], operands[1:2]
+                names, after = rest[index + 1:index + 2], operands[1:2]
             elif word.startswith((f"-{letter}", "--force-create=")):
-                names, start = [word[2:] if word[1] == letter else word.split("=", 1)[1]], operands[:1]
+                names, after = [word[2:] if word[1] == letter else word.split("=", 1)[1]], operands[:1]
             else:
                 continue
-            operation = f"{subcommand} -{letter}"
-            if start in ([], ["HEAD"]) and not switched and names == [protected.current(directory)]:
-                return None  # the branch stays where it is
+            operation, start = f"{subcommand} -{letter}", "".join(after) or "HEAD"
             break
-    if not names:
-        return None
-    doomed = gone | {f"refs/heads/{name}" for name in names}
-    for name in names:
-        if opaque(name) or protected.only_copy(directory, name, doomed):
-            return tr("{operation} (коммитов ветки {name} больше нигде нет)", operation=operation, name=name)
-    if operation == "branch -D":
-        gone |= doomed
-    return None
+    known = start and not (switched and re.search("HEAD|@", start)) and not {f"refs/heads/{start}", f"refs/remotes/{start}"} & gone
+    moved = [(operation, directory, name) for name in names if opaque(name) or not (known and protected.holds(directory, start, name))]
+    gone |= {f"refs/heads/{name}" for name in names}
+    return moved
 
 
 SWITCH_FLAGS = {"-q", "--quiet", "-t", "--track", "--no-track", "--detach", "--guess", "--no-guess"}
@@ -427,13 +422,20 @@ class ProtectedBranches:
         return found
 
     def only_copy(self, directory: Path, name: str, gone: set[str]) -> bool:
-        """Whether a local branch has commits that no other branch, remote-tracking ref or tag
-        keeps (`gone` ones and a stash, which `pop` removes, do not count). No such branch: no."""
-        tip = self._git(directory, ["rev-parse", "--verify", "--quiet", f"refs/heads/{name}^{{commit}}"])
+        """Whether a local branch has commits that no other branch, remote-tracking ref or tag keeps (`gone` ones and a
+        stash, which `pop` removes, do not count). No such branch: no. git did not answer: yes."""
+        listed = self._git(directory, ["for-each-ref", "--format=%(refname) %(objectname)", f"refs/heads/{name}"])
+        if listed is None:
+            return True
+        tip = dict(line.split(" ", 1) for line in listed.splitlines()).get(f"refs/heads/{name}")
         if not tip:
             return False
         refs = self._git(directory, ["for-each-ref", "--contains", tip, "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags"])
         return not set((refs or "").split()) - gone
+
+    def holds(self, directory: Path, revision: str, branch: str) -> bool:
+        """Whether a commit has the tip of the local branch in its history."""
+        return self._git(directory, ["merge-base", "--is-ancestor", f"refs/heads/{branch}", revision]) is not None
 
     def unsaved_changes(self, directory: Path, name: str) -> bool:
         """Whether the working copy `git worktree remove` would delete has uncommitted or untracked files. git also takes
@@ -445,7 +447,8 @@ class ProtectedBranches:
         target = Path(os.path.expanduser(name))
         target = target if target.is_absolute() else directory / target
         named = [target] if target.is_dir() else [copy for copy in copies if copy.is_dir() and copy.as_posix().endswith(f"/{name.strip('/')}")]
-        return any(self._git(copy, ["status", "--porcelain"]) != "" for copy in named)
+        return any(self._git(copy, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]) != ""
+                   for copy in named)
 
     def configured_targets(self, directory: Path, remote: str, branch: str | None) -> list:
         """Where a `git push` without a refspec writes, by git's order: `remote.<remote>.mirror`,
