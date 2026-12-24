@@ -920,7 +920,7 @@ class NodeTest(HermeticTest):
 class GithubMcpWrapperTest(HermeticTest):
     """mcp/github_mcp.py: the server starts with the gh token and without the tools that write code or merge."""
 
-    WRITE_TOOLS = {"push_files", "create_or_update_file", "delete_file", "merge_pull_request"}
+    WRITE_TOOLS = {"push_files", "create_or_update_file", "delete_file", "delete_repository", "merge_pull_request"}
 
     def start(self, environment: dict) -> dict:
         import importlib.util
@@ -951,8 +951,8 @@ class GithubMcpWrapperTest(HermeticTest):
         self.assertEqual(set(started["env"]["GITHUB_EXCLUDE_TOOLS"].split(",")), self.WRITE_TOOLS)
 
     def test_the_persons_own_exclusions_are_kept(self):
-        started = self.start({"GITHUB_EXCLUDE_TOOLS": "delete_repository,"})
-        self.assertEqual(set(started["env"]["GITHUB_EXCLUDE_TOOLS"].split(",")), self.WRITE_TOOLS | {"delete_repository"})
+        started = self.start({"GITHUB_EXCLUDE_TOOLS": "fork_repository,"})
+        self.assertEqual(set(started["env"]["GITHUB_EXCLUDE_TOOLS"].split(",")), self.WRITE_TOOLS | {"fork_repository"})
 
 
 if __name__ == "__main__":

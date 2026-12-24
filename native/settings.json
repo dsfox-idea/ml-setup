@@ -95,8 +95,14 @@
     "ask": [
       "Bash(gh pr merge *)",
       "Bash(git push *--force*)",
-      "Bash(git push *-f)",
-      "Bash(git push *-f *)",
+      "Bash(git push -f*)",
+      "Bash(git push * -f*)",
+      "Bash(git push -uf*)",
+      "Bash(git push * -uf*)",
+      "Bash(git push -qf*)",
+      "Bash(git push * -qf*)",
+      "Bash(git push -vf*)",
+      "Bash(git push * -vf*)",
       "Bash(git push +*)",
       "Bash(git push * +*)",
       "Bash(git push *\"+*)",
@@ -106,8 +112,14 @@
       "Bash(git submodule *reset *--hard*)",
       "PowerShell(gh pr merge *)",
       "PowerShell(git push *--force*)",
-      "PowerShell(git push *-f)",
-      "PowerShell(git push *-f *)",
+      "PowerShell(git push -f*)",
+      "PowerShell(git push * -f*)",
+      "PowerShell(git push -uf*)",
+      "PowerShell(git push * -uf*)",
+      "PowerShell(git push -qf*)",
+      "PowerShell(git push * -qf*)",
+      "PowerShell(git push -vf*)",
+      "PowerShell(git push * -vf*)",
       "PowerShell(git push +*)",
       "PowerShell(git push * +*)",
       "PowerShell(git push *\"+*)",
@@ -125,7 +137,7 @@
     "soft_deny": [
       "$defaults",
       "Merging a pull request needs an explicit request from the user",
-      "Discarding uncommitted changes (git restore, git checkout of paths, git clean) needs an explicit request from the user"
+      "Discarding uncommitted changes (git restore, git checkout of paths, git clean, git rm -f, git mv -f, git checkout-index -f, git read-tree -u --reset, git reset --merge, git submodule update --force, git worktree remove --force of a copy with changes) or deleting or moving a branch whose commits are nowhere else needs an explicit request from the user"
     ]
   },
   "directPush": {
