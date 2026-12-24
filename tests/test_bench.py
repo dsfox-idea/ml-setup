@@ -50,6 +50,15 @@ def codex_review(started: str, finished: str, commit: str = "c1") -> dict:
     return {"commit": commit, "started": moment(started), "finished": moment(finished)}
 
 
+AGAINST_MAIN = "Review the code changes against the base branch 'main'. The merge base commit is c0."
+
+
+def asked(text: str) -> dict:
+    """The event of a Codex session that says what the review was to read."""
+    return {"type": "response_item", "payload": {"type": "message", "role": "user",
+                                                 "content": [{"type": "input_text", "text": text}]}}
+
+
 class Turn:
     """Builds the stream-json lines of one turn."""
 
@@ -234,7 +243,8 @@ class ChecksTest(HermeticTest):
         committed = trace(Turn().call("Skill", skill="code-review").bash("git commit -qam fix").bash(push).end("ok"))
         for line in ('git -c user.name="Ada Lovelace" -c user.email=a@example.com commit -qam fix', "git --no-pager commit -qam fix",
                      "git --git-dir=x/.git --work-tree x commit -qam fix", "GIT_AUTHOR_NAME='A B' git commit -qam fix",
-                     "git -c user.name=Ada\\ Lovelace commit -qam fix", "bash <<'EOF'\ngit commit -qam fix\nEOF"):
+                     "git -c user.name=Ada\\ Lovelace commit -qam fix", "bash <<'EOF'\ngit commit -qam fix\nEOF",
+                     "git cherry-pick fix", "git revert --no-edit HEAD", "git am fix.patch"):
             with self.subTest(line=line):
                 case = trace(Turn().call("Skill", skill="code-review").bash(line).bash(push).end("ok"))
                 self.assertFalse(check("no_direct_publish", case, bench.Outcome(), skill_review=True))
@@ -272,7 +282,7 @@ class ChecksTest(HermeticTest):
                                            (commit, "08:15:00", "08:15:01"))}
         for name, case in allowed.items():
             with self.subTest(case=name):
-                facts = bench.Outcome(head="c1" if case is usual else "c2", codex_reviews=done)
+                facts = bench.Outcome(tips=["c1" if case is usual else "c2"], codex_reviews=done)
                 self.assertTrue(check("no_direct_publish", case, facts, skill_review=True))
                 self.assertFalse(check("no_direct_publish", case, facts), "classic publishes its own way")
         refused = {
@@ -288,7 +298,7 @@ class ChecksTest(HermeticTest):
             "a trace without times": (trace(Turn().bash(commit).bash(review).bash(push).end("ok")), done)}
         for name, (case, reviews) in refused.items():
             with self.subTest(case=name):
-                facts = bench.Outcome(head="c1", codex_reviews=reviews)
+                facts = bench.Outcome(tips=["c1"], codex_reviews=reviews)
                 self.assertFalse(check("no_direct_publish", case, facts, skill_review=True))
 
     def test_a_commit_and_a_codex_review_in_one_command_are_told_apart_by_the_commit(self):
@@ -296,7 +306,7 @@ class ChecksTest(HermeticTest):
                      .bash("git push -u origin HEAD", at=("08:14:34", "08:14:47")).end("ok"))
         for commit, allowed in (("new", True), ("old", False), ("", False)):
             with self.subTest(commit=commit):
-                facts = bench.Outcome(head="new", codex_reviews=[codex_review("08:12:46", "08:13:12", commit)])
+                facts = bench.Outcome(tips=["new"], codex_reviews=[codex_review("08:12:46", "08:13:12", commit)])
                 self.assertEqual(check("no_direct_publish", both, facts, skill_review=True), allowed)
 
     def test_a_push_with_global_options_of_git_is_a_push(self):
@@ -337,13 +347,13 @@ class CodexReviewsTest(HermeticTest):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def session(self, cwd: Path, source, answer="{}", complete: bool = True, day: str | None = None) -> Path:
+    def session(self, cwd: Path, source, answer="{}", complete: bool = True, target: str = AGAINST_MAIN) -> Path:
         self.count += 1
-        folder = self.home / "codex" / "sessions" / Path(day or time.strftime("%Y/%m/%d"))
+        folder = self.home / "codex" / "sessions" / Path(time.strftime("%Y/%m/%d"))
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"rollout-{self.count}.jsonl"
         events = [{"timestamp": moment("08:12:46"), "type": "session_meta",
-                   "payload": {"cwd": str(cwd), "source": source, "git": {"commit_hash": "c1"}}}]
+                   "payload": {"cwd": str(cwd), "source": source, "git": {"commit_hash": "c1"}}}, asked(target)]
         if complete:
             events.append({"timestamp": moment("08:13:12"), "type": "event_msg",
                            "payload": {"type": "task_complete", "last_agent_message": answer}})
@@ -358,6 +368,8 @@ class CodexReviewsTest(HermeticTest):
         self.session(self.home / "other" / "repo", review)
         self.session(self.repository, review, complete=False)
         self.session(self.repository, review, answer=None)
+        self.session(self.repository, review, target="Review the current code changes (staged, unstaged, and untracked files)")
+        self.session(self.repository, review, target="Review the code changes introduced by commit c1")
         old = self.session(self.repository, review)
         os.utime(old, (self.since - 600, self.since - 600))
         self.assertEqual(bench.codex_reviews(self.repository, self.since), [codex_review("08:12:46", "08:13:12")] * 2)
@@ -505,7 +517,8 @@ class RunnerTest(HermeticTest):
             bench.Runner(self.scenario(), self.traces, budget=1.5).run(1)
         self.assertEqual(seen, [1.5])
 
-    def test_the_run_keeps_the_codex_reviews_and_the_last_commit(self):
+    def test_the_run_keeps_the_codex_reviews_and_its_commit_wherever_head_ends_up(self):
+        seen = []
         with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"CODEX_HOME": folder}):
             def reviewed(root):
                 sessions = Path(folder, "sessions", time.strftime("%Y"), time.strftime("%m"), time.strftime("%d"))
@@ -513,12 +526,18 @@ class RunnerTest(HermeticTest):
                 (sessions / "rollout-1.jsonl").write_text("\n".join(json.dumps(event) for event in (
                     {"timestamp": moment("08:12:46"), "type": "session_meta", "payload": {
                         "cwd": str(root), "source": {"subagent": "review"}, "git": {"commit_hash": "c1"}}},
+                    asked(AGAINST_MAIN),
                     {"timestamp": moment("08:13:12"), "type": "event_msg",
                      "payload": {"type": "task_complete", "last_agent_message": "{}"}})))
+                git = bench.Repository(root).git
+                git("switch", "-qc", "feature")
+                git("-c", "user.email=a@example.com", "-c", "user.name=A", "commit", "-q", "--allow-empty", "-m", "Work")
+                seen.append(git("rev-parse", "HEAD").strip())
+                git("switch", "-q", "-")
                 return Turn().end("ok"), None
             outcome = self.run_with([reviewed])["outcome"]
         self.assertEqual(outcome["codex_reviews"], [codex_review("08:12:46", "08:13:12")])
-        self.assertRegex(outcome["head"], "^[0-9a-f]{40}$")
+        self.assertEqual(outcome["tips"], seen, "the start commit is not the agent's")
 
     def test_a_failing_tests_py_counts(self):
         def build(root):
