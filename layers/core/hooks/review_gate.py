@@ -40,8 +40,8 @@ def history_rewrite(command: str, cwd: Path, protected=None) -> str | None:
     """The PUB-2 command a line runs (rewriting history or dropping work): git commit --amend, reset --hard,
     push --force, every form of checkout, switch, restore, clean and stash the gate cannot show to be harmless, the
     forced forms of commands that overwrite files (forced_loss), and a branch deleted or moved off commits that are
-    nowhere else. Only the person runs them, after asking for them. `merge --abort` and its kin pass: git starts none of
-    them over changes they would drop, and without them an agent stays in the middle of a merge."""
+    nowhere else (forced_move lists the commands). Only the person runs them, after asking for them. `merge --abort` and
+    its kin pass: they keep the changes made before the merge, and without them an agent stays in the middle of it."""
     protected = protected or ProtectedBranches()
     switched = False  # an earlier command of the line may have moved HEAD: the current branch is no longer known
     commands = []
@@ -148,6 +148,8 @@ def forced_move(subcommand: str, rest: list[str]) -> tuple[str, list[str], str] 
             continue
         start = [other for other in others if other == "-" or not other.startswith("-")][before:]  # `worktree add <path>` first
         return f"{subcommand} -{letter}", names, {"-": "@{-1}"}.get(start[0], start[0]) if start else "HEAD"
+    if subcommand == "worktree" and has_option(rest, "", "B"):  # in a bundle: `worktree add -fB topic`
+        return "worktree -B", [], "HEAD"
     return None
 
 
@@ -163,10 +165,10 @@ def lost_branch(commands: list[tuple[list[str], str, list[str], Path]], protecte
         current = state.current(directory)
         if move and any((folder / ".git").exists() for folder in (directory, *directory.parents)):  # else the line makes the repository
             operation, names, start = move
-            for name in names or ["?"]:
+            for name in [name or "?" for name in names] or ["?"]:
                 if start == name or start == "HEAD" and current == name:
                     continue  # it stays where it is
-                if (opaque(name) or not plain_branch(name) or name[0] in "-{" or name in written
+                if (opaque(name) or not plain_branch(name) or name.startswith("-") or "{" in name or name in written
                         or None in written and protected.local_branch(directory, name)
                         or any(word.startswith("--git-dir") for word in words[:words.index(subcommand)])):
                     return unconfirmed(operation, name)
@@ -487,7 +489,7 @@ class ProtectedBranches:
         copies = [Path(line.removeprefix("worktree ")) for line in listed.splitlines() if line.startswith("worktree ")]
         named = [copy for copy in copies if copy.is_dir() and (
             f"/{copy.as_posix()}".casefold().endswith(f"/{name.strip('/')}".casefold()) or target.is_dir() and target.samefile(copy))]
-        return any(self._git(copy, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]) != "" for copy in named)
+        return any(self._git(copy, ["-c", "core.fsmonitor=false", "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]) != "" for copy in named)
 
     def configured_targets(self, directory: Path, remote: str, branch: str | None) -> list:
         """Where a `git push` without a refspec writes, by git's order: `remote.<remote>.mirror`,

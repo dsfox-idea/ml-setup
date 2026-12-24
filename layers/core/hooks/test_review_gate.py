@@ -991,6 +991,7 @@ class LostWorkTest(HermeticTest):
                         "branch -M main topic", "branch -C main topic", "checkout -B topic", "checkout -Btopic main", "switch -C topic", "switch --force-create=topic",
                         "switch -C topic main", 'branch -D "$OLD"', "switch main -C topic", "checkout main -B topic", "worktree add -B topic ../wt main",
                         "branch -D @{-1}", "branch --list 'top*' | xargs git branch -D", "branch --list | xargs -I{} git branch -D {}",
+                        "branch -D top{ic,x}", "worktree add -fB topic ../wt main", "switch -C ''", "branch -f '' main",
                         "--git-dir=.git branch -D topic", "fetch . && git switch -C topic main"):
             with self.subTest(command=command):
                 self.assertIn("PUB-2", self.refused(f"git {command}"))
