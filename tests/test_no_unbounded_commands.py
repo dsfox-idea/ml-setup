@@ -16,7 +16,8 @@ from test_support import HermeticTest  # noqa: E402
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 SOURCES = [*sorted((REPOSITORY / "ml_setup").glob("*.py")),
-           *sorted(path for path in (REPOSITORY / "layers" / "core" / "hooks").glob("*.py") if not path.name.startswith("test_"))]
+           *sorted(path for path in (REPOSITORY / "layers" / "core" / "hooks").glob("*.py") if not path.name.startswith("test_")),
+           *sorted((REPOSITORY / "layers" / "core" / "skills").glob("*/*.py"))]
 CALLS = {"run", "call", "check_call", "check_output"}
 EXEMPT = "# waits for a person:"
 

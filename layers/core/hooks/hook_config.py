@@ -85,6 +85,11 @@ class HookConfig:
         """The language the setup was installed in: "en" or "ru" (also for a setup installed before the choice)."""
         return "en" if self.data.get("language") == "en" else "ru"
 
+    def browser(self) -> str | None:
+        """The bundle id of the browser the `browser` skill drives; None leaves it to the system's default one."""
+        value = self.data.get("browser")
+        return value.strip() if isinstance(value, str) and value.strip() else None
+
     def direct_push_repos(self) -> set[str]:
         """`owner/name` of repositories that keep pushing to their default branch; the review gate leaves their
         pushes and PRs alone. The GitHub topic agent-direct-push does the same from the repository's side. Lowercase."""
