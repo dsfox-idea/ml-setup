@@ -189,7 +189,8 @@ In native and fast both agents lose only the core classic hooks: the hooks of ot
 except those a layer registers for classic only (`modes` of a hook in `layer.json`).
 Codex native and fast also add `rules/ml-setup.rules` under the Codex home; fast leaves the pushes to the hook.
 The native policy requests a decision for `git push`, forced ones included, and for `gh pr merge`, and forbids common
-explicit pushes to main and master on origin; the fast one forbids force flags. Prefix rules cannot infer the current branch or cover every
+explicit pushes to main and master on origin; the fast one forbids force flags. Read the command before you approve a forced push:
+for one to main in a rarer spelling (another remote, `topic:main`) Codex asks as well. Prefix rules cannot infer the current branch or cover every
 command spelling. Enforcement depends on the client's sandbox and approval policy. The installer leaves
 those settings alone. The mode switch preserves other layers and the other agent's settings.
 

@@ -14,10 +14,10 @@ from pathlib import Path
 
 KEY = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-# A quoted value that ends on its line, a comment after it or not. A quote after any backslash does not end it: whether
-# it does after two of them, dotenv libraries disagree (python-dotenv: yes, dotenv for Node: no), and a line taken for a
-# key by mistake would show a part of a value.
-CLOSED = re.compile(r"""(['"]).*?(?<!\\)\1\s*(?:#.*)?""")
+# A quoted value that ends on its line, a comment after it or not; no other quote of its kind, so """ opens a long one.
+# A quote after any backslash does not end it: whether it does after two of them, dotenv libraries disagree
+# (python-dotenv: yes, dotenv for Node: no), and a line taken for a key by mistake would show a part of a value.
+CLOSED = re.compile(r"""(['"])(?:(?!\1).|(?<=\\)\1)*(?<!\\)\1\s*(?:#.*)?""")
 
 
 class MultiLine(Exception):

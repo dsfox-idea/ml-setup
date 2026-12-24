@@ -45,7 +45,8 @@ class EnvKeysTest(HermeticTest):
     def test_a_comment_after_a_quoted_value_does_not_make_it_a_long_one(self):
         result = self.run_on('PORT="8080" # local\nHOST=\'x\'# "it\'s"\nEMPTY="" #\nHASH="a # b"\nTOKEN=x\n')
         self.assertEqual((result.returncode, result.stdout.split()), (0, ["PORT", "HOST", "EMPTY", "HASH", "TOKEN"]))
-        for opened in ('KEY="first # line', 'KEY="', 'KEY="a \\" # b', "KEY='a\\' # b", 'KEY="a" b'):
+        for opened in ('KEY="first # line', 'KEY="', 'KEY="a \\" # b', "KEY='a\\' # b", 'KEY="a" b', 'KEY="""', 'KEY="""# x',
+                       "KEY='''"):
             with self.subTest(opened=opened):
                 result = self.run_on(f'{opened}\nPART=s3cret\n"\nTOKEN=x\n')
                 self.assertEqual((result.returncode, result.stdout.splitlines()[0]), (3, "KEY"))

@@ -573,7 +573,9 @@ class NativePermissionsTest(HermeticTest):
                         "git push origin +main --no-verify", "git push origin +HEAD:main", "git push --force origin master",
                         "git push origin +HEAD:refs/heads/main", "git push origin HEAD:refs/heads/main -f",
                         'git push origin "+main"', "git push origin '+HEAD:main' --no-verify",
-                        'git push origin "+HEAD:refs/heads/master"'):
+                        'git push origin "+HEAD:refs/heads/master"', 'git push --force origin "main"', "git push -f origin 'main'",
+                        'git push --force origin "HEAD:main"', 'git push --force origin "refs/heads/main"',
+                        "git push -f origin HEAD:heads/main", "git push origin +heads/main", 'git push origin +HEAD:"main"'):
             self.assertTrue(self.denied(command), command)
         for command in ("git push -u origin topic", "git push origin feature/main-menu", "git push", "git push origin feature+main",
                         "git push -u origin feature/c++", "git push origin c++:c++"):
@@ -602,9 +604,11 @@ class NativePermissionsTest(HermeticTest):
             found = [decided for pattern, decided in rules if len(words) >= len(pattern) and all(
                 word == part or word in part and isinstance(part, list) for word, part in zip(words, pattern))]
             return "forbidden" if "forbidden" in found else found[0] if found else "allow"
-        for name in ("main", "master", "refs/heads/main", "HEAD:main", "HEAD:refs/heads/main", "HEAD:refs/heads/master"):
+        for name in ("main", "master", "heads/main", "refs/heads/main", "HEAD:main", "HEAD:refs/heads/main",
+                     "HEAD:refs/heads/master", "main:main"):
             for command in (f"git push origin {name}", f"git push origin +{name}", f"git push --force origin {name}",
-                            f"git push origin -f {name}", f"git push --force-with-lease origin {name}", f"git push origin {name} -f"):
+                            f"git push origin -f {name}", f"git push --force-with-lease origin {name}", f"git push origin {name} -f",
+                            f"git push -f origin +{name}", f"git push --force -u origin {name}", f"git push origin -f --no-verify {name}"):
                 self.assertEqual(decision(command), "forbidden", command)
         for command in ("git push --force origin topic", "git push origin +topic", "git push -f", "git push", "gh pr merge 1"):
             self.assertEqual(decision(command), "prompt", command)

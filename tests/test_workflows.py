@@ -200,6 +200,7 @@ class WorkflowBehaviourTest(HermeticTest):
         # -u with a commit sets no upstream, and `git branch --set-upstream-to` wants a ref a single-branch clone lacks.
         self.assertIn("git config branch.feature.merge refs/heads/feature", push)
         self.assertIn("gh pr list --head feature --base main --state open", push, "a PR into another branch stays")
+        self.assertIn("headRepositoryOwner", push, "the person's fork is theirs; another fork's branch of that name is not")
         self.assertIn("HEAD is still c0ffee", push)
         self.assertIn("gh pr edit", push)
         self.assertIn("- P2 a.py:3 nicety", push)

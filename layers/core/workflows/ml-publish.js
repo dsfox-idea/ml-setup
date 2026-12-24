@@ -121,11 +121,11 @@ const pr = await agent(
   `refs/heads/${head.branch}\`; a failure there does not stop the PR). Write the PR body to a file outside ` +
   `the repository: the text of ${options.description}` +
   (followUps.length ? ` followed by a section "## Follow-ups" with these lines:\n${followUps.join('\n')}\n` : '. ') +
-  `If this repository's own branch ${head.branch} already has an open PR into ${base} (\`gh pr list --head ` +
-  `${head.branch} --base ${base} --state open --json number,url,isCrossRepository\`, with isCrossRepository false), ` +
+  `If the branch you pushed already has an open PR into ${base} (\`gh pr list --head ${head.branch} --base ${base} ` +
+  `--state open --json number,url,headRepositoryOwner\`, with the owner of origin's push address as the head owner), ` +
   `replace its body with that file (\`gh pr edit <number> --body-file <file>\`) and return its URL; leave a PR into ` +
   `another branch as it is. Otherwise run \`gh pr create --base ${base} --head ${head.branch} --title ` +
-  `${JSON.stringify(options.title)} --body-file <file>\`. Do not merge the PR.`,
+  `${JSON.stringify(options.title)} --body-file <file>\`, with \`--head <owner>:${head.branch}\` when origin is a fork. Do not merge the PR.`,
   { phase: 'Publish', label: 'publish', schema: PR, effort: 'low' })
 return { published: Boolean(pr && pr.url && !pr.error), url: pr ? pr.url : '', error: pr ? pr.error || '' : 'no answer',
   findings }
