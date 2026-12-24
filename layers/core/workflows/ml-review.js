@@ -12,15 +12,16 @@ export const meta = {
 
 // args: { base?: 'main', spec?: 'path to the task spec or PR description' }
 // Returns { complete, base, findings, refuted, dropped }: complete is false when any step did not finish (a skipped
-// agent, an API error) — then the review proves nothing, and ml-publish stops. dropped: the findings the skeptics
-// refuted, each with their reasons. A finding several reviewers reported has the others' lines and titles in also.
+// agent, an API error) or HEAD has no common base with the main branch — then the review proves nothing, and ml-publish
+// stops with the note. dropped: the findings the skeptics refuted, each with their reasons. A finding several reviewers
+// reported has the others' lines and titles in also.
 const base = (args && args.base) || 'main'
 const spec = (args && args.spec) || ''
 
 const SCOPE = {
   type: 'object',
   properties: {
-    base: { type: 'string', description: 'merge-base commit of HEAD and the main branch' },
+    base: { type: 'string', description: 'merge-base commit of HEAD and the main branch; empty when there is none' },
     files: { type: 'array', items: { type: 'string' } },
     summary: { type: 'string' },
   },
@@ -78,10 +79,15 @@ phase('Scope')
 const scope = await agent(
   `In the git repository of the current folder, take the merge base of HEAD with origin/${base} (or ${base} when ` +
   `there is no origin/${base}). Return that commit, the files the branch changes from it, and a short summary of ` +
-  'the change. Read only; change nothing.',
+  'the change. When neither branch exists or git finds no merge base (a shallow clone), return an empty base and say ' +
+  'why in the summary; take no other commit instead. Read only; change nothing.',
   { phase: 'Scope', schema: SCOPE, effort: 'low' })
-if (!scope) return { complete: false, base: '', findings: [], note: 'the diff could not be taken' }
-if (!scope.files.length) return { complete: true, base: scope.base, findings: [], note: `no change against ${base}` }
+const nothing = { findings: [], refuted: 0, dropped: [] }
+if (!scope) return { complete: false, base: '', ...nothing, note: 'the diff could not be taken' }
+if (!scope.base.trim()) {
+  return { complete: false, base: '', ...nothing, note: `HEAD has no common base with ${base}: ${scope.summary}` }
+}
+if (!scope.files.length) return { complete: true, base: scope.base, ...nothing, note: `no change against ${base}` }
 
 const context = `The change: \`git diff ${scope.base}...HEAD\` (files: ${scope.files.join(', ')}). ` +
   `Summary: ${scope.summary}` + (spec ? ` The requirements are in ${spec}; check the change against them.` : '')

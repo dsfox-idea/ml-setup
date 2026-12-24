@@ -110,6 +110,10 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: TOOL_NAME }, async ($, e) => {
+    // The pane shows the main agent's list: a subagent's would replace it and restart the count of its calls.
+    if ((e as { agentId?: string }).agentId !== undefined) {
+      return { deny: 'task_plan: the list belongs to the main agent; work without it and report your result' }
+    }
     const parsed = TaskPlan.parse(e)
     if ('error' in parsed) return { deny: `task_plan: ${parsed.error}` }
     const plan = parsed.plan

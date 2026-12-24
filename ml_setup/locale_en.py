@@ -168,6 +168,7 @@ ENGLISH = {
     "{agent}: MCP {name} оставлен твой": "{agent}: MCP {name} kept as yours",
     # plugins
     "не удалось {what}; сделай это вручную, если нужно": "could not {what}; do it by hand if needed",
+    "плагины не поставлены ({error}); повтори mode classic или запусти setup.sh": "the plugins are not installed ({error}); run mode classic again or setup.sh",
     "маркетплейс плагинов {marketplace} подключен": "plugin marketplace {marketplace} connected",
     "удалить плагин {plugin}": "remove plugin {plugin}",
     "убрать маркетплейс {marketplace}": "remove marketplace {marketplace}",
