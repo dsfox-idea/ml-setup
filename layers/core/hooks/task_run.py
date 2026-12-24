@@ -14,13 +14,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from project_state import STATE_ROOT, ProjectState  # noqa: E402
+from project_state import STATE_ROOT, ProjectState, statem_command  # noqa: E402
 
 
 class TaskRun:
@@ -52,6 +53,29 @@ class TaskRun:
         except (OSError, ValueError, AttributeError):
             current = None
         return None if current in cls.FINAL else cls(directory)
+
+    @classmethod
+    def start(cls, cwd: Path) -> "TaskRun":
+        """A new dev-task run of the project, for a change without a spec: it has no name of a task to go by.
+        RuntimeError with the reason when StateM did not start it."""
+        project, run_id = ProjectState(cwd), time.strftime("no-spec-%Y%m%d-%H%M%S")
+        command = [str(statem_command()), "start", str(Path.home() / ".claude" / "statem" / "dev-task.yaml"), "--run-id", run_id]
+        try:
+            result = subprocess.run(command, cwd=project.root(), env=project.environment(), capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace", timeout=60, check=False)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise RuntimeError(f"{type(error).__name__}: {error}") from error
+        run = cls.active(cwd)
+        if result.returncode != 0:
+            raise RuntimeError((result.stderr or result.stdout).strip()[-300:] or f"exit {result.returncode}")
+        if run is None or run.directory.name != run_id:  # another session's task: the exception is not for its edits
+            raise RuntimeError(f"{run_id} is not the active run: {run.directory if run else None}")
+        return run
+
+    def node(self) -> str | None:
+        """The node of dev-task the run is on."""
+        value = self._read("state.json").get("current")
+        return value if isinstance(value, str) else None
 
     @classmethod
     def named(cls, run_id: str) -> "TaskRun | None":

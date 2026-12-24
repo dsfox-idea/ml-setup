@@ -749,6 +749,7 @@ class CoreRunnerPolicyTest(HermeticTest):
                     self.assertIn("глазами тестировщика", text)
                     self.assertIn("Путь пользователя", text)
                     self.assertIn("отмена посередине", text)
+                    self.assertNotIn("обычной работы — P1", text, "one scale of levels, the one above")
 
 
 if __name__ == "__main__":

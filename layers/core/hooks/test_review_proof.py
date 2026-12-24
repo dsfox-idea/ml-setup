@@ -1329,6 +1329,73 @@ class ReviewRoundsTest(HermeticTest):
         self.assertEqual(self.review(), 0)
         self.assertEqual(len(self.calls), 1, "a document edit after the review was reviewed again")
 
+    def blocker_in_the_rules(self, name: str = "docs/RULES.md") -> None:
+        """Round 1 of a change of src/b.py and a document ends with a P1 about the document."""
+        for folder in ("src", "docs"):
+            (self.work / folder).mkdir(exist_ok=True)
+        self.commit("src/b.py", "first = 1\n")
+        self.commit(name, "REV-9. A rule with a mistake.\n")
+        self.answers.append({"summary": "s", "findings": [
+            {**finding("P1", title="a blocker", command="python3 -m unittest test_b", observed="boom", confirmed=True), "file": name}]})
+        self.assertEqual(self.review(), 1)
+
+    def test_a_blocker_fixed_in_its_document_gets_the_next_round(self):
+        self.blocker_in_the_rules()
+        self.assertEqual((self.review(), len(self.calls)), (1, 1), "nothing changed: no new round")
+        self.commit("docs/RULES.md", "REV-9. A rule put right.\n")
+        self.rechecks.append(["fixed"])
+        self.assertEqual(self.review(), 0)
+        self.assertEqual([title for title, _ in self.rechecked[-1]], ["a blocker"], "its proof runs again in its own folder")
+        description, patch = self.calls[-1]
+        self.assertIn("A rule put right.", patch)
+        self.assertNotIn("b.py", patch, "the round reads the fix")
+        self.assertIn("только изменения после круга 1", description)
+        self.assertEqual((self.receipt()["findings"], self.receipt()["round"]), ([], 2))
+        self.assertEqual((self.review(), len(self.calls)), (0, 2), "the same HEAD is reviewed once")
+        self.commit("docs/RULES.md", "REV-9. A rule with a mistake.\n")
+        self.review()
+        self.assertEqual(len(self.calls), 3, "the fix is gone again: the clean receipt does not cover it")
+
+    def test_a_blocker_its_document_still_has_stays_open(self):
+        self.blocker_in_the_rules()
+        self.commit("docs/RULES.md", "REV-9. Another mistake.\n")
+        self.rechecks.append(["open"])
+        self.assertEqual(self.review(), 1)
+        self.assertEqual([item["title"] for item in self.receipt()["findings"]], ["a blocker"])
+
+    def test_an_edit_of_another_document_spends_no_round_on_an_open_blocker(self):
+        self.commit("b.py", "first = 1\n")
+        self.reviewed_with_a_blocker()
+        self.commit("README.md", "a word\n")
+        self.assertEqual((self.review(), len(self.calls), self.receipt()["round"]), (1, 1, 1))
+
+    def test_a_fix_of_a_document_does_not_hide_that_the_code_grew(self):
+        self.blocker_in_the_rules()
+        self.commit("src/c.py", "second = 2\nthird = 3\n")
+        self.assertEqual(self.review(), 1)
+        self.commit("docs/RULES.md", "REV-9. Another mistake.\n")
+        self.assertEqual(self.review(), 1)
+        self.assertEqual((self.receipt()["round"], self.receipt()["convergence"]),
+                         (3, {"before": 1, "added": 2, "removed": 0, "now": 1}))
+
+    def test_a_round_after_a_merge_of_the_base_is_told_it_reads_the_whole_diff(self):
+        self.commit("b.py", "first = 1\n")
+        self.review()
+        branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=self.work).strip()
+        git("fetch", "-q", cwd=self.work)
+        git("checkout", "-q", "--detach", "origin/main", cwd=self.work)
+        self.commit("other.py", "other = 1\n")
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("checkout", "-q", branch, cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        git("merge", "-q", "--no-edit", "origin/main", cwd=self.work)
+        self.commit("c.py", "second = 2\n")
+        self.review()
+        description, patch = self.calls[1]
+        self.assertIn("b.py", patch)
+        self.assertNotIn("только изменения после круга", description)
+        self.assertIn("весь дифф PR", description)
+
     def test_a_change_of_documents_alone_is_reviewed(self):
         self.commit("RULES.md", "REV-9. A new rule.\n")
         self.assertEqual(self.review(), 0)

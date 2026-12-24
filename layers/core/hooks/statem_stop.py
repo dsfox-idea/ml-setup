@@ -20,12 +20,11 @@ from pathlib import Path
 HOME = Path.home()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from project_state import ProjectState  # noqa: E402
+from project_state import ProjectState, statem_command  # noqa: E402
 
 STATEM_HOOK = HOME / ".local" / "share" / "statem" / "src" / "integrations" / "hooks" / "statem_stop_hook.py"
 STATEM_VENV = HOME / ".venvs" / "statem"
 STATEM_PYTHON = STATEM_VENV / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
-STATEM_COMMAND = HOME / ".local" / "bin" / ("statem.cmd" if os.name == "nt" else "statem")
 
 
 class SessionRun:
@@ -58,7 +57,7 @@ def main() -> int:
         if run_id is None or not session_run.belongs_to_session(run_id):
             return 0
         environment = session_run.project.environment()
-        environment["STATEM_COMMAND"] = str(STATEM_COMMAND)
+        environment["STATEM_COMMAND"] = str(statem_command())
         result = subprocess.run(
             [str(STATEM_PYTHON), str(STATEM_HOOK)], input=raw, capture_output=True, text=True,
             env=environment, timeout=25, check=False,

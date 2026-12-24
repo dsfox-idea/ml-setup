@@ -1167,8 +1167,9 @@ class GitAdapter(VcsAdapter):
         # Both tips from the same answer of GitHub: FETCH_HEAD may be rewritten by another fetch meanwhile.
         head = data["headRefOid"]
         merge = self._checked(run(["git", "merge-base", data["baseRefOid"], head], root, 60), "git merge-base")
-        patch = self._checked(run(["git", "diff", "--full-index", merge, head], root, 600), "git diff")
-        return PrSource(data.get("title") or "", data.get("body") or "", patch, head)
+        diff = run(["git", "diff", "--full-index", merge, head], root, 600)
+        self._checked(diff, "git diff")  # its text as it is: without the last newline the next file's patch joins its line
+        return PrSource(data.get("title") or "", data.get("body") or "", diff.stdout, head)
 
     def commit_messages(self, root: Path, base: str, head: str = "HEAD") -> str:
         merge = run(["git", "merge-base", base, head], root, 60).stdout.strip()
@@ -1376,7 +1377,7 @@ class ReviewPrompt:
         "Затем посмотри на готовый результат глазами тестировщика. Пройди путь пользователя из требований (раздел «Путь "
         "пользователя» ТЗ, если он есть) по каждой развилке и ошибке на коде после изменения. Перебери граничные входы: "
         "пусто, очень много, повтор, отмена посередине, сбой внешнего вызова, второй запуск. Ищи слабые места: что "
-        "сломается первым при обычной работе. Незакрытый случай обычной работы — P1, надуманный — не выше P2."
+        "сломается первым при обычной работе. Уровень незакрытого случая — по тем же правилам, что у остальных находок."
     )
 
     def __init__(self, checklist: str):

@@ -301,7 +301,7 @@ class ProtectedBranches:
 
     def branch_exists(self, directory: Path, name: str) -> bool:
         """A local branch, or a remote-tracking one that `git checkout <name>` turns into a local branch."""
-        if self._git(directory, ["show-ref", "--verify", "--quiet", f"refs/heads/{name}"]) is not None:
+        if self.local_branch(directory, name):
             return True
         return bool(self._git(directory, ["for-each-ref", "--format=%(refname)", f"refs/remotes/*/{name}"]))
 
@@ -588,7 +588,15 @@ class LineState:
             target = Path(source) if Path(source).is_absolute() else directory / source
             self.remotes[(self.protected.root(target), remote)] = CREATED_IN_LINE
 
-    CREATES = {"-b", "-B", "-c", "-C", "--orphan", "--create", "--force-create"}
+    RESETS = {"-B", "-C", "--force-create"}  # these take an existing branch over; the other creates fail on one
+    CREATES = {"-b", "-c", "--orphan", "--create", *RESETS}
+
+    def _created(self, option: str, name: str, directory: Path) -> str:
+        """The branch checked out after creating `name`. Creating one that exists fails and leaves the old one checked
+        out: `git switch -c topic; git push origin HEAD` would push that."""
+        if option in self.RESETS or name == self.current(directory) or not self.protected.local_branch(directory, name):
+            return name
+        return UNKNOWN
 
     def _switched_to(self, subcommand: str, rest: list[str], directory: Path) -> str | None:
         """The branch checked out afterwards; UNKNOWN when it cannot be told; None when the branch stays."""
@@ -601,11 +609,11 @@ class LineState:
         for index, word in enumerate(rest):
             option, equals, value = word.partition("=")
             if option in self.CREATES and equals and option.startswith("--"):
-                return value  # --create=NAME
+                return self._created(option, value, directory)  # --create=NAME
             if word[:2] in self.CREATES and len(word) > 2 and not word.startswith("--"):
-                return word[2:]  # -bNAME
+                return self._created(word[:2], word[2:], directory)  # -bNAME
             if word in self.CREATES:
-                return rest[index + 1] if index + 1 < len(rest) else UNKNOWN
+                return self._created(word, rest[index + 1], directory) if index + 1 < len(rest) else UNKNOWN
             if word == "--detach" or (word == "-d" and subcommand == "switch"):
                 return UNKNOWN
             if word in ("-t", "--track"):
@@ -957,7 +965,7 @@ def decide_in_time(payload: dict, deadline: float = DEADLINE, judge=None) -> dic
 
 def main() -> None:
     try:
-        decision = decide(json.loads(sys.stdin.read(1_000_000) or "{}"))
+        decision = decide_in_time(json.loads(sys.stdin.read(1_000_000) or "{}"))
     except Exception as error:  # noqa: BLE001 - a crash before a publication is recognised lets the command through
         print(f"review_gate failed open: {type(error).__name__}: {error}", file=sys.stderr)
         return
