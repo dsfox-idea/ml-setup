@@ -245,6 +245,110 @@ class HookCommandTest(InstallerBase):
                 self.assertIn('" -X utf8 -I -S "', command)
 
 
+class HooksStayInPlaceTest(InstallerBase):
+    """An install puts right only the hooks that are not as the setup wrote them. The order of the table is not the
+    setup's: another tool or the person may change it, and Codex asks to confirm hooks after every rewrite."""
+
+    FILES = (".claude/settings.json", ".codex/hooks.json")
+
+    def setUp(self):
+        super().setUp()
+        self.profile_ = self.profile(["claude", "codex"], workplace=True)
+        self.install(self.profile_)
+
+    def table(self, name: str) -> dict:
+        return json.loads(self.read(name))
+
+    def write(self, name: str, data: dict) -> None:
+        (self.home / name).write_text(json.dumps(data, indent=4), encoding="utf-8")
+
+    def reorder(self) -> dict[str, str]:
+        """Every table turned around, with a hook of the person's among the setup's; the texts written."""
+        for name in self.FILES:
+            data = self.table(name)
+            for groups in data["hooks"].values():
+                groups.reverse()
+                for group in groups:
+                    group["hooks"].reverse()
+                    group["hooks"].insert(1, {"type": "command", "command": "mine-in-the-middle"})
+            data["hooks"] = dict(reversed(data["hooks"].items()))
+            self.write(name, data)
+        return {name: self.read(name) for name in self.FILES}
+
+    def hooks(self, name: str) -> list[tuple]:
+        return sorted((event, group.get("matcher", ""), hook["command"], hook.get("timeout", 0))
+                      for event, groups in self.table(name)["hooks"].items() for group in groups for hook in group["hooks"])
+
+    def test_a_table_in_another_order_is_not_written_again(self):
+        texts = self.reorder()
+        installer = self.install(self.profile_)
+        self.assertEqual({name: self.read(name) for name in self.FILES}, texts)
+        self.assertFalse([warning for warning in installer.warnings if "Codex спросит" in warning])
+        self.uninstall()
+        for name in self.FILES:
+            left = {command for _event, _matcher, command, _timeout in self.hooks(name)}
+            self.assertEqual(left - {"their-stop-hook"}, {"mine-in-the-middle"}, name)
+
+    def test_only_the_damaged_hook_is_put_again(self):
+        def drop(group, hook):
+            group["hooks"].remove(hook)
+
+        def retime(_group, hook):
+            hook["timeout"] = 1
+
+        def extend(_group, hook):
+            hook["async"] = True
+
+        def repeat(group, hook):
+            group["hooks"].append(dict(hook))
+
+        def rematch(group, _hook):
+            group["matcher"] = "Edited"
+
+        for damage in (drop, retime, extend, repeat, rematch):
+            for name in self.FILES:
+                with self.subTest(damage=damage.__name__, file=name):
+                    self.reorder()
+                    whole = self.hooks(name)
+                    data = self.table(name)
+                    event, group = next((event, group) for event, groups in data["hooks"].items() for group in groups
+                                        if group.get("matcher") and sum("ml-setup" in hook["command"] for hook in group["hooks"]) == 1)
+                    victim = next(hook for hook in group["hooks"] if "ml-setup" in hook["command"])
+                    command = victim["command"]
+                    damage(group, victim)
+                    self.write(name, data)
+
+                    def others(table):
+                        return [(at, hook) for at, groups in table["hooks"].items() for one in groups for hook in one["hooks"]
+                                if (at, hook["command"]) != (event, command)]
+
+                    self.install(self.profile_)
+                    after = self.table(name)
+                    self.assertEqual(others(after), others(data), "the other hooks keep their places")
+                    ours = [item for item in whole if "ml-setup" in item[2]]
+                    self.assertEqual([item for item in self.hooks(name) if "ml-setup" in item[2]], ours)
+                    self.assertNotIn("async", json.dumps(after))
+
+    def test_a_run_killed_after_the_write_leaves_every_hook(self):
+        # The record then holds a hook twice: as it was before that run and as the file has it now.
+        texts = {name: self.read(name) for name in self.FILES}
+        for hooks in (self.ledger.claude_hooks, self.ledger.codex_hooks):
+            hooks[:0] = [{**hook, "timeout": hook["timeout"] + 1} for hook in hooks]
+        self.install(self.profile_)
+        self.assertEqual({name: self.read(name) for name in self.FILES}, texts)
+
+    def test_an_identical_hook_from_before_the_setup_comes_back(self):
+        mine = self.ledger.claude_hooks[0]
+        self.uninstall()
+        hook = {"type": "command", "command": mine["command"], "timeout": mine["timeout"]}
+        group = {"matcher": mine["matcher"], "hooks": [hook]} if mine["matcher"] else {"hooks": [hook]}
+        self.write(".claude/settings.json", {"hooks": {mine["event"]: [group]}})
+        self.install(self.profile_)
+        self.install(self.profile_)
+        self.uninstall()
+        self.assertEqual(self.settings()["hooks"], {mine["event"]: [group]})
+
+
 class CodexHookCommandTest(InstallerBase):
     """Codex on Windows runs a hook with PowerShell, which takes a quoted first word for a string: every hook written
     as `"python" script` ended with exit code 1."""

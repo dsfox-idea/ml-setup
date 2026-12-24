@@ -50,6 +50,10 @@ class HookEntry:
     def as_dict(self) -> dict:
         return {"event": self.event, "matcher": self.matcher, "command": self.command, "timeout": self.timeout}
 
+    def hook(self) -> dict:
+        """As the agent's table holds it."""
+        return {"type": "command", "command": self.command, "timeout": self.timeout}
+
     @classmethod
     def from_dict(cls, data: dict) -> "HookEntry":
         return cls(data["event"], data.get("matcher", ""), data["command"], int(data.get("timeout", 10)))
@@ -98,9 +102,25 @@ class HookTable:
         return [entry for entry in entries
                 if (entry.event, entry.matcher, entry.command, entry.timeout) not in present]
 
-    def remove_scripts(self, scripts: list[str], home: Path) -> list[dict]:
+    def in_place(self, entries: list[HookEntry]) -> list[HookEntry]:
+        """Entries the table holds exactly as `add` writes them, wherever they stand. A command is judged whole: with a
+        copy, another matcher or an edited hook of it on the event, none of its entries is in place."""
+        present: dict[tuple, list] = {}
+        for event, groups in self.document.data.get("hooks", {}).items():
+            for group in groups:
+                for hook in group.get("hooks", []):
+                    present.setdefault((event, hook.get("command")), []).append((group.get("matcher", ""), hook))
+        wanted: dict[tuple, list] = {}
+        for entry in entries:
+            wanted.setdefault((entry.event, entry.command), []).append((entry.matcher, entry.hook()))
+        return [entry for entry in entries
+                if sorted(present.get((entry.event, entry.command), []), key=repr)
+                == sorted(wanted[entry.event, entry.command], key=repr)]
+
+    def remove_scripts(self, scripts: list[str], home: Path, keep: list[HookEntry] = ()) -> list[dict]:
         """Removes hooks that run one of these scripts with any interpreter (the setup's scripts installed by hand)
-        and returns them as {event, matcher, hook}, so uninstall can put them back."""
+        and returns them as {event, matcher, hook}, so uninstall can put them back. `keep`: the setup's own, left."""
+        own = {(entry.event, entry.command) for entry in keep}
         removed: list[dict] = []
         events = self.document.data.get("hooks", {})
         for event in list(events):
@@ -108,7 +128,7 @@ class HookTable:
             for group in events[event]:
                 kept = []
                 for hook in group.get("hooks", []):
-                    if runs_script(hook, scripts, home):
+                    if (event, hook.get("command")) not in own and runs_script(hook, scripts, home):
                         removed.append({"event": event, "matcher": group.get("matcher", ""), "hook": hook})
                     else:
                         kept.append(hook)
@@ -143,7 +163,7 @@ class HookTable:
                 group = {"matcher": entry.matcher, "hooks": []} if entry.matcher else {"hooks": []}
                 groups.append(group)
             if not any(hook.get("command") == entry.command for hook in group["hooks"]):
-                group["hooks"].append({"type": "command", "command": entry.command, "timeout": entry.timeout})
+                group["hooks"].append(entry.hook())
 
 
 class SettingKeys:

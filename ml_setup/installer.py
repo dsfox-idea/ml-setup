@@ -662,18 +662,22 @@ class Installer:
 
     def _replace_hooks(self, table: HookTable, agent: str, previous: list[dict], entries: list[HookEntry],
                        superseded: list[str] = (), kept: list[str] = ()) -> None:
-        """`kept`: the scripts of hooks the setup does not register now whose hooks of the person stay replaced."""
-        table.remove([HookEntry.from_dict(item) for item in previous])
+        """`kept`: the scripts of hooks the setup does not register now whose hooks of the person stay replaced.
+        The setup's hooks already in place are left where they are: another order of the table is no change."""
+        before = [HookEntry.from_dict(item) for item in previous]
+        settled = table.in_place([entry for entry in entries if entry in before])
+        kept_commands = {(entry.event, entry.command) for entry in settled}  # `remove` goes by the command
+        table.remove([entry for entry in before if (entry.event, entry.command) not in kept_commands])
         replaced = self.ledger.replaced_hooks.setdefault(agent, [])
         scripts = self._script_paths(entries) + list(kept) + [f"/{name}" for name in superseded]
         # A hook of the person's that no layer replaces any more (its layer was turned off) comes back.
         still = [item for item in replaced if runs_script(item["hook"], scripts, self.layout.home)]
         table.restore([item for item in replaced if item not in still])
         replaced[:] = still
-        for item in table.remove_scripts(scripts, self.layout.home):
+        for item in table.remove_scripts(scripts, self.layout.home, keep=settled):
             if item not in replaced:
                 replaced.append(item)
-        table.add(entries)
+        table.add([entry for entry in entries if entry not in settled])
 
     def _claude_settings(self, profile: Profile, stack: LayerStack, keep_edits: bool = False) -> None:
         """Hooks and setting keys of Claude Code. `keep_edits`: a key the person changed by hand keeps their value
