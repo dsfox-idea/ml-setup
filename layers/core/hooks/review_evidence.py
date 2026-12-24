@@ -47,7 +47,7 @@ from review_common import (  # noqa: E402
     ReviewPrompt, ReviewSandbox, SandboxSupport, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
 from hook_text import tr  # noqa: E402
-from task_run import ProjectState, TaskRun, is_documentation  # noqa: E402
+from task_run import ProjectState, TaskRun, only_documentation  # noqa: E402
 
 def gate_dir() -> Path:
     """Read at each use: a test (or a run) with another home keeps its receipts and log there."""
@@ -1245,6 +1245,7 @@ class EvidenceCommands:
         print(tr(self.PUBLISH_RULES) + "\n")
         if not runners:
             raise EvidenceError("publish needs --tests '<runner>' (repeat it for every suite)")
+        head = self.repository.head()
         # Code written past the edit gate (through the shell) reaches no PR without the person's approval either.
         task_run = TaskRun.active(self.repository.root)
         approved = task_run is not None and task_run.ready_to_edit()
@@ -1257,7 +1258,7 @@ class EvidenceCommands:
         requirements = task_run.path("spec") if approved and task_run.digest("spec") else description
         if requirements is None:
             raise EvidenceError(tr("нет ТЗ для ревьюера: ни spec.md активного запуска, ни --description FILE"))
-        head = self.repository.head()
+        self._still(head)
         pending = []
         for argv in runners:
             recorded = [receipt for receipt in self.store.tests(head)
@@ -1339,7 +1340,7 @@ class EvidenceCommands:
     def _documentation_only(self) -> bool:
         """Whether the branch changes nothing but documentation the edit gate lets through without a run."""
         paths = self.repository.patch(self.repository.default_base()).paths()
-        return bool(paths) and all(is_documentation(PurePosixPath(path)) for path in paths)
+        return only_documentation([PurePosixPath(path) for path in paths], self.repository.root)
 
     @classmethod
     def _grows(cls, receipt: dict, accept_growth: str | None) -> bool:

@@ -43,6 +43,22 @@ class ProjectState:
                 return found
         return None
 
+    def places(self) -> list[Path]:
+        """Where this working copy lies in the ones around it (a submodule, a clone inside a project). A worktree of
+        the repository around it is that repository itself, wherever its folder is."""
+        found, root = [], self.working_copy()
+        inner = root
+        while inner is not None:
+            outer = ProjectState(inner.parent).working_copy()
+            if outer is None or outer not in inner.parents:
+                break
+            common = ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
+            repository = ProjectState(outer)._probe(common)
+            if repository is None or repository != self._probe(common):
+                found.append(root.relative_to(outer))
+            inner = outer
+        return found
+
     def state_dir(self) -> Path:
         explicit = os.environ.get("STATEM_STATE_DIR")
         if explicit:

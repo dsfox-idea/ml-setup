@@ -28,7 +28,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_text import both, tr  # noqa: E402
-from task_run import ProjectState, TaskRun, is_documentation  # noqa: E402
+from task_run import ProjectState, TaskRun, only_documentation  # noqa: E402
 
 # The question header and the answer that approve, in either language (a form may be asked in either).
 HEADERS = tuple(word.casefold() for word in both("План"))
@@ -184,10 +184,11 @@ def gated_folder(path: Path) -> tuple[Path, Path] | None:
 
 
 def inside(path: Path, root: Path) -> Path:
-    """The path from the root of its working copy, whatever spelling of the root it goes through; whole when none."""
+    """The path from the root of its working copy, whatever spelling of the root it goes through; whole when none, or
+    when a link leads to the root: the folders the link stands in count."""
     for parent in path.parents:
         try:
-            if parent.samefile(root):
+            if parent.samefile(root) and not parent.is_symlink():
                 return path.relative_to(parent)
         except OSError:  # a folder that is not there yet
             continue
@@ -197,7 +198,7 @@ def inside(path: Path, root: Path) -> Path:
 def free_to_edit(path: Path, folder: Path, root: Path) -> bool:
     """Small work that needs no spec (rule 41): documentation and text results outside the agents' own files, and
     files git ignores."""
-    if is_documentation(inside(path, root)):
+    if only_documentation([inside(path, root)], root):
         return True
     try:
         ignored = subprocess.run(["git", "-C", str(folder), "check-ignore", "-q", str(path)],

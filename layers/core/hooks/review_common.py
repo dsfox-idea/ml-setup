@@ -110,6 +110,10 @@ def proof_label(item: dict) -> str:
         return tr("перепроверка не прошла")
     return tr("не подтверждена")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+# Full object ids: the digest of the same change must not depend on core.abbrev or the size of the repository. The
+# prefixes, submodules and headers as PatchSet reads them, whatever the git settings of the person say.
+GIT_DIFF = ["git", "diff", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short",
+            "--ignore-submodules=none", "--no-ext-diff"]
 HEADER = re.compile(r'^diff --git (?:"a/.+?"|a/\S+) (?:"b/(?P<quoted>.+?)"|b/(?P<plain>\S+))\s*$')
 
 
@@ -1055,7 +1059,11 @@ class GitAdapter(VcsAdapter):
 
     def default_base(self, root: Path) -> str:
         result = run(["git", "rev-parse", "--abbrev-ref", "origin/HEAD"], root)
-        return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else "main"
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.strip()
+        # A remote added by hand has no origin/HEAD. Commits of a local main nobody pushed go out with the branch.
+        known = run(["git", "rev-parse", "--verify", "--quiet", "origin/main"], root).returncode == 0
+        return "origin/main" if known else "main"
 
     def covers(self, root: Path, base: str, default: str) -> bool:
         return all(run(["git", "merge-base", "--is-ancestor", base, tip], root, 30).returncode == 0 for tip in (default, "HEAD"))
@@ -1133,13 +1141,12 @@ class GitAdapter(VcsAdapter):
     def patch(self, publication: Publication) -> str:
         p = publication
         if p.action == "layer":
-            return run(["git", "diff", "--full-index", p.base, p.head], p.repo, 600).stdout
+            return run([*GIT_DIFF, p.base, p.head], p.repo, 600).stdout
         if p.action == "publish":
             return run(["gh", "pr", "diff"] + ([p.pr] if p.pr else []), p.repo, 600).stdout
         base = p.base or run(["git", "rev-parse", "--abbrev-ref", "origin/HEAD"], p.repo).stdout.strip()
         merge = run(["git", "merge-base", base, "HEAD"], p.repo).stdout.strip()
-        # Full object ids: the digest of the same change must not depend on core.abbrev or the size of the repository.
-        return run(["git", "diff", "--full-index", merge, "HEAD"], p.repo, 600).stdout
+        return run([*GIT_DIFF, merge, "HEAD"], p.repo, 600).stdout
 
     def pr_description(self, publication: Publication) -> str:
         args = ["gh", "pr", "view", "--json", "title,body"] + ([publication.pr] if publication.pr else [])
@@ -1181,7 +1188,7 @@ class GitAdapter(VcsAdapter):
         # Both tips from the same answer of GitHub: FETCH_HEAD may be rewritten by another fetch meanwhile.
         head = data["headRefOid"]
         merge = self._checked(run(["git", "merge-base", data["baseRefOid"], head], root, 60), "git merge-base")
-        diff = run(["git", "diff", "--full-index", merge, head], root, 600)
+        diff = run([*GIT_DIFF, merge, head], root, 600)
         self._checked(diff, "git diff")  # its text as it is: without the last newline the next file's patch joins its line
         return PrSource(data.get("title") or "", data.get("body") or "", diff.stdout, head)
 

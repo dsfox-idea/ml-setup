@@ -365,6 +365,7 @@ class TaskGateTest(HermeticTest):
         for name in ("CLAUDE.md", "AGENTS.md", "skills/review/SKILL.md", "layers/core/rules/core.md",
                      "layers/core/phases/build.md", "layers/core/phases.en/build.md", ".claude/commands/x.md",
                      ".codex/x.md", "agents/reviewer.md", "commands/run.md", "app.py",
+                     "AGENTS.override.md", "docs/CLAUDE.local.md", "hooks/review_checklist.md",
                      # macOS and Windows file systems ignore case: agents.md opens AGENTS.md
                      "agents.md", "Claude.md", "Skills/x/skill.md", "RULES/core.md"):
             with self.subTest(name=name):
@@ -378,6 +379,31 @@ class TaskGateTest(HermeticTest):
             self.assertIsNone(self.edit(self.repo / name), name)
         for name in ("AGENTS.md", "rules/core.md", "docs/../rules/core.md", "app.py"):
             self.assertTrue(self.denied(self.edit(self.repo / name)), name)
+
+    def test_a_repository_inside_another_is_judged_by_its_place_there_too(self):
+        def git(*argv, cwd=self.repo):
+            subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.org", *argv], cwd=cwd, check=True,
+                           timeout=30, capture_output=True)
+
+        git("commit", "-q", "--allow-empty", "-m", "base")
+        for folder in (".claude/commands", "skills/foo", "vendored"):
+            (self.repo / folder).mkdir(parents=True)
+            git("init", "-q", cwd=self.repo / folder)
+        git("worktree", "add", "-q", "-b", "other", ".claude/worktrees/other")  # the same repository, its own folder
+        for name, free in ((".claude/commands/deploy.md", False), ("skills/foo/references/howto.md", False),
+                           ("vendored/README.md", True), ("vendored/rules/core.md", False),
+                           (".claude/worktrees/other/README.md", True), (".claude/worktrees/other/rules/core.md", False)):
+            with self.subTest(name=name):
+                self.assertEqual(self.edit(self.repo / name) is None, free)
+        shared = self.repo.parent / "shared"
+        shared.mkdir()
+        git("init", "-q", cwd=shared)
+        try:
+            (self.repo / ".claude" / "agents").symlink_to(shared)
+        except OSError as error:
+            self.skipTest(f"no symlinks here: {error}")
+        self.assertTrue(self.denied(self.edit(self.repo / ".claude/agents/reviewer.md")))
+        self.assertIsNone(self.edit(shared / "README.md"))
 
     def test_a_link_is_judged_by_the_file_it_changes_and_by_its_own_name(self):
         try:
