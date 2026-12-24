@@ -205,6 +205,23 @@ test('the pane shows the steps left, the run, and a reminder reaches Claude', as
   expect(String((refused as { deny?: string }).deny)).toMatch(/no title/)
 })
 
+test("a subagent's list neither replaces the main one nor restarts its count", async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: {}, text: 'ok' }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: TOOL, steps: STEPS } as never)
+  const edit = { tool: 'Edit', file_path: '/a', old_string: 'a', new_string: 'b' }
+  for (let index = 0; index < REMIND_AFTER - 1; index++) await $.tool.call(edit as never)
+  const theirs = { tool: TOOL, steps: [{ title: 'Read the logs', status: 'in_progress' }], agentId: 'helper' }
+  expect(String((await $.tool.call(theirs as never) as { deny?: string }).deny)).toMatch(/belongs to the main agent/)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: /Test it/ }))?.text).toBe('▶ Test it')
+  expect(await ui.find({ type: 'Text', text: /Read the logs/ })).toBeFalsy()
+  await ui.unmount()
+  const last = (await $.tool.call(edit as never)) as { context?: readonly string[] }
+  expect((last.context ?? []).join(' ')).toMatch(/has not changed for 15 tool calls/)
+})
+
 test('a commit counts as work even when the rest of its line fails', async ($, on) => {
   engine(on)
   on('tool.call', (_, e) => String((e as { command?: string }).command).includes('commit')
