@@ -1667,6 +1667,22 @@ class ReviewRoundsTest(HermeticTest):
         self.assertEqual(self.review(), 0)
         self.assertTrue(self.verdict(), "the diff was reviewed whole on the other branch: its tests too")
 
+    def test_a_blocker_in_a_document_is_found_from_a_detached_head_and_from_a_renamed_branch(self):
+        self.branch_with("one", "good words\n")
+        self.assertEqual(self.review(), 0)
+        self.branch_with("two", "worse words\n")
+        self.answers.append({"summary": "s", "findings": [{**finding("P1", title="wrong words", confirmed=True), "file": "README.md"}]})
+        self.assertEqual(self.review(), 1)
+        for move in (("checkout", "-q", "--detach"), ("checkout", "-q", "-b", "renamed"), ("commit", "-q", "--amend", "-m", "other words")):
+            with self.subTest(move[:3]):
+                git(*move, cwd=self.work)
+                self.assertEqual((self.review(), len(self.calls)), (1, 2))
+        self.commit("NOTES.md", "of another document\n")
+        self.assertEqual((self.review(), len(self.calls)), (1, 2), "the review found under another name is now this branch's")
+        git("checkout", "-q", "-b", "three", "two", cwd=self.work)
+        git("commit", "-q", "--amend", "-m", "the same diff in another commit", cwd=self.work)
+        self.assertEqual((self.review(), len(self.calls)), (1, 2))
+
     def test_a_commit_of_tests_that_meets_another_branchs_review_keeps_its_own_blocker(self):
         self.branch_with("one", "good words\n")
         self.commit("test_c.py", "import unittest\n")
