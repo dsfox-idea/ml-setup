@@ -14,6 +14,10 @@ from pathlib import Path
 
 KEY = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=")
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# A quoted value that ends on its line, a comment after it or not. A quote after any backslash does not end it: whether
+# it does after two of them, dotenv libraries disagree (python-dotenv: yes, dotenv for Node: no), and a line taken for a
+# key by mistake would show a part of a value.
+CLOSED = re.compile(r"""(['"]).*?(?<!\\)\1\s*(?:#.*)?""")
 
 
 class MultiLine(Exception):
@@ -29,8 +33,7 @@ def names(text: str) -> list[str]:
             continue
         found.append(match.group(1))
         value = line[match.end():].strip()
-        quote = value[:1]
-        if quote in ("'", '"') and (len(value) < 2 or not value.endswith(quote) or value.endswith("\\" + quote)):
+        if value[:1] in ("'", '"') and not CLOSED.fullmatch(value):
             raise MultiLine(found)
     return found
 
