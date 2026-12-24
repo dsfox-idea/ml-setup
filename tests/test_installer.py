@@ -11,9 +11,12 @@ import json
 import os
 import sys
 import re
+import shutil
+import subprocess
 import tempfile
 import tomllib
 import unittest
+import venv
 from pathlib import Path
 from unittest import mock
 
@@ -33,6 +36,7 @@ from ml_setup.oslayout import OsLayout  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
 from ml_setup.runner import CommandError, CommandRunner  # noqa: E402
+from ml_setup.settings import runs_script  # noqa: E402
 from ml_setup.steps import SetupStopped, Status  # noqa: E402
 
 WORKPLACE = REPOSITORY / "tests" / "fixtures" / "workplace-layer"
@@ -239,6 +243,75 @@ class HookCommandTest(InstallerBase):
         for command in commands:
             with self.subTest(command=command):
                 self.assertIn('" -X utf8 -I -S "', command)
+
+
+class CodexHookCommandTest(InstallerBase):
+    """Codex on Windows runs a hook with PowerShell, which takes a quoted first word for a string: every hook written
+    as `"python" script` ended with exit code 1."""
+
+    real_programs = ("pwsh", "powershell")
+
+    def entries(self, home: str, platform: str = "win32", agent: str = "codex") -> list:
+        """The hook entries of an install for a person with this home folder."""
+        self.layout = OsLayout(Path(home), platform)
+        profile = self.profile([agent], False)
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")], profile.language)
+        installer = Installer(self.environment(), self.runner, AnswersPrompter({}), self.ledger)
+        with mock.patch.dict(os.environ, {"CODEX_HOME": f"{home}/.codex"}):
+            entries = installer._hook_entries(profile, stack, agent)
+        self.assertTrue(entries)
+        return entries
+
+    def test_codex_on_windows_gets_a_command_powershell_reads(self):
+        for home, start in (("C:/Users/ann", "C:/Users/ann/.local/share/ml-setup/venv/Scripts/python.exe -X utf8 -I -S "),
+                            ("C:/Users/Ann Lee", '& "C:/Users/Ann Lee/.local/share/ml-setup/venv/Scripts/python.exe" -X utf8 -I -S ')):
+            for entry in self.entries(home):
+                with self.subTest(command=entry.command):
+                    self.assertTrue(entry.command.startswith(start))
+                    script = Installer._script_paths([entry])[0]
+                    self.assertTrue(script.startswith(f"{home}/.codex/hooks/"))
+                    self.assertTrue(runs_script({"command": entry.command}, [script], Path(home)))
+
+    def test_the_other_hook_commands_keep_the_quoted_python(self):
+        for home, platform, agent, python in (("C:/Users/ann", "win32", "claude", "Scripts/python.exe"),
+                                              ("/home/ann", "linux", "codex", "bin/python"),
+                                              ("/Users/ann", "darwin", "codex", "bin/python")):
+            for entry in self.entries(home, platform, agent):
+                with self.subTest(command=entry.command):
+                    self.assertTrue(entry.command.startswith(f'"{home}/.local/share/ml-setup/venv/{python}" -X utf8 -I -S "'))
+
+    def test_an_update_replaces_the_quoted_hooks(self):
+        def commands() -> list[str]:
+            path = self.home / ".codex/hooks.json"
+            return self.hook_commands(json.loads(path.read_text(encoding="utf-8"))) if path.is_file() else []
+
+        profile = self.profile(["codex"], False)
+        self.install(profile)
+        quoted = commands()
+        python = self.layout.venv_python(self.layout.venv).as_posix()
+        self.assertTrue(all(command.startswith(f'"{python}" ') for command in quoted))
+        with mock.patch.object(OsLayout, "codex_hook_python", lambda layout: python):
+            self.install(profile)
+        self.assertEqual(commands(), [command.replace(f'"{python}"', python) for command in quoted])
+        self.assertFalse(self.ledger.replaced_hooks.get("codex"))
+        self.uninstall()
+        self.assertEqual(commands(), [])
+
+    @unittest.skipUnless(sys.platform == "win32", "PowerShell as Codex starts it on Windows")
+    def test_powershell_runs_the_command_and_passes_its_input(self):
+        shells = [found for found in map(shutil.which, self.real_programs) if found]
+        self.assertTrue(shells)
+        for name in ("ann", "Ann Lee"):
+            entry = self.entries((self.home / name).as_posix())[0]
+            venv.create(self.layout.venv)
+            script = Path(Installer._script_paths([entry])[0])
+            script.parent.mkdir(parents=True)
+            script.write_text("import sys; print(sys.stdin.read().strip(), sys.flags.utf8_mode)", encoding="utf-8")
+            for shell in shells:
+                with self.subTest(home=name, shell=shell):
+                    done = subprocess.run([shell, "-NoProfile", "-Command", entry.command], input="payload", text=True,
+                                          encoding="utf-8", errors="replace", capture_output=True, timeout=60)
+                    self.assertEqual((done.returncode, done.stdout.strip()), (0, "payload 1"), done.stderr)
 
 
 class SupersededHookTest(InstallerBase):

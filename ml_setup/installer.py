@@ -633,8 +633,8 @@ class Installer:
         # native and fast: the agent's own plan mode, task list and permissions replace the core hooks, except those
         # that name the mode; a layer's hooks (a search guard, a publish gate) have nothing in their place and stay.
         mode = profile.mode_of(agent)
-        python = self.hook_python.as_posix()
-        return [HookEntry(hook.event, hook.matcher, f'"{python}" -X utf8 -I -S "{(directory / hook.script).as_posix()}"', hook.timeout)
+        python = self.layout.codex_hook_python() if agent == "codex" else f'"{self.hook_python.as_posix()}"'
+        return [HookEntry(hook.event, hook.matcher, f'{python} -X utf8 -I -S "{(directory / hook.script).as_posix()}"', hook.timeout)
                 for layer, hook in stack.hooks(profile.agents) if hook.agent == agent
                 and mode in (hook.modes or (("classic",) if layer.name == "core" else MODES))]
 

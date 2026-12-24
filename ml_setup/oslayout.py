@@ -87,6 +87,14 @@ class OsLayout:
 
         return HOOK_COMMAND.sub(spelled, text)
 
+    def codex_hook_python(self) -> str:
+        """The hooks' Python as the first word of a Codex hook command. On Windows Codex runs hooks with PowerShell,
+        which takes a quoted first word for a string and refuses the line; a bare path works in cmd too."""
+        python = self.venv_python(self.venv).as_posix()
+        if not self.is_windows:
+            return f'"{python}"'
+        return python if BARE_PATH.fullmatch(python) else f'& "{python}"'
+
     def resolve(self, target: str) -> Path:
         """`claude:phases/x.md`, `codex:AGENTS.md`, `config:hooks.json`, `home:.local/bin/x` -> absolute path."""
         scope, _, relative = target.partition(":")

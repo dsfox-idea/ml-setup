@@ -435,6 +435,7 @@ class DestinationTest(MainPushBase):
         self.git("push", "-q", self.server, "main:develop")
         self.git("-C", self.server, "symbolic-ref", "HEAD", "refs/heads/develop")
         self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.git("config", "remote.origin.followRemoteHEAD", "never")  # git 2.48+ records origin/HEAD at a fetch
         self.git("fetch", "-q", "origin", "develop:refs/remotes/origin/develop")
         self.commit("change", {"a.py": "x = 1\n"})
         self.assertIn("review --to origin/develop", self.refusal("git push origin HEAD:develop"))
