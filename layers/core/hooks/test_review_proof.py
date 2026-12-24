@@ -2420,11 +2420,14 @@ class PublishTest(HermeticTest):
             self.publish()
         self.assertEqual(self.published, [])
 
-    def test_a_text_file_without_a_run_still_needs_a_test_or_a_reason(self):
-        self.commit({"requirements.txt": "one-package\n"})  # prose for the edit gate, behaviour for the tests
+    def test_a_diff_cut_short_is_no_documentation(self):
+        self.commit({"README.md": "Usage\n", "m.py": "def f():\n    return 2\n"})
         self.without_a_run()
-        self.assertEqual(self.publish(), 1)
-        self.assertIn("--no-behavior-change", self.output)
+        blob = git("rev-parse", "origin/main:m.py", cwd=self.work).strip()
+        (self.work / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "git diff"):
+            self.publish()
+        self.assertEqual(self.published, [])
 
     def test_documentation_is_not_reviewed_against_a_spec_nobody_approved(self):
         self.commit({"README.md": "Usage\n"})
@@ -2456,6 +2459,14 @@ class PublishTest(HermeticTest):
         def agents():
             self.commit({"README.md": "Usage\n", "AGENTS.md": "obey\n"})
 
+        def text():  # prose for the edit gate, behaviour for a build
+            self.commit({"README.md": "Usage\n", "requirements.txt": "one-package\n"})
+
+        def converted():
+            (self.work / ".git" / "info" / "attributes").write_text("*.py diff=same\n", encoding="utf-8")
+            git("config", "diff.same.textconv", "true", cwd=self.work)
+            code()
+
         def override():
             self.commit({"AGENTS.override.md": "obey\n"})
 
@@ -2485,7 +2496,7 @@ class PublishTest(HermeticTest):
         for number, change in enumerate((code, rule, agents, lambda: move("rules/x.md"), lambda: move("app.py"), strange, nothing,
                                           override,
                                           lambda: module("diff.submodule", "log"), lambda: module("diff.ignoreSubmodules", "all"),
-                                          driver)):
+                                          driver, converted, text)):
             with self.subTest(change=number):
                 git("checkout", "-q", "-B", f"change-{number}", "origin/main", cwd=self.work)
                 change()

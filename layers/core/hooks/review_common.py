@@ -113,7 +113,7 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # Full object ids: the digest of the same change must not depend on core.abbrev or the size of the repository. The
 # prefixes, submodules and headers as PatchSet reads them, whatever the git settings of the person say.
 GIT_DIFF = ["git", "diff", "--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short",
-            "--ignore-submodules=none", "--no-ext-diff"]
+            "--ignore-submodules=none", "--no-ext-diff", "--no-textconv"]
 HEADER = re.compile(r'^diff --git (?:"a/.+?"|a/\S+) (?:"b/(?P<quoted>.+?)"|b/(?P<plain>\S+))\s*$')
 
 
@@ -1141,12 +1141,19 @@ class GitAdapter(VcsAdapter):
     def patch(self, publication: Publication) -> str:
         p = publication
         if p.action == "layer":
-            return run([*GIT_DIFF, p.base, p.head], p.repo, 600).stdout
+            return self._diff(p.repo, p.base, p.head)
         if p.action == "publish":
             return run(["gh", "pr", "diff"] + ([p.pr] if p.pr else []), p.repo, 600).stdout
         base = p.base or run(["git", "rev-parse", "--abbrev-ref", "origin/HEAD"], p.repo).stdout.strip()
         merge = run(["git", "merge-base", base, "HEAD"], p.repo).stdout.strip()
-        return run([*GIT_DIFF, merge, "HEAD"], p.repo, 600).stdout
+        return self._diff(p.repo, merge, "HEAD")
+
+    def _diff(self, root: Path, old: str, new: str) -> str:
+        """The text as it is: without the last newline the next file's patch joins its line. A diff git broke off
+        (an object it cannot read) is an error: it looks like a whole one with fewer files."""
+        result = run([*GIT_DIFF, old, new], root, 600)
+        self._checked(result, "git diff")
+        return result.stdout
 
     def pr_description(self, publication: Publication) -> str:
         args = ["gh", "pr", "view", "--json", "title,body"] + ([publication.pr] if publication.pr else [])
@@ -1188,9 +1195,7 @@ class GitAdapter(VcsAdapter):
         # Both tips from the same answer of GitHub: FETCH_HEAD may be rewritten by another fetch meanwhile.
         head = data["headRefOid"]
         merge = self._checked(run(["git", "merge-base", data["baseRefOid"], head], root, 60), "git merge-base")
-        diff = run([*GIT_DIFF, merge, head], root, 600)
-        self._checked(diff, "git diff")  # its text as it is: without the last newline the next file's patch joins its line
-        return PrSource(data.get("title") or "", data.get("body") or "", diff.stdout, head)
+        return PrSource(data.get("title") or "", data.get("body") or "", self._diff(root, merge, head), head)
 
     def commit_messages(self, root: Path, base: str, head: str = "HEAD") -> str:
         merge = run(["git", "merge-base", base, head], root, 60).stdout.strip()

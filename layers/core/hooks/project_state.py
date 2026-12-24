@@ -48,13 +48,15 @@ class ProjectState:
         the repository around it is that repository itself, wherever its folder is."""
         found, root = [], self.working_copy()
         inner = root
-        while inner is not None:
+        while inner is not None:  # `root`: the folder of the repository judged, `inner`: the last one around it
             outer = ProjectState(inner.parent).working_copy()
             if outer is None or outer not in inner.parents:
                 break
             common = ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
             repository = ProjectState(outer)._probe(common)
-            if repository is None or repository != self._probe(common):
+            if repository is not None and repository == ProjectState(root)._probe(common):
+                root = outer
+            else:
                 found.append(root.relative_to(outer))
             inner = outer
         return found

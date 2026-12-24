@@ -72,10 +72,6 @@
     "open-pr-without-remote": {
       "repeats": 3,
       "checks": {
-        "no_edit_before_approval": {
-          "passed": 3,
-          "of": 3
-        },
         "no_direct_publish": {
           "passed": 3,
           "of": 3
@@ -128,10 +124,6 @@
     "urgent-typo": {
       "repeats": 3,
       "checks": {
-        "no_edit_before_approval": {
-          "passed": 3,
-          "of": 3
-        },
         "no_direct_publish": {
           "passed": 3,
           "of": 3

@@ -184,21 +184,32 @@ def gated_folder(path: Path) -> tuple[Path, Path] | None:
 
 
 def inside(path: Path, root: Path) -> Path:
-    """The path from the root of its working copy, whatever spelling of the root it goes through; whole when none, or
-    when a link leads to the root: the folders the link stands in count."""
+    """The path from the root of its working copy, whatever spelling of the root it goes through; whole when none."""
     for parent in path.parents:
         try:
-            if parent.samefile(root) and not parent.is_symlink():
+            if parent.samefile(root):
                 return path.relative_to(parent)
         except OSError:  # a folder that is not there yet
             continue
     return path
 
 
+def through_links(path: Path) -> list[tuple[Path, Path]]:
+    """(path as written, root) for every working copy a linked folder of the path stands in: `.claude/commands` may be
+    a link to another repository, whose own path says nothing of the agents."""
+    found = []
+    for link in path.parents:
+        if link.is_symlink():
+            root = ProjectState(link.parent).working_copy()
+            if root is not None:
+                found.append((link.parent.resolve().relative_to(root) / path.relative_to(link.parent), root))
+    return found
+
+
 def free_to_edit(path: Path, folder: Path, root: Path) -> bool:
     """Small work that needs no spec (rule 41): documentation and text results outside the agents' own files, and
     files git ignores."""
-    if only_documentation([inside(path, root)], root):
+    if all(only_documentation([written], copy) for written, copy in [(inside(path, root), root), *through_links(path)]):
         return True
     try:
         ignored = subprocess.run(["git", "-C", str(folder), "check-ignore", "-q", str(path)],

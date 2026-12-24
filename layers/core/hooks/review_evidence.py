@@ -108,7 +108,14 @@ class Repository:
 
     def patch(self, base: str) -> PatchSet:
         publication = Publication(self.vcs, "create", self.root, None, base, None)
-        return PatchSet(PullRequestSource(publication).patch())
+        return self._patch(publication)
+
+    @staticmethod
+    def _patch(publication: Publication) -> PatchSet:
+        try:
+            return PatchSet(PullRequestSource(publication).patch())
+        except RuntimeError as error:  # the diff could not be read whole
+            raise EvidenceError(str(error)) from error
 
     def default_base(self) -> str:
         return self.adapter.default_base(self.root)
@@ -118,7 +125,7 @@ class Repository:
 
     def patch_between(self, old: str, new: str = "HEAD") -> PatchSet:
         publication = Publication(self.vcs, "layer", self.root, None, old, None, head=new)
-        return PatchSet(PullRequestSource(publication).patch())
+        return self._patch(publication)
 
     def is_ancestor(self, old: str) -> bool:
         return self.adapter.is_ancestor(self.root, old)
@@ -1338,9 +1345,10 @@ class EvidenceCommands:
         return 0
 
     def _documentation_only(self) -> bool:
-        """Whether the branch changes nothing but documentation the edit gate lets through without a run."""
-        paths = self.repository.patch(self.repository.default_base()).paths()
-        return only_documentation([PurePosixPath(path) for path in paths], self.repository.root)
+        """Whether the branch changes nothing but documentation the edit gate lets through without a run. A `.txt` is
+        not enough here: requirements.txt and CMakeLists.txt change what is built."""
+        paths = [PurePosixPath(path) for path in self.repository.patch(self.repository.default_base()).paths()]
+        return only_documentation(paths, self.repository.root) and all(path.suffix.lower() in DOC_SUFFIXES for path in paths)
 
     @classmethod
     def _grows(cls, receipt: dict, accept_growth: str | None) -> bool:

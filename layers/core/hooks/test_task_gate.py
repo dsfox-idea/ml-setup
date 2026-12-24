@@ -404,6 +404,19 @@ class TaskGateTest(HermeticTest):
             self.skipTest(f"no symlinks here: {error}")
         self.assertTrue(self.denied(self.edit(self.repo / ".claude/agents/reviewer.md")))
         self.assertIsNone(self.edit(shared / "README.md"))
+        config = self.repo.parent / "config"  # the folder above the inner repository is the link
+        (config / "commands").mkdir(parents=True)
+        git("init", "-q", cwd=config / "commands")
+        (self.repo / ".codex").symlink_to(config)
+        self.assertTrue(self.denied(self.edit(self.repo / ".codex/commands/deploy.md")))
+        # A project inside another repository: its worktree is judged by the project's place, not by its own folder.
+        git("commit", "-q", "--allow-empty", "-m", "base", cwd=self.repo / "vendored")
+        git("worktree", "add", "-q", "-b", "other", ".claude/worktrees/other", cwd=self.repo / "vendored")
+        self.assertIsNone(self.edit(self.repo / "vendored/.claude/worktrees/other/README.md"))
+        home = self.repo.parent / "agents" / "link"  # a link outside any working copy is only another spelling
+        home.parent.mkdir()
+        home.symlink_to(self.repo)
+        self.assertIsNone(self.edit(home / "README.md"))
 
     def test_a_link_is_judged_by_the_file_it_changes_and_by_its_own_name(self):
         try:
