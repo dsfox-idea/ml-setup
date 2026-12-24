@@ -29,6 +29,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -46,7 +47,7 @@ from review_common import (  # noqa: E402
     ReviewPrompt, ReviewSandbox, SandboxSupport, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
 from hook_text import tr  # noqa: E402
-from task_run import TaskRun  # noqa: E402
+from task_run import ProjectState, TaskRun  # noqa: E402
 
 def gate_dir() -> Path:
     """Read at each use: a test (or a run) with another home keeps its receipts and log there."""
@@ -86,7 +87,8 @@ class Repository:
         raise EvidenceError(f"{self.path} is not a working copy of a known version control system")
 
     def head(self) -> str:
-        result = run(self.adapter.head_command(), self.path, 30)
+        # From the root: a review in place checks out a PR that may not have the folder it was started in.
+        result = run(self.adapter.head_command(), self.root, 30)
         commit = result.stdout.strip()
         if result.returncode != 0 or len(commit) != 40:
             raise EvidenceError(f"HEAD not resolved in {self.path}: {result.stderr.strip()[:200]}")
@@ -684,15 +686,18 @@ class EvidenceCommands:
         known = self.store.review_by_digest(patches.digest())
         key, identity = self._rounds_key(base), self.repository.rounds_key(base)
         previous, earlier = self._previous_round(key, head)
-        # A merge of the base can leave the diff as it was: the next round below runs the proofs on the merged tree.
-        merged = previous and earlier["digest"] == patches.digest() and previous.get("identity", identity) != identity \
+        moved = bool(previous) and previous.get("identity", identity) != identity
+        # The same digest can hide a merge of the base, which leaves the diff as it was, and a fix of an open P0-P1 in the
+        # documents alone, which the digest leaves out: the next round below runs the proofs again and reads what changed.
+        reread = bool(previous) and earlier["digest"] == patches.digest() \
+            and (moved or bool(self._open(earlier) and self.repository.patch_between(previous["head"]).parts)) \
             and not any(entry["head"] == head and entry.get("identity") == identity for entry in self.store.rounds(key))
-        if known and not merged:
+        if known and not reread:
             self._rerun_unchecked(known, patches, head, base)
         requirements_sha = hashlib.sha256(requirements.read_bytes()).hexdigest()
         open_before = self._open(known) if known else []
         # Open P0-P1 hold also while a rerun fails: a new review for the same requirements would only miss or repeat them.
-        if known and (open_before or not known.get("proof_problem")) and not (merged and open_before) \
+        if known and (open_before or not known.get("proof_problem")) and not (reread and open_before) \
                 and known.get("behavior_reason", "") == stated_reason(self.store, head) and known.get("requirements_sha") == requirements_sha:
             known.update(head=head, base=base, large_diff=large)
             self.store.put_review(known)
@@ -707,10 +712,10 @@ class EvidenceCommands:
                 show_findings(known["warnings"], known["findings"])
             return 1 if open_before else 0
         # What stands from the review of the same diff, with the reason of a dispute: a reviewer that does not name a
-        # defect does not fix it. After a merge the open ones go through the next round's rerun (earlier_open).
+        # defect does not fix it. When the diff is read again the open ones go through the next round's rerun (earlier_open).
         reasons = known.get("disputes", {}) if known else {}
         standing = [(item, reasons.get(str(index), "")) for index, item in enumerate(known["findings"] if known else [], 1)
-                    if str(index) in reasons or (blocks(item) and not merged)]
+                    if str(index) in reasons or (blocks(item) and not reread)]
         if previous and earlier is not None and previous["round"] >= MAX_ROUNDS:
             delta = self.repository.patch_between(previous["head"])
             # A rename names only its new path: a module moved to a test file is not a change of tests alone.
@@ -730,7 +735,6 @@ class EvidenceCommands:
         number, convergence, earlier_open = 1, None, []
         if previous and earlier is not None:
             delta = self.repository.patch_between(previous["head"])
-            moved = previous.get("identity", identity) != identity
             if delta.parts or moved:
                 number = previous["round"] + 1
                 # Only what changed since the last round, and whether its findings are fixed. After a merge of the
@@ -779,7 +783,7 @@ class EvidenceCommands:
                         kept = set(ReviewSandbox.changed(sandbox.worktree))
                     text, known = "", []
                     if number > 1:
-                        text, known = self._known(earlier, previous, {entry["number"] for entry in fixed}, key)
+                        text, known = self._known(earlier, previous, {entry["number"] for entry in fixed}, key, whole=moved)
                     if standing:
                         text += self._listed([item for item, _ in standing])
                     answer = reviewer.review_and_prove(requirements_text + text, reviewed.text(), cwd, sandbox.scratch,
@@ -976,10 +980,12 @@ class EvidenceCommands:
             f"{sum(item['_status'] == 'unknown' for item in carried)} unknown")
         return carried, fixed
 
-    def _known(self, earlier: dict, previous: dict, fixed: set[int], key: str | None) -> tuple[str, list[dict]]:
+    def _known(self, earlier: dict, previous: dict, fixed: set[int], key: str | None,
+               whole: bool) -> tuple[str, list[dict]]:
         """What a later round's reviewer is told about earlier rounds: what they knew (`known` of the earlier receipt),
         the earlier round's findings and this PR's backlog, one line each, so it does not report them again; a disputed
-        one too. A fixed one is not named at all. Returns the text and the list, kept for the next round."""
+        one too. A fixed one is not named at all. `whole`: the round reads the PR's whole diff, not the changes since the
+        last one. Returns the text and the list, kept for the next round."""
         gone = {(item["file"], item["title"]) for index, item in enumerate(earlier["findings"], 1) if index in fixed}
         entries, seen = [], set()
         for entry in [*earlier.get("known", []), *(item for index, item in enumerate(earlier["findings"], 1) if index not in fixed),
@@ -989,8 +995,12 @@ class EvidenceCommands:
                 continue
             seen.add(name)
             entries.append({"priority": entry["priority"], "file": entry["file"], "title": entry["title"]})
-        text = tr("\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}): ищи дефекты в них.",
-                  number=previous["round"] + 1, round=previous["round"], head=previous["head"][:10])
+        if whole:
+            text = tr("\n\nЭто круг {number} ревью. После круга {round} база ветки сменилась, поэтому дифф ниже — весь дифф PR: "
+                      "ищи дефекты во всем диффе.", number=previous["round"] + 1, round=previous["round"])
+        else:
+            text = tr("\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}): ищи дефекты в них.",
+                      number=previous["round"] + 1, round=previous["round"], head=previous["head"][:10])
         return text + (self._listed(entries) if entries else ""), entries
 
     @staticmethod
@@ -1122,7 +1132,7 @@ class EvidenceCommands:
         # Code written past the edit gate (through the shell) reaches no PR without the person's approval either.
         task_run = TaskRun.active(self.repository.root)
         if task_run is None:
-            raise EvidenceError(tr("нет активного запуска StateM: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>"))
+            raise EvidenceError(tr(NO_RUN, root=shlex.quote(str(self.repository.root))))
         if not task_run.ready_to_edit():
             raise EvidenceError(tr("publish остановлен: в запуске {run} не утвержден план вместе с ТЗ (и нет no-spec)", run=str(task_run.directory)))
         # The reviewer checks against the spec the person approved, its user path included; --description is the
@@ -1249,16 +1259,30 @@ class EvidenceCommands:
         return 0 if verdict.passed else 1
 
 
+# The folder is part of the command: StateM keeps the runs of each working copy apart.
+NO_RUN = "нет активного запуска StateM: cd {root} && statem start ~/.claude/statem/dev-task.yaml --run-id <задача>"
+
+
 def task_command(options) -> int:
     """approved spec|plan, no-spec REASON: the task's approvals in the project's active StateM run."""
-    run = TaskRun.active(Path(options.repo))
-    if run is None:
-        print(tr("нет активного запуска StateM: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>"), file=sys.stderr)
-        return 1
+    folder = Path(options.repo).expanduser()
+    run, root = TaskRun.active(folder), shlex.quote(str(ProjectState(folder).root()))
     if options.action == "no-spec":
+        if run is None:
+            try:
+                run = TaskRun.start(folder)
+            except RuntimeError as error:
+                print(tr("запуск StateM не начат, исключение не записано: {error}", error=str(error)), file=sys.stderr)
+                return 1
+            print(tr("начат запуск StateM {run}", run=str(run.directory)))
         run.declare_exception(options.reason)
         print(tr("записано: правки без ТЗ и плана, поведение не меняется ({reason}); довод проверит ревьюер", reason=options.reason))
+        if run.node() == "spec":
+            print(tr("Дальше: cd {root} && statem goto build --yes", root=root))
         return 0
+    if run is None:
+        print(tr(NO_RUN, root=root), file=sys.stderr)
+        return 1
     if run.approved(options.kind):
         print(f"{TaskRun.FILES[options.kind]}: approved")
         return 0

@@ -1329,6 +1329,44 @@ class ReviewRoundsTest(HermeticTest):
         self.assertEqual(self.review(), 0)
         self.assertEqual(len(self.calls), 1, "a document edit after the review was reviewed again")
 
+    def test_a_blocker_fixed_in_a_document_alone_gets_the_next_round(self):
+        self.commit("b.py", "first = 1\n")
+        for status, code, titles in (("fixed", 0, []), ("open", 1, ["a blocker"])):
+            with self.subTest(status=status):
+                self.store = review_evidence.ReceiptStore(self.work.parent / f"receipts-{status}")
+                self.commit("RULES.md", f"REV-9. A rule with a mistake, {status}.\n")
+                self.reviewed_with_a_blocker()
+                calls = len(self.calls)
+                self.assertEqual((self.review(), len(self.calls)), (1, calls), "nothing changed: no new round")
+                self.commit("RULES.md", f"REV-9. A rule put right, {status}.\n")
+                self.rechecks.append([status])
+                self.assertEqual(self.review(), code)
+                description, patch = self.calls[-1]
+                self.assertIn(f"A rule put right, {status}.", patch)
+                self.assertNotIn("b.py", patch, "the round reads the fix")
+                self.assertIn("только изменения после круга 1", description)
+                self.assertEqual([item["title"] for item in self.receipt()["findings"]], titles)
+                self.assertEqual(self.receipt()["round"], 2)
+                self.assertEqual((self.review(), len(self.calls)), (code, calls + 1), "the same HEAD is reviewed once")
+
+    def test_a_round_after_a_merge_of_the_base_is_told_it_reads_the_whole_diff(self):
+        self.commit("b.py", "first = 1\n")
+        self.review()
+        branch = git("rev-parse", "--abbrev-ref", "HEAD", cwd=self.work).strip()
+        git("fetch", "-q", cwd=self.work)
+        git("checkout", "-q", "--detach", "origin/main", cwd=self.work)
+        self.commit("other.py", "other = 1\n")
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("checkout", "-q", branch, cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        git("merge", "-q", "--no-edit", "origin/main", cwd=self.work)
+        self.commit("c.py", "second = 2\n")
+        self.review()
+        description, patch = self.calls[1]
+        self.assertIn("b.py", patch)
+        self.assertNotIn("только изменения после круга", description)
+        self.assertIn("весь дифф PR", description)
+
     def test_a_change_of_documents_alone_is_reviewed(self):
         self.commit("RULES.md", "REV-9. A new rule.\n")
         self.assertEqual(self.review(), 0)

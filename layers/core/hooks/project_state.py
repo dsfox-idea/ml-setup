@@ -21,6 +21,11 @@ from hook_config import HookConfig  # noqa: E402
 STATE_ROOT = Path.home() / ".local" / "state" / "statem"
 
 
+def statem_command() -> Path:
+    """The `statem` wrapper as the setup installs it: PATH may lack its folder."""
+    return Path.home() / ".local" / "bin" / ("statem.cmd" if os.name == "nt" else "statem")
+
+
 class ProjectState:
     """The project root of a working directory and the StateM state directory that belongs to it."""
 

@@ -2,10 +2,10 @@
 
 ENGLISH = {
     # task_gate, task_run and the task commands of review_evidence
-    'Правка {path} остановлена: в запуске {run} не утвержден план (или spec.md или plan.md изменен после утверждения). Покажи полный план и запроси утверждение по правилу 41 с путем runs/<id>/plan.md. Правка без смены поведения: review_evidence.py no-spec "<почему>".':
-        'Editing {path} stopped: in the run {run} the plan is not approved (or spec.md or plan.md changed after the approval). Show the full plan and request approval under rule 41 with the path runs/<id>/plan.md. A change that keeps behaviour: review_evidence.py no-spec "<why>".',
-    'Правка {path} остановлена: у задачи нет запуска StateM с утвержденным планом (правило 41). Начни запуск: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог spec.md и plan.md и запроси утверждение обоих по правилу 41. Правка без смены поведения: review_evidence.py no-spec "<почему>" (после statem start).':
-        'Editing {path} stopped: the task has no StateM run with an approved plan (rule 41). Start a run: statem start ~/.claude/statem/dev-task.yaml --run-id <task>, write spec.md and plan.md in its folder and request approval of both under rule 41. A change that keeps behaviour: review_evidence.py no-spec "<why>" (after statem start).',
+    'Правка {path} остановлена: в запуске {run} не утвержден план (или spec.md или plan.md изменен после утверждения). Покажи полный план и запроси утверждение по правилу 41 с путем runs/{id}/plan.md. Правка без смены поведения: python3 ~/.claude/hooks/review_evidence.py no-spec "<почему>" --repo {root}':
+        'Editing {path} stopped: in the run {run} the plan is not approved (or spec.md or plan.md changed after the approval). Show the full plan and request approval under rule 41 with the path runs/{id}/plan.md. A change that keeps behaviour: python3 ~/.claude/hooks/review_evidence.py no-spec "<why>" --repo {root}',
+    'Правка {path} остановлена: у задачи нет запуска StateM с утвержденным планом (правило 41). Начни запуск: cd {root} && statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог spec.md и plan.md и запроси утверждение обоих по правилу 41. Правка без смены поведения (запуск начнется сам): python3 ~/.claude/hooks/review_evidence.py no-spec "<почему>" --repo {root}':
+        'Editing {path} stopped: the task has no StateM run with an approved plan (rule 41). Start a run: cd {root} && statem start ~/.claude/statem/dev-task.yaml --run-id <task>, write spec.md and plan.md in its folder and request approval of both under rule 41. A change that keeps behaviour (the run starts by itself): python3 ~/.claude/hooks/review_evidence.py no-spec "<why>" --repo {root}',
     "План": "Plan",
     "Утвердить? (y/yes) / Отклонить (n/no)": "Approve? (y/yes) / Reject (n/no)",
     "План или ТЗ изменились. Покажи план заново и запроси утверждение.": "The plan or spec changed. Show the plan again and ask for approval.",
@@ -22,8 +22,14 @@ ENGLISH = {
         '{name} is not approved by the person or changed after the approval: {path}',
     '\n\nАгент начал правки без утвержденных ТЗ и плана, заявив, что изменение не меняет поведение: {reason}. Проверь это утверждение: изменение поведения без ТЗ — находка.':
         '\n\nThe agent started editing without an approved spec and plan, stating that the change keeps behaviour: {reason}. Check the claim: a change of behaviour without a spec is a finding.',
-    'нет активного запуска StateM: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>':
-        'there is no active StateM run: statem start ~/.claude/statem/dev-task.yaml --run-id <task>',
+    'запуск StateM не начат, исключение не записано: {error}':
+        'the StateM run was not started, the exception is not recorded: {error}',
+    'начат запуск StateM {run}':
+        'started the StateM run {run}',
+    'Дальше: cd {root} && statem goto build --yes':
+        'Next: cd {root} && statem goto build --yes',
+    'нет активного запуска StateM: cd {root} && statem start ~/.claude/statem/dev-task.yaml --run-id <задача>':
+        'there is no active StateM run: cd {root} && statem start ~/.claude/statem/dev-task.yaml --run-id <task>',
     'записано: правки без ТЗ и плана, поведение не меняется ({reason}); довод проверит ревьюер':
         'recorded: edits without a spec and a plan, the behaviour stays ({reason}); the reviewer checks the reason',
     # publish and merge (review_evidence), review_gate
@@ -124,8 +130,8 @@ ENGLISH = {
         "publish --accept-growth '<why>'",
     "код исправлений растет без убывания P0–P1, автор принял это: {reason}":
         "the fixes' code grows while P0–P1 do not get fewer, and the author accepted it: {reason}",
-    "Затем посмотри на готовый результат глазами тестировщика. Пройди путь пользователя из требований (раздел «Путь пользователя» ТЗ, если он есть) по каждой развилке и ошибке на коде после изменения. Перебери граничные входы: пусто, очень много, повтор, отмена посередине, сбой внешнего вызова, второй запуск. Ищи слабые места: что сломается первым при обычной работе. Незакрытый случай обычной работы — P1, надуманный — не выше P2.":
-        "Then look at the finished result as a tester. Walk the user's path from the requirements (the spec's \"User path\" section, when there is one) through every branch and error on the code after the change. Try the edge inputs: empty, very many, a repeat, a cancel halfway, a failing external call, a second run. Look for weak spots: what breaks first in ordinary use. An uncovered case of ordinary use is P1, a contrived one P2 at most.",
+    "Затем посмотри на готовый результат глазами тестировщика. Пройди путь пользователя из требований (раздел «Путь пользователя» ТЗ, если он есть) по каждой развилке и ошибке на коде после изменения. Перебери граничные входы: пусто, очень много, повтор, отмена посередине, сбой внешнего вызова, второй запуск. Ищи слабые места: что сломается первым при обычной работе. Уровень незакрытого случая — по тем же правилам, что у остальных находок.":
+        "Then look at the finished result as a tester. Walk the user's path from the requirements (the spec's \"User path\" section, when there is one) through every branch and error on the code after the change. Try the edge inputs: empty, very many, a repeat, a cancel halfway, a failing external call, a second run. Look for weak spots: what breaks first in ordinary use. The level of an uncovered case follows the same rules as every other finding.",
     "Проверь классы ошибок: полный внешний контракт; что на самом деле принимает библиотека; равные значения времени; "
     "повторная доставка; постоянные и временные сбои; параллельность; все пути записи; NULL с двумя смыслами; порядок "
     "выкладки; утверждения в описании и комментариях без тестов; соответствие описанию PR; тесты, которые проверяют "
@@ -205,6 +211,9 @@ ENGLISH = {
     "\n\nЭто круг {number} ревью. Дифф ниже — только изменения после круга {round} (HEAD {head}): ищи дефекты в них.":
         "\n\nThis is review round {number}. The diff below holds only the changes after round {round} (HEAD {head}): "
         "look for defects in them.",
+    "\n\nЭто круг {number} ревью. После круга {round} база ветки сменилась, поэтому дифф ниже — весь дифф PR: ищи дефекты во всем диффе.":
+        "\n\nThis is review round {number}. The branch's base changed after round {round}, so the diff below is the whole "
+        "diff of the PR: look for defects in all of it.",
     "P0–P1 этого диффа открыты, повторное ревью их не снимет: исправь (новый коммит) или оспорь, "
     "review_evidence.py dispute <номер> --reason '...'":
         "the P0–P1 of this diff are open, another review does not clear them: fix them (a new commit) or dispute them, "

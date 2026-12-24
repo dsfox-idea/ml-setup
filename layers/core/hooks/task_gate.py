@@ -19,8 +19,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import subprocess
 import re
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 
@@ -202,17 +203,20 @@ def free_to_edit(path: Path, folder: Path) -> bool:
     return ignored.returncode == 0
 
 
-def refusal(path: Path, run: TaskRun | None) -> str:
+def refusal(path: Path, folder: Path, run: TaskRun | None) -> str:
+    """The commands name the working copy of the file: a run started in another folder does not open it."""
+    root = shlex.quote(str(ProjectState(folder).root()))
     if run is None:
         return tr("Правка {path} остановлена: у задачи нет запуска StateM с утвержденным планом (правило 41). "
-                  "Начни запуск: statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог "
+                  "Начни запуск: cd {root} && statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог "
                   "spec.md и plan.md и запроси утверждение обоих по правилу 41. "
-                  "Правка без смены поведения: "
-                  "review_evidence.py no-spec \"<почему>\" (после statem start).", path=str(path))
+                  "Правка без смены поведения (запуск начнется сам): "
+                  "python3 ~/.claude/hooks/review_evidence.py no-spec \"<почему>\" --repo {root}",
+                  path=str(path), root=root)
     return tr("Правка {path} остановлена: в запуске {run} не утвержден план (или spec.md или plan.md изменен после "
-              "утверждения). Покажи полный план и запроси утверждение по правилу 41 с путем runs/<id>/plan.md. "
-              "Правка без смены поведения: review_evidence.py no-spec \"<почему>\".",
-              path=str(path), run=str(run.directory))
+              "утверждения). Покажи полный план и запроси утверждение по правилу 41 с путем runs/{id}/plan.md. "
+              "Правка без смены поведения: python3 ~/.claude/hooks/review_evidence.py no-spec \"<почему>\" --repo {root}",
+              path=str(path), run=str(run.directory), id=run.directory.name, root=root)
 
 
 def decide(payload: dict) -> dict | None:
@@ -252,7 +256,7 @@ def decide(payload: dict) -> dict | None:
             run = TaskRun.active(folder)
             if run is None or not run.ready_to_edit():
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                               "permissionDecisionReason": refusal(path, run)}}
+                                               "permissionDecisionReason": refusal(path, folder, run)}}
     return None
 
 

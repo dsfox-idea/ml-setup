@@ -120,6 +120,16 @@ class GitHubPrTest(OnRequestTest):
         self.assertNoReceipts()
         self.assertIn("-R", self.gh_calls[0], "gh asks origin's repository, the one git fetches from")
 
+    def test_a_document_after_the_code_does_not_join_its_last_line(self):
+        work = self.clone.path
+        git("switch", "-q", "feature", cwd=work)
+        self.clone.commit("a.md", "about\n", "a document, before the code in git's order")
+        self.head = self.clone.commit("b.py", "y = 2\nz = 3\n", "the code comes last")
+        git("push", "-q", "origin", "HEAD:refs/pull/7/head", cwd=work)
+        git("switch", "-q", "main", cwd=work)
+        self.assertEqual(self.review("7")[0], 0)
+        self.assertIn("+z = 3\ndiff --git a/a.md", self.seen["patch"])
+
     def test_the_projects_git_hooks_do_not_run_on_the_prs_code(self):
         hooks = self.top / "hooks"
         hooks.mkdir()
@@ -270,6 +280,14 @@ class InPlaceTest(OnRequestTest):
     def test_the_copy_is_restored_after_the_review(self):
         self.assertEqual(self.review("42")[0], 0)
         self.assertEqual(self.adapter.calls, [("checkout", "42"), ("restore", "saved-branch")])
+
+    def test_a_review_started_in_a_folder_the_pr_does_not_have_ends(self):
+        folder = self.work / "only-here"
+        folder.mkdir()
+        self.adapter.on_checkout = folder.rmdir
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(review_pr.OnRequestReview(folder).run("7", None), 0)
+        self.assertEqual(self.adapter.calls, [("checkout", "7"), ("restore", "saved-branch")])
 
     def test_the_copy_is_restored_when_the_review_fails_or_is_interrupted(self):
         for error in (subprocess.TimeoutExpired("codex", 1), KeyboardInterrupt()):

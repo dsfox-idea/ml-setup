@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from test_support import HermeticTest  # noqa: E402
 
 import review_evidence  # noqa: E402
 import task_gate  # noqa: E402
+import task_run  # noqa: E402
 from task_run import TaskRun  # noqa: E402
 
 
@@ -78,7 +80,7 @@ class TaskGateTest(HermeticTest):
         self.assertTrue(self.denied(self.patch()), "no run, Codex")
         run = self.start_run()
         refusal = self.edit()["hookSpecificOutput"]["permissionDecisionReason"]
-        self.assertIn("runs/<id>/plan.md", refusal)
+        self.assertIn("runs/task/plan.md", refusal)
         self.claude_answer("План", "Утверждаю")
         self.assertTrue(run.approved("spec") and run.approved("plan"), "one answer approves both files")
         self.assertIsNone(self.edit())
@@ -267,6 +269,70 @@ class TaskGateTest(HermeticTest):
             self.assertEqual(review_evidence.main(["no-spec", "rename a variable", "--repo", str(self.repo)]), 0)
             self.assertEqual(review_evidence.main(["approved", "spec", "--repo", str(self.repo)]), 0)
         self.assertIsNone(self.edit())
+
+    def statem(self, code: int = 0, error: str = "") -> list[tuple[list[str], str]]:
+        """The `statem` wrapper as `start` leaves things: the run's folder and the marker. Returns the calls it got."""
+        real, calls = subprocess.run, []
+
+        def run(command, *args, **kwargs):
+            if command[0] != str(task_run.statem_command()):
+                return real(command, *args, **kwargs)
+            calls.append((command[1:], str(kwargs["cwd"])))
+            if code == 0:
+                state, run_id = Path(kwargs["env"]["STATEM_STATE_DIR"]), command[command.index("--run-id") + 1]
+                (state / "runs" / run_id).mkdir(parents=True)
+                (state / "runs" / run_id / "state.json").write_text('{"current": "spec"}', encoding="utf-8")
+                (state / "active_run").write_text(run_id, encoding="utf-8")
+            return subprocess.CompletedProcess(command, code, "", error)
+
+        self.enterContext(mock.patch.object(subprocess, "run", run))
+        return calls
+
+    def no_spec(self, folder: Path) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = review_evidence.main(["no-spec", "rename a variable", "--repo", str(folder)])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_no_spec_starts_the_run_it_needs(self):
+        calls = self.statem()
+        folder = self.repo / "src"
+        folder.mkdir()
+        code, out, _ = self.no_spec(folder)
+        self.assertEqual(code, 0)
+        run = TaskRun.active(self.repo)
+        self.assertEqual(run.exception(), "rename a variable")
+        self.assertIn(str(run.directory), out, "the Stop hook knows the session's run by its name")
+        self.assertIn(f"cd {shlex.quote(str(self.repo))} && statem goto build --yes", out)
+        (words, cwd), = calls
+        self.assertEqual((words[0], Path(words[1]).name, cwd), ("start", "dev-task.yaml", str(self.repo)))
+        self.assertIsNone(self.edit())
+        self.assertEqual(self.no_spec(self.repo)[0], 0)
+        self.assertEqual(len(calls), 1, "an active run is used, not replaced")
+        (run.directory / "state.json").write_text('{"current": "build"}', encoding="utf-8")
+        self.assertNotIn("statem goto", self.no_spec(self.repo)[1])
+
+    def test_no_spec_without_a_started_run_records_nothing_and_says_why(self):
+        code, _, err = self.no_spec(self.repo)  # no statem on this machine
+        self.assertEqual(code, 1)
+        self.assertIn("запуск StateM не начат", err)
+        self.statem(code=1, error="statem: bad spec")
+        code, _, err = self.no_spec(self.repo)
+        self.assertEqual(code, 1)
+        self.assertIn("bad spec", err)
+        self.assertTrue(self.denied(self.edit()))
+
+    def test_a_refusal_names_the_working_copy_of_the_file(self):
+        other = self.repo.parent / "other repo"
+        (other / "src").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q"], cwd=other, check=True, timeout=30)
+        root = shlex.quote(str(other))
+        reason = self.edit(other / "src" / "a.py")["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn(f"cd {root} && statem start", reason)
+        self.assertIn(f"--repo {root}", reason)
+        self.start_run()
+        reason = self.edit(other / "src" / "a.py")["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn(f"--repo {root}", reason)
 
     def test_files_outside_working_copies_and_agent_homes_are_not_gated(self):
         self.assertIsNone(self.edit(self.outside))
