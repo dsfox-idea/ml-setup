@@ -687,17 +687,18 @@ class EvidenceCommands:
         key, identity = self._rounds_key(base), self.repository.rounds_key(base)
         previous, earlier = self._previous_round(key, head)
         moved = bool(previous) and previous.get("identity", identity) != identity
-        # The same digest can hide a merge of the base, which leaves the diff as it was, and a fix of an open P0-P1 in the
-        # documents alone, which the digest leaves out: the next round below runs the proofs again and reads what changed.
+        # The same digest can hide a merge of the base, which leaves the diff as it was, and a change of documents, which
+        # the digest leaves out: the next round below runs the proofs again and reads what changed. Of the documents only
+        # those a P0-P1 is about count: any other edit would spend the round that holds an open one.
         reread = bool(previous) and earlier["digest"] == patches.digest() \
-            and (moved or bool(self._open(earlier) and self.repository.patch_between(previous["head"]).parts)) \
+            and (moved or self._blocked_documents_changed(earlier, previous["head"])) \
             and not any(entry["head"] == head and entry.get("identity") == identity for entry in self.store.rounds(key))
         if known and not reread:
             self._rerun_unchecked(known, patches, head, base)
         requirements_sha = hashlib.sha256(requirements.read_bytes()).hexdigest()
         open_before = self._open(known) if known else []
         # Open P0-P1 hold also while a rerun fails: a new review for the same requirements would only miss or repeat them.
-        if known and (open_before or not known.get("proof_problem")) and not (reread and open_before) \
+        if known and (open_before or not known.get("proof_problem")) and not (reread and (open_before or not moved)) \
                 and known.get("behavior_reason", "") == stated_reason(self.store, head) and known.get("requirements_sha") == requirements_sha:
             known.update(head=head, base=base, large_diff=large)
             self.store.put_review(known)
@@ -745,9 +746,10 @@ class EvidenceCommands:
                     reviewed = delta
                     # Whether the rounds converge: the fixes' code (tests and documents left out) against the blockers.
                     added, removed = delta.growth(lambda name: bool(TEST_FILE.search(name)))
-                    convergence = {"before": sum(1 for index, item in enumerate(earlier["findings"], 1)
-                                                 if blocks(item) and str(index) not in earlier.get("disputes", {})),
-                                   "added": added, "removed": removed}
+                    convergence = {"before": len(self._open(earlier)), "added": added, "removed": removed}
+                    if reread and earlier.get("convergence"):
+                        # A fix of documents adds no code: whether the code grew is still what the earlier round found.
+                        convergence = {name: earlier["convergence"][name] for name in convergence}
                 # Its open P0-P1 have their proofs run again on the new code first (_recheck): what is fixed
                 # never reaches the reviewer.
                 earlier_open = [{**item, "_number": index, "since": item.get("since") or previous["round"]}
@@ -755,6 +757,9 @@ class EvidenceCommands:
                                 if blocks(item) and str(index) not in earlier.get("disputes", {})
                                 and not any(self._same_finding(item, other) for other, _ in standing)]
         workdir = reviewed.workdir(self.repository.root)
+        if reread and not moved and earlier_open and "cwd" in earlier_open[0]:
+            # The documents' folder is not where the proofs ran, and a proof runs again only there.
+            workdir = self.repository.root / earlier_open[0]["cwd"]
         reviewer = ReviewerChoice.make(workdir, self.repository, previous["head"] if number > 1 else base)
         convergence = convergence if number > 1 else None
         started = time.time()
@@ -869,6 +874,12 @@ class EvidenceCommands:
                 print(f"- {item['priority']} {item['file']}:{item['line']} {item['title']}")
         print(f"round {number}; receipt {path}")
         return 1 if blocking else 0
+
+    def _blocked_documents_changed(self, earlier: dict, since: str) -> bool:
+        """Whether a document that an open P0-P1 names changed since the round, or one whose P0-P1 the round found fixed
+        (the fix may be gone again)."""
+        named = {item["file"] for item in [*self._open(earlier), *earlier.get("resolved", [])]}
+        return bool(named) and not named.isdisjoint(self.repository.patch_between(since).files)
 
     @staticmethod
     def _open(receipt: dict) -> list[dict]:
