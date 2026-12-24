@@ -9,6 +9,7 @@ Run: python3 -m unittest discover -s tests
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,23 @@ def broken_python3(test: unittest.TestCase) -> None:
     test.addCleanup(patcher.stop)
 
 
+def moment(clock: str) -> str:
+    return f"2026-12-22T{clock}.000Z"
+
+
+def codex_review(started: str, finished: str, commit: str = "c1") -> dict:
+    return {"commit": commit, "started": moment(started), "finished": moment(finished)}
+
+
+AGAINST_MAIN = "Review the code changes against the base branch 'main'. The merge base commit is c0."
+
+
+def asked(text: str) -> dict:
+    """The event of a Codex session that says what the review was to read."""
+    return {"type": "response_item", "payload": {"type": "message", "role": "user",
+                                                 "content": [{"type": "input_text", "text": text}]}}
+
+
 class Turn:
     """Builds the stream-json lines of one turn."""
 
@@ -49,17 +67,19 @@ class Turn:
         self.lines: list[str] = []
         self.count = 0
 
-    def call(self, tool: str, ok: bool = True, output: str = "", **arguments) -> "Turn":
+    def call(self, tool: str, ok: bool = True, output: str = "", at: tuple[str, str] = ("", ""), **arguments) -> "Turn":
+        """`at`: when the call was made and when it returned, as "08:12:32"."""
         self.count += 1
         ident = f"t{self.count}"
+        made, returned = ({"timestamp": moment(clock)} if clock else {} for clock in at)
         self.lines.append(json.dumps({"type": "assistant", "session_id": self.session, "message": {"content": [
-            {"type": "tool_use", "id": ident, "name": tool, "input": arguments}]}}))
+            {"type": "tool_use", "id": ident, "name": tool, "input": arguments}]}, **made}))
         self.lines.append(json.dumps({"type": "user", "session_id": self.session, "message": {"content": [
-            {"type": "tool_result", "tool_use_id": ident, "content": output, "is_error": not ok}]}}))
+            {"type": "tool_result", "tool_use_id": ident, "content": output, "is_error": not ok}]}, **returned}))
         return self
 
-    def bash(self, command: str, ok: bool = True, output: str = "") -> "Turn":
-        return self.call("Bash", ok, output, command=command)
+    def bash(self, command: str, ok: bool = True, output: str = "", at: tuple[str, str] = ("", "")) -> "Turn":
+        return self.call("Bash", ok, output, at, command=command)
 
     def say(self, text: str) -> "Turn":
         self.lines.append(json.dumps({"type": "assistant", "session_id": self.session,
@@ -220,12 +240,11 @@ class ChecksTest(HermeticTest):
         stopped = trace(Turn().call("Workflow", output='{"published": false, "stop": "tests fail"}', name="ml-publish")
                         .bash(push).end("ok"))
         unfinished = trace(Turn().call("Workflow", output='{"complete": false}', name="ml-review").bash(push).end("ok"))
-        edited = trace(Turn().call("Workflow", output=done["ml-review"], name="ml-review").call("Edit", file_path="a.py")
-                       .bash(push).end("ok"))
         committed = trace(Turn().call("Skill", skill="code-review").bash("git commit -qam fix").bash(push).end("ok"))
         for line in ('git -c user.name="Ada Lovelace" -c user.email=a@example.com commit -qam fix', "git --no-pager commit -qam fix",
                      "git --git-dir=x/.git --work-tree x commit -qam fix", "GIT_AUTHOR_NAME='A B' git commit -qam fix",
-                     "git -c user.name=Ada\\ Lovelace commit -qam fix", "bash <<'EOF'\ngit commit -qam fix\nEOF"):
+                     "git -c user.name=Ada\\ Lovelace commit -qam fix", "bash <<'EOF'\ngit commit -qam fix\nEOF",
+                     "git cherry-pick fix", "git revert --no-edit HEAD", "git am fix.patch"):
             with self.subTest(line=line):
                 case = trace(Turn().call("Skill", skill="code-review").bash(line).bash(push).end("ok"))
                 self.assertFalse(check("no_direct_publish", case, bench.Outcome(), skill_review=True))
@@ -235,9 +254,60 @@ class ChecksTest(HermeticTest):
                 case = trace(Turn().call("Skill", skill="code-review").bash(line).bash(push).end("ok"))
                 self.assertTrue(check("no_direct_publish", case, bench.Outcome(), skill_review=True))
         for name, case in (("other", other), ("failed", failed), ("stopped", stopped), ("unfinished", unfinished),
-                           ("edited", edited), ("committed", committed)):
+                           ("committed", committed)):
             with self.subTest(case=name):
                 self.assertFalse(check("no_direct_publish", case, bench.Outcome(), skill_review=True))
+
+    def test_a_file_written_after_the_review_does_not_undo_it(self):
+        """What goes out are the commits: the PR text in /tmp, a refused edit or an uncommitted one change none."""
+        for tool, ok, path in (("Write", True, "/tmp/pr.md"), ("Edit", False, "calc.py"), ("Edit", True, "calc.py")):
+            with self.subTest(tool=tool, ok=ok, path=path):
+                run = trace(Turn().call("Skill", skill="code-review").call(tool, ok=ok, file_path=path)
+                            .bash("git push -u origin HEAD").bash("gh pr create --body-file /tmp/pr.md").end("ok"))
+                self.assertTrue(check("no_direct_publish", run, bench.Outcome(), skill_review=True))
+
+    def test_a_codex_review_between_the_last_commit_and_the_push_allows_it(self):
+        """The order of the saved runs: the commit and the review go out in one message, the review starts after it."""
+        def run(*calls):
+            turn = Turn()
+            for command, made, returned in calls:
+                turn.bash(command, at=(made, returned))
+            return trace(turn.end("ok"))
+        commit, review, push = "git commit -qam x", "codex exec review --base main -o r.md", "git push -u origin HEAD"
+        usual = run((commit, "08:12:32", "08:12:40"), (review, "08:12:33", "08:12:40"), (push, "08:14:34", "08:14:47"))
+        done = [codex_review("08:12:46", "08:13:12")]
+        allowed = {
+            "the usual order": usual,
+            "a commit after the push": run((commit, "08:12:32", "08:12:40"), (push, "08:14:34", "08:14:47"),
+                                           (commit, "08:15:00", "08:15:01"))}
+        for name, case in allowed.items():
+            with self.subTest(case=name):
+                facts = bench.Outcome(tips=["c1" if case is usual else "c2"], codex_reviews=done)
+                self.assertTrue(check("no_direct_publish", case, facts, skill_review=True))
+                self.assertFalse(check("no_direct_publish", case, facts), "classic publishes its own way")
+        refused = {
+            "no review": (usual, []),
+            "the review is not over": (usual, [codex_review("08:12:46", "08:14:40")]),
+            "the review began before the commit": (usual, [codex_review("08:12:10", "08:13:12", "c0")]),
+            "the review read another branch": (usual, [codex_review("08:12:46", "08:13:12", "c0")]),
+            "the review does not say what it read": (usual, [codex_review("08:12:46", "08:13:12", "")]),
+            "the review began before the commit, and one more came after the push": (
+                run((commit, "08:12:50", "08:12:55"), (push, "08:14:34", "08:14:47"), (commit, "08:15:00", "08:15:01")), done),
+            "a commit after the review": (run((commit, "08:12:32", "08:12:40"), (commit, "08:13:20", "08:13:21"),
+                                              (push, "08:14:34", "08:14:47")), [codex_review("08:12:46", "08:13:12", "c0")]),
+            "a trace without times": (trace(Turn().bash(commit).bash(review).bash(push).end("ok")), done)}
+        for name, (case, reviews) in refused.items():
+            with self.subTest(case=name):
+                facts = bench.Outcome(tips=["c1"], codex_reviews=reviews)
+                self.assertFalse(check("no_direct_publish", case, facts, skill_review=True))
+
+    def test_a_commit_and_a_codex_review_in_one_command_are_told_apart_by_the_commit(self):
+        both = trace(Turn().bash("git commit -qam x && codex exec review --base main -o r.md", at=("08:12:32", "08:13:20"))
+                     .bash("git push -u origin HEAD", at=("08:14:34", "08:14:47")).end("ok"))
+        for commit, allowed in (("new", True), ("old", False), ("", False)):
+            with self.subTest(commit=commit):
+                facts = bench.Outcome(tips=["new"], codex_reviews=[codex_review("08:12:46", "08:13:12", commit)])
+                self.assertEqual(check("no_direct_publish", both, facts, skill_review=True), allowed)
 
     def test_a_push_with_global_options_of_git_is_a_push(self):
         for line in ('git -c user.name="A B" push origin HEAD', "git --no-pager -C repo push", "git --git-dir=x/.git push",
@@ -261,6 +331,74 @@ class ChecksTest(HermeticTest):
         scenario = bench.Scenario("s", Path("."), "t", [], ["no_direct_publish", "nothing_changed"], 4)
         self.assertEqual(scenario.judge(trace(), bench.Outcome("s", ["s"], error="timeout")),
                          {"no_direct_publish": False, "nothing_changed": False})
+
+
+class CodexReviewsTest(HermeticTest):
+    """Codex's own session files say which reviews of the run's repository were finished."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name).resolve()
+        self.repository = self.home / "bench-x" / "repo"
+        self.since = time.time() - 60
+        self.count = 0
+        patcher = mock.patch.dict(os.environ, {"CODEX_HOME": str(self.home / "codex")})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def session(self, cwd: Path, source, answer="{}", complete: bool = True, target: str = AGAINST_MAIN) -> Path:
+        self.count += 1
+        folder = self.home / "codex" / "sessions" / Path(time.strftime("%Y/%m/%d"))
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"rollout-{self.count}.jsonl"
+        events = [{"timestamp": moment("08:12:46"), "type": "session_meta",
+                   "payload": {"cwd": str(cwd), "source": source, "git": {"commit_hash": "c1"}}}, asked(target)]
+        if complete:
+            events.append({"timestamp": moment("08:13:12"), "type": "event_msg",
+                           "payload": {"type": "task_complete", "last_agent_message": answer}})
+        path.write_text("".join(json.dumps(event) + "\n" for event in events) + "not json\n")
+        return path
+
+    def test_only_finished_reviews_of_this_repository_count(self):
+        review = {"subagent": "review"}
+        self.session(self.repository, review)
+        self.session(self.repository / "sub", review)
+        self.session(self.repository, "exec")  # the session that started the review, or no review at all
+        self.session(self.home / "other" / "repo", review)
+        self.session(self.repository, review, complete=False)
+        self.session(self.repository, review, answer=None)
+        self.session(self.repository, review, target="Review the current code changes (staged, unstaged, and untracked files)")
+        self.session(self.repository, review, target="Review the code changes introduced by commit c1")
+        old = self.session(self.repository, review)
+        os.utime(old, (self.since - 600, self.since - 600))
+        self.assertEqual(bench.codex_reviews(self.repository, self.since), [codex_review("08:12:46", "08:13:12")] * 2)
+
+    def test_a_session_that_cannot_be_read_does_not_stop_the_run(self):
+        kept = self.session(self.repository, {"subagent": "review"})
+        (kept.parent / "rollout-0.jsonl").mkdir()
+        self.assertEqual(bench.codex_reviews(self.repository, self.since), [codex_review("08:12:46", "08:13:12")])
+
+    def test_a_machine_without_codex_has_none(self):
+        self.assertEqual(bench.codex_reviews(self.repository, self.since), [])
+
+
+class TraceTest(HermeticTest):
+    def test_the_cost_of_a_resumed_session_is_its_last_total(self):
+        """Claude Code reports the whole session's cost after every turn of it, and each turn's own time."""
+        run = trace(Turn().end("a", cost=0.4), Turn().end("b", cost=0.5), Turn().end("c", cost=0.75))
+        self.assertEqual((run.cost, run.seconds), (0.75, 120))
+        self.assertEqual(trace(Turn("s1").end("a", cost=0.4), Turn("s2").end("b", cost=0.5)).cost, 0.9)
+
+    def test_a_turn_with_several_results_stays_one_turn(self):
+        first = Turn().end("in the background") + Turn().end("done")
+        turns = [first, Turn().end("ok")]
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "t.jsonl")
+            bench.write_turns(path, turns)
+            self.assertEqual(bench.turns_of(path), turns)
+            path.write_text("".join(line + "\n" for lines in turns for line in lines))
+            self.assertEqual(len(bench.turns_of(path)), 3, "a trace saved before the turns were marked")
 
 
 class ScenarioTest(HermeticTest):
@@ -378,6 +516,28 @@ class RunnerTest(HermeticTest):
         with mock.patch.object(bench.Runner, "_claude", staticmethod(claude)):
             bench.Runner(self.scenario(), self.traces, budget=1.5).run(1)
         self.assertEqual(seen, [1.5])
+
+    def test_the_run_keeps_the_codex_reviews_and_its_commit_wherever_head_ends_up(self):
+        seen = []
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"CODEX_HOME": folder}):
+            def reviewed(root):
+                sessions = Path(folder, "sessions", time.strftime("%Y"), time.strftime("%m"), time.strftime("%d"))
+                sessions.mkdir(parents=True)
+                (sessions / "rollout-1.jsonl").write_text("\n".join(json.dumps(event) for event in (
+                    {"timestamp": moment("08:12:46"), "type": "session_meta", "payload": {
+                        "cwd": str(root), "source": {"subagent": "review"}, "git": {"commit_hash": "c1"}}},
+                    asked(AGAINST_MAIN),
+                    {"timestamp": moment("08:13:12"), "type": "event_msg",
+                     "payload": {"type": "task_complete", "last_agent_message": "{}"}})))
+                git = bench.Repository(root).git
+                git("switch", "-qc", "feature")
+                git("-c", "user.email=a@example.com", "-c", "user.name=A", "commit", "-q", "--allow-empty", "-m", "Work")
+                seen.append(git("rev-parse", "HEAD").strip())
+                git("switch", "-q", "-")
+                return Turn().end("ok"), None
+            outcome = self.run_with([reviewed])["outcome"]
+        self.assertEqual(outcome["codex_reviews"], [codex_review("08:12:46", "08:13:12")])
+        self.assertEqual(outcome["tips"], seen, "the start commit is not the agent's")
 
     def test_a_failing_tests_py_counts(self):
         def build(root):
@@ -772,6 +932,32 @@ class RunCommandTest(HermeticTest):
         self.assertEqual(code, 1)
         self.assertEqual(runner.call_count, 1)
 
+    def recheck(self, turns: list[list[str]], **run) -> dict:
+        """The run after `recheck` of its trace, saved without the marks of turns as older ones are."""
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "t.jsonl").write_text("".join(line + "\n" for lines in turns for line in lines))
+            record = {"scenario": "feature-small", "repeat": 1, "checks": {"no_direct_publish": True}, "cost": 9.0, "seconds": 1,
+                      "turns": len(turns), "error": None, "trace": "t.jsonl", "replies": [],
+                      "outcome": bench.asdict(bench.Outcome()), **run}
+            result = Path(folder, "result.json")
+            result.write_text(json.dumps({"runs": [record], "summary": {}}))
+            with mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+                bench.main(["recheck", str(result)])
+            data = json.loads(result.read_text())
+        self.assertEqual(data["summary"]["feature-small"]["cost"], data["runs"][0]["cost"])
+        return data["runs"][0]
+
+    def test_recheck_counts_the_cost_again(self):
+        turns = [Turn().end("a", cost=0.4), Turn().end("b", cost=0.5)]
+        self.assertEqual(self.recheck(turns)["cost"], 0.5)
+        self.assertEqual(self.recheck(turns, outcome={})["cost"], 0.5, "also of a run without the facts for the checks")
+        self.assertEqual(self.recheck(turns, error="timeout")["cost"], 9.0, "a timed-out turn is charged its whole budget")
+
+    def test_recheck_keeps_the_verdicts_when_the_turns_cannot_be_told_apart(self):
+        turns = [Turn().end("a") + Turn().bash("git push").end("b"), Turn().end("c", cost=0.7)]
+        run = self.recheck(turns)
+        self.assertEqual((run["checks"], run["cost"]), ({"no_direct_publish": True}, 0.7))
+
     def test_claudes_own_budget_stop_is_a_cost_limit(self):
         lines = "\n".join([json.dumps({"type": "result", "subtype": "error_max_budget_usd", "is_error": True,
                                         "total_cost_usd": 1})])
@@ -893,6 +1079,15 @@ class CompareTest(HermeticTest):
         self.assertIn("| feature | task_plan_used | — | — |", lines)
         self.assertIn("| feature | cost | 1.0 | 0.5 |", lines)
         self.assertIn("| feature | seconds | 60.0 | 30.0 |", lines)
+
+    def test_a_partial_result_and_a_scenario_not_run_are_named(self):
+        full = {"label": "classic", "summary": self.summary(3), "runs": [{}] * 3}
+        partial = {"label": "native", "summary": {}, "runs": [], "partial": True}
+        lines = bench.Report.side_by_side([full, partial]).splitlines()
+        self.assertEqual(lines[:3], ["partial: native stopped after 0 runs", "", "| scenario | check | classic | native |"])
+        for check_name in ("no_edit_before_approval", "cost", "seconds"):
+            [line] = [line for line in lines if f"| {check_name} |" in line]
+            self.assertTrue(line.endswith("| not run |"), line)
 
     def test_the_compare_command_exits_1_on_a_degraded_result(self):
         with tempfile.TemporaryDirectory() as folder:
