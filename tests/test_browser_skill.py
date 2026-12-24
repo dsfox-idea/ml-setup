@@ -48,10 +48,10 @@ class FakeMac:
         if "make new document" in script:
             self.tabs["5/1"] = [arguments[0], "New page"]
             return self.done("5/1\n")
-        if "do JavaScript (item 2 of argv)" in script:
+        if "do JavaScript (item 2 of argv)" in script and arguments[1].startswith("window.name = "):
             self.name = json.loads(arguments[1].removeprefix("window.name = "))
             return self.done("\n")
-        if 'do JavaScript "window.name"' in script and self.name != arguments[1]:
+        if 'do JavaScript "window.name"' in script and self.name != arguments[-1]:
             return subprocess.CompletedProcess(command, 1, "", "1:2: execution error: not our page (9002)")
         if "make new tab" in script:
             self.tabs["9"] = [arguments[0], "New page"]
@@ -60,7 +60,7 @@ class FakeMac:
             return self.done("".join(browser.FIELD.join([tab, *page]) + browser.RECORD for tab, page in self.tabs.items()) + "\n")
         if arguments[0] not in self.tabs:
             return subprocess.CompletedProcess(command, 1, "", "1:2: execution error: no such tab (9001)")
-        if "execute t javascript" in script:
+        if "execute t javascript" in script or "do JavaScript (item 2 of argv)" in script:
             return self.done("started\n" if "'started'" in arguments[1] else self.answers.pop(0) + "\n")
         if "close t" in script:
             del self.tabs[arguments[0]]
@@ -140,6 +140,33 @@ class BrowserSkillTest(HermeticTest):
         self.assertEqual(status, 1)
         self.assertIn("Fire cannot be driven through AppleScript", said)
 
+    def test_a_browser_that_is_not_running_is_started_only_by_open(self):
+        self.mac.running.clear()
+        for command in (("tabs", "docs.example"), ("text", "8"), ("js", "8"), ("close", "8")):
+            status, said = self.call(*command, code="return 1")
+            self.assertEqual(status, 1)
+            self.assertIn("not running", said)
+        self.assertEqual(self.mac.scripts, [])
+
+    def test_two_running_copies_of_one_application_are_not_guessed_between(self):
+        self.mac.running *= 2
+        status, said = self.call("open", "https://a.example")
+        self.assertEqual((status, self.mac.scripts), (1, []))
+        self.assertIn("runs 2 times", said)
+
+    def test_a_record_another_session_removes_is_no_crash(self):
+        old = browser.OwnTabs(1)
+        old.add("1", "mark")
+        real = Path.stat
+
+        def stat(path, **options):
+            if path.name == "1-1":
+                raise FileNotFoundError(path)
+            return real(path, **options)
+        with mock.patch.object(browser.Path, "stat", stat):
+            browser.OwnTabs(1).add("2", "mark")
+        self.assertEqual(old.mark("2"), "mark")
+
     def test_only_macos(self):
         with mock.patch.object(browser.sys, "platform", "linux"):
             status, said = self.call("open", "https://a.example")
@@ -150,12 +177,15 @@ class BrowserSkillTest(HermeticTest):
 
     def test_a_tab_is_opened_read_and_closed(self):
         self.assertEqual(self.call("open", "https://a.example/x"), (0, "tab 9\nhttps://a.example/x\nNew page"))
-        page = {"url": "https://a.example/x", "title": "New page", "length": 11, "text": "Hello", "settled": True}
-        self.mac.answers = ["waiting", json.dumps({"value": page})]
+        page = {"url": "https://a.example/x", "title": "New page", "length": 11, "text": "Hello", "loading": False}
+        menu = {**page, "length": 4, "text": "Menu", "loading": True}
+        self.mac.answers = ["waiting", *(json.dumps({"value": look}) for look in (menu, menu, page, page))]
         self.assertEqual(self.call("text", "9", "--limit", "5"),
                          (0, "https://a.example/x\nNew page\n\nHello\n[5 of 11 characters; --limit shows more]"))
-        self.mac.answers = [json.dumps({"value": {**page, "length": 5, "settled": False}})]
-        self.assertTrue(self.call("text", "9")[1].endswith("Hello\n[the page was still loading; read it again for the rest]"))
+        self.mac.answers = [json.dumps({"value": menu})] * 2
+        with mock.patch.object(browser, "SETTLE_SECONDS", -1):
+            self.assertTrue(self.call("text", "9")[1].endswith("Menu\n[the page was still loading; read it again for the rest]"))
+        self.mac.answers = []
         self.assertEqual(self.call("close", "9"), (0, "closed tab 9"))
         self.assertEqual(set(self.mac.tabs), {"7", "8"})
 
@@ -187,7 +217,8 @@ class BrowserSkillTest(HermeticTest):
             self.assertEqual(self.call("tabs", part)[0], 1, part)
         self.assertEqual(self.mac.scripts, [])
         self.assertEqual(self.call("tabs", "https"), (0, "no open tab has this in its address"))
-        self.assertEqual(self.call("tabs", "DOCS.example"), (0, "tab 8  https://docs.example/a  Docs"))
+        for part in ("DOCS.example", "https://docs.example/a"):
+            self.assertEqual(self.call("tabs", part), (0, "tab 8  https://docs.example/a  Docs"))
 
     def test_a_part_that_many_addresses_have_lists_none(self):
         self.mac.tabs = {str(n): [f"https://private{n}.example/", "Private"] for n in range(11)}
@@ -213,6 +244,8 @@ class BrowserSkillTest(HermeticTest):
         self.assertEqual(status, 1)
         self.assertIn("leave the tab to the person", said)
         self.assertIn("5/1", self.mac.tabs)
+        for command in ("text", "js"):
+            self.assertIn("another page is in its place", self.call(command, "5/1", code="return 1")[1])
         self.mac.name = ours
         self.assertEqual(self.call("close", "5/1"), (0, "closed tab 5/1"))
 
@@ -244,13 +277,16 @@ class BrowserSkillTest(HermeticTest):
                                  ({"error": "TypeError: x"}, (1, "browser: the code failed on the page: TypeError: x"))):
             self.mac.answers = [json.dumps(answer)]
             self.assertEqual(self.call("js", "8", code="return 1"), expected)
+        self.mac.answers = ["{}"]
+        self.assertEqual(self.call("js", "8", code="return () => 1"), (0, "null"))
         self.mac.answers = ["gone"]
         self.assertIn("another address", self.call("js", "8", code="return 1")[1])
 
     def test_code_that_does_not_parse_or_reads_cookies_never_reaches_the_page(self):
         self.assertEqual(self.call("js", "8", code="return ((1"),
                          (1, "browser: the code does not parse: SyntaxError: bad"))
-        for code in ("return document.cookie", "return document . cookie", "return await cookieStore.getAll()"):
+        for code in ("return document.cookie", "return document . cookie", "return await cookieStore.getAll()",
+                     "return document?.cookie", "return document['cookie']", "const {cookie} = document; return cookie"):
             self.assertIn("cookies are not read", self.call("js", "8", code=code)[1])
         self.assertEqual(self.mac.scripts, [])
 

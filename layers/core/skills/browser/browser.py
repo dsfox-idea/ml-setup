@@ -15,6 +15,7 @@ Values reach AppleScript as arguments, never as a part of its text.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import plistlib
@@ -34,27 +35,20 @@ from hook_config import HookConfig  # noqa: E402
 APPLE_EVENT_SECONDS = 20
 LOAD_SECONDS = 30
 JS_SECONDS = 30
+SETTLE_SECONDS = 15
 SHORTEST_FILTER = 4
 MOST_TABS = 10
 SAFARI = "com.apple.safari"
 FIELD, RECORD = "\x1f", "\x1e"
-COOKIES = re.compile(r"document\s*\.\s*cookie|cookieStore", re.I)
+COOKIES = re.compile(r"document\W+cookie|\{[^}]*\bcookie\b[^}]*\}\s*=\s*document|cookieStore", re.I)
 
-# The visible text once it has stopped changing (a counter on the page may still move it a little) and no loading
-# indicator is in sight: a page that asks for its data after loading shows a stable menu until the data comes.
+# One look at the page. The waiting is done here and not in the page: a browser slows down the timers of a tab in the
+# background, to one a minute after a while.
 READ_PAGE = """
-    const read = () => document.body ? document.body.innerText : '';
-    const loading = () => document.readyState !== 'complete' || [...document.querySelectorAll('[aria-busy=true], '
+    const text = document.body ? document.body.innerText : '';
+    const loading = document.readyState !== 'complete' || [...document.querySelectorAll('[aria-busy=true], '
         + '[role=progressbar], [class*=loader i], [class*=spin i], [class*=skeleton i]')].some(e => e.getClientRects().length);
-    let settled = false;
-    for (let seen = -1, i = 0; i < 20 && !settled; i++) {
-        const length = read().length;
-        settled = length > 0 && Math.abs(length - seen) <= length / 100 && !loading();
-        seen = length;
-        if (!settled) await new Promise(done => setTimeout(done, 1000));
-    }
-    const text = read();
-    return {url: location.href, title: document.title, settled, length: text.length, text: text.slice(0, LIMIT)};"""
+    return {url: location.href, title: document.title, loading, length: text.length, text: text.slice(0, LIMIT)};"""
 
 
 class BrowserError(Exception):
@@ -110,11 +104,12 @@ class Chromium:
                         return "closed" """
     LIST = """
         set out to ""
-        repeat with w in windows
+        repeat with w in (get windows)
             if mode of w is "normal" then
                 set ids to id of tabs of w
                 set addresses to URL of tabs of w
                 set names to title of tabs of w
+                if (id of tabs of w) is not ids then error "tabs moved" number 9004
                 repeat with i from 1 to count of ids
                     set out to out & (item i of ids) & fieldMark & (item i of addresses) & fieldMark & (item i of names) & recordMark
                 end repeat
@@ -125,7 +120,8 @@ class Chromium:
 
 class Safari:
     """Safari's tabs have no id: a tab is `<window id>/<position>`, and `open` makes a window of its own. Another tab may
-    come to that position, so `open` leaves a mark in the page (window.name) and `close` wants to see it."""
+    come to that position, so `open` leaves a mark in the page (window.name) that every later command wants to see. The
+    mark is gone when the page moves to another site: then the tab counts as the person's."""
 
     TAB = re.compile(r"\d+/\d+")
     OPEN = """
@@ -147,7 +143,10 @@ class Safari:
         %s"""
     STATE = """set loadingNow to (do JavaScript "document.readyState" in t) is not "complete"
         return (loadingNow as text) & fieldMark & (URL of t) & fieldMark & (name of t)"""
-    RUN = "return do JavaScript (item 2 of argv) in t"
+    RUN = """if (count of argv) > 2 then
+            if (do JavaScript "window.name" in t) is not item 3 of argv then error "not our page" number 9002
+        end if
+        return do JavaScript (item 2 of argv) in t"""
     CLOSE = """if (do JavaScript "window.name" in t) is not item 2 of argv then error "not our page" number 9002
         close t
         return "closed" """
@@ -217,7 +216,11 @@ class Application:
     def process_of(path: Path, running: list[tuple[int, str]]) -> int | None:
         """Safari in /Applications is a link, and `ps` names the program behind it."""
         folder = os.path.join(os.path.realpath(path), "Contents", "MacOS", "")
-        return next((pid for pid, program in running if os.path.realpath(program).startswith(folder)), None)
+        found = [pid for pid, program in running if os.path.realpath(program).startswith(folder)]
+        if len(found) > 1:
+            raise BrowserError(f"{path.stem} runs {len(found)} times (an automation tool may have started its own copy), and "
+                               "AppleScript cannot choose the person's: close the other one first")
+        return found[0] if found else None
 
     @staticmethod
     def running() -> list[tuple[int, str]]:
@@ -239,11 +242,15 @@ class OwnTabs:
         return self.folder / f"{self.process}-{tab.replace('/', '_')}"
 
     def add(self, tab: str, mark: str) -> None:
-        self.folder.mkdir(parents=True, exist_ok=True)
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            self._file(tab).write_text(mark, encoding="utf-8")
+        except OSError as error:
+            raise BrowserError(f"tab {tab} is open, but `close` will not know it: {error}") from None
         for old in self.folder.iterdir():
-            if time.time() - old.stat().st_mtime > 30 * 86400:
-                old.unlink(missing_ok=True)
-        self._file(tab).write_text(mark, encoding="utf-8")
+            with contextlib.suppress(OSError):  # another session may have just closed that tab
+                if time.time() - old.stat().st_mtime > 30 * 86400:
+                    old.unlink()
 
     def mark(self, tab: str) -> str:
         return self._file(tab).read_text(encoding="utf-8")
@@ -290,7 +297,10 @@ class Browser:
         code = re.search(r"\((-?\d+)\)\s*$", message)
         code = int(code.group(1)) if code else 0
         if code == 9002:
-            return "another page is in its place now: leave the tab to the person"
+            return ("another page is in its place now, or it went to another site: leave the tab to the person and open "
+                    "the address again")
+        if code == 9004:
+            return "the person was moving tabs just now: run the command again"
         if code == -1743:
             return (f"macOS does not let this terminal control {name}: the person allows it in System Settings > Privacy & "
                     f"Security > Automation")
@@ -323,9 +333,10 @@ class Browser:
             while True:
                 loading, url, title = self._state(tab)
                 # A tab just made is not loading yet and has no address.
-                if not loading and url not in ("", "missing value", "about:blank"):
-                    if self.dialect is Safari:
-                        self._apple(self.dialect.FIND % self.dialect.RUN, tab, f"window.name = {json.dumps(mark)}")
+                there = url not in ("", "missing value", "about:blank")
+                if self.dialect is Safari and there:  # again while it loads: a redirect may have cleared it
+                    self._apple(self.dialect.FIND % self.dialect.RUN, tab, f"window.name = {json.dumps(mark)}")
+                if there and not loading:
                     return f"{head}\n{url}\n{title}"
                 if time.monotonic() > deadline:
                     return f"{head}\n{url}\n{title}\nstill loading after {LOAD_SECONDS} seconds"
@@ -338,9 +349,18 @@ class Browser:
         return loading == "true", url, title
 
     def text(self, tab: str, limit: int) -> str:
-        page = self.js(tab, READ_PAGE.replace("LIMIT", str(limit)))
+        """Read when the text has stopped changing (a counter on the page may still move it a little) and no loading
+        indicator is in sight: a page that asks for its data after loading shows a stable menu until the data comes."""
+        code, seen, deadline = READ_PAGE.replace("LIMIT", str(limit)), -1, time.monotonic() + SETTLE_SECONDS
+        while True:
+            page = self.js(tab, code)
+            settled = page["length"] and abs(page["length"] - seen) <= page["length"] / 100 and not page["loading"]
+            if settled or time.monotonic() > deadline:
+                break
+            seen = page["length"]
+            time.sleep(1)
         cut = f"\n[{limit} of {page['length']} characters; --limit shows more]" if page["length"] > limit else ""
-        cut += "" if page["settled"] else "\n[the page was still loading; read it again for the rest]"
+        cut += "" if settled else "\n[the page was still loading; read it again for the rest]"
         return f"{page['url']}\n{page['title']}\n\n{page['text']}{cut}"
 
     def js(self, tab: str, code: str, seconds: int = JS_SECONDS):
@@ -353,7 +373,8 @@ class Browser:
                                  ".constructor(argv[1]); return '' } catch (error) { return String(error) } }", "check", code])
         if wrong:
             raise BrowserError(f"the code does not parse: {wrong}")
-        run = self.dialect.FIND % self.dialect.RUN
+        run, own = self.dialect.FIND % self.dialect.RUN, OwnTabs(self.application.process)
+        mark = [own.mark(tab)] if self.dialect is Safari and tab in own else []
         key = json.dumps(f"__browser_{uuid.uuid4().hex}")
         started = self._apple(run, tab, f"""(() => {{
             const slot = window[{key}] = {{}};
@@ -361,7 +382,7 @@ class Browser:
             }})().then(value => JSON.stringify({{value: value === undefined ? null : value}}))
                 .catch(error => JSON.stringify({{error: String(error)}}))
                 .then(answer => {{ slot.answer = answer }});
-            return 'started' }})()""")
+            return 'started' }})()""", *mark)
         if started != "started":
             raise BrowserError("the page does not run scripts (a browser's own page, or one that did not load)")
         deadline = time.monotonic() + seconds
@@ -371,7 +392,7 @@ class Browser:
                 if (!slot) return 'gone';
                 if (!slot.answer) return 'waiting';
                 delete window[{key}];
-                return slot.answer }})()""")
+                return slot.answer }})()""", *mark)
             if answer == "gone":
                 raise BrowserError("the page went to another address before the code finished")
             if answer != "waiting":
@@ -385,9 +406,10 @@ class Browser:
             raise BrowserError("the page did not return the answer") from None
         if "error" in result:
             raise BrowserError(f"the code failed on the page: {result['error']}")
-        return result["value"]
+        return result.get("value")  # no key at all for a function or a symbol
 
     def tabs(self, part: str) -> str:
+        part = part.split("://", 1)[-1]
         if len(part) < SHORTEST_FILTER:
             raise BrowserError(f"name a part of the address, {SHORTEST_FILTER} characters or more: the person's other tabs "
                                "are not listed")
@@ -432,6 +454,8 @@ def main(arguments: list[str] | None = None) -> int:
         tab = getattr(options, "tab", None)
         if tab is not None and not browser.dialect.TAB.fullmatch(tab):
             raise BrowserError(f"{tab} is no tab id of {browser.application.path.stem}: take one from `open` or `tabs`")
+        if browser.application.process is None and options.command != "open":  # AppleScript would start it
+            raise BrowserError(f"{browser.application.path.stem} is not running: it has no open tabs")
         if options.command == "open":
             print(browser.open(options.address))
         elif options.command == "text":
