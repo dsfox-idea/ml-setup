@@ -41,6 +41,7 @@ LATE_STEPS = ("logins", "github_mcp")
 NATIVE = MCP_REPOSITORY / "native"
 MAIN_PUSH = re.compile(r"\b(?:main|master)\b")  # the deny patterns of a push to the main branch
 PACKAGE_PARTS = ("layers", "native", "plugins", "mcp", "ml_setup")
+NOT_PACKAGE = {"__pycache__", ".git", ".DS_Store"}  # change without a change of the layer (.git: a layer that is a repository)
 
 
 def package_digest(stack: LayerStack) -> str:
@@ -50,7 +51,7 @@ def package_digest(stack: LayerStack) -> str:
     hasher = hashlib.sha256()
     for root in roots:
         for path in sorted(root.rglob("*")):
-            if path.is_file() and "__pycache__" not in path.parts:
+            if NOT_PACKAGE.isdisjoint(path.relative_to(root).parts) and path.is_file():
                 hasher.update(path.as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
     return hasher.hexdigest()
 
@@ -777,8 +778,11 @@ class Installer:
                 plugins = PluginInstaller(self.environment, self.runner, self.ledger, self.journal, detect_languages=False)
                 try:
                     plugins.apply()
+                except CommandError as error:  # an optional step of the install: classic's hooks matter more
+                    self.warnings.append(tr("плагины не поставлены ({error}); повтори mode classic или запусти setup.sh", error=error))
                 finally:
                     self.changes += plugins.changes
+                    self.warnings += plugins.warnings
             self._claude_settings(profile, stack, keep_edits=True)
 
         return self._changes_during(apply)

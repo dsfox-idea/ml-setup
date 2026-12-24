@@ -1108,6 +1108,33 @@ class ModeCommandTest(InstallerBase):
         self.assertEqual(Profile.load(self.layout.config_dir).mode, "classic")
         self.assertEqual(self.read(".claude/CLAUDE.md"), rules)
 
+    def test_the_git_folder_of_a_layer_is_no_part_of_the_package(self):
+        layer = self.home / "work-layer"
+        (layer / ".git").mkdir(parents=True)
+        (layer / "layer.json").write_text(json.dumps({"name": "work", "hook_config": {"review_effort": "medium"}}))
+        self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), layers=[str(layer)]))
+        (layer / ".git/FETCH_HEAD").write_text("fetched\n")
+        (layer / ".DS_Store").write_bytes(b"Finder")
+        self.assertEqual(self.mode("native"), 0, "nothing of the layer changed")
+
+    def test_a_marketplace_that_cannot_be_added_does_not_stop_the_switch_to_classic(self):
+        """The rules are classic by then: without the rest nothing would hold them."""
+        self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), mode="native"))
+        self.runner.marketplaces.clear()
+        self.runner.fail_on = ("plugin", "marketplace", "add")
+        self.assertEqual(self.mode("classic"), 0)
+        self.assertTrue(self.setup_hooks())
+        self.assertNotIn("Bash(git push * main)", self.settings()["permissions"]["deny"])
+        self.assertIn("simulated failure", self.shown)
+        self.assertEqual(self.mode("classic"), 0)
+        self.assertIn("ml-setup", self.runner.marketplaces, "the same command again finishes it")
+
+    def test_a_switch_shows_the_warnings_of_the_plugins(self):
+        self.setup(dataclasses.replace(self.profile(["claude"], workplace=False), mode="native"))
+        self.runner.fail_on = ("plugin", "install", "bg-watch@ml-setup")
+        self.assertEqual(self.mode("classic"), 0)
+        self.assertIn("установить плагин bg-watch@ml-setup", self.shown)
+
     def test_an_updated_layer_outside_the_package_is_installed_first(self):
         layer = self.home / "work-layer"
         layer.mkdir()
