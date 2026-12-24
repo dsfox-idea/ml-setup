@@ -45,7 +45,8 @@
   ],
   "settings": {
     "claude": {
-      "permissions": {"allow": ["Read", "Glob", "Grep"], "ask": ["Bash(gh pr merge *)", "PowerShell(gh pr merge *)", "mcp__github__merge_pull_request"],
+      "permissions": {"allow": ["Read", "Glob", "Grep"], "ask": ["Bash(gh pr merge *)", "PowerShell(gh pr merge *)", "mcp__github__merge_pull_request",
+                                                                         "Bash(*browser.py*allow*)", "PowerShell(*browser.py*allow*)"],
                       "deny": ["mcp__github__delete_repository", "mcp__github__delete_file", "mcp__github__push_files",
                                "mcp__github__create_or_update_file",
                                "Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.netrc)", "Read(~/.config/gh/hosts.yml)",

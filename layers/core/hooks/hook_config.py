@@ -90,6 +90,10 @@ class HookConfig:
         value = self.data.get("browser")
         return value.strip() if isinstance(value, str) and value.strip() else None
 
+    def browser_hosts(self) -> list[str]:
+        """Sites the `browser` skill opens without asking the person first; `.example.com` covers its subdomains too."""
+        return [host.strip().lower() for host in self._strings("browser_hosts")]
+
     def direct_push_repos(self) -> set[str]:
         """`owner/name` of repositories that keep pushing to their default branch; the review gate leaves their
         pushes and PRs alone. The GitHub topic agent-direct-push does the same from the repository's side. Lowercase."""
