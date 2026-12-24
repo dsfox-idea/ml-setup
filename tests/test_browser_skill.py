@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import io
 import json
 import plistlib
@@ -84,6 +85,10 @@ class BrowserSkillTest(HermeticTest):
             self.addCleanup(patch.stop)
         self.install("Chromium", CHROMIUM, runs=True)
         self.configure("org.example.chromium")
+        self.known("a.example")
+
+    def known(self, *hosts: str) -> None:
+        (browser.config_dir() / "browser-hosts").write_text("".join(f"{host}\n" for host in hosts), encoding="utf-8")
 
     def install(self, name: str, info: dict, runs: bool = False) -> Path:
         path = self.applications / f"{name}.app"
@@ -93,10 +98,10 @@ class BrowserSkillTest(HermeticTest):
             self.mac.running.append(f"{path}/Contents/MacOS/{name}")
         return path
 
-    def configure(self, bundle: str | None) -> None:
-        path = browser.HookConfig.__init__.__globals__["config_dir"]() / "hooks.json"
+    def configure(self, bundle: str | None, **more) -> None:
+        path = browser.config_dir() / "hooks.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"browser": bundle} if bundle else {}), encoding="utf-8")
+        path.write_text(json.dumps({**({"browser": bundle} if bundle else {}), **more}), encoding="utf-8")
 
     def call(self, *arguments: str, code: str = "") -> tuple[int, str]:
         out = io.StringIO()
@@ -254,7 +259,7 @@ class BrowserSkillTest(HermeticTest):
         self.assertNotIn("tab i of w", browser.Chromium.FIND)
 
     def test_broken_text_and_a_broken_address_are_no_crash(self):
-        self.assertIn("no address", self.call("open", "http://[")[1])
+        self.assertIn("in two ways", self.call("open", "http://[")[1])
         self.mac.answers = ['{"value": "\\ud83d"}']
         out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
         with mock.patch.object(sys, "stdout", out), mock.patch.object(sys, "stdin", io.StringIO("return 1")):
@@ -269,6 +274,43 @@ class BrowserSkillTest(HermeticTest):
         for address in ("file:///etc/hosts", "javascript:alert(1)", "example.com", "chrome://settings"):
             self.assertEqual(self.call("open", address), (1, "browser: only http:// and https:// addresses are opened"))
         self.assertEqual(self.mac.scripts, [])
+
+    # Known sites
+
+    def test_a_new_site_is_opened_only_after_the_person_agreed_to_it(self):
+        status, said = self.call("open", "https://New.example:8443/x?q=1")
+        self.assertEqual((status, self.mac.scripts), (1, []))
+        self.assertIn("`browser.py allow new.example`", said)
+        self.assertEqual(self.call("allow", "New.example"), (0, "`open` opens new.example from now on"))
+        self.assertEqual(self.call("allow", "new.example")[0], 0)
+        self.assertEqual((browser.config_dir() / "browser-hosts").read_text(encoding="utf-8"), "a.example\nnew.example\n")
+        self.assertEqual(self.call("open", "https://New.example:8443/x?q=1")[0], 0)
+        for other in ("https://sub.new.example", "https://new.example.org", "https://xnew.example"):
+            self.assertIn("is a new site", self.call("open", other)[1], other)
+
+    def test_a_layer_names_sites_and_whole_domains(self):
+        self.configure("org.example.chromium", browser_hosts=[".Corp.example", "one.example"])
+        for host in ("corp.example", "wiki.corp.example", "a.b.corp.example", "one.example"):
+            self.assertEqual(self.call("open", f"https://{host}/")[0], 0, host)
+        for host in ("evilcorp.example", "corp.example.org", "two.one.example"):
+            self.assertIn("is a new site", self.call("open", f"https://{host}/")[1], host)
+
+    def test_an_address_that_can_be_read_in_two_ways_is_refused(self):
+        for address in ("https://evil.example\\@a.example/", "https://a.example@evil.example/", "https://a.example:x@evil.example/",
+                        "https://a.example\\.evil.example/", "https://a.example /", "https://evil.example\t@a.example", "https:///evil.example",
+                        "https://a.example/\nx", "https://a.example/\x00", "https://a.example%2eevil.example/", "https://a.example。evil.example/",
+                        "https://", "https://a.example:/x", "https://a.example/x y", "https://a.example/x\\y"):
+            status, said = self.call("open", address)
+            self.assertEqual((status, self.mac.scripts), (1, []), address)
+            self.assertIn("in two ways", said, address)
+        for address in ("https://a.example", "HTTPS://A.EXAMPLE/я?to=https://b.example/@x#y", "http://a.example:80?x"):
+            self.assertEqual(self.call("open", address)[0], 0, address)
+
+    def test_only_one_exact_site_is_allowed_at_a_time(self):
+        for host in ("", ".example", "*.example", "https://b.example", "b.example/x", "b.example c.example", "b.example\nc.example", "b.example\n"):
+            self.assertIn("name one site", self.call("allow", host)[1], host)
+        self.known()
+        self.assertIn("is a new site", self.call("open", "https://a.example")[1])
 
     # JavaScript
 
@@ -291,12 +333,12 @@ class BrowserSkillTest(HermeticTest):
         self.assertEqual(self.mac.scripts, [])
 
     def test_values_are_arguments_and_never_part_of_the_script(self):
-        hostile = 'https://a.example/" & (do shell script "id") & "'
+        hostile = 'https://a.example/"&(do_shell_script("id"))&"'
         self.call("open", hostile)
         self.mac.answers = ['{"value": 1}']
         self.call("js", "8", code='return "end tell"')
         for script, *arguments in self.mac.scripts:
-            self.assertNotIn("do shell script", script)
+            self.assertNotIn("do_shell_script", script)
             self.assertNotIn('return "end tell"', script)
         self.assertEqual(self.mac.scripts[0][1], hostile)
         self.assertEqual(self.call("text", '8" & x')[0], 1)
@@ -328,8 +370,16 @@ class BrowserSkillInstallTest(HermeticTest):
     def test_page_code_is_not_among_the_commands_allowed_without_a_question(self):
         text = (REPOSITORY / "layers" / "core" / "skills" / "browser" / "SKILL.md").read_text(encoding="utf-8")
         allowed = next(line for line in text.splitlines() if line.startswith("allowed-tools:"))
-        self.assertEqual([word for word in ("open", "text", "js", "tabs", "close") if f"browser.py {word} " in allowed],
+        self.assertEqual([word for word in ("open", "allow", "text", "js", "tabs", "close") if f"browser.py {word} " in allowed],
                          ["open", "text", "tabs", "close"])
+
+    def test_the_person_is_asked_about_a_new_site_in_every_mode(self):
+        core = json.loads((REPOSITORY / "layers" / "core" / "layer.json").read_text(encoding="utf-8"))
+        ask = core["settings"]["claude"]["permissions"]["ask"]
+        command = "python3 ~/.claude/skills/browser/browser.py {} a.example"
+        for tool in ("Bash", "PowerShell"):
+            self.assertTrue(any(fnmatch.fnmatchcase(f"{tool}({command.format('allow')})", rule) for rule in ask), tool)
+            self.assertFalse(any(fnmatch.fnmatchcase(f"{tool}({command.format('open')})", rule) for rule in ask), tool)
 
     @unittest.skipUnless(sys.platform == "darwin" and Path("/Applications/Safari.app").exists(), "needs Safari's dictionary")
     def test_safaris_scripts_compile(self):
