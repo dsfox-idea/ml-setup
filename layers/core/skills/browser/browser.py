@@ -293,8 +293,7 @@ class KnownHosts:
         if host not in self:
             try:
                 self.file.parent.mkdir(parents=True, exist_ok=True)
-                with self.file.open("a", encoding="utf-8") as file:
-                    file.write(f"{host}\n")
+                self.file.write_text("".join(f"{entry}\n" for entry in (*self._agreed(), host)), encoding="utf-8")
             except OSError as error:
                 raise BrowserError(f"{host} was not remembered: {error}") from None
         return f"`open` opens {host} from now on"

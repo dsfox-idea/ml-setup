@@ -288,6 +288,12 @@ class BrowserSkillTest(HermeticTest):
         for other in ("https://sub.new.example", "https://new.example.org", "https://xnew.example"):
             self.assertIn("is a new site", self.call("open", other)[1], other)
 
+    def test_a_list_the_person_edited_by_hand_stays_readable(self):
+        (browser.config_dir() / "browser-hosts").write_text("a.example\n\n.team.example", encoding="utf-8")
+        self.call("allow", "b.example")
+        for host in ("a.example", "b.example", "x.team.example"):
+            self.assertEqual(self.call("open", f"https://{host}")[0], 0, host)
+
     def test_a_layer_names_sites_and_whole_domains(self):
         self.configure("org.example.chromium", browser_hosts=[".Corp.example", "one.example"])
         for host in ("corp.example", "wiki.corp.example", "a.b.corp.example", "one.example"):
