@@ -978,8 +978,10 @@ class LostWorkTest(HermeticTest):
         self.git("config", "status.showUntrackedFiles", "no")
         (copy / "new").write_text("MINE")
         for command in (f"git worktree remove --force {copy.as_posix()}", "git worktree remove -f ../copy", "git worktree remove copy --force",
-                        'git worktree remove --force "$COPY"'):
+                        'git worktree remove --force "$COPY"', "git worktree list | xargs git worktree remove --force"):
             self.assertIn("PUB-2", self.refused(command), command)
+        (self.repo / "copy").mkdir()
+        self.assertIn("PUB-2", self.refused("git worktree remove --force copy"), "git takes the name for ../copy first")
         self.assertEqual(self.refused("git worktree remove ../copy"), "", "git refuses it by itself")
         self.assertEqual(self.refused("git worktree remove --force ../never-made"), "")
 
@@ -987,7 +989,9 @@ class LostWorkTest(HermeticTest):
         self.commit("topic", "one")
         for command in ("branch -D topic", "branch -d -f topic", "branch --delete --force topic", "branch -f topic main", "branch -M topic",
                         "branch -M main topic", "branch -C main topic", "checkout -B topic", "checkout -Btopic main", "switch -C topic", "switch --force-create=topic",
-                        "switch -C topic main", 'branch -D "$OLD"'):
+                        "switch -C topic main", 'branch -D "$OLD"', "switch main -C topic", "checkout main -B topic", "worktree add -B topic ../wt main",
+                        "branch -D @{-1}", "branch --list 'top*' | xargs git branch -D", "branch --list | xargs -I{} git branch -D {}",
+                        "--git-dir=.git branch -D topic", "fetch . && git switch -C topic main"):
             with self.subTest(command=command):
                 self.assertIn("PUB-2", self.refused(f"git {command}"))
         self.git("switch", "-q", "topic")
@@ -1003,11 +1007,35 @@ class LostWorkTest(HermeticTest):
         self.git("switch", "-q", "topic")
         for command in ("switch -C topic", "branch -M topic"):
             self.assertEqual(self.refused(f"git {command}"), "", command)
-        self.assertIn("PUB-2", self.refused("git switch -C topic main"))
-        self.assertIn("PUB-2", self.refused("git switch main; git switch -C topic"), "HEAD is another commit by then")
+        for command in ("git switch -C topic main", "git checkout -B topic -", "git switch main; git switch -C topic"):
+            self.assertIn("PUB-2", self.refused(command), command)
         self.git("switch", "-q", "--detach")
         self.git("commit", "-q", "--allow-empty", "-m", "ahead")
         self.assertEqual(self.refused("git branch -f topic HEAD"), "", "it moves forward")
+
+    def test_a_branch_named_in_another_case_is_the_same_one(self):
+        self.commit("topic", "one")
+        if (self.repo / ".git/refs/heads/TOPIC").exists():  # the disk ignores the case
+            self.assertIn("PUB-2", self.refused("git branch -D Topic"))
+
+    def test_commits_the_line_makes_are_not_taken_for_kept(self):
+        self.commit("topic", "one")
+        self.git("update-ref", "refs/remotes/origin/topic", "topic")
+        self.git("switch", "-q", "topic")
+        for command in ("git commit -qam wip && git switch -q main && git branch -D topic", "git branch -m topic old && git branch -D old",
+                        "git switch -c new; git commit -m x; git switch main; git branch -D new"):
+            self.assertIn("PUB-2", self.refused(command), command)
+        for command in ("git switch main && git pull && git branch -D topic", "git switch -C topic origin/topic && git commit -m x && git push",
+                        "git commit -m x && git branch -M topic && git push -u origin topic", "git fetch && git branch -D topic"):
+            self.assertEqual(self.refused(command), "", command)
+
+    def test_a_new_repository_gets_its_first_branch(self):
+        command = "git add . && git commit -m first && git branch -M main && git push -u origin topic"
+        self.repo = self.root / "new"
+        self.repo.mkdir()
+        self.assertEqual(self.refused(f"git init && {command}"), "")
+        self.git("init", "-q", "-b", "master")
+        self.assertEqual(self.refused(command), "")
 
     def test_a_branch_git_cannot_be_asked_about_stays(self):
         with mock.patch.object(review_gate.ProtectedBranches, "_git", return_value=None):
@@ -1034,6 +1062,12 @@ class LostWorkTest(HermeticTest):
         for push in ("git push origin --delete topic", "git push -d origin topic", "git push origin :topic", "git push origin :refs/heads/topic"):
             self.assertIn("PUB-2", self.refused(f"{push} && git branch -D topic"), push)
             self.assertIn("PUB-2", self.refused(f"git branch -D topic && {push}"), push)
+        for removal in ("git fetch -p", "git fetch --prune origin", "git pull --prune", "git remote prune origin", "git remote remove origin",
+                        "git remote update -p", "git branch -rd origin/topic", "git branch -r -D origin/topic"):
+            self.assertIn("PUB-2", self.refused(f"{removal} && git branch -D topic"), removal)
+        self.git("update-ref", "-d", "refs/remotes/origin/topic")
+        self.git("tag", "kept", "topic")
+        self.assertIn("PUB-2", self.refused("git branch -D topic; git tag -d kept"))
 
     def test_a_push_from_an_unknown_branch_is_judged_by_every_remote_it_may_take(self):
         self.commit("topic", "one")
