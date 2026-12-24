@@ -61,6 +61,18 @@ class Branches:
     def push_remote(self, directory: Path, branch: str | None) -> str:
         return "origin"
 
+    def push_remotes(self, directory: Path) -> set[str]:
+        return {"origin"}
+
+    def only_copy(self, directory: Path, name: str, gone: set[str]) -> bool:
+        return False
+
+    def holds(self, directory: Path, revision: str, branch: str) -> bool:
+        return False
+
+    def unsaved_changes(self, directory: Path, name: str) -> bool:
+        return False
+
     def current(self, directory: Path) -> str | None:
         return self.current_branch
 
@@ -240,14 +252,17 @@ class ReviewGateTest(HermeticTest):
     def test_history_rewrites_are_left_to_the_person(self):
         for command in ("git commit --amend --no-edit", "git -C sub reset --hard HEAD~1", "git checkout -- a.py",
                         "git push --force origin feature", "git push -f", "git push origin +feature",
-                        "git push --force-with-lease", "cd x && git checkout -- ."):
+                        "git push --force-with-lease", "cd x && git checkout -- .", "git push -fu origin feature",
+                        "git push -uf origin feature", "git push origin feature -qf", "git push --force-with-l origin x",
+                        "git commit --amen", "git reset --har", "git reset -q --hard"):
             with self.subTest(command=command):
                 reason = self.decide(command)["hookSpecificOutput"]["permissionDecisionReason"]
                 self.assertIn("PUB-2", reason)
                 self.assertNotIn("a.py", reason, "no command to copy: it would lose -C and the quoting")
         for command in ("git commit -m 'amend the docs'", "git reset HEAD a.py", "git checkout main", "git checkout -b x",
                         "git checkout main -- a.txt",
-                        "git push origin feature", "git revert HEAD"):
+                        "git push origin feature", "git revert HEAD", "git push -ofoo origin feature", "git push -u origin fix-f",
+                        "git push --follow-tags", "git reset --soft HEAD~1", "git commit --all -m x"):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command))
 
@@ -279,10 +294,14 @@ class ReviewGateTest(HermeticTest):
                         "git checkout -B x", "git switch -C y", "git checkout --orphan z", "git checkout --detach",
                         "git checkout --no-track -b w origin/w", "git switch --guess fix", "git switch --no-guess fix",
                         "git restore -q --staged a.py",
+                        "git switch -", "git checkout -", "git checkout -q -",
                         "git switch fix", "git switch -c y", "git stash", "git stash pop", "git stash list",
                         "git checkout main -- a.txt", "git checkout fix a.txt", "git checkout v1.2"):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command))
+
+    def test_the_previous_branch_is_no_way_to_its_files(self):
+        self.assertIn("PUB-2", self.decide("git checkout - -- a.py")["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_pushes_of_working_branches_views_and_mentions_pass_without_asking_anyone(self):
         def local_only(args, cwd, timeout=300, env=None):
@@ -858,6 +877,220 @@ class ProtectedBranchesTest(HermeticTest):
         self.assertEqual(self.decide("git push origin trunk", {"direct_push_repos": ["acme/legacy"]})["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertEqual(review_gate.repository_slug("https://github.com/o/r.git"), "o/r")
         self.assertEqual(review_gate.repository_slug("github-x:dsfox-idea/xray-gate-client.git"), "dsfox-idea/xray-gate-client")
+
+
+
+class LostWorkTest(HermeticTest):
+    """Commands that lose uncommitted changes or the only copy of commits (#402), each tried on a real repository: what
+    the gate refuses really loses the work, and what it lets through keeps it."""
+
+    real_programs = ("git",)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.repo = self.make("repo")
+
+    def git(self, *arguments: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
+        identity = ("-c", "user.name=T", "-c", "user.email=t@example.org", "-c", "protocol.file.allow=always")
+        return subprocess.run(["git", *identity, *arguments], cwd=cwd or self.repo, capture_output=True, text=True, timeout=30)
+
+    def make(self, name: str) -> Path:
+        repo = self.root / name
+        self.git("init", "-q", "-b", "main", str(repo), cwd=self.root)
+        for file in ("a", "b"):
+            (repo / file).write_text("base\n")
+        self.git("add", ".", cwd=repo)
+        self.git("commit", "-qm", "1", cwd=repo)
+        return repo
+
+    def refused(self, command: str) -> str:
+        payload = {"tool_name": "Bash", "cwd": str(self.repo), "tool_input": {"command": command}}
+        answer = review_gate.decide(payload, review_gate.ProtectedBranches(review_gate.HookConfig({}), Topics()))
+        return answer["hookSpecificOutput"]["permissionDecisionReason"] if answer else ""
+
+    def commit(self, branch: str, text: str) -> None:
+        """A branch off main with a commit of its own; main stays checked out."""
+        self.git("switch", "-q", "-c", branch, "main")
+        (self.repo / "c").write_text(text)
+        self.git("add", "c")
+        self.git("commit", "-qm", text)
+        self.git("switch", "-q", "main")
+
+    def test_forced_commands_that_overwrite_changes_are_refused(self):
+        for command, staged in (("rm -f a", False), ("rm -qrf a", True), ("rm --forc a", False), ("mv -f b a", False),
+                                ("checkout-index -f a", False), ("checkout-index -af", False),
+                                ("read-tree -u --reset HEAD", False), ("read-tree --reset -u HEAD", True), ("reset --merge", True)):
+            with self.subTest(command=command):
+                self.git("reset", "-q", "--hard")
+                (self.repo / "a").write_text("MINE\n")
+                if staged:
+                    self.git("add", "a")
+                self.assertIn("PUB-2", self.refused(f"git {command}"))
+                self.assertEqual(self.git(*command.split()).returncode, 0)
+                kept = [path for path in (self.repo / "a", self.repo / "b") if path.exists() and "MINE" in path.read_text()]
+                self.assertEqual(kept, [], "refused, and yet it keeps the change")
+
+    def test_the_same_commands_without_the_loss_pass(self):
+        for command in ("rm a", "rm --cached a", "rm -nf a", "mv a c", "checkout-index a", "checkout-index --prefix=out/ a",
+                        "read-tree --reset HEAD", "read-tree HEAD", "reset", "reset --keep HEAD"):
+            with self.subTest(command=command):
+                self.git("reset", "-q", "--hard")
+                self.git("clean", "-fdq")
+                (self.repo / "a").write_text("MINE\n")
+                self.assertEqual(self.refused(f"git {command}"), "")
+                self.git(*command.split())
+                self.assertTrue(any("MINE" in path.read_text() for path in self.repo.iterdir() if path.is_file()), "it was let through and lost the change")
+
+    def test_a_forced_command_that_looks_harmless_loses_them_too(self):
+        (self.repo / "a").write_text("MINE\n")
+        self.git("add", "a")
+        (self.repo / "a").write_text("other\n")
+        self.assertNotEqual(self.git("rm", "--cached", "a").returncode, 0, "git itself keeps what is only staged")
+        self.assertIn("PUB-2", self.refused("git rm -f --cached a"))
+        self.assertIn("PUB-2", self.refused("git checkout-index -f --prefix=./ a"))
+
+    def test_an_aborted_merge_passes_and_keeps_earlier_changes(self):
+        self.commit("topic", "one")
+        (self.repo / "c").write_text("two")
+        self.git("add", "c")
+        self.git("commit", "-qm", "two")
+        (self.repo / "a").write_text("MINE\n")
+        for operation in ("merge", "cherry-pick"):
+            self.assertNotEqual(self.git(operation, "topic").returncode, 0)
+            self.assertEqual(self.refused(f"git {operation} --abort"), "")
+            self.assertEqual(self.git(operation, "--abort").returncode, 0)
+            self.assertEqual((self.repo / "a").read_text(), "MINE\n")
+        self.assertEqual(self.refused("git rebase --abort"), "")
+
+    def test_a_submodule_with_changes_is_not_forced(self):
+        self.git("submodule", "add", "-q", str(self.make("library")), "sub")
+        for command in ("submodule update --force", "submodule update --init -f", "submodule deinit -f sub"):
+            self.assertIn("PUB-2", self.refused(f"git {command}"), command)
+        for command in ("submodule update --init", "submodule status", "submodule add -f x y"):
+            self.assertEqual(self.refused(f"git {command}"), "", command)
+
+    def test_a_worktree_is_removed_by_force_only_without_changes(self):
+        copy = self.root / "copy"
+        self.git("worktree", "add", "-q", "-b", "side", str(copy))
+        self.assertEqual(self.refused("git worktree remove --force ../copy"), "")
+        self.git("config", "status.showUntrackedFiles", "no")
+        (copy / "new").write_text("MINE")
+        for command in (f"git worktree remove --force {copy.as_posix()}", "git worktree remove -f ../copy", "git worktree remove copy --force",
+                        'git worktree remove --force "$COPY"', "git worktree list | xargs git worktree remove --force"):
+            self.assertIn("PUB-2", self.refused(command), command)
+        (self.repo / "copy").mkdir()
+        self.assertIn("PUB-2", self.refused("git worktree remove --force copy"), "git takes the name for ../copy first")
+        self.assertEqual(self.refused("git worktree remove ../copy"), "", "git refuses it by itself")
+        self.assertEqual(self.refused("git worktree remove --force ../never-made"), "")
+
+    def test_a_branch_that_holds_the_only_copy_of_commits_stays(self):
+        self.commit("topic", "one")
+        for command in ("branch -D topic", "branch -d -f topic", "branch --delete --force topic", "branch -f topic main", "branch -M topic",
+                        "branch -M main topic", "branch -C main topic", "checkout -B topic", "checkout -Btopic main", "switch -C topic", "switch --force-create=topic",
+                        "switch -C topic main", 'branch -D "$OLD"', "switch main -C topic", "checkout main -B topic", "worktree add -B topic ../wt main",
+                        "branch -D @{-1}", "branch --list 'top*' | xargs git branch -D", "branch --list | xargs -I{} git branch -D {}",
+                        "branch -D top{ic,x}", "worktree add -fB topic ../wt main", "switch -C ''", "branch -f '' main",
+                        "--git-dir=.git branch -D topic", "fetch . && git switch -C topic main"):
+            with self.subTest(command=command):
+                self.assertIn("PUB-2", self.refused(f"git {command}"))
+        self.git("switch", "-q", "topic")
+        (self.repo / "a").write_text("MINE\n")
+        self.git("stash")
+        self.git("switch", "-q", "main")
+        self.assertIn("topic", self.refused("git branch -D topic"), "a stash made on it keeps nothing once popped")
+        for command in ("branch -d topic", "branch -m topic other", "branch -D missing", "branch topic2 topic", "branch -r -D origin/topic",
+                        "switch -c other", "checkout -B other", "branch -M main", "branch -v"):
+            with self.subTest(command=command):
+                self.assertEqual(self.refused(f"git {command}"), "")
+        self.assertEqual(self.refused("git switch -C topic topic"), "", "it stays where it is")
+        self.git("switch", "-q", "topic")
+        for command in ("switch -C topic", "branch -M topic"):
+            self.assertEqual(self.refused(f"git {command}"), "", command)
+        for command in ("git switch -C topic main", "git checkout -B topic -", "git switch main; git switch -C topic"):
+            self.assertIn("PUB-2", self.refused(command), command)
+        self.git("switch", "-q", "--detach")
+        self.git("commit", "-q", "--allow-empty", "-m", "ahead")
+        self.assertEqual(self.refused("git branch -f topic HEAD"), "", "it moves forward")
+
+    def test_a_branch_named_in_another_case_is_the_same_one(self):
+        self.commit("topic", "one")
+        if (self.repo / ".git/refs/heads/TOPIC").exists():  # the disk ignores the case
+            self.assertIn("PUB-2", self.refused("git branch -D Topic"))
+
+    def test_commits_the_line_makes_are_not_taken_for_kept(self):
+        self.commit("topic", "one")
+        self.git("update-ref", "refs/remotes/origin/topic", "topic")
+        self.git("switch", "-q", "topic")
+        for command in ("git commit -qam wip && git switch -q main && git branch -D topic", "git branch -m topic old && git branch -D old",
+                        "git switch -c new; git commit -m x; git switch main; git branch -D new"):
+            self.assertIn("PUB-2", self.refused(command), command)
+        for command in ("git switch main && git pull && git branch -D topic", "git switch -C topic origin/topic && git commit -m x && git push",
+                        "git commit -m x && git branch -M topic && git push -u origin topic", "git fetch && git branch -D topic"):
+            self.assertEqual(self.refused(command), "", command)
+
+    def test_a_new_repository_gets_its_first_branch(self):
+        command = "git add . && git commit -m first && git branch -M main && git push -u origin topic"
+        self.repo = self.root / "new"
+        self.repo.mkdir()
+        self.assertEqual(self.refused(f"git init && {command}"), "")
+        self.git("init", "-q", "-b", "master")
+        self.assertEqual(self.refused(command), "")
+
+    def test_a_branch_git_cannot_be_asked_about_stays(self):
+        with mock.patch.object(review_gate.ProtectedBranches, "_git", return_value=None):
+            self.assertIn("PUB-2", self.refused("git branch -D topic"))
+
+    def test_a_branch_whose_commits_are_kept_elsewhere_goes(self):
+        self.commit("topic", "one")
+        self.git("branch", "copy", "topic")
+        self.assertEqual(self.refused("git branch -D topic"), "")
+        for command in ("git branch -D topic copy", "git branch -D topic; git branch -D copy", "git branch -f topic main; git branch -D copy",
+                        "git branch -f copy main; git branch -f topic copy"):
+            self.assertIn("PUB-2", self.refused(command), "both copies go")
+        self.git("branch", "-D", "copy")
+        self.git("tag", "kept", "topic")
+        self.assertEqual(self.refused("git branch -D topic"), "")
+        self.git("tag", "-d", "kept")
+        self.git("merge", "-q", "topic")
+        self.assertEqual(self.refused("git branch -D topic"), "")
+
+    def test_a_branch_on_the_server_goes_unless_the_line_deletes_it_there_too(self):
+        self.commit("topic", "one")
+        self.git("update-ref", "refs/remotes/origin/topic", "topic")
+        self.assertEqual(self.refused("git branch -D topic"), "")
+        for push in ("git push origin --delete topic", "git push -d origin topic", "git push origin :topic", "git push origin :refs/heads/topic"):
+            self.assertIn("PUB-2", self.refused(f"{push} && git branch -D topic"), push)
+            self.assertIn("PUB-2", self.refused(f"git branch -D topic && {push}"), push)
+        for removal in ("git fetch -p", "git fetch --prune origin", "git pull --prune", "git remote prune origin", "git remote remove origin",
+                        "git remote update -p", "git branch -rd origin/topic", "git branch -r -D origin/topic"):
+            self.assertIn("PUB-2", self.refused(f"{removal} && git branch -D topic"), removal)
+        self.git("update-ref", "-d", "refs/remotes/origin/topic")
+        self.git("tag", "kept", "topic")
+        self.assertIn("PUB-2", self.refused("git branch -D topic; git tag -d kept"))
+
+    def test_a_push_from_an_unknown_branch_is_judged_by_every_remote_it_may_take(self):
+        self.commit("topic", "one")
+        for remote in ("origin", "own"):
+            self.git("remote", "add", remote, f"git@github.com:o/{remote}.git")
+        for key, value in (("remote.pushDefault", "own"), ("push.default", "upstream")):
+            self.git("config", key, value)
+        config = review_gate.HookConfig({"direct_push_repos": ["o/own"]})
+
+        def refused(command: str) -> bool:
+            payload = {"tool_name": "Bash", "cwd": str(self.repo), "tool_input": {"command": command}}
+            return review_gate.decide(payload, review_gate.ProtectedBranches(config, Topics())) is not None
+        lines = ("git switch -c topic; git push", "git switch -; git push", "git checkout - && git push")
+        for command in lines:
+            self.assertFalse(refused(command), f"every branch goes to the exempt repository: {command}")
+        for branch in ("main", "topic"):
+            self.git("config", f"branch.{branch}.pushRemote", "origin")
+            self.git("config", f"branch.{branch}.merge", "refs/heads/main")
+        for command in lines:
+            self.assertTrue(refused(command), command)
+        self.git("switch", "-q", "topic")
+        self.assertTrue(refused("git switch -c main; git push"))
 
 
 if __name__ == "__main__":

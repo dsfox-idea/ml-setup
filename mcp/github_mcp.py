@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 
-EXCLUDED_TOOLS = "push_files,create_or_update_file,delete_file,merge_pull_request"
+EXCLUDED_TOOLS = "push_files,create_or_update_file,delete_file,delete_repository,merge_pull_request"
 
 
 def main() -> int:
