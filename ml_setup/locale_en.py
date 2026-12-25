@@ -291,13 +291,37 @@ ENGLISH = {
         "the checksum of {asset} did not match the published one; the file is not installed",
     "вход в {agent} не выполнен: {error}": "sign-in to {agent} failed: {error}",
     "в пакете Claude из npm-реестра нет {name}": "the Claude package from the npm registry has no {name}",
-    "нужен Node.js {shown}+: поставь его сам и запусти setup еще раз": "Node.js {shown}+ is needed: install it yourself and run setup again",
+    "нет сборки Node.js для {machine}": "there is no Node.js build for {machine}",
+    "контрольная сумма Node.js не совпала с опубликованной; Node.js не установлен":
+        "the checksum of Node.js does not match the published one; Node.js is not installed",
+    "Node.js не установлен: {error}": "Node.js is not installed: {error}",
+    "Песочница для команд агентов не работает, не поставлены {tools}: {error}":
+        "The agents' command sandbox does not work, {tools} not installed: {error}",
+    "Песочница для команд агентов не запускается, система запрещает bubblewrap: {error}. Что сделать: {help}":
+        "The agents' command sandbox does not start, the system forbids bubblewrap: {error}. What to do: {help}",
+    "нужны права администратора, а sudo нет. Попроси администратора выполнить: {command} - и запусти setup еще раз":
+        "administrator rights are needed and there is no sudo. Ask the administrator to run: {command} - and run setup again",
+    "Команды в новом терминале": "Commands in a new terminal",
+    "не удалось спросить оболочку {shell}, профиль не тронут": "could not ask the shell {shell}, its profile is untouched",
+    "новый терминал находит все": "a new terminal finds everything",
+    "профиль не тронут": "the profile is untouched",
+    "реестр не тронут": "the registry is untouched",
+    "блок ml-setup из этого файла удален, сетап его не возвращает":
+        "the ml-setup block was deleted from this file, the setup does not put it back",
+    "блок ml-setup в этом файле есть, но не действует": "the ml-setup block is in this file but has no effect",
+    "PATH для новых терминалов: {path}": "PATH for new terminals: {path}",
+    "блок PATH убран из {path}": "PATH block removed from {path}",
+    "Блок ml-setup не убран из {path}: {error}. Удали его сам": "The ml-setup block was not removed from {path}: {error}. Delete it yourself",
+    "Новый терминал не найдет {programs} ({path}: {reason}). Добавь в профиль оболочки сам: {line}":
+        "A new terminal will not find {programs} ({path}: {reason}). Add to the shell profile yourself: {line}",
+    "Новый терминал не найдет программы из {folders}. Добавь папку в PATH командой PowerShell: {line}":
+        "A new terminal will not find the programs in {folders}. Add the folder to PATH with this PowerShell command: {line}",
     "Официальный установщик Claude не сработал, ставлю Claude из npm-реестра…":
         "The official Claude installer did not work, installing Claude from the npm registry…",
     "Официальный установщик Codex не сработал, ставлю Codex через {manager}…":
         "The official Codex installer did not work, installing Codex with {manager}…",
-    "не умею ставить {tool} на этом Linux без apt-get: поставь его сам и запусти setup еще раз":
-        "cannot install {tool} on this Linux without apt-get: install it yourself and run setup again",
+    "не умею ставить {tool} на этом Linux: нет ни одного из {managers}. Поставь его сам и запусти setup еще раз":
+        "cannot install {tool} on this Linux: it has none of {managers}. Install it yourself and run setup again",
     "в {asset} нет {name}": "{asset} has no {name}",
     "Claude не установлен: официальный установщик ({official}) и npm-реестр ({error}) недоступны":
         "Claude not installed: neither the official installer ({official}) nor the npm registry ({error}) is available",

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import os
 import subprocess
 import sys
+import tarfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -12,11 +15,13 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
 from ml_setup.detect import AgentLogin, Environment  # noqa: E402
+from ml_setup.ledger import Journal, Ledger  # noqa: E402
+from ml_setup.linux_packages import LinuxPackages  # noqa: E402
 from ml_setup.oslayout import OsLayout  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
 from ml_setup.runner import CommandError, CommandRunner  # noqa: E402
-from ml_setup.toolchain import Toolchain, ToolchainError  # noqa: E402
+from ml_setup.toolchain import SANDBOX_HELP, NodeFromOfficial, Toolchain, ToolchainError  # noqa: E402
 from ml_setup.wizard import Wizard  # noqa: E402
 from test_support import HermeticTest  # noqa: E402
 
@@ -79,7 +84,7 @@ class Programs(CommandRunner):
     def which(self, name: str) -> str | None:
         return f"/usr/bin/{name}" if name in self.tools else None
 
-    def probe(self, argv, timeout=30):
+    def probe(self, argv, timeout=30, **_options):
         if argv[1:] == ["--version"]:
             return subprocess.CompletedProcess(argv, 0, "v22.12.0\n", "")
         return subprocess.CompletedProcess(argv, 0, "", "")
@@ -91,7 +96,8 @@ class Programs(CommandRunner):
             if word in command:
                 raise CommandError(f"{command}: 403", command, "403")
         for tool, marks in {"codex": ("codex/install.sh", "@openai/codex", "--cask codex"), "claude": ("claude.ai/install.sh",),
-                            "git": ("-y git", "install git"), "curl": ("-y curl",), "node": ("-y nodejs",),
+                            "git": ("-y git", "install git"), "curl": ("-y curl",), "node": ("-y nodejs", "add nodejs"),
+                            "bash": ("-y bash", "add bash"), "bwrap": ("bubblewrap",), "socat": ("socat",),
                             "brew": ("Homebrew/install",)}.items():
             if any(mark in command for mark in marks):
                 self.tools.add(tool)
@@ -112,7 +118,7 @@ class InstallationTest(HermeticTest):
     def test_codex_comes_from_its_own_installer_without_homebrew_or_npm(self):
         for system in ("darwin", "linux"):
             with self.subTest(system=system):
-                commands = self.ensure("codex", system, Programs({"curl", "apt-get"}))
+                commands = self.ensure("codex", system, Programs({"bash", "curl", "apt-get"}))
                 self.assertEqual(len(commands), 1, commands)
                 self.assertIn("https://chatgpt.com/codex/install.sh", commands[0])
                 self.assertIn("CODEX_NON_INTERACTIVE=1", commands[0])
@@ -120,7 +126,7 @@ class InstallationTest(HermeticTest):
     def test_where_that_installer_is_blocked_the_package_manager_brings_codex(self):
         blocked = ("chatgpt.com",)
         self.assertIn("brew install --cask codex", self.ensure("codex", "darwin", Programs({"curl"}, blocked))[-1])
-        self.assertIn("@openai/codex", self.ensure("codex", "linux", Programs({"curl", "node"}, blocked))[-1])
+        self.assertIn("@openai/codex", self.ensure("codex", "linux", Programs({"bash", "curl", "node"}, blocked))[-1])
         self.assertIn("npm", "\n".join(self.prompter.shown))
 
     def test_an_installed_codex_stays_as_it_is(self):
@@ -129,10 +135,10 @@ class InstallationTest(HermeticTest):
     def test_a_linux_without_curl_gets_it_before_the_first_download(self):
         for tool in ("claude", "codex"):
             with self.subTest(tool=tool):
-                commands = self.ensure(tool, "linux", Programs({"apt-get"}))
+                commands = self.ensure(tool, "linux", Programs({"bash", "apt-get", "sudo"}))
                 self.assertIn("curl ca-certificates", commands[1])
                 self.assertIn("install.sh", commands[2])
-        commands = self.ensure("codex", "linux", Programs({"curl"}))
+        commands = self.ensure("codex", "linux", Programs({"bash", "curl"}))
         self.assertEqual(len(commands), 1, "curl is there: nothing asks for a password")
 
     def test_without_curl_and_apt_claude_still_comes_from_the_npm_registry(self):
@@ -145,13 +151,141 @@ class InstallationTest(HermeticTest):
             toolchain.ensure("git")
 
 
+class LinuxTest(HermeticTest):
+    """Every distribution of the table, with root, with sudo and with neither."""
+
+    def toolchain(self, *tools: str, broken: tuple[str, ...] = (), root: bool = False) -> Toolchain:
+        self.runner = Programs(set(tools), broken)
+        environment = Environment(OsLayout(self.test_home, "linux"))
+        environment.refresh(self.runner)
+        patcher = mock.patch.object(LinuxPackages, "is_root", staticmethod(lambda: root))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        toolchain = Toolchain(environment, self.runner, Questions())
+        toolchain.refresh_path = lambda: None
+        toolchain.node_official.install = lambda journal: self.runner.tools.add("node")
+        return toolchain
+
+    def test_each_distribution_installs_with_its_own_package_manager(self):
+        for manager, git, gh, refreshes in (
+                ("apt-get", "apt-get install -y git", "apt-get install -y gh", True),
+                ("dnf", "dnf install -y git", "dnf install -y gh", False),
+                ("pacman", "pacman -S --needed --noconfirm git", "pacman -S --needed --noconfirm github-cli", True),
+                ("zypper", "zypper --non-interactive install git", "zypper --non-interactive install gh", False),
+                ("apk", "apk add git", "apk add github-cli", True)):
+            for root in (True, False):
+                with self.subTest(manager=manager, root=root), mock.patch("pathlib.Path.glob", return_value=iter(())):
+                    toolchain = self.toolchain(manager, *([] if root else ["sudo"]), root=root)
+                    toolchain.packages.install("git")
+                    toolchain.packages.install("gh")
+                    commands = self.runner.commands
+                    self.assertEqual(all(command.startswith("sudo ") for command in commands), not root, commands)
+                    plain = [command.removeprefix("sudo ") for command in commands]
+                    self.assertEqual(plain[-2:], [git, gh])
+                    self.assertEqual(len(plain), 3 if refreshes else 2, "the lists are fetched once")
+
+    def test_an_arch_with_package_lists_is_not_upgraded_in_part(self):
+        with mock.patch("pathlib.Path.glob", return_value=iter([Path("core.db")])):
+            self.toolchain("pacman", root=True).packages.install("git")
+        self.assertEqual(self.runner.commands, ["pacman -S --needed --noconfirm git"])
+
+    def test_without_root_and_sudo_the_error_names_the_command(self):
+        with self.assertRaisesRegex(ToolchainError, "Попроси администратора выполнить: dnf install -y git "):
+            self.toolchain("dnf").ensure("git")
+        self.assertEqual(self.runner.commands, [])
+
+    def test_an_unknown_distribution_says_what_it_looked_for(self):
+        with self.assertRaisesRegex(ToolchainError, "apt-get, dnf, pacman, zypper, apk"):
+            self.toolchain("emerge", root=True).ensure("git")
+
+    def test_node_comes_from_where_the_machine_allows(self):
+        for tools, root, broken, commands in (
+                ({"dnf"}, True, (), 0), ({"pacman", "sudo"}, False, (), 0), ({"apt-get", "bash", "curl"}, False, (), 0),
+                ({"apk"}, True, (), 2), ({"apt-get", "bash", "curl", "sudo"}, False, (), 2),
+                ({"apt-get", "bash", "curl"}, True, ("nodesource",), 1)):
+            with self.subTest(tools=tools, root=root, broken=broken):
+                self.assertIsNone(self.toolchain(*tools, broken=broken, root=root).ensure_node())
+                self.assertEqual(len(self.runner.commands), commands, self.runner.commands)
+
+    def test_nodesource_runs_without_sudo_for_root(self):
+        self.toolchain("apt-get", "bash", "curl", root=True).ensure_node()
+        self.assertNotIn("sudo", " ".join(self.runner.commands))
+        self.toolchain("apt-get", "bash", "curl", "sudo").ensure_node()
+        self.assertIn("| sudo -E bash -", self.runner.commands[0])
+
+    def test_alpine_gets_bash_before_the_installer_of_claude(self):
+        self.toolchain("apk", "curl", root=True).ensure("claude")
+        self.assertIn("apk add bash", self.runner.commands)
+        self.assertIn("claude.ai/install.sh", self.runner.commands[-1])
+
+    def test_the_sandbox_programs_are_installed_together(self):
+        self.assertIsNone(self.toolchain("dnf", root=True).ensure_sandbox())
+        self.assertEqual(self.runner.commands, ["dnf install -y bubblewrap socat"])
+        self.assertIsNone(self.toolchain("dnf", "bwrap", "socat").ensure_sandbox())
+        self.assertEqual(self.runner.commands, [])
+
+    def test_without_the_sandbox_the_setup_goes_on_with_a_warning(self):
+        self.assertIn("dnf install -y bubblewrap socat", self.toolchain("dnf").ensure_sandbox())
+        self.assertIn("403", self.toolchain("dnf", root=True, broken=("socat",)).ensure_sandbox())
+        toolchain = self.toolchain("bwrap", "socat")
+        self.runner.probe = lambda argv, **_options: subprocess.CompletedProcess(argv, 1, "", "bwrap: setting up uid map: Permission denied\n")
+        warning = toolchain.ensure_sandbox()
+        self.assertIn("setting up uid map: Permission denied", warning)
+        self.assertIn(SANDBOX_HELP, warning)
+
+
+class OfficialNodeTest(HermeticTest):
+    NAME = "node-v22.99.0-linux-x64"
+
+    def node(self, content: bytes = b"node", checksum: str | None = None) -> NodeFromOfficial:
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w:gz") as packed:
+            for name in NodeFromOfficial.PROGRAMS:
+                member = tarfile.TarInfo(f"{self.NAME}/bin/{name}")
+                member.size, member.mode = len(content), 0o755
+                packed.addfile(member, io.BytesIO(content))
+        checksum = checksum or hashlib.sha256(archive.getvalue()).hexdigest()
+        listing = f"{'0' * 64}  {self.NAME}.tar.xz\n{checksum}  {self.NAME}.tar.gz\n".encode()
+        served = {"SHASUMS256.txt": listing, f"{self.NAME}.tar.gz": archive.getvalue()}
+        patcher = mock.patch("platform.machine", return_value="x86_64")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return NodeFromOfficial(OsLayout(self.test_home, "linux"), lambda url, timeout: io.BytesIO(served[url.rpartition("/")[2]]))
+
+    def journal(self) -> Journal:
+        return Journal(Ledger(), self.test_home / "config", dry_run=False)
+
+    def test_the_checked_build_is_linked_and_on_record(self):
+        journal, bin_dir = self.journal(), self.test_home / ".local" / "bin"
+        self.node().install(journal)
+        self.assertEqual((bin_dir / "node").read_bytes(), b"node")
+        self.assertEqual(len(Ledger.load(self.test_home / "config").created_paths), 4)
+        self.node(b"newer").install(journal)
+        self.assertEqual((bin_dir / "npx").read_bytes(), b"newer")
+        self.assertEqual([path.name for path in (self.test_home / ".local" / "share" / "ml-setup").iterdir()], ["node"])
+
+    def test_a_wrong_checksum_installs_nothing(self):
+        with self.assertRaisesRegex(ToolchainError, "контрольная сумма"):
+            self.node(checksum="1" * 64).install(self.journal())
+        self.assertFalse(os.path.lexists(self.test_home / ".local" / "bin" / "node"))
+
+    def test_a_file_of_the_persons_is_neither_replaced_nor_recorded(self):
+        npm = self.test_home / ".local" / "bin" / "npm"
+        npm.parent.mkdir(parents=True)
+        npm.write_text("mine")
+        journal = self.journal()
+        self.node().install(journal)
+        self.assertEqual(npm.read_text(), "mine")
+        self.assertNotIn(str(npm), journal.ledger.created_paths)
+
+
 class MacGitTest(HermeticTest):
     def tools(self, git: str, selected: int, system: str = "darwin") -> dict[str, str]:
         runner = Programs(set())
         runner.which = lambda name: git if name == "git" else None
         self.probed = []
 
-        def probe(argv, timeout=30):
+        def probe(argv, timeout=30, **_options):
             self.probed.append(argv)
             return subprocess.CompletedProcess(argv, selected if argv[0] == "xcode-select" else 0, "", "")
 

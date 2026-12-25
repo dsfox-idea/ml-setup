@@ -24,6 +24,7 @@ from .profile import MODES, Profile
 from .prompter import Prompter
 from .runner import DOWNLOAD, CommandError, CommandRunner
 from .settings import HookEntry, HookTable, JsonDocument, SettingKeys, runs_script
+from .shell_path import ShellPath
 from .skill_listing import SkillListing
 from .skills import ExternalSkills
 from .statem import PYTHON_VERSION, StatemInstaller
@@ -96,6 +97,7 @@ STEP_TITLES = {
     "statem": "StateM",
     "mcp": "MCP-серверы",
     "plugins": "Плагины Claude",
+    "shell_path": "Команды в новом терминале",
     "layer_commands": "Команды слоев",
     "logins": "Входы",
     "github_mcp": "GitHub MCP",
@@ -108,6 +110,7 @@ class Installer:
         self.toolchain = Toolchain(environment, runner, prompter)
         self.backups = Backups(self.layout.config_dir / "backups", dry_run=runner.dry_run)
         self.journal = Journal(ledger, self.layout.config_dir, runner.dry_run)
+        self.toolchain.journal = self.journal
         self.writer = FileWriter(ledger, prompter, self.backups, self.layout.home, runner.dry_run, self.journal)
         self.question = ReplaceQuestion(prompter)
         self.changes: list[str] = []
@@ -182,6 +185,7 @@ class Installer:
             self._step("mcp", lambda: self._step_mcp(profile), kind="mcp"),
             self._step("plugins", lambda: self._step_plugins(profile), optional=profile.uses("claude"),
                        kind="plugins"),
+            self._step("shell_path", lambda: self._step_shell_path(profile)),
             *([self._step("layer_commands", lambda: self._step_layer_commands(profile, stack), optional=True,
                           hint=tr("запусти setup снова: команды слоя повторяются при каждой установке"))]
               if stack.commands(profile.agents) else []),
@@ -250,6 +254,9 @@ class Installer:
                 self.warnings.append(node_warning)
             for agent in profile.agents:
                 self.toolchain.ensure(agent)
+            sandbox = self.toolchain.ensure_sandbox() if self.layout.is_linux else None
+            if sandbox and sandbox not in self.warnings:
+                self.warnings.append(sandbox)
             if not self.environment.has("uv"):
                 raise ToolchainError(tr("uv не найден: запускай визард через setup.sh / setup.ps1, они его ставят"))
 
@@ -392,6 +399,15 @@ class Installer:
             self.changes += plugins.changes
             self.warnings += [warning for warning in plugins.warnings if warning not in self.warnings]
         return self._result(self._progress(), tr("уже стоят"))
+
+    def _step_shell_path(self, profile: Profile) -> StepResult:
+        shell = ShellPath(self.environment, self.runner, self.ledger, self.journal)
+        try:
+            unchanged = shell.apply(["git", "node", "npx", "uv", *profile.agents, *(["gh"] if profile.github_mcp else [])])
+        finally:
+            self.changes += shell.changes
+            self.warnings += [warning for warning in shell.warnings if warning not in self.warnings]
+        return self._result(self._progress(), unchanged)
 
     def _step_layer_commands(self, profile: Profile, stack: LayerStack) -> StepResult:
         """Each layer's commands in order; all run even when one fails, and the failures fail the step."""
@@ -899,7 +915,7 @@ class Installer:
     # ---- uninstall -----------------------------------------------------------------------------------------------
 
     def uninstall(self) -> None:
-        written = {*self.ledger.files, *self.ledger.pending, *self.ledger.blocks,
+        written = {*self.ledger.files, *self.ledger.shell_profiles, *self.ledger.pending, *self.ledger.blocks,
                    *(state.get("backup") or "" for state in self.ledger.blocks.values()),
                    str(self.layout.claude_dir / "settings.json"), str(self.layout.codex_dir / "hooks.json"),
                    str(self.layout.codex_dir / "config.toml")} - {""}
@@ -934,6 +950,10 @@ class Installer:
             self._take_block(Path(name), Change(ChangeKind.REMOVED, tr("правила сетапа убраны из {name}", name=name)))
         self.writer.remove_unowned(set())
         self.changes += self.writer.changes
+        shell = ShellPath(self.environment, self.runner, self.ledger, self.journal)
+        shell.remove()
+        self.changes += shell.changes
+        self.warnings += shell.warnings
         for name in reversed(self.ledger.created_paths):
             path = Path(name)
             self.changes.append(Change(ChangeKind.REMOVED, tr("удалено созданное сетапом: {path}", path=path)))

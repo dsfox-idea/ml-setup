@@ -68,7 +68,12 @@ class FakeRunner(CommandRunner):
         urls = {name: table["url"] for name, table in tomllib.loads(text).get("mcp_servers", {}).items() if "url" in table}
         return {**self.codex_commands, **urls}
 
-    def probe(self, argv, timeout=30):
+    def probe(self, argv, timeout=30, shell_env=None):
+        if shell_env is not None:  # a new terminal: it finds nothing until its profile has the setup's block
+            profile = self.home / ".profile"
+            found = profile.is_file() and "# <<< ml-setup <<<" in profile.read_text(encoding="utf-8")
+            has = "".join(f"ml-setup:has:{name}\n" for name in re.findall(r"command -v (\S+)", argv[-1])) if found else ""
+            return mock.Mock(returncode=0, stdout=f"{has}ml-setup:folder:\n", stderr="")
         if argv[1:] == ["--version"] and Path(argv[0]).name == "node":
             return mock.Mock(returncode=0, stdout="v22.12.0\n", stderr="")
         if argv[1:4] == ["plugin", "marketplace", "list"]:
@@ -174,7 +179,8 @@ class InstallerBase(HermeticTest):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.home = Path(directory.name).resolve()
-        patcher = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / ".config"), "CODEX_HOME": str(self.home / ".codex")})
+        patcher = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.home / ".config"), "CODEX_HOME": str(self.home / ".codex"),
+                                                "SHELL": "/bin/sh"})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.layout = OsLayout(self.home, "linux")
@@ -186,7 +192,7 @@ class InstallerBase(HermeticTest):
 
     def environment(self) -> Environment:
         environment = Environment(self.layout)
-        environment.tools = {name: f"/usr/bin/{name}" for name in ("git", "node", "uv", "claude", "codex", "gh")}
+        environment.tools = {name: f"/usr/bin/{name}" for name in ("git", "node", "uv", "claude", "codex", "gh", "bwrap", "socat")}
         environment.claude = environment.codex = AgentLogin(True, True)
         environment.gh_logged_in = True
         environment.refresh = lambda runner: None
@@ -585,7 +591,7 @@ class DroppedServersTest(InstallerBase):
         for name, answer in (("no answer", None), ("an error", mock.Mock(returncode=1, stdout="", stderr="busy")),
                              ("not JSON", mock.Mock(returncode=0, stdout="busy", stderr=""))):
             with self.subTest(name):
-                self.runner.probe = lambda argv, timeout=30, answer=answer: (
+                self.runner.probe = lambda argv, timeout=30, answer=answer, **_options: (
                     answer if argv[1:4] == ["mcp", "list", "--json"] else listing(argv, timeout))
                 installer = self.install(profile)
                 self.assertLessEqual(set(self.DROPPED), set(self.ledger.mcp["codex"]))
@@ -654,7 +660,7 @@ class DroppedServersTest(InstallerBase):
             with self.subTest(name):
                 self.install(both)
                 if name == "no list":
-                    self.runner.probe = lambda argv, timeout=30: None if argv[1:3] == ["mcp", "list"] else listing(argv, timeout)
+                    self.runner.probe = lambda argv, timeout=30, **_options: None if argv[1:3] == ["mcp", "list"] else listing(argv, timeout)
                 else:
                     self.runner.fail_on = ("mcp", "remove", "playwright")
                 installer = self.install(claude)
@@ -1273,7 +1279,7 @@ class PartialRunTest(InstallerBase):
         python.write_text("")
         original = self.runner.probe
 
-        def probe(argv, timeout=30):
+        def probe(argv, timeout=30, **_options):
             if argv[-2:] == ["rev-parse", "HEAD"]:
                 return mock.Mock(returncode=0, stdout=PINNED_COMMIT + "\n", stderr="")
             if argv[1:] == ["-c", "import statem"]:

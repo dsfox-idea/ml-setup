@@ -33,6 +33,10 @@ class OsLayout:
         return self.platform == "darwin"
 
     @property
+    def is_linux(self) -> bool:
+        return not (self.is_windows or self.is_macos)
+
+    @property
     def claude_dir(self) -> Path:
         return self.home / ".claude"
 

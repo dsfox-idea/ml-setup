@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,15 +47,33 @@ class CommandRunner:
             return name
         return shutil.which(name)
 
-    def probe(self, argv: list[str], timeout: int = 30) -> subprocess.CompletedProcess | None:
-        """A read-only command (version, status): runs even in dry-run; None when the program is missing."""
+    def probe(self, argv: list[str], timeout: int = 30, shell_env: dict[str, str] | None = None) -> subprocess.CompletedProcess | None:
+        """A read-only command (version, status): runs even in dry-run; None when the program is missing.
+        `shell_env`: the person's own shell, started with this environment only."""
         try:
+            if shell_env is not None:
+                return self._probe_shell(argv, timeout, shell_env)
             # No terminal input: a program that would ask a question must fail instead of waiting unseen.
             return subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout, check=False,
                                   stdin=subprocess.DEVNULL)
         except (OSError, subprocess.SubprocessError) as error:
             log.debug("probe %s failed: %s", argv, error)
             return None
+
+    @staticmethod
+    def _probe_shell(argv: list[str], timeout: int, env: dict[str, str]) -> subprocess.CompletedProcess:
+        """In its own session: an interactive shell takes the terminal, which would stop the wizard. Its output goes to
+        a file: an agent its profile leaves running (ssh-agent) would hold a pipe open."""
+        with tempfile.TemporaryFile() as output:
+            process = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
+                                       start_new_session=True)
+            try:
+                returncode = process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                stop_tree(process, argv[0])
+                raise
+            output.seek(0)
+            return subprocess.CompletedProcess(argv, returncode, output.read().decode(errors="replace"), "")
 
     def run(self, argv: list[str], *, cwd: Path | None = None, interactive: bool = False, timeout: float = INSTALL,
             secret_output: bool = False, env: dict[str, str] | None = None, ok: tuple[int, ...] = (0,)) -> str:

@@ -1,0 +1,184 @@
+"""A new terminal finds the programs of the setup: real shells with profiles in a temporary home."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
+from ml_setup import shell_path  # noqa: E402
+from ml_setup.detect import Environment  # noqa: E402
+from ml_setup.ledger import Journal, Ledger  # noqa: E402
+from ml_setup.oslayout import OsLayout  # noqa: E402
+from ml_setup.runner import CommandRunner  # noqa: E402
+from ml_setup.shell_path import START, ShellPath  # noqa: E402
+from test_support import HermeticTest  # noqa: E402
+
+PROGRAMS = ["ml-one", "ml-two"]
+CASES = [(shell, system, profile) for shell, system, profile in (
+    ("/bin/zsh", "darwin", ".zshrc"), ("/bin/zsh", "linux", ".zshrc"), ("/bin/bash", "darwin", ".bash_profile"),
+    ("/bin/bash", "linux", ".bashrc"), ("/bin/sh", "linux", ".profile")) if Path(shell).is_file()]
+
+
+@unittest.skipIf(os.name == "nt", "a shell profile is a matter of macOS and Linux")
+class ShellPathTest(HermeticTest):
+    def setUp(self):
+        self.folder = self.test_home / "it's a $folder"
+        self.folder.mkdir()
+        for name in PROGRAMS:
+            (self.folder / name).write_text("#!/bin/sh\n")
+            (self.folder / name).chmod(0o755)
+        self.use("/bin/sh", "linux")
+
+    def use(self, shell: str, system: str) -> None:
+        patcher = mock.patch.dict(os.environ, {"SHELL": shell})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.system, self.ledger = system, Ledger()
+        self.config = self.test_home / "config"
+
+    def run_step(self, dry_run: bool = False) -> ShellPath:
+        environment = Environment(OsLayout(self.test_home, self.system), tools={name: str(self.folder / name) for name in PROGRAMS})
+        step = ShellPath(environment, CommandRunner(dry_run=dry_run), self.ledger, Journal(self.ledger, self.config, dry_run))
+        self.line = step.apply(PROGRAMS)
+        return step
+
+    def remove(self) -> ShellPath:
+        step = ShellPath(Environment(OsLayout(self.test_home, self.system)), CommandRunner(), self.ledger,
+                         Journal(self.ledger, self.config, False))
+        step.remove()
+        return step
+
+    def test_each_shell_finds_the_programs_and_gets_its_profile_back(self):
+        for shell, system, name in CASES:
+            for before in (None, b"", b"# mine\n", b"# mine, no newline at the end", b"\xff\r\n"):
+                with self.subTest(shell=shell, system=system, before=before):
+                    self.use(shell, system)
+                    profile = self.test_home / name
+                    profile.unlink(missing_ok=True)
+                    if before is not None:
+                        profile.write_bytes(before)
+                    step = self.run_step()
+                    self.assertEqual((len(step.changes), step.warnings), (1, []))
+                    self.assertTrue(profile.read_bytes().startswith(before or b""))
+                    written = profile.read_bytes()
+                    again = self.run_step()
+                    self.assertEqual((again.changes, again.warnings, profile.read_bytes()), ([], [], written))
+                    self.assertEqual(self.remove().warnings, [])
+                    self.assertEqual(profile.read_bytes() if profile.exists() else None, before)
+                    self.assertEqual(self.ledger.shell_profiles, {})
+
+    def test_the_folder_goes_to_the_end_of_path(self):
+        self.run_step()
+        found = subprocess.run(["/bin/sh", "-c", f'. "{self.test_home}/.profile"; echo "$PATH"'], env={"PATH": "/usr/bin:/bin"},
+                               capture_output=True, text=True, timeout=30)
+        self.assertEqual(found.stdout.strip(), f"/usr/bin:/bin:{self.folder}")
+
+    def test_a_shell_that_finds_everything_keeps_its_profile(self):
+        profile = self.test_home / ".profile"
+        profile.write_text(f'export PATH="{str(self.folder).replace("$", chr(92) + "$")}:$PATH"\n')
+        before = profile.read_bytes()
+        self.assertEqual((self.run_step().changes, profile.read_bytes()), ([], before))
+
+    def test_a_block_the_person_deleted_is_not_put_back(self):
+        self.run_step()
+        (self.test_home / ".profile").write_text("# mine\n")
+        step = self.run_step()
+        self.assertEqual((step.changes, (self.test_home / ".profile").read_text()), ([], "# mine\n"))
+        self.assertIn("export PATH", step.warnings[0])
+
+    def test_a_run_killed_before_the_write_is_finished_by_the_next(self):
+        with mock.patch.object(Journal, "write_bytes", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_step()
+        self.ledger = Ledger.load(self.config)
+        self.assertIn(str(self.test_home / ".profile"), self.ledger.shell_profiles)
+        self.assertEqual(len(self.run_step().changes), 1)
+        self.remove()
+        self.assertFalse((self.test_home / ".profile").exists())
+
+    def test_text_added_after_the_block_stays_on_its_own_line(self):
+        profile = self.test_home / ".profile"
+        profile.write_text("one")
+        self.run_step()
+        with profile.open("a") as file:
+            file.write("two\n")
+        self.remove()
+        self.assertEqual(profile.read_text(), "one\ntwo\n")
+
+    def test_a_second_folder_joins_the_same_block(self):
+        self.run_step()
+        other = self.test_home / "other"
+        other.mkdir()
+        (self.folder / "ml-two").rename(other / "ml-two")
+        environment = Environment(OsLayout(self.test_home, "linux"), tools={"ml-one": str(self.folder / "ml-one"), "ml-two": str(other / "ml-two")})
+        step = ShellPath(environment, CommandRunner(), self.ledger, Journal(self.ledger, self.config, False))
+        step.apply(PROGRAMS)
+        text = (self.test_home / ".profile").read_text()
+        self.assertEqual((text.count(START), step.warnings), (1, []))
+        self.assertIn(str(other), text)
+
+    def test_a_dry_run_names_the_profile_and_writes_nothing(self):
+        self.assertEqual(len(self.run_step(dry_run=True).changes), 1)
+        self.assertFalse((self.test_home / ".profile").exists())
+        self.assertFalse(self.config.exists())
+
+    def test_a_profile_that_cannot_be_written_gets_a_line_to_paste(self):
+        with mock.patch.object(Journal, "write_bytes", side_effect=PermissionError("read-only")):
+            step = self.run_step()
+        self.assertEqual((step.changes, self.ledger.shell_profiles), ([], {}))
+        self.assertIn("read-only", step.warnings[0])
+
+    def test_a_shell_that_gives_no_answer_leaves_the_profile(self):
+        profile = self.test_home / ".profile"
+        profile.write_text("exec true\n")
+        self.assertEqual(self.run_step().changes, [])
+        self.assertEqual(profile.read_text(), "exec true\n")
+        self.use("/usr/bin/nu", "linux")
+        self.assertEqual(self.run_step().changes, [])
+
+    def test_the_shell_sees_none_of_the_wizards_variables(self):
+        (self.test_home / ".profile").write_text('env > "$HOME/seen"\n')
+        with mock.patch.dict(os.environ, {"SECRET_TOKEN": "value"}):
+            self.run_step()
+        self.assertNotIn("SECRET_TOKEN", (self.test_home / "seen").read_text())
+
+    def test_a_zsh_with_its_own_folder_keeps_the_block_there(self):
+        if not Path("/bin/zsh").is_file():
+            self.skipTest("no zsh here")
+        self.use("/bin/zsh", "linux")
+        (self.test_home / "zsh").mkdir()
+        (self.test_home / ".zshenv").write_text('ZDOTDIR="$HOME/zsh"\n')
+        self.run_step()
+        self.assertIn(START, (self.test_home / "zsh" / ".zshrc").read_text())
+
+    def test_fish_gets_a_file_of_its_own(self):
+        self.use("/usr/bin/fish", "linux")
+        runner = CommandRunner()
+        runner.probe = lambda argv, **_options: subprocess.CompletedProcess(argv, 0, f"\nml-setup:folder:{self.test_home}/fish\n", "")
+        environment = Environment(OsLayout(self.test_home, "linux"), tools={"ml-one": "/opt/x/ml-one"})
+        ShellPath(environment, runner, self.ledger, Journal(self.ledger, self.config, False)).apply(["ml-one"])
+        written = self.test_home / "fish" / "conf.d" / "ml-setup.fish"
+        self.assertIn("set -gx PATH $PATH /opt/x", written.read_text())
+        self.remove()
+        self.assertFalse(written.exists())
+
+
+class WindowsPathTest(HermeticTest):
+    def test_a_folder_missing_from_the_registry_gets_a_ready_command(self):
+        environment = Environment(OsLayout(self.test_home, "win32"), tools={"ml-one": str(self.test_home / "programs" / "ml-one")})
+        for registry, warned in (([Path("/other")], 1), ([self.test_home / "programs"], 0), ([], 0)):
+            with self.subTest(registry=registry), mock.patch.object(shell_path, "registry_path", return_value=registry):
+                step = ShellPath(environment, CommandRunner(), Ledger(), Journal(Ledger(), None, False))
+                step.apply(["ml-one"])
+                self.assertEqual((step.changes, len(step.warnings)), ([], warned))
+                if warned:
+                    self.assertIn("SetEnvironmentVariable('Path'", step.warnings[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -35,6 +35,8 @@ class Ledger:
     plugins_adopted: list[str] = field(default_factory=list)
     marketplaces: list[str] = field(default_factory=list)
     created_paths: list[str] = field(default_factory=list)
+    # Shell profiles with the setup's PATH block: {"folders", "created", "newline" (added before it), "written"}.
+    shell_profiles: dict[str, dict] = field(default_factory=dict)
     # The package this install came from (installer.package_digest): `mode` asks for an install after an update.
     package: str = ""
     pending_modes: dict[str, str] = field(default_factory=dict)
