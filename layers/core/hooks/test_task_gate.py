@@ -469,11 +469,18 @@ class TaskGateTest(HermeticTest):
         self.link("skills/x/notes.txt", "../../docs/current/skill.txt")  # through a linked folder
         self.link(".claude/commands", "../docs/orders")
         self.link(".claude/skills/whole", "../..")  # the repository is a skill: its README stays a document
+        self.files("docs/shared.md", "docs/deep/er.md")
+        self.link("docs/orders/shared.md", "../shared.md")  # inside a folder the agents' link leads to
+        self.link("docs/orders/more", "../deep")
+        self.files("docs/back.md", "docs/\u0439.md")
+        self.link("rules/back.md", "../docs/current/../back.md")  # `..` counts from where the link before it leads
+        self.link("rules/letters.md", "../docs/\u0438\u0306.md")  # one letter, spelled with two characters
         self.link("docs/latest.md", "v3.md")
         self.link("sub/CLAUDE.md", "../missing.md")
         for name, free in (("docs/agents-guide.md", False), ("docs/Agents-Guide.md", False), ("docs/middle.md", False),
                            ("docs/chained.md", False), ("docs/v2/skill.txt", False), ("docs/orders/deploy.md", False),
-                           ("docs/orders/new.md", False), ("missing.md", False),
+                           ("docs/orders/new.md", False), ("missing.md", False), ("docs/shared.md", False),
+                           ("docs/deep/er.md", False), ("docs/back.md", False), ("docs/\u0439.md", False),
                            ("docs/v3.md", True), ("docs/latest.md", True), ("docs/plain.md", True), ("README.md", True),
                            ("docs/orders.md", True)):
             with self.subTest(name=name):
@@ -481,14 +488,32 @@ class TaskGateTest(HermeticTest):
 
     def test_a_link_git_checked_out_as_a_text_file_leads_to_its_target_too(self):
         """core.symlinks=false, the usual state on Windows: the file holds the path the link would have."""
-        self.files("docs/guide.md", "docs/other.md")
-        self.link("AGENTS.md", "docs/guide.md")
-        self.link("CLAUDE.md", "AGENTS.md")
-        for name, target in (("AGENTS.md", "docs/guide.md"), ("CLAUDE.md", "AGENTS.md")):
+        self.files("docs/guide.md", "docs/other.md", "docs/v2/skill.txt")
+        links = {"AGENTS.md": "docs/guide.md", "CLAUDE.md": "AGENTS.md", "docs/current": "v2",
+                 "skills/x/notes.txt": "../../docs/current/skill.txt"}
+        for name, target in links.items():
+            self.link(name, target)
+        for name, target in links.items():
             (self.repo / name).unlink()
             (self.repo / name).write_text(target, encoding="utf-8")
         self.assertTrue(self.denied(self.edit(self.repo / "docs/guide.md")))
+        self.assertTrue(self.denied(self.edit(self.repo / "docs/v2/skill.txt")))
         self.assertIsNone(self.edit(self.repo / "docs/other.md"))
+
+    def test_links_git_could_not_list_free_no_document(self):
+        self.files("README.md")
+        real = subprocess.run
+
+        def run(argv, *args, **options):
+            if argv[:2] == ["git", "ls-files"]:
+                raise subprocess.TimeoutExpired(argv, 5)
+            return real(argv, *args, **options)
+
+        with mock.patch.object(subprocess, "run", run):
+            self.assertTrue(self.denied(self.edit(self.repo / "README.md")))
+            self.assertTrue(self.denied(self.patch("README.md\n@@\n-a\n+b\n*** Update File: app.py")))
+        (self.repo / ".git" / "index").write_bytes(b"broken")
+        self.assertTrue(self.denied(self.edit(self.repo / "README.md")))
 
     def test_a_link_of_the_repository_around_counts_for_the_one_inside(self):
         inner = self.repo / "vendored"
@@ -505,12 +530,9 @@ class TaskGateTest(HermeticTest):
         self.link("AGENTS.md", "CLAUDE.md")
         self.link("SKILL.md", "docs/guide.md")
         self.assertIsNone(self.edit(self.repo / "README.md"))
-        for left in (None, b"a rule\n" * 1000, b"\xff\0"):  # deleted, or a file in place of the link, not committed yet
-            (self.repo / "SKILL.md").unlink(missing_ok=True)
-            if left is not None:
-                (self.repo / "SKILL.md").write_bytes(left)
-            with self.subTest(left=left and left[:4]):
-                self.assertIsNone(self.edit(self.repo / "README.md"))
+        (self.repo / "SKILL.md").unlink()  # still in the index: a sparse checkout looks the same
+        self.assertIsNone(self.edit(self.repo / "README.md"))
+        self.assertTrue(self.denied(self.edit(self.repo / "docs/guide.md")))
 
     def test_files_git_ignores_need_no_run(self):
         (self.repo / ".gitignore").write_text(".cache/\n*.log\n", encoding="utf-8")

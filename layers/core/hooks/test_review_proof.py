@@ -2442,13 +2442,23 @@ class PublishTest(HermeticTest):
             (self.work / "CLAUDE.md").symlink_to("docs/guide.md")
         except OSError as error:
             self.skipTest(f"no symlinks here: {error}")
-        self.commit({"docs/guide.md": "a rule\n"})
+        names = ["docs/guide.md", "docs/правила — все.md", *(['docs/a"b\tc.md'] if os.name != "nt" else [])]  # Git quotes these
+        for number, name in enumerate(names[1:]):
+            (self.work / f"rules{number}").mkdir()
+            (self.work / f"rules{number}" / "AGENTS.md").symlink_to(f"../{name}")
+        self.commit({name: "a rule\n" for name in names})
         git("push", "-q", "origin", "HEAD:main", cwd=self.work)
-        git("checkout", "-q", "-B", "feature", cwd=self.work)
-        self.commit({"docs/guide.md": "another rule\n"})
         self.without_a_run()
-        with self.assertRaisesRegex(review_evidence.EvidenceError, "нет активного запуска"):
-            self.publish()
+        for number, name in enumerate(names):
+            git("checkout", "-q", "-B", f"feature{number}", "main", cwd=self.work)
+            self.commit({name: "another rule\n"})
+            with self.subTest(name=name), self.assertRaisesRegex(review_evidence.EvidenceError, "нет активного запуска"):
+                self.publish()
+            git("checkout", "-q", "-B", f"moved{number}", "main", cwd=self.work)
+            git("mv", name, "docs/moved.md", cwd=self.work)
+            git("commit", "-qm", "move", cwd=self.work)
+            with self.subTest(moved=name), self.assertRaisesRegex(review_evidence.EvidenceError, "нет активного запуска"):
+                self.publish()
         self.assertEqual(self.published, [])
 
     def approve_spec(self, text: str) -> None:
@@ -2465,11 +2475,39 @@ class PublishTest(HermeticTest):
         self.assertNotIn("The cart", self.published[-1][1], "the PR gets the description alone")
 
     def test_a_long_description_does_not_push_the_approved_spec_out(self):
-        self.approve_spec("Every chapter gets an example.\n")
         self.commit({"README.md": "Usage\n"})
         self.description.write_text("# Docs\n" + "words " * 5000, encoding="utf-8")
+        for size, both in ((0, True), (5000, True), (20000, False)):
+            self.approve_spec("x" * size + "Every chapter gets an example.\n")
+            self.assertEqual(self.publish(), 0, self.output)
+            given = self.reviewer.review_and_prove.call_args.args[0]
+            with self.subTest(size=size):
+                self.assertEqual("Every chapter gets an example." in given, both)
+                self.assertGreater(given.count("words "), 300, "nor does a long spec push the description out")
+
+    def test_code_is_not_reviewed_as_documentation_after_a_manual_review(self):
+        self.commit({"README.md": "Usage\n"})
         self.assertEqual(self.publish(), 0, self.output)
-        self.assertIn("Every chapter gets an example.", self.reviewer.review_and_prove.call_args.args[0])
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.review(self.task.directory / "review-requirements.md")
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertTrue(self.reviewer.review_and_prove.call_args.args[0].startswith("spec.md\n"))
+
+    def test_the_draft_of_a_no_spec_run_is_not_called_an_approved_spec(self):
+        self.commit({"README.md": "Usage\n"})
+        self.task.path("spec").write_text("a draft\n", encoding="utf-8")
+        self.task.declare_exception("words only")
+        self.assertEqual(self.publish(), 0, self.output)
+        given = self.reviewer.review_and_prove.call_args.args[0]
+        self.assertTrue(given.startswith(self.description.read_text()), given)
+        self.assertNotIn("a draft", given)
+
+    def test_a_missing_description_is_named(self):
+        self.commit({"README.md": "Usage\n"})
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "gone.md is missing"):
+            self.publish(self.description.with_name("gone.md"))
 
     def test_documentation_is_reviewed_again_when_either_text_changes(self):
         self.commit({"README.md": "Usage\n"})
@@ -2486,6 +2524,10 @@ class PublishTest(HermeticTest):
         self.approve_spec("another spec\n")
         self.assertEqual(self.publish(), 0, self.output)
         self.assertEqual(self.reviewer.review_and_prove.call_count, 3, "a new spec")
+        for count, end in ((4, "one end"), (5, "another end")):
+            self.description.write_text("# Return two\n\n" + "words " * 5000 + end, encoding="utf-8")
+            self.assertEqual(self.publish(), 0, self.output)
+            self.assertEqual(self.reviewer.review_and_prove.call_count, count, "the end of a long description")
 
     def test_the_spec_alone_is_given_for_documentation_without_a_description_and_for_code(self):
         self.approve_spec("Every chapter gets an example.\n")

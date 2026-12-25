@@ -1256,7 +1256,7 @@ class EvidenceCommands:
         # Code written past the edit gate (through the shell) reaches no PR without the person's approval either.
         task_run = TaskRun.active(self.repository.root)
         approved = task_run is not None and task_run.ready_to_edit()
-        if not approved and not self._documentation_only():
+        if not approved and not self._documentation_only(self._changed()):
             if task_run is None:
                 raise EvidenceError(tr(NO_RUN, root=shlex.quote(str(self.repository.root))))
             raise EvidenceError(tr("publish остановлен: в запуске {run} не утвержден план вместе с ТЗ (и нет no-spec)", run=str(task_run.directory)))
@@ -1359,20 +1359,28 @@ class EvidenceCommands:
         spec, both_texts = run.path("spec"), run.directory / "review-requirements.md"
         if description is None or description.resolve() == spec.resolve():
             return spec
-        # A HEAD already reviewed against both stays documentation when its diff is empty by now (after a push).
-        reviewed = self.store.review_at(self.repository.head()) or {}
-        if reviewed.get("requirements") != str(both_texts) and not self._documentation_only():
+        if not description.is_file():
+            raise EvidenceError(f"description file {description} is missing")
+        # An empty diff says nothing: a workplace base can be the pushed branch. The review of this HEAD does.
+        changed, reviewed = self._changed(), self.store.review_at(self.repository.head()) or {}
+        if not (self._documentation_only(changed) if changed else reviewed.get("requirements") == str(both_texts)):
             return spec
-        # Half of the reviewer's room at most: a long description does not push the approved spec out.
-        text = description.read_text(encoding="utf-8", errors="replace").strip()[:DESCRIPTION_CHARS // 2]
-        both_texts.write_text(tr(self.BOTH_TEXTS, description=text, spec=spec.read_text(encoding="utf-8", errors="replace")),
-                              encoding="utf-8")
+        if not run.approved("spec"):  # a no-spec run: its spec.md is a draft nobody approved
+            return description
+        # The reviewer sees the start of a long text: beside a long spec the description keeps a quarter of that room.
+        # Its rest follows, so that a change there is a change of the requirements too.
+        text, plan = (path.read_text(encoding="utf-8", errors="replace").strip() for path in (description, spec))
+        share = max(DESCRIPTION_CHARS - len(tr(self.BOTH_TEXTS, description="…", spec=plan)), DESCRIPTION_CHARS // 4)
+        both = tr(self.BOTH_TEXTS, description=text[:share] + ("…" if text[share:] else ""), spec=plan)
+        both_texts.write_text(both + (f"\n\n…{text[share:]}" if text[share:] else ""), encoding="utf-8")
         return both_texts
 
-    def _documentation_only(self) -> bool:
+    def _changed(self) -> list[PurePosixPath]:
+        return [PurePosixPath(path) for path in self.repository.patch(self.repository.default_base()).paths()]
+
+    def _documentation_only(self, paths: list[PurePosixPath]) -> bool:
         """Whether the branch changes nothing but documentation the edit gate lets through without a run. A `.txt` is
         not enough here: requirements.txt and CMakeLists.txt change what is built."""
-        paths = [PurePosixPath(path) for path in self.repository.patch(self.repository.default_base()).paths()]
         return only_documentation(paths, self.repository.root) and all(path.suffix.lower() in DOC_SUFFIXES for path in paths)
 
     @classmethod

@@ -43,6 +43,9 @@ class ProjectState:
                 return found
         return None
 
+    def in_git(self) -> bool:
+        return self._probe(["git", "rev-parse", "--show-toplevel"]) is not None
+
     def places(self) -> list[tuple[Path, Path]]:
         """(the working copy around, the place of this one inside it) for a submodule or a clone inside a project. A
         worktree of the repository around it is that repository itself, wherever its folder is."""
