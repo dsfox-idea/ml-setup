@@ -421,6 +421,9 @@ ENGLISH = {
     "Node.js {version} старше {shown}": "Node.js {version} is older than {shown}",
     "обнови Node.js до {shown} или новее (nvm install 22) и запусти setup":
         "update Node.js to {shown} or newer (nvm install 22) and run setup",
+    "удали или переустанови {path} и запусти setup": "remove or reinstall {path} and run setup",
+    "Python для хуков не запускается": "the hooks' Python does not start",
+    "удали {path} и запусти setup": "remove {path} and run setup",
     "новый терминал не находит {programs}": "a new terminal does not find {programs}",
     "добавь в профиль оболочки: {line}": "add to the shell profile: {line}",
     "выполни в PowerShell: {line}": "run in PowerShell: {line}",

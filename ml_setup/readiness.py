@@ -157,7 +157,9 @@ class ReadinessCheck:
                 continue
             result = self.runner.probe([self.environment.tools[tool], "--version"])
             if result is None or result.returncode != 0:
-                area.problems.append(Problem(tr("{tool} не запускается", tool=tool), fix))
+                # Setup takes a program that is on PATH for a working one.
+                area.problems.append(Problem(tr("{tool} не запускается", tool=tool),
+                                             tr("удали или переустанови {path} и запусти setup", path=self.environment.tools[tool])))
                 continue
             version = re.search(r"\d+\.\d+(?:\.\d+)?", result.stdout)
             if tool == "node" and version and tuple(map(int, version[0].split(".")[:2])) < NODE_MINIMUM:
@@ -199,11 +201,14 @@ class ReadinessCheck:
         missing = [] if "logins" in self.profile.skipped_steps else [
             tool for tool in self.installer.pending_logins(self.profile) if tool in wanted]
         area.problems += [Problem(tr("вход в {title}", title=LOGIN_TITLES[tool]), LOGIN_HINTS[tool]) for tool in missing]
-        area.detail = ", ".join(LOGIN_TITLES[tool] for tool in wanted if self.installer.logged_in(tool)) or tr("пропущены тобой")
+        area.detail = ", ".join(LOGIN_TITLES[tool] for tool in wanted if self.installer.logged_in(tool)) or tr(
+            "пропущены тобой" if "logins" in self.profile.skipped_steps else "нет")
 
     def _hooks(self, area: Area) -> None:
         count, trials = 0, {}
         broken: dict[tuple[str, str], list[str]] = {}  # (script, reason) -> events: one script serves several
+        python = self.runner.probe([str(self.installer.hook_python), "-c", ""])
+        runs = python is not None and python.returncode == 0
         core = {hook.script for layer, hook in self.stack.hooks(self.profile.agents) if layer.name == "core"}
         with tempfile.TemporaryDirectory() as temporary:
             for agent, path, recorded in (("claude", self.layout.claude_dir / "settings.json", self.ledger.claude_hooks),
@@ -217,12 +222,14 @@ class ReadinessCheck:
                     script = Path(self.installer.script_paths([entry])[0])
                     if entry in missing or not script.is_file():
                         broken.setdefault((script.name, tr("пропал")), []).append(entry.event)
-                    elif script.name in core:  # a layer's hook is somebody else's code: it is only looked for
+                    elif runs and script.name in core:  # a layer's hook is somebody else's code: it is only looked for
                         trials.setdefault((str(script), entry.event), self._pool.submit(self._try_hook, script, entry, Path(temporary)))
             for (script, event), trial in trials.items():
                 reason = trial.result()
                 if reason:
                     broken.setdefault((Path(script).name, reason), []).append(event)
+        if count and not runs:
+            area.problems.append(Problem(tr("Python для хуков не запускается"), tr("удали {path} и запусти setup", path=self.layout.venv)))
         for (script, reason), events in broken.items():
             area.problems.append(Problem(tr("хук {script} ({events}): {reason}", script=script, events=", ".join(dict.fromkeys(events)),
                                             reason=reason), tr(SETUP)))
@@ -237,27 +244,31 @@ class ReadinessCheck:
                      "LOCALAPPDATA": str(home), "APPDATA" if self.layout.is_windows else "XDG_CONFIG_HOME": str(config)}
         trial = self.runner.trial([str(self.installer.hook_python), "-B", "-X", "utf8", "-I", "-S", str(script)], json.dumps(event),
                                   timeout=entry.timeout, env=variables, cwd=home)
-        return "" if trial.code == 0 else trial.reason(entry.timeout)
+        inside = re.search(r"\w+ failed open: [^\"\n]*", trial.error + trial.output)  # a hook lets the agent work on when it breaks
+        return cut(inside[0]) if inside else "" if trial.code == 0 else trial.reason(entry.timeout)
 
     def _servers(self, area: Area) -> None:
         servers: dict[tuple[str, str, str], tuple[McpServer, bool]] = {}  # two agents may give one command other variables
         github = self.profile.github_mcp and self.environment.has("gh") and self.environment.gh_logged_in
         always = [entry["name"] for entry in McpCatalog().entries if entry["choice"] != "auto" and (github or entry["choice"] != "github")]
         for agent in self.profile.agents:
+            if not self.environment.has(agent):
+                continue  # named among the programs already; its servers and plugins come with it
             recorded = self.ledger.mcp.get(agent, [])
             registered = McpInstaller(agent, self.environment, self.runner, self.ledger, self.installer.prompter).registered()
             if registered is None:
                 area.problems.append(Problem(tr("список MCP у {agent} не читается", agent=AGENT_TITLES[agent]), tr(SETUP)))
                 continue
-            for name in dict.fromkeys([*recorded, *always]):
+            for name in sorted({*recorded, *always}):
                 if name not in registered:
                     area.problems.append(Problem(tr("MCP {name} не подключен к {agent}", name=name, agent=AGENT_TITLES[agent]), tr(SETUP)))
                 elif name in recorded and not registered[name].enabled:
                     area.problems.append(Problem(tr("MCP {name} выключен в {agent}", name=name, agent=AGENT_TITLES[agent]),
                                                  tr("включи его в {agent}: {name}", name=name, agent=AGENT_TITLES[agent])))
                 elif name in recorded:  # otherwise the person kept a server of their own under this name
-                    server = registered[name]
-                    servers.setdefault((name, server.signature(), json.dumps(server.env, sort_keys=True)), (server, self._as_installed(server, agent)))
+                    server = registered[name].expanded() if agent == "claude" else registered[name]
+                    servers.setdefault((name, server.signature(), json.dumps(server.env, sort_keys=True)),
+                                       (server, self._as_installed(registered[name], agent)))
         trials = {key: self._pool.submit(self._greet, *server) for key, server in servers.items()}
         for key, trial in trials.items():
             reason = trial.result()
@@ -296,16 +307,23 @@ class ReadinessCheck:
                                       cwd=self.layout.home, until=answered)
         except CommandError as error:
             return describe(error)
+        except Exception as error:  # noqa: BLE001 - its text may hold the command; the other servers are still told about
+            return type(error).__name__
         return "" if trial.answered else trial.reason(FIRST_START, quote=quote)
 
     def _plugins(self, area: Area) -> None:
+        if not self.environment.has("claude"):
+            area.detail = tr("нет")
+            return
         plugins = PluginInstaller(self.environment, self.runner, self.ledger, native=self.profile.mode != "classic").desired()
         # A language server put in after the install is a matter of the next one.
         plugins = [plugin for plugin in plugins if plugin.endswith(f"@{MARKETPLACE}") or plugin in self.ledger.plugins]
         result = self.runner.probe([self.environment.tools.get("claude", "claude"), "plugin", "list", "--json"])
         try:
-            listed = {item["id"]: item for item in json.loads(result.stdout)} if result and result.returncode == 0 else None
-        except (ValueError, KeyError, TypeError):
+            # A project's copy of a plugin is the project's business.
+            listed = ({item["id"]: item for item in json.loads(result.stdout) if item.get("scope") not in ("project", "local")}
+                      if result and result.returncode == 0 else None)
+        except (ValueError, KeyError, TypeError, AttributeError):
             listed = None
         if listed is None:
             area.problems.append(Problem(tr("список плагинов Claude не читается"), tr(SETUP)))

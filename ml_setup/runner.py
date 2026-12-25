@@ -14,6 +14,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +45,7 @@ class Trial:
     code: int | None
     error: str = ""
     answered: bool = False
+    output: str = ""  # the last lines it printed
 
     def reason(self, timeout: float, quote: bool = True) -> str:
         if self.code is None:
@@ -122,6 +124,7 @@ class CommandRunner:
             reader = threading.Thread(target=read, daemon=True)
             reader.start()
             deadline, answered, code = time.monotonic() + timeout, False, None
+            printed: deque[str] = deque(maxlen=20)
             try:
                 try:
                     process.stdin.write(text)
@@ -134,6 +137,7 @@ class CommandRunner:
                     line = lines.get(timeout=max(0.01, deadline - time.monotonic()))
                     if line is None:
                         break
+                    printed.append(line)
                     answered = until is not None and until(line)
                 if not answered:
                     code = process.wait(timeout=max(0.01, deadline - time.monotonic()))
@@ -142,16 +146,16 @@ class CommandRunner:
             finally:
                 kill_tree(process)
                 self._trials.discard(process)
-                process.wait(timeout=5)
                 try:
+                    process.wait(timeout=5)
                     process.stdin.close()
-                except OSError:
-                    pass
+                except (OSError, subprocess.TimeoutExpired) as error:  # killed, and the system has not let go of it yet
+                    log.info("%s: %s after the kill", argv[0], type(error).__name__)
                 reader.join(1)
                 if not reader.is_alive():
                     process.stdout.close()
             errors.seek(0)
-            return Trial(code, errors.read().decode("utf-8", errors="replace"), answered)
+            return Trial(code, errors.read().decode("utf-8", errors="replace"), answered, "".join(printed))
 
     def stop_trials(self) -> None:
         """Ctrl+C during the checks: nothing they started stays behind, or starts after it."""

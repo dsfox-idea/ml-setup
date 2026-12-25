@@ -76,7 +76,7 @@ class FakeRunner(CommandRunner):
             return mock.Mock(returncode=0, stdout=f"{has}ml-setup:folder:\n", stderr="")
         if argv[1:] == ["--version"] and Path(argv[0]).name == "node":
             return mock.Mock(returncode=0, stdout="v22.12.0\n", stderr="")
-        if argv[1:] == ["--version"] or (argv[1:] == ["--help"] and Path(argv[0]).name == "statem" and Path(argv[0]).is_file()):
+        if argv[1:] in (["--version"], ["-c", ""]) or (argv[1:] == ["--help"] and Path(argv[0]).name == "statem" and Path(argv[0]).is_file()):
             return mock.Mock(returncode=0, stdout="1.0.0\n", stderr="")
         if argv[1:4] == ["plugin", "list", "--json"]:
             path = self.home / ".claude" / "settings.json"
@@ -391,7 +391,7 @@ class CodexHookCommandTest(InstallerBase):
             for entry in self.entries(home):
                 with self.subTest(command=entry.command):
                     self.assertTrue(entry.command.startswith(start))
-                    script = Installer._script_paths([entry])[0]
+                    script = Installer.script_paths([entry])[0]
                     self.assertTrue(script.startswith(f"{home}/.codex/hooks/"))
                     self.assertTrue(runs_script({"command": entry.command}, [script], Path(home)))
 
@@ -427,7 +427,7 @@ class CodexHookCommandTest(InstallerBase):
         for name in ("ann", "Ann Lee"):
             entry = self.entries((self.home / name).as_posix())[0]
             venv.create(self.layout.venv)
-            script = Path(Installer._script_paths([entry])[0])
+            script = Path(Installer.script_paths([entry])[0])
             script.parent.mkdir(parents=True)
             script.write_text("import sys; print(sys.stdin.read().strip(), sys.flags.utf8_mode)", encoding="utf-8")
             for shell in shells:

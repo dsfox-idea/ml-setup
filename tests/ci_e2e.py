@@ -35,6 +35,7 @@ SAYS = {
     "installed": {"ru": "✔ Сетап установлен", "en": "✔ The setup is installed"},
     "nothing changed": {"ru": "Изменено: ничего, все уже было настроено", "en": "Changed: nothing, everything was set up already"},
     "left": {"ru": "⚠ Осталось: ", "en": "⚠ Left: "},
+    "a new terminal": {"ru": "новый терминал не находит ", "en": "a new terminal does not find "},
     "a sign-in": {"ru": "вход в ", "en": "the sign-in to "},
     "no hand edits": {"ru": "Сетап вручную не менялся.", "en": "Nobody changed the setup by hand."},
 }
@@ -145,7 +146,9 @@ def main() -> int:
     # Nobody signs in on such a machine: everything else works.
     checked = wizard("check", expect=(1,))
     left = next(line for line in checked.splitlines() if line.startswith(says("left"))).removeprefix(says("left")).split("; ")
-    assert all(item.startswith(says("a sign-in")) for item in left), f"check leaves more than the sign-ins: {left}"
+    # On Windows the setup only tells the person what to add to PATH.
+    expected = (says("a sign-in"), *([says("a new terminal")] if os.name == "nt" else []))
+    assert all(item.startswith(expected) for item in left), f"check leaves more than the sign-ins: {left}"
     rules = text(HOME / ".claude" / "CLAUDE.md") + text(CODEX / "AGENTS.md")
     assert (re.search("[\u0400-\u04ff]", rules) is not None) == (LANGUAGE == "ru"), f"rules not in {LANGUAGE}"
     second = wizard("install", "--answers", str(answers), "--yes")

@@ -56,10 +56,10 @@ cat > "$STAND/inside.sh" <<'INSIDE'
 export ML_SETUP_URL=$1/ml-setup.git
 cd ~ || exit 1
 bad=0
-expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $2, expected $3"; bad=1; fi; }
-profiles() {  # without the line of uv's own installer: uv stays after an uninstall, and so does its line
+expect() { if [ "$2" = "$3" ]; then echo "ok   $1${4:- $3}"; else echo "FAIL $1: $2, expected $3"; bad=1; fi; }
+profiles() {  # without the empty line and the PATH line of uv's own installer: uv stays after an uninstall
   for file in .profile .bashrc .bash_profile .bash_login .zshrc .config/fish/conf.d/ml-setup.fish; do
-    [ -f "$file" ] && grep -vF '. "$HOME/.local/bin/env"' "$file" | sed "s|^|$file: |"
+    [ -f "$file" ] && grep -v -e '^$' -e '^\. "$HOME/.local/bin/env"$' "$file" | sed "s|^|$file: |"
   done
 }
 printf '%s' '{"language":"en","agents":["claude","codex"],"name":"Ann","personal_email":"a@example.org","github":"login"}' > answers.json
@@ -82,7 +82,7 @@ started=$(sed -n 's/.* in place, \([0-9]*\) started.*/\1/p' check-classic.log)
 expect "hooks started in classic" "$([ "${started:-0}" -gt 5 ] && echo many || echo "$started")" many
 sh ml-setup/setup.sh uninstall --yes > uninstall.log 2>&1
 expect "uninstall exits with" $? 0
-expect "profiles after it" "$(profiles)" "$before"
+expect "profiles after it" "$(profiles)" "$before" " are what they were"
 exit $bad
 INSIDE
 
@@ -95,9 +95,20 @@ drive() {  # drive <family>: the logs of one container, its result as the last l
     who=ann home=/home/ann left="no gh; the sign-in to Claude Code; the sign-in to Codex"
     docker exec "$name" sh -c 'apt-get -qq update && apt-get -qq install -y curl ca-certificates && useradd -m -s /bin/bash ann' \
       >"$EVIDENCE/$family-prepare.log" 2>&1 || return 1
+    # Without git and without rights the setup stops with the command for an administrator, who then runs it.
+    docker exec -u "$who" -e "HOME=$home" "$name" sh -c 'cd && printf "%s" "{\"language\":\"en\"}" > first.json &&
+      curl -LsSf "$1/setup.sh" | ML_SETUP_URL=$1/ml-setup.git sh -s -- install --yes --answers $HOME/first.json' \
+      sh "http://host.docker.internal:$port" > "$EVIDENCE/$family-first.log" 2>&1
+    if [ $? = 2 ] && grep -q 'Ask the administrator to run: .*apt-get install -y git' "$EVIDENCE/$family-first.log"; then
+      echo "ok   without git the setup names the command for an administrator" > "$EVIDENCE/$family.txt"
+    else
+      echo "FAIL without git the setup names no command for an administrator" > "$EVIDENCE/$family.txt"
+      return 1
+    fi
+    docker exec "$name" apt-get -qq install -y git >> "$EVIDENCE/$family-prepare.log" 2>&1 || return 1
   fi
   docker cp -q "$STAND/inside.sh" "$name:/inside.sh"
-  docker exec -u "$who" -e "HOME=$home" "$name" sh /inside.sh "http://host.docker.internal:$port" "$left" > "$EVIDENCE/$family.txt" 2>&1
+  docker exec -u "$who" -e "HOME=$home" "$name" sh /inside.sh "http://host.docker.internal:$port" "$left" >> "$EVIDENCE/$family.txt" 2>&1
   local code=$?
   for log in install check again classic check-classic uninstall; do docker cp -q "$name:$home/$log.log" "$EVIDENCE/$family-$log.log" 2>/dev/null; done
   docker rm -f "$name" >/dev/null

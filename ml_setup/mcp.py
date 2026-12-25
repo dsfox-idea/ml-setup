@@ -6,8 +6,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .i18n import tr
@@ -21,6 +22,7 @@ from .steps import describe
 log = logging.getLogger("ml_setup")
 REPOSITORY = Path(__file__).resolve().parent.parent
 CATALOG = REPOSITORY / "mcp" / "catalog.json"
+VARIABLE = re.compile(r"\$\{([A-Za-z_]\w*)(?::-([^}]*))?\}")
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,13 @@ class McpServer:
     command: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict, repr=False, compare=False)  # of a registered server; may hold a secret
     enabled: bool = field(default=True, compare=False)
+
+    def expanded(self) -> "McpServer":
+        """With ${VAR} and ${VAR:-default} filled in, as Claude Code does before it starts a server."""
+        def fill(text: str) -> str:
+            return VARIABLE.sub(lambda found: os.environ.get(found[1], found[0] if found[2] is None else found[2]), str(text))
+        return replace(self, url=fill(self.url) if self.url else None, command=tuple(map(fill, self.command)),
+                       env={name: fill(value) for name, value in self.env.items()})
 
     def signature(self) -> str:
         return self.url or " ".join(self.command)

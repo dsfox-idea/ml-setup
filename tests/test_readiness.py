@@ -197,6 +197,23 @@ class ReadinessTest(InstallerBase):
         script.write_text("import sys\nprint('no such thing', file=sys.stderr)\nsys.exit(1)\n", encoding="utf-8")
         self.assertEqual(self.left(), [(f"{named}: код 1: no such thing", "запусти setup")])
 
+    def test_a_hook_that_breaks_inside_and_lets_the_agent_on_is_named(self):
+        self.ready()
+        script, named = self.hook()
+        for code in ("print('phase_context failed open: KeyError: x', file=sys.stderr)", "print(json.dumps({'systemMessage': 'phase_context failed open: KeyError: x'}))"):
+            with self.subTest(code=code):
+                script.write_text(f"import json, sys\n{code}\n", encoding="utf-8")
+                self.assertEqual(self.left(), [(f"{named}: phase_context failed open: KeyError: x", "запусти setup")])
+
+    def test_a_missing_python_of_the_hooks_is_named_once(self):
+        self.ready(mode="native", workplace=True)  # nothing of the core is started here
+        with mock.patch.object(Installer, "hook_python", self.home / "gone"), mock.patch.object(self.runner, "probe", self.no_python(self.runner.probe)):
+            self.assertEqual(self.left(), [("Python для хуков не запускается", f"удали {self.layout.venv} и запусти setup")])
+
+    @staticmethod
+    def no_python(probe):
+        return lambda argv, *arguments, **options: None if argv[1:] == ["-c", ""] else probe(argv, *arguments, **options)
+
     def test_a_hook_that_hangs_is_stopped_at_its_own_limit(self):
         self.ready()
         script, named = self.hook()
@@ -292,6 +309,24 @@ class ReadinessTest(InstallerBase):
         self.playwright(sys.executable, "-I", str(self.server), env={"KEY": "value"})
         self.assertEqual(self.left(), [])
 
+    def test_a_reference_to_a_variable_is_filled_in_as_claude_code_does(self):
+        self.ready()
+        self.server.write_text("import os, sys\nassert (os.environ['KEY'], *sys.argv[1:]) == ('value', 'value', 'other', '${MISSING}')\n" + SERVER,
+                               encoding="utf-8")
+        with mock.patch.dict(os.environ, {"MY_KEY": "value"}):
+            self.playwright(sys.executable, "-I", str(self.server), "${MY_KEY}", "${MISSING:-other}", "${MISSING}", env={"KEY": "${MY_KEY}"})
+            self.assertEqual(self.left(), [])
+
+    def test_a_server_that_breaks_the_check_hides_neither_the_others_nor_shows_its_command(self):
+        self.ready()
+        self.runner.status = 503
+        with mock.patch.object(self.runner, "trial", side_effect=subprocess.TimeoutExpired(["npx", "--token=s3cret"], 5)):
+            check = ReadinessCheck(self.installer, self.chosen, self.stack)
+            area = Area("MCP")
+            with readiness.ThreadPoolExecutor(2) as check._pool:
+                check._servers(area)
+        self.assertEqual([problem.what for problem in area.problems], ["MCP context7: HTTP 503", "MCP playwright: TimeoutExpired"])
+
     def test_a_server_behind_an_address_answers_or_is_left(self):
         self.ready()
         for status, expected in ((200, []), (401, []), (503, ["MCP context7: HTTP 503"])):
@@ -330,6 +365,9 @@ class ReadinessTest(InstallerBase):
                 ([{"id": name, "enabled": True, "errors": ["bad manifest"]}], (f"плагин {name}: ['bad manifest']", "запусти setup")),
                 ([{"id": "task-pane@elsewhere", "enabled": True}], None),
                 ([{"id": "task-pane@elsewhere", "enabled": False}], ("плагин task-pane@elsewhere выключен", "claude plugin enable task-pane@elsewhere")),
+                ([{"id": name, "enabled": True, "scope": "user"}, {"id": name, "enabled": False, "scope": "project"}], None),
+                ([{"id": name, "enabled": False, "scope": "user"}, {"id": name, "enabled": True, "scope": "local"}],
+                 (f"плагин {name} выключен", "claude plugin enable " + name)),
                 ([{"id": "task-pane@a", "enabled": False}, {"id": "task-pane@b", "enabled": True}], None),
                 ("not a list of plugins", ("список плагинов Claude не читается", "запусти setup"))):
             with self.subTest(listed=listed):
@@ -365,6 +403,7 @@ class ReadinessTest(InstallerBase):
         with mock.patch.object(self.runner, "probe", probe):
             left = self.left()
         self.assertEqual([what for what, _fix in left], ["нет git", "Node.js 18.1.0 старше 20.19", "uv не запускается"])
+        self.assertEqual(left[2][1], "удали или переустанови /usr/bin/uv и запусти setup")
         self.assertIn("nvm install 22", left[1][1])
 
     def test_a_statem_that_does_not_start_is_left(self):
@@ -377,6 +416,14 @@ class ReadinessTest(InstallerBase):
         (self.home / ".codex").mkdir(exist_ok=True)
         (self.home / ".codex" / "hooks.json").write_text("{broken", encoding="utf-8")
         self.assertEqual(self.left(), [])
+
+    def test_an_agent_that_is_not_there_is_named_once(self):
+        self.ready()
+        del self.installer.environment.tools["claude"]
+        self.installer.environment.claude = AgentLogin(False, False)
+        found = self.check()
+        self.assertEqual([problem.what for problem in found.problems], ["нет claude"])
+        self.assertNotIn("пропущены тобой", found.text())
 
     def test_sign_ins_are_left_unless_the_person_skipped_them(self):
         self.ready()
