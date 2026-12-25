@@ -43,7 +43,9 @@ APPROVE_MESSAGES = both("утверждаю план")
 ANSWERS = APPROVE_LABELS | {"y", *both("да")}  # as the whole reply, right after the question
 PLAN_QUESTIONS = tuple(question.casefold() for question in both("Утвердить? (y/yes) / Отклонить (n/no)"))
 APPROVAL_STEMS = both("утвер")
-PLAN_PATH = re.compile(r"((?:([^/\\\s()<>\[\]`'\"]+)[/\\])?runs[/\\]([A-Za-z0-9_.-]+)[/\\]plan\.md)")
+# plan.md and not plan.md.bak, plan.md~ or plan.md/x; Markdown and a full stop may follow.
+PLAN_PATH = re.compile(r"(?<![\w.-])runs[/\\]([A-Za-z0-9_.-]+)[/\\]plan\.md(?![^\W_]|_\w|[%~/\\-]|\.\w)")
+CHANGED = "План или ТЗ изменились. Покажи план заново и запроси утверждение."
 PATCH_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+?)\s*$|^\*\*\* Move to: (.+?)\s*$", re.MULTILINE)
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"}
 QUESTION_TOOLS = {"AskUserQuestion", "request_user_input"}
@@ -60,9 +62,22 @@ def approves(answer: str) -> bool:
     return label.casefold() in APPROVE_LABELS
 
 
-def bare(text: str) -> str:
-    """A line or a short answer without Markdown around it, the mark at its end and case."""
-    return re.sub(r"\s+", " ", re.sub(r"[*_`~]", "", text)).strip(" >#-.!").casefold()
+def bare(line: str) -> str:
+    """A line of the agent's message without Markdown, the full stop at its end and case."""
+    return re.sub(r"\s+", " ", re.sub(r"[*_`]", "", line)).strip(" >#-.").casefold()
+
+
+def asks_for_plan(line: str) -> bool:
+    """Whether a line asks to approve the plan, in its own words or in those of the question."""
+    text = line.casefold()
+    return bare(line) in PLAN_QUESTIONS or any(stem in text for stem in APPROVAL_STEMS) and any(word in text for word in HEADERS)
+
+
+def reply(prompt: str) -> str:
+    """What the person wrote, without case and the mark at its end. Nothing else is dropped: `~~yes~~`, `!yes` and
+    `> yes` take the word back or quote it, `yes...` hesitates."""
+    text = prompt.strip().casefold()
+    return text if text.endswith("..") else text.rstrip(".!").rstrip()
 
 
 def _loaded(value):
@@ -118,6 +133,11 @@ def unrecorded(run: TaskRun, why: str) -> str:
     return tr("утверждение не записано: {why}. Чтобы утвердить план задачи {run}, напиши «утверждаю план»", why=why, run=run.directory.name)
 
 
+def show_again(run: TaskRun, why: str) -> str:
+    """Why an answer approved nothing, when the person has not seen the plan of the active run: no phrase to approve it."""
+    return tr("утверждение не записано: {why}. Попроси показать план задачи {run} заново", why=why, run=run.directory.name)
+
+
 def without_files(run: TaskRun, missing: str) -> str:
     return tr("утверждение не записано: в запуске {run} нет {missing} или файл пуст", run=str(run.directory), missing=missing)
 
@@ -134,7 +154,7 @@ def record(run: TaskRun | None, source: str, expected: dict | None = None) -> st
     missing = run.approve(source, expected)
     if missing:
         if expected is not None:
-            return tr("План или ТЗ изменились. Покажи план заново и запроси утверждение.")
+            return tr(CHANGED)
         return without_files(run, missing)
     return tr("план и ТЗ утверждены человеком") + f" [{run.directory}]"
 
@@ -153,15 +173,27 @@ class PlanQuestion:
         lines = [line for line in message.splitlines() if bare(line)]
         asked = bool(lines) and bare(lines[-1]) in PLAN_QUESTIONS
         run = TaskRun.active(cwd)
-        if not asked and not (run and run.awaits_approval() and any(stem in line.casefold() for line in lines[-3:] for stem in APPROVAL_STEMS)):
+        if not asked and not (run and run.awaits_approval() and any(map(asks_for_plan, lines[-3:]))):
             return
         digests = {kind: run.digest(kind) for kind in run.FILES} if run else {}
         why = self._unanswerable(run, digests, lines, asked)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps({"why": why} if why else [str(run.directory), digests]), encoding="utf-8")
+        self.path.write_text(json.dumps([str(run.directory) if run else "", digests, why]), encoding="utf-8")
 
     @staticmethod
-    def _unanswerable(run: TaskRun | None, digests: dict, lines: list[str], asked: bool) -> str:
+    def _of_project(before: str, run: TaskRun) -> bool:
+        """Whether the text before `runs/<id>/plan.md` leads to the project of the run: its whole folder name, the variable
+        of the state folder, or nothing."""
+        if not before.endswith(("/", "\\")):
+            return True
+        folder = before[:-1]
+        if re.search(r"(?:^|[\s`'\"(\[<])(?:\.|\$STATEM_STATE_DIR|\$\{STATEM_STATE_DIR\})$", folder):
+            return True
+        own = run.directory.parent.parent.name
+        return any(re.search(r"(?:^|[/\\\s`'\"(\[<])" + re.escape(own) + "$", text) for text in (folder, unquote(folder)))
+
+    @classmethod
+    def _unanswerable(cls, run: TaskRun | None, digests: dict, lines: list[str], asked: bool) -> str:
         """Why the message does not show the plan of the active run and ask to approve it; "" when it does."""
         if run is None:
             return record(None, "message")
@@ -170,14 +202,13 @@ class PlanQuestion:
             return without_files(run, missing)
         if not asked:
             return unrecorded(run, tr("последняя строка сообщения не вопрос «Утвердить? (y/yes) / Отклонить (n/no)»"))
-        named = PLAN_PATH.findall("\n".join(lines[:-1]))
-        if not named:
+        shown = "\n".join(lines[:-1])
+        named = [(match.group(1), shown[max(0, match.start() - 1000):match.start()]) for match in PLAN_PATH.finditer(shown)]
+        if any(run_id != run.directory.name or not cls._of_project(before, run) for run_id, before in named):
+            return show_again(run, tr("в сообщении назван план другой задачи"))
+        if not PLAN_PATH.search("\n".join(lines[-5:-1])):  # a path far above belongs to the text of something else
             return unrecorded(run, tr("перед вопросом нет пути runs/{run}/plan.md", run=run.directory.name))
-        path, project, run_id = named[-1]
-        own = project.startswith(("$", ".")) or run.directory.parent.parent.name.endswith(unquote(project))  # a space cuts the name
-        if run_id != run.directory.name or not own:
-            return unrecorded(run, tr("перед вопросом указан план другой задачи: {path}", path=path))
-        return "" if len(lines) > 2 else unrecorded(run, tr("в сообщении с вопросом нет текста плана"))
+        return "" if len(lines) > 2 else show_again(run, tr("в сообщении с вопросом нет текста плана"))
 
     def answer(self, cwd: Path, prompt: str) -> str | None:
         """What to say of the reply to the remembered question; None when it is no approval or there was no question."""
@@ -186,15 +217,15 @@ class PlanQuestion:
             self.path.unlink()
         except FileNotFoundError:
             return None
-        if bare(prompt) not in ANSWERS:
+        if reply(prompt) not in ANSWERS:
             return None
         question, run = json.loads(content), TaskRun.active(cwd)
-        if isinstance(question, dict):
-            return question["why"]
-        directory, digests = question
+        directory, digests, why = question
         if run and str(run.directory) != directory:
-            return unrecorded(run, tr("после вопроса активной стала другая задача"))
-        return record(run, "message", digests)
+            return show_again(run, tr("после вопроса активной стала другая задача"))
+        if run and why and {kind: run.digest(kind) for kind in run.FILES} == digests:
+            return why
+        return tr(CHANGED) if run and why else record(run, "message", digests)
 
 
 def edited_files(payload: dict) -> list[str]:
@@ -285,9 +316,10 @@ def refusal(path: Path, copy: Path, run: TaskRun | None) -> str:
                   path=str(path), root=root)
     return tr("Правка {path} остановлена: в запуске {run} не утвержден план (или spec.md или plan.md изменен после "
               "утверждения). Покажи полный план и запроси утверждение по правилу 41 с путем runs/{id}/plan.md. "
-              "Если человек уже ответил, а утверждение не записано, попроси его написать «утверждаю план». "
               "Правка без смены поведения: python3 ~/.claude/hooks/review_evidence.py no-spec \"<почему>\" --repo {root}",
-              path=str(path), run=str(run.directory), id=run.directory.name, root=root)
+              path=str(path), run=str(run.directory), id=run.directory.name, root=root) + (
+        "" if run.was_approved() else  # else the plan changed since: the person has not seen it
+        " " + tr("Если человек уже ответил на показанный план, а утверждение не записано, попроси его написать «утверждаю план»."))
 
 
 def decide(payload: dict) -> dict | None:
@@ -298,15 +330,15 @@ def decide(payload: dict) -> dict | None:
     question = PlanQuestion(session) if session and payload.get("turn_id") and not payload.get("agent_id") else None
     if event == "Stop" and question:
         question.show(cwd, payload.get("last_assistant_message") or "")
-    if event == "UserPromptSubmit":
+    if event == "UserPromptSubmit" and not payload.get("agent_id"):  # a subagent's prompt is not the person's
         prompt = str(payload.get("prompt") or "").strip()
         if question:
             result = question.answer(cwd, prompt)
             if result:
                 return told(event, result)
-        if bare(prompt) in APPROVE_MESSAGES:
+        if reply(prompt) in APPROVE_MESSAGES:
             return told(event, record(TaskRun.active(cwd), "message"))
-        if bare(prompt) in APPROVE_LABELS and not payload.get("agent_id"):  # a button's name, sent as a message
+        if reply(prompt) in APPROVE_LABELS:  # a button's name, sent as a message
             run = TaskRun.active(cwd)
             if run and run.awaits_approval():
                 return told(event, unrecorded(run, tr("перед ответом не было вопроса об утверждении плана")))

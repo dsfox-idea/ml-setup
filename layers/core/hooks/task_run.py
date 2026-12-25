@@ -241,6 +241,10 @@ class TaskRun:
         self._write(self.APPROVALS, approvals)
         return None
 
+    def was_approved(self) -> bool:
+        """Whether the person approved a plan of this run, this version or an earlier one."""
+        return "plan" in self._read(self.APPROVALS)
+
     def approved(self, kind: str) -> bool:
         record = self._read(self.APPROVALS).get(kind)
         digest = self.digest(kind)

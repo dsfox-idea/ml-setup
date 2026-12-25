@@ -158,10 +158,11 @@ class TaskGateTest(HermeticTest):
         self.assertFalse(run.ready_to_edit())
 
     def asked(self, message: str, answer: str, run: TaskRun) -> str:
-        """What the person is told after `answer` to a message of Codex; "" when the hook keeps silent."""
+        """What the person is told after `answer` to a message of Codex; "" when the hook keeps silent. A refusal names
+        what to do: the phrase, or the plan again when the person has not seen the one it would approve."""
         self.decide({"hook_event_name": "Stop", "session_id": "chat", "turn_id": "first", "last_assistant_message": message})
         told = (self.reply(answer) or {}).get("systemMessage", "")
-        self.assertFalse(told and not run.ready_to_edit() and "утверждаю план" not in told, f"no way out: {told}")
+        self.assertFalse(told and not run.ready_to_edit() and "утверждаю план" not in told and "план задачи" not in told, f"no way out: {told}")
         return told
 
     QUESTION = "Утвердить? (y/yes) / Отклонить (n/no)"
@@ -195,8 +196,10 @@ class TaskGateTest(HermeticTest):
         for message, why in ((f"1. Tests.\n{self.QUESTION}", "нет пути runs/task/plan.md"),
                              (f"1. Tests.\nruns/<id>/plan.md\n{self.QUESTION}", "нет пути runs/task/plan.md"),
                              (f"runs/task/plan.md\n{self.QUESTION}", "нет текста плана"),
-                             (f"1. Tests.\nruns/other/plan.md\n{self.QUESTION}", "runs/other/plan.md"),
-                             (f"1. Tests.\n~/.local/state/statem/elsewhere/runs/task/plan.md\n{self.QUESTION}", "elsewhere/runs/task/plan.md"),
+                             ("runs/task/plan.md\n" + "Another text.\n" * 9 + self.QUESTION, "нет пути runs/task/plan.md"),
+                             (f"1. Tests.\ndocs/reruns/task/plan.md\n{self.QUESTION}", "нет пути runs/task/plan.md"),
+                             *((f"1. Tests.\nruns/task/plan.md{more}\n{self.QUESTION}", "нет пути runs/task/plan.md")
+                               for more in (".bak", ".old", "~", "_old", "-2", "/x", "%20x", "x")),
                              ("1. Tests.\nruns/task/plan.md\nЖду утверждения плана.", "последняя строка"),
                              (f"1. Tests.\nruns/task/plan.md\n{self.QUESTION}\nКод пока не меняла.", "последняя строка"),
                              ("План с `y/yes` пока не утверждён. Ничего не меняла.", "последняя строка"),
@@ -205,9 +208,49 @@ class TaskGateTest(HermeticTest):
                 with self.subTest(message=message, answer=answer):
                     self.assertIn(why, self.asked(message, answer, run))
                     self.assertFalse(run.ready_to_edit())
-            for answer in ("n", "нет", "да, но поменяй пункт 3", "покажи diff"):
+            for answer in ("n", "нет", "да, но поменяй пункт 3", "покажи diff", "~~да~~", "!yes", "> y", "да...", "-y"):
                 self.assertEqual(self.asked(message, answer, run), "", answer)
         self.assertIn("утверждены", self.reply("утверждаю план")["systemMessage"], "the way out it names works")
+
+    def test_a_message_that_names_another_plan_approves_none(self):
+        run = self.start_run()
+        for lines in ("runs/other/plan.md", "`runs/other/plan.md`\nПосле него вернусь к runs/task/plan.md.", "runs/other/plan.md (заменяет runs/task/plan.md)",
+                      "[runs/other/plan.md](runs/task/plan.md)", "runs/other/plan.md\n<!-- runs/task/plan.md -->", "~/.local/state/statem/elsewhere/runs/task/plan.md",
+                      f"/s/.{self.state.name}/runs/task/plan.md", "/s/.other/runs/task/plan.md", "/s/e/runs/task/plan.md", "$OTHER/runs/task/plan.md",
+                      "/s/other(1)/runs/task/plan.md", "docs/runs/task/plan.md"):
+            with self.subTest(lines=lines):
+                told = self.asked(f"1. Удалить базу.\n{lines}\n{self.QUESTION}", "y", run)
+                self.assertIn("назван план другой задачи", told)
+                self.assertNotIn("утверждаю план", told, "the person has not seen the plan it would approve")
+                self.assertFalse(run.ready_to_edit())
+
+    def test_a_reason_is_not_given_for_a_plan_that_changed_since(self):
+        run = self.start_run()
+        for prepare, why in ((lambda: run.path("plan").write_text("drop database"), "изменились"),
+                             (lambda: (self.state / "active_run").write_text("other"), "другая задача")):
+            shutil.copytree(run.directory, self.state / "runs" / "other", dirs_exist_ok=True)
+            self.show_plan(body="1. Add tests.")
+            prepare()
+            told = self.reply("y")["systemMessage"]
+            self.assertIn(why, told)
+            self.assertNotIn("утверждаю план", told)
+
+    def test_a_reply_that_takes_the_phrase_back_or_quotes_it_approves_nothing(self):
+        run = self.start_run()
+        for prompt in ("~~утверждаю план~~", "> утверждаю план", "!утверждаю план", "утверждаю план?", "утверждаю план..."):
+            self.assertIsNone(self.decide({"hook_event_name": "UserPromptSubmit", "prompt": prompt}), prompt)
+        self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "утверждаю план", "agent_id": "child"})
+        self.assertFalse(run.ready_to_edit())
+        self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "Утверждаю план."})
+        self.assertTrue(run.ready_to_edit())
+
+    def test_a_long_message_is_read_in_time(self):
+        run, started = self.start_run(), time.monotonic()
+        for filler in ("A" * 80_000, "runs/" * 20_000, "a/" * 40_000, "runs/task/plan.md " * 5_000, "." * 80_000):
+            self.assertIn("утверждены", self.asked(f"1. x\n{filler}\nruns/task/plan.md\n{self.QUESTION}", "y", run))
+        for prompt in ("!" * 80_000 + "x", " " * 80_000 + "x" + " " * 80_000 + "y"):
+            self.reply(prompt)
+        self.assertLess(time.monotonic() - started, 8)
 
     def test_an_answer_after_the_task_changed_says_so(self):
         run = self.start_run()
@@ -217,7 +260,8 @@ class TaskGateTest(HermeticTest):
         (self.state / "active_run").write_text("other")
         told = self.reply("да")["systemMessage"]
         self.assertIn("другая задача", told)
-        self.assertIn("other", told, "the explicit phrase approves the task it names")
+        self.assertIn("other", told)
+        self.assertNotIn("утверждаю план", told, "its plan has not been shown")
         self.assertFalse(run.ready_to_edit() or TaskRun(other).ready_to_edit())
         shutil.rmtree(self.state)
         self.show_plan()
@@ -244,6 +288,8 @@ class TaskGateTest(HermeticTest):
         run = self.start_run()
         self.assertEqual(self.asked("Готово.\nЗапустить тесты?", "y", run), "")
         self.assertEqual(self.asked("План утвердили вчера.\nСписок файлов ниже.\na.py\nb.py\nПродолжить?", "да", run), "", "far above the question")
+        self.assertEqual(self.asked("The reviewer approved PR #12.\nDeploy it?", "y", run), "")
+        self.assertEqual(self.asked("Письмо утвердил Петр.\nОтправить его клиенту?", "да", run), "")
         self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "утверждаю план"})
         self.assertEqual(self.asked("План утвержден.\nНачинаю?", "да", run), "")
         shutil.rmtree(self.state)
@@ -263,8 +309,11 @@ class TaskGateTest(HermeticTest):
         self.assertTrue(run.ready_to_edit())
 
     def test_a_refused_edit_names_the_phrase_that_works(self):
-        self.start_run()
+        run = self.start_run()
         self.assertIn("«утверждаю план»", self.edit()["hookSpecificOutput"]["permissionDecisionReason"])
+        self.claude_answer("План", "Утвердить")
+        run.path("plan").write_text("drop database")
+        self.assertNotIn("утверждаю план", self.edit()["hookSpecificOutput"]["permissionDecisionReason"], "it changed after the approval: show it")
 
     def test_plan_choices(self):
         for answer in (self.claude_answer, self.codex_answer):
