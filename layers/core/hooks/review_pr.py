@@ -1,11 +1,14 @@
-"""A code review the person asks for: an open PR by number or link, or the committed changes of the current branch.
+"""A code review the person asks for: an open PR by number or link, commits, or the committed changes of the current
+branch.
 
 The same engine as `review_evidence.py publish` (reviewer choice, prompt, checklist, proof runs in a sandbox), but
 outside a publication: nothing is recorded, nothing blocks, nothing is posted. The findings are printed.
 
     review_pr.py [TARGET] [--repo DIR] [--requirements FILE]
 
-TARGET is a PR number or link of the working copy's system (a GitHub PR for git; a workplace layer adds its own).
+TARGET is a PR number or link of the working copy's system (a GitHub PR for git; a workplace layer adds its own), or in
+git a commit (its hash, HEAD~n) or a range `<from>..<to>`, reviewed with the commit messages as the requirements.
+Digits only are a PR number: give more of a hash that starts with them.
 Without it, the branch from the publication base to HEAD is reviewed, with its commit messages as the requirements.
 """
 
@@ -51,10 +54,12 @@ class OnRequestReview:
     def _run(self, target: str | None, requirements: Path | None) -> int:
         if target:
             number = self.adapter.pr_number(self.root, target)
-            if number is None:
-                raise EvidenceError(f"{target} is not a PR number or link of this {self.repository.vcs} working copy")
-            source = self.adapter.pr_source(self.root, number)
-            label = f"PR {number}"
+            source = self.adapter.commits(self.root, target) if number is None else self.adapter.pr_source(self.root, number)
+            if source is None:
+                raise EvidenceError(f"{target} is not a PR number or link of this {self.repository.vcs} working copy" + (
+                    "" if self.in_place else ", nor a commit (its hash, HEAD~n) or a range <from>..<to>. A branch is reviewed "
+                                             "checked out, without an argument"))
+            label = f"commits {target} ({source.revision[:10]})" if number is None else f"PR {number}"
         else:
             number, source, label = None, self._branch(), "branch"
         text = requirements.read_text(encoding="utf-8", errors="replace") if requirements else \
@@ -175,7 +180,7 @@ def end_on_signals() -> None:
 
 def main(arguments: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("target", nargs="?", help="a PR number or link; without it, the current branch")
+    parser.add_argument("target", nargs="?", help="a PR number or link, a commit or <from>..<to>; without it, the current branch")
     parser.add_argument("--repo", default=os.getcwd(), help="a folder of the working copy (default: the current one)")
     parser.add_argument("--requirements", type=Path, help="a file to use instead of the PR description")
     options = parser.parse_args(arguments)

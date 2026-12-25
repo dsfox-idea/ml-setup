@@ -987,6 +987,10 @@ class VcsAdapter:
     def pr_source(self, root: Path, number: str) -> "PrSource":
         raise NotImplementedError(f"{self.names[0] if self.names else 'this system'}: no PR review")
 
+    def commits(self, root: Path, target: str) -> "PrSource | None":
+        """The commit or the range of commits `target` names, to review like a PR; None when it names none."""
+        return None
+
     def pr_saved(self, root: Path) -> str:
         """What pr_restore needs to bring the working copy back: its branch, or its commit when detached. Read before
         pr_checkout, so an interrupted checkout is restored too."""
@@ -1002,6 +1006,40 @@ class VcsAdapter:
     def commit_messages(self, root: Path, base: str, head: str = "HEAD") -> str:
         """The messages of the commits from `base` to `head`: the requirements of a branch without a PR."""
         return ""
+
+
+GITHUB = "github.com"
+GITHUB_SSH = {GITHUB, "ssh.github.com"}  # the second one takes SSH on port 443, where a network closes 22
+
+
+def ssh_hostname(alias: str, port: str | None = None) -> str | None:
+    """The host name ssh connects to for `[user@]alias` on `port` (its HostName setting), or None."""
+    if alias.startswith("-"):
+        return None
+    try:
+        result = run(["ssh", "-G", *(["-p", port] if port else []), alias], Path.home(), 5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return next((line.split(None, 1)[1].strip().lower() for line in result.stdout.splitlines()
+                 if line.lower().startswith("hostname ") and len(line.split(None, 1)) == 2), None)
+
+
+def on_github(url: str, hostname=ssh_hostname) -> bool:
+    """Whether a remote URL points at github.com: by its host, or for an SSH host alias (`git@github-work:o/r`)
+    by the host name ssh resolves it to. Local paths and other hosts are not."""
+    url = url.strip()
+    match = re.match(r"(?:https?|git)://([^/?#]*)", url, re.IGNORECASE)
+    if match:  # programs disagree on where the host is after a second @ or a backslash
+        user, _, host = match.group(1).rpartition("@")
+        return host.partition(":")[0].lower() == GITHUB and not re.search(r"[@\\]", user)
+    match = (re.match(r"(?:ssh|git\+ssh|ssh\+git)://(?:([^@/]*)@)?([^/:]+)(?::(\d+))?", url, re.IGNORECASE)
+             or re.match(r"(?:([^@/:]+)@)?([^/:]{2,}):(?!//)()", url))  # scp-like host:path; `C:` is a drive
+    if not match:
+        return False
+    user, host, port = match.group(1), match.group(2).lower(), match.group(3) or None
+    return host in GITHUB_SSH or hostname(f"{user}@{host}" if user else host, port) in GITHUB_SSH
 
 
 @dataclass
@@ -1167,10 +1205,11 @@ class GitAdapter(VcsAdapter):
     REMOTE = re.compile(r"^(?:[a-z+]+://)?(?:[^@/]+@)?(?P<host>[^/:]+)(?::\d+)?[:/](?P<slug>[^/:]+/[^/]+?)(?:\.git)?/?$")
 
     def origin(self, root: Path) -> str:
-        """origin as gh's -R names a repository: HOST/OWNER/REPO, or the remote's address when it does not parse."""
+        """origin as gh's -R names a repository: HOST/OWNER/REPO, or the remote's address when it does not parse. GitHub
+        reached through ssh under another name (port 443, an alias of ~/.ssh/config) is github.com for gh and links."""
         remote = run(["git", "remote", "get-url", "origin"], root, 30).stdout.strip()
         found = self.REMOTE.match(remote)
-        return f"{found.group('host')}/{found.group('slug')}" if found else remote
+        return f"{GITHUB if on_github(remote) else found.group('host')}/{found.group('slug')}" if found else remote
 
     def pr_number(self, root: Path, target: str) -> str | None:
         plain = re.fullmatch(r"#?(\d+)", target.strip())
@@ -1192,10 +1231,73 @@ class GitAdapter(VcsAdapter):
                                              "title,body,baseRefName,baseRefOid,headRefOid"], root, 60), "gh pr view"))
         self._checked(run(["git", "fetch", "--quiet", "origin", f"refs/heads/{data['baseRefName']}"], root, 300), "git fetch")
         self._checked(run(["git", "fetch", "--quiet", "origin", f"pull/{number}/head"], root, 300), "git fetch")
+        self._commit_ids(data["baseRefOid"], data["headRefOid"])
         # Both tips from the same answer of GitHub: FETCH_HEAD may be rewritten by another fetch meanwhile.
         head = data["headRefOid"]
-        merge = self._checked(run(["git", "merge-base", data["baseRefOid"], head], root, 60), "git merge-base")
+        merge = self._merge_base(root, data["baseRefOid"], head)
         return PrSource(data.get("title") or "", data.get("body") or "", self._diff(root, merge, head), head)
+
+    @staticmethod
+    def _commit_ids(*values: str) -> None:
+        """What a server names a commit with becomes a word of a git command: an option is no commit."""
+        for value in values:
+            if not re.fullmatch(r"[0-9a-f]{40,64}", value):
+                raise RuntimeError(f"{value[:80]!r} is no commit id")
+
+    def _merge_base(self, root: Path, base: str, head: str) -> str:
+        """The commit a PR forked at. A clone with a part of the history (`git clone --depth 1`) may not reach it from
+        its own side, though the PR's head has brought it: GitHub is asked then."""
+        if run(["git", "rev-parse", "--is-shallow-repository"], root, 30).stdout.strip() != "true":
+            return self._checked(run(["git", "merge-base", base, head], root, 60), "git merge-base")
+        host, _, slug = self.origin(root).partition("/")
+        fork = self._checked(run(["gh", "api", "--hostname", host, f"repos/{slug}/compare/{base}...{head}",
+                                  "-q", ".merge_base_commit.sha"], root, 60), "gh api compare")
+        self._commit_ids(fork)
+        if run(["git", "cat-file", "-e", f"{fork}^{{commit}}"], root, 30).returncode != 0:  # both tips were here already
+            self._checked(run(["git", "fetch", "--quiet", "--no-tags", "--depth", "1", "origin", fork], root, 300), "git fetch")
+        return fork
+
+    COMMIT = re.compile(r"HEAD(?:[~^]\d*)*|[0-9a-fA-F]{7,64}")  # no branch: its last commit alone is not its review
+
+    def commits(self, root: Path, target: str) -> PrSource | None:
+        """`<hash>`, `HEAD~n`: what the commit changed, a merge against its first parent. `<from>..<to>`: what <to> has
+        since it left <from>."""
+        first, dots, last = target.strip().partition("..")
+        if first.startswith("-") or last.startswith(("-", ".")) or (not (first and last) if dots else not self.COMMIT.fullmatch(first)):
+            return None
+        head = self._commit(root, last or first)
+        if dots:
+            start = self._commit(root, first)
+            base = run(["git", "merge-base", start, head], root, 60).stdout.strip()
+            if not base:
+                raise RuntimeError(f"{first} and {last} have no common commit in this clone")
+            if base != start and self._cut_between(root, base, start, head):
+                raise RuntimeError(f"this clone does not have the whole history of {target}: git fetch --unshallow")
+            return PrSource("", self.commit_messages(root, base, head), self._diff(root, base, head), head)
+        text = self._checked(run(["git", "cat-file", "commit", head], root, 30), "git cat-file").partition("\n\n")[0]
+        parent = re.match(r"tree [0-9a-f]+\nparent ([0-9a-f]+)$", text, re.MULTILINE)
+        if parent and run(["git", "cat-file", "-e", parent.group(1)], root, 30).returncode != 0:
+            raise RuntimeError(f"this clone has no history before {target}: git fetch --deepen 1")
+        base = parent.group(1) if parent else self._checked(run(["git", "hash-object", "-t", "tree", os.devnull], root, 30), "git hash-object")
+        message = self._checked(run(["git", "log", "-1", "--format=%B", head], root, 30), "git log")
+        return PrSource("", message, self._diff(root, base, head), head)
+
+    def _cut_between(self, root: Path, base: str, *tips: str) -> bool:
+        """Whether a shallow clone's history ends between `base` and the tips: a nearer common commit may be behind it."""
+        cut = root / run(["git", "rev-parse", "--git-path", "shallow"], root, 30).stdout.strip()
+        since = self._checked(run(["git", "rev-list", *tips, f"^{base}"], root, 60), "git rev-list")
+        return cut.is_file() and not set(cut.read_text().split()).isdisjoint(since.split())
+
+    def _commit(self, root: Path, name: str) -> str:
+        found = run(["git", "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}"], root, 30)
+        if found.returncode != 0:
+            raise RuntimeError(f"no commit {name} in this clone")
+        # Git takes a branch or a tag of that name before the hash it was meant as.
+        stem = re.split(r"[~^]", name)[0]
+        named = run(["git", "rev-parse", "--verify", "--quiet", stem], root, 30).stdout  # empty: a file's hash begins so too
+        if re.fullmatch(r"[0-9a-fA-F]{7,64}", stem) and named and not named.startswith(stem.lower()):
+            raise RuntimeError(f"{stem} is a branch or a tag here: give the whole hash, or refs/heads/{stem}, refs/tags/{stem}")
+        return found.stdout.strip()
 
     def commit_messages(self, root: Path, base: str, head: str = "HEAD") -> str:
         merge = run(["git", "merge-base", base, head], root, 60).stdout.strip()

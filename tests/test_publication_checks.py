@@ -480,6 +480,62 @@ class ReleaseTest(WindowsFixture):
         self.assertEqual(self.vm_runs(), [])
         self.assertEqual(self.remote_tags(), ["v0.3.0"])
 
+    def refuse_tags(self) -> Path:
+        hook = self.origin / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        return hook
+
+    def test_a_tag_origin_did_not_take_goes_out_on_the_next_run_without_the_suites(self):
+        hook = self.refuse_tags()
+        result = self.release(VERIFY_WINDOWS="fox@vm")
+        self.assertEqual((result.returncode, self.remote_tags(), self.git("tag").split()), (1, [], ["v0.2.0"]))
+        self.assertIn("run .githooks/release v0.2.0 again", result.stderr)
+        made, runs = self.git("rev-parse", "v0.2.0"), self.vm_runs()
+        hook.unlink()
+        result = self.release()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.remote_tags(), self.git("rev-parse", "v0.2.0"), self.vm_runs()), (["v0.2.0"], made, runs))
+        result = self.release()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("exists on origin", result.stderr)
+
+    def test_a_tag_origin_did_not_take_stays_here_once_a_newer_one_is_out(self):
+        hook = self.refuse_tags()
+        self.release(VERIFY_WINDOWS="fox@vm")
+        hook.unlink()
+        self.git("tag", "-a", "v0.3.0", "-m", "v0.3.0")
+        self.git("push", "-q", "origin", "v0.3.0")
+        result = self.release()
+        self.assertEqual((result.returncode, self.remote_tags()), (1, ["v0.3.0"]), result.stderr)
+        self.assertIn("not newer than v0.3.0", result.stderr)
+
+    def test_a_tag_origin_did_not_take_goes_out_from_a_clean_copy_of_main_only(self):
+        hook = self.refuse_tags()
+        self.release(VERIFY_WINDOWS="fox@vm")
+        hook.unlink()
+        (self.repo / "dirty.txt").write_text("x\n")
+        self.assertIn("the working copy has changes", self.release().stderr)
+        self.assertEqual(self.remote_tags(), [])
+
+    def test_a_local_tag_this_release_did_not_make_stays_here(self):
+        self.check("--run", self.head, VERIFY_WINDOWS="fox@vm")
+        runs, passed = self.vm_runs(), self.head
+        self.git("commit", "-q", "--allow-empty", "-m", "next")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/main")
+        for what, tag in (("an older commit", ("-a", "-m", "v0.2.0", "v0.2.0", passed)), ("no Windows run", ("-a", "-m", "v0.2.0", "v0.2.0")),
+                          ("not annotated", ("v0.2.0",))):
+            with self.subTest(what):
+                self.git("tag", *tag)
+                if what == "not annotated":
+                    self.check("--run", self.git("rev-parse", "HEAD").strip(), VERIFY_WINDOWS="fox@vm")
+                    runs = self.vm_runs()
+                result = self.release(VERIFY_WINDOWS="fox@vm")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("git tag -d v0.2.0", result.stderr)
+                self.assertEqual((self.remote_tags(), self.vm_runs()), ([], runs))
+                self.git("tag", "-d", "v0.2.0")
+
     def test_versions_compare_by_number(self):
         self.git("tag", "-a", "v0.9.0", "-m", "v0.9.0")
         self.git("push", "-q", "origin", "v0.9.0")

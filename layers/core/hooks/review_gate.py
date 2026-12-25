@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import GIT_OPTIONS_WITH_VALUE, SCRIPT_BLOCK, SHELL_TOOLS, GitAdapter, ShellCommand, hidden_commands, posix_spelling, program_name, reads_powershell, run, windows_drive_path  # noqa: E402
+from review_common import GIT_OPTIONS_WITH_VALUE, GITHUB, SCRIPT_BLOCK, SHELL_TOOLS, GitAdapter, ShellCommand, hidden_commands, on_github, posix_spelling, program_name, reads_powershell, run, ssh_hostname, windows_drive_path  # noqa: E402
 
 DEADLINE = 50  # seconds, inside the hook timeout of layer.json (tests/test_hook_budgets.py); decide_in_time's default
 
@@ -717,37 +717,10 @@ class ProtectedBranches:
             urls = listed.splitlines() if listed else []
         return bool(urls) and all(self.exempt_slug(repository_slug(url), self.on_github(url)) for url in urls)
 
-    GITHUB = "github.com"
+    ssh_hostname = staticmethod(ssh_hostname)
 
     def on_github(self, url: str) -> bool:
-        """Whether a remote URL points at github.com: by its host, or for an SSH host alias (`git@github-work:o/r`)
-        by the host name ssh resolves it to. Local paths and other hosts are not."""
-        url = url.strip()
-        match = re.match(r"(https?|git)://(?:[^@/]*@)?([^/:]+)", url, re.IGNORECASE)
-        if match:
-            return match.group(2).lower() == self.GITHUB
-        match = (re.match(r"(?:ssh|git\+ssh|ssh\+git)://(?:([^@/]*)@)?([^/:]+)(?::(\d+))?", url, re.IGNORECASE)
-                 or re.match(r"(?:([^@/:]+)@)?([^/:]{2,}):(?!//)()", url))  # scp-like host:path; `C:` is a drive
-        if not match:
-            return False
-        user, host, port = match.group(1), match.group(2).lower(), match.group(3) or None
-        if host == self.GITHUB:
-            return True
-        return self.ssh_hostname(f"{user}@{host}" if user else host, port) == self.GITHUB
-
-    @staticmethod
-    def ssh_hostname(alias: str, port: str | None = None) -> str | None:
-        """The host name ssh connects to for `[user@]alias` on `port` (its HostName setting), or None."""
-        if alias.startswith("-"):
-            return None
-        try:
-            result = run(["ssh", "-G", *(["-p", port] if port else []), alias], Path.home(), 5)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if result.returncode != 0:
-            return None
-        return next((line.split(None, 1)[1].strip().lower() for line in result.stdout.splitlines()
-                     if line.lower().startswith("hostname ") and len(line.split(None, 1)) == 2), None)
+        return on_github(url, self.ssh_hostname)
 
 
 def repository_slug(url: str) -> str | None:
@@ -1267,9 +1240,9 @@ def decide_reading(payload: dict, protected) -> dict | None:
     def exempt(slug: str | None, host: str, directory: Path) -> bool:
         if not slug:
             # The current repository: its origin speaks only for writes to the host the line talks to.
-            return host.lower() == ProtectedBranches.GITHUB and exempt_safely(protected, directory, "origin")
+            return host.lower() == GITHUB and exempt_safely(protected, directory, "origin")
         try:
-            return bool(protected.exempt_slug(slug, host.lower() == ProtectedBranches.GITHUB))
+            return bool(protected.exempt_slug(slug, host.lower() == GITHUB))
         except Exception:  # noqa: BLE001 - a failure to tell is no exemption
             return False
 
