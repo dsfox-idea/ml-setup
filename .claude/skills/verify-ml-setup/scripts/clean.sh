@@ -3,8 +3,8 @@
 #
 #   .claude/skills/verify-ml-setup/scripts/clean.sh [family...]     # fedora almalinux opensuse alpine debian
 #
-# In each: install, `check` (only the sign-ins may be left), a second run that changes nothing, uninstall, and the shell
-# profiles as they were. Debian runs as a user without sudo, the others as root. Two containers at a time.
+# In each: install, `check` (only the sign-ins may be left), a second run that changes nothing, `check` in classic, where the
+# hooks run, uninstall, and the shell profiles as they were. Debian runs as a user without sudo, the others as root. Two containers at a time.
 # Needs Docker whose containers reach this machine's 127.0.0.1 as host.docker.internal (Docker Desktop, colima).
 # Evidence goes to /tmp/verify-ml-setup/<time>-clean/ and stays. The containers, the images this run downloaded and the
 # server are removed at the end; images that were there before stay.
@@ -39,10 +39,11 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 # What GitHub gives the README command: setup.sh, the repository, the archive of the newest release (here: HEAD).
-git clone --quiet --bare "$REPO" "$STAND/ml-setup.git" || exit 1
+# Fetched, not cloned: only what HEAD reaches is served, in one pack.
 commit=$(git -C "$REPO" rev-parse HEAD)
-(cd "$STAND/ml-setup.git" && git tag | xargs git tag -d >/dev/null && git update-ref refs/heads/main "$commit" &&
-  git symbolic-ref HEAD refs/heads/main && git tag v99.0.0 "$commit" && git update-server-info &&
+git init --quiet --bare "$STAND/ml-setup.git" || exit 1
+(cd "$STAND/ml-setup.git" && git fetch --quiet --no-tags "$REPO" HEAD:refs/heads/main &&
+  git symbolic-ref HEAD refs/heads/main && git tag v99.0.0 "$commit" && git repack -adq && git update-server-info &&
   mkdir -p "$STAND/ml-setup/archive/refs/tags" &&
   git archive --prefix=ml-setup-99.0.0/ -o "$STAND/ml-setup/archive/refs/tags/v99.0.0.tar.gz" "$commit" &&
   git show "$commit:setup.sh" > "$STAND/setup.sh") || exit 1
@@ -56,7 +57,11 @@ export ML_SETUP_URL=$1/ml-setup.git
 cd ~ || exit 1
 bad=0
 expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $2, expected $3"; bad=1; fi; }
-profiles() { cksum .profile .bashrc .bash_profile .bash_login .zshrc .config/fish/conf.d/ml-setup.fish 2>/dev/null; }
+profiles() {  # without the line of uv's own installer: uv stays after an uninstall, and so does its line
+  for file in .profile .bashrc .bash_profile .bash_login .zshrc .config/fish/conf.d/ml-setup.fish; do
+    [ -f "$file" ] && grep -vF '. "$HOME/.local/bin/env"' "$file" | sed "s|^|$file: |"
+  done
+}
 printf '%s' '{"language":"en","agents":["claude","codex"],"name":"Ann","personal_email":"a@example.org","github":"login"}' > answers.json
 before=$(profiles)
 if command -v curl >/dev/null; then get='curl -LsSf'; else get='wget -qO-'; fi
@@ -68,6 +73,13 @@ expect "check leaves" "$(sed -n 's/^⚠ Left: //p' check.log)" "$2"
 sh ml-setup/setup.sh install --yes --answers "$HOME/answers.json" > again.log 2>&1
 expect "second run exits with" $? 0
 expect "second run says" "$(sed -n 's/^Changed: //p' again.log)" "nothing, everything was set up already"
+# A new install is native, which has no hooks of the core: classic has them all.
+sh ml-setup/setup.sh mode classic > classic.log 2>&1 && sh ml-setup/setup.sh mode classic --agent codex >> classic.log 2>&1
+expect "switch to classic exits with" $? 0
+sh ml-setup/setup.sh check > check-classic.log 2>&1
+expect "check in classic leaves" "$(sed -n 's/^⚠ Left: //p' check-classic.log)" "$2"
+started=$(sed -n 's/.* in place, \([0-9]*\) started.*/\1/p' check-classic.log)
+expect "hooks started in classic" "$([ "${started:-0}" -gt 5 ] && echo many || echo "$started")" many
 sh ml-setup/setup.sh uninstall --yes > uninstall.log 2>&1
 expect "uninstall exits with" $? 0
 expect "profiles after it" "$(profiles)" "$before"
@@ -87,7 +99,7 @@ drive() {  # drive <family>: the logs of one container, its result as the last l
   docker cp -q "$STAND/inside.sh" "$name:/inside.sh"
   docker exec -u "$who" -e "HOME=$home" "$name" sh /inside.sh "http://host.docker.internal:$port" "$left" > "$EVIDENCE/$family.txt" 2>&1
   local code=$?
-  for log in install check again uninstall; do docker cp -q "$name:$home/$log.log" "$EVIDENCE/$family-$log.log" 2>/dev/null; done
+  for log in install check again classic check-classic uninstall; do docker cp -q "$name:$home/$log.log" "$EVIDENCE/$family-$log.log" 2>/dev/null; done
   docker rm -f "$name" >/dev/null
   return $code
 }

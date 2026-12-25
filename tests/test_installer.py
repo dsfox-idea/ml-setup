@@ -76,7 +76,7 @@ class FakeRunner(CommandRunner):
             return mock.Mock(returncode=0, stdout=f"{has}ml-setup:folder:\n", stderr="")
         if argv[1:] == ["--version"] and Path(argv[0]).name == "node":
             return mock.Mock(returncode=0, stdout="v22.12.0\n", stderr="")
-        if argv[1:] == ["--version"]:
+        if argv[1:] == ["--version"] or (argv[1:] == ["--help"] and Path(argv[0]).name == "statem" and Path(argv[0]).is_file()):
             return mock.Mock(returncode=0, stdout="1.0.0\n", stderr="")
         if argv[1:4] == ["plugin", "list", "--json"]:
             path = self.home / ".claude" / "settings.json"

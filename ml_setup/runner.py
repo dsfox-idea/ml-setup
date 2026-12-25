@@ -130,7 +130,7 @@ class CommandRunner:
                         process.stdin.close()
                 except OSError:
                     pass  # it ended without reading: its exit code says why
-                while not answered:
+                while not answered and time.monotonic() < deadline:  # one that never stops printing has its limit too
                     line = lines.get(timeout=max(0.01, deadline - time.monotonic()))
                     if line is None:
                         break

@@ -29,6 +29,7 @@ class McpServer:
     url: str | None = None
     command: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict, repr=False, compare=False)  # of a registered server; may hold a secret
+    enabled: bool = field(default=True, compare=False)
 
     def signature(self) -> str:
         return self.url or " ".join(self.command)
@@ -81,10 +82,10 @@ class McpInstaller:
         return None if registered is None else {name: server.signature() for name, server in registered.items()}
 
     @staticmethod
-    def _server(name: str, data: dict) -> McpServer:
+    def _server(name: str, data: dict, enabled: bool = True) -> McpServer:
         env = data.get("env")
         return McpServer(name, data.get("url") or None, tuple(filter(None, [data.get("command"), *(data.get("args") or [])])),
-                         env if isinstance(env, dict) else {})
+                         env if isinstance(env, dict) else {}, enabled)
 
     def registered(self) -> dict[str, McpServer] | None:
         """The servers as the agent has them; None when the list could not be read."""
@@ -108,7 +109,8 @@ class McpInstaller:
         for item in data if isinstance(data, list) else []:
             if isinstance(item, dict) and isinstance(item.get("name"), str):
                 transport = item.get("transport")
-                names[item["name"]] = self._server(item["name"], transport if isinstance(transport, dict) else {})
+                names[item["name"]] = self._server(item["name"], transport if isinstance(transport, dict) else {},
+                                                  item.get("enabled") is not False)
         return names
 
     def apply(self, desired: list[McpServer], keep: set[str] = frozenset()) -> None:

@@ -3,6 +3,7 @@ ones, and nothing left running or changed."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -84,6 +85,13 @@ class TrialTest(HermeticTest):
         self.assertLess(time.monotonic() - started, 15)
         self.assertEqual((trial.code, trial.answered, trial.reason(2)), (None, False, "не ответил за 2 с"))
         self.assertFalse(alive(int(child.read_text())), "a child of the stopped program still runs")
+
+    def test_a_program_that_never_stops_printing_has_the_same_limit(self):
+        for until in (None, lambda line: False):
+            started = time.monotonic()
+            trial = CommandRunner().trial(self.script("while True: print('busy', flush=True)"), "{}\n", timeout=1, until=until)
+            self.assertLess(time.monotonic() - started, 10)
+            self.assertEqual((trial.code, trial.answered), (None, False))
 
     def test_an_interrupted_check_leaves_nothing_running(self):
         child, runner = self.test_home / "child.pid", CommandRunner()
@@ -228,6 +236,9 @@ class ReadinessTest(InstallerBase):
 
     def test_a_server_that_is_silent_ends_or_is_not_there_is_left(self):
         self.ready()
+        own = mock.patch.object(ReadinessCheck, "_as_installed", return_value=True)
+        own.start()
+        self.addCleanup(own.stop)
         advice = "проверь сеть и повтори проверку; не поможет — запусти setup"
         broken = self.home / "broken.py"
         with mock.patch.object(readiness, "FIRST_START", 2):
@@ -244,14 +255,36 @@ class ReadinessTest(InstallerBase):
         self.assertNotIn("secret-argument", what)
 
     def test_what_a_server_of_the_person_prints_is_not_shown(self):
+        """Changed by hand under the setup's name: with a key among its arguments, its variables or in its address."""
         self.ready()
-        self.ledger.mcp_adopted["claude"] = ["playwright"]
         broken = self.home / "broken.py"
-        broken.write_text("import os, sys; sys.exit('token ' + os.environ['KEY'])", encoding="utf-8")
-        self.playwright(sys.executable, "-I", str(broken), env={"KEY": "s3cret"})
-        found = self.check()
-        self.assertEqual([problem.what for problem in found.problems], ["MCP playwright: код 1"])
-        self.assertNotIn("s3cret", found.text())
+        broken.write_text("import os, sys; sys.exit('token ' + os.environ.get('KEY', '') + ' '.join(sys.argv))", encoding="utf-8")
+        for arguments, entry in ((["s3cret"], {}), ([], {"env": {"KEY": "s3cret"}})):
+            self.playwright(sys.executable, "-I", str(broken), *arguments, **entry)
+            found = self.check()
+            self.assertEqual([problem.what for problem in found.problems], ["MCP playwright: код 1"])
+            self.assertNotIn("s3cret", found.text())
+        path = self.home / ".claude.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["mcpServers"]["playwright"] = {"type": "http", "url": "127.0.0.1/mcp?key=s3cret"}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        with mock.patch.object(Mixed, "post", staticmethod(lambda url, *_arguments, **_options: 200 if "context7" in url else
+                                                           CommandRunner.post(url, "{}", timeout=5))):
+            self.assertEqual(self.left()[0][0], "MCP playwright: ValueError")
+
+    def test_only_a_server_as_the_setup_registers_it_is_quoted(self):
+        self.ready()
+        check = ReadinessCheck(self.installer, self.chosen, self.stack)
+        registered = {server.name: server for server in readiness.McpCatalog().desired(
+            self.installer.environment, True, self.installer.hook_python, Path("/opt/github-mcp-server"), self.layout.data_dir / "mcp")}
+        self.assertLessEqual({"context7", "playwright", "github"}, set(registered))
+        for server in registered.values():
+            self.assertTrue(check._as_installed(server, "claude"), server.name)
+        playwright = registered["playwright"]
+        self.assertFalse(check._as_installed(dataclasses.replace(playwright, env={"KEY": "value"}), "claude"))
+        self.assertFalse(check._as_installed(dataclasses.replace(playwright, command=(*playwright.command, "--key=value")), "claude"))
+        self.ledger.mcp_adopted["claude"] = ["playwright"]
+        self.assertFalse(check._as_installed(playwright, "claude"))
 
     def test_a_server_gets_the_variables_it_is_registered_with(self):
         self.ready()
@@ -296,6 +329,8 @@ class ReadinessTest(InstallerBase):
                 ([{"id": name, "enabled": False}], (f"плагин {name} выключен", "claude plugin enable " + name)),
                 ([{"id": name, "enabled": True, "errors": ["bad manifest"]}], (f"плагин {name}: ['bad manifest']", "запусти setup")),
                 ([{"id": "task-pane@elsewhere", "enabled": True}], None),
+                ([{"id": "task-pane@elsewhere", "enabled": False}], ("плагин task-pane@elsewhere выключен", "claude plugin enable task-pane@elsewhere")),
+                ([{"id": "task-pane@a", "enabled": False}, {"id": "task-pane@b", "enabled": True}], None),
                 ("not a list of plugins", ("список плагинов Claude не читается", "запусти setup"))):
             with self.subTest(listed=listed):
                 real = self.runner.probe
@@ -332,6 +367,17 @@ class ReadinessTest(InstallerBase):
         self.assertEqual([what for what, _fix in left], ["нет git", "Node.js 18.1.0 старше 20.19", "uv не запускается"])
         self.assertIn("nvm install 22", left[1][1])
 
+    def test_a_statem_that_does_not_start_is_left(self):
+        self.ready()
+        (self.home / ".local" / "bin" / "statem").unlink()
+        self.assertEqual(self.left()[0], ("statem не запускается", "запусти setup"))
+
+    def test_the_settings_of_an_agent_that_is_not_used_are_not_read(self):
+        self.ready()
+        (self.home / ".codex").mkdir(exist_ok=True)
+        (self.home / ".codex" / "hooks.json").write_text("{broken", encoding="utf-8")
+        self.assertEqual(self.left(), [])
+
     def test_sign_ins_are_left_unless_the_person_skipped_them(self):
         self.ready()
         self.installer.environment.claude = AgentLogin(False, False)
@@ -351,13 +397,24 @@ class ReadinessTest(InstallerBase):
             self.assertEqual(self.left(), [("Входы: a bug", "запусти setup")])
 
     def test_both_agents_are_checked_and_a_shared_server_once(self):
+        self.assertEqual(self.codex_lists({}), ([], 1))
+
+    def test_one_command_with_other_variables_is_another_server(self):
+        self.assertEqual(self.codex_lists({"env": {"KEY": "value"}}), ([], 2))
+
+    def test_a_server_turned_off_in_codex_is_left(self):
+        left, started = self.codex_lists({}, enabled=False)
+        self.assertEqual((left, started), ([("MCP playwright выключен в Codex", "включи его в Codex: playwright")], 1))
+
+    def codex_lists(self, transport: dict, **listed) -> tuple[list[tuple[str, str]], int]:
+        """What is left when Codex has playwright so, and how many times that server was started."""
         self.ready(agents=("claude", "codex"))
         command = [sys.executable, "-I", str(self.server)]
         real, started = self.runner.probe, []
 
         def probe(argv, *arguments, **options):
             if argv[1:4] == ["mcp", "list", "--json"]:
-                servers = [{"name": "playwright", "transport": {"command": command[0], "args": command[1:]}},
+                servers = [{"name": "playwright", "transport": {"command": command[0], "args": command[1:], **transport}, **listed},
                            {"name": "context7", "transport": {"url": "https://mcp.context7.com/mcp"}}]
                 return mock.Mock(returncode=0, stdout=json.dumps(servers), stderr="")
             return real(argv, *arguments, **options)
@@ -366,8 +423,7 @@ class ReadinessTest(InstallerBase):
             started.append(argv)
             return Trial(0, answered=True)
         with mock.patch.object(self.runner, "trial", trial), mock.patch.object(self.runner, "probe", probe):
-            self.assertEqual(self.left(), [])
-        self.assertEqual(started.count(command), 1)
+            return self.left(), started.count(command)
 
 
 @unittest.skipIf(os.name == "nt", "a simulated Linux machine")
@@ -423,6 +479,10 @@ class CheckCommandTest(InstallerBase):
         code, text = self.run_cli("check")
         self.assertEqual(code, 1)
         self.assertIn("⚠ Осталось: установка не дошла до конца", text)
+
+    def test_check_has_no_dry_run(self):
+        with mock.patch.object(sys, "stderr"), self.assertRaises(SystemExit):
+            cli.main(["check", "--dry-run"])
 
     def test_ctrl_c_in_the_check_leaves_the_install_done(self):
         with mock.patch.object(cli.ReadinessCheck, "run", side_effect=KeyboardInterrupt):

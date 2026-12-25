@@ -347,6 +347,8 @@ def parse(arguments: list[str]) -> argparse.Namespace:
     options = parser.parse_args(arguments)
     if options.agent and options.command not in ("mode", "rules"):
         parser.error("--agent requires mode or rules")
+    if options.command == "check" and options.dry_run:
+        parser.error("check starts the servers and hooks to try them; it changes nothing and has no dry run")
     return options
 
 

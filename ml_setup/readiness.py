@@ -166,6 +166,12 @@ class ReadinessCheck:
                                              tr("обнови Node.js до {shown} или новее (nvm install 22) и запусти setup", shown=shown)))
             else:
                 said.append(f"{tool} {version[0]}" if version else tool)
+        statem = self.layout.bin_dir / ("statem.cmd" if self.layout.is_windows else "statem")
+        result = self.runner.probe([str(statem), "--help"])
+        if result is None or result.returncode != 0:
+            area.problems.append(Problem(tr("{tool} не запускается", tool="statem"), tr(SETUP)))
+        else:
+            said.append("statem")
         area.detail = ", ".join(said)
 
     def _terminal(self, area: Area) -> None:
@@ -202,7 +208,9 @@ class ReadinessCheck:
         with tempfile.TemporaryDirectory() as temporary:
             for agent, path, recorded in (("claude", self.layout.claude_dir / "settings.json", self.ledger.claude_hooks),
                                           ("codex", self.layout.codex_dir / "hooks.json", self.ledger.codex_hooks)):
-                entries = [HookEntry.from_dict(item) for item in recorded] if self.profile.uses(agent) else []
+                if not self.profile.uses(agent):
+                    continue
+                entries = [HookEntry.from_dict(item) for item in recorded]
                 count += len(entries)
                 missing = HookTable(JsonDocument(path)).missing(entries)
                 for entry in entries:
@@ -232,7 +240,7 @@ class ReadinessCheck:
         return "" if trial.code == 0 else trial.reason(entry.timeout)
 
     def _servers(self, area: Area) -> None:
-        servers: dict[tuple[str, str], tuple[McpServer, bool]] = {}
+        servers: dict[tuple[str, str, str], tuple[McpServer, bool]] = {}  # two agents may give one command other variables
         github = self.profile.github_mcp and self.environment.has("gh") and self.environment.gh_logged_in
         always = [entry["name"] for entry in McpCatalog().entries if entry["choice"] != "auto" and (github or entry["choice"] != "github")]
         for agent in self.profile.agents:
@@ -244,25 +252,36 @@ class ReadinessCheck:
             for name in dict.fromkeys([*recorded, *always]):
                 if name not in registered:
                     area.problems.append(Problem(tr("MCP {name} не подключен к {agent}", name=name, agent=AGENT_TITLES[agent]), tr(SETUP)))
+                elif name in recorded and not registered[name].enabled:
+                    area.problems.append(Problem(tr("MCP {name} выключен в {agent}", name=name, agent=AGENT_TITLES[agent]),
+                                                 tr("включи его в {agent}: {name}", name=name, agent=AGENT_TITLES[agent])))
                 elif name in recorded:  # otherwise the person kept a server of their own under this name
                     server = registered[name]
-                    servers.setdefault((name, server.signature()), (server, name in self.ledger.mcp_adopted.get(agent, [])))
+                    servers.setdefault((name, server.signature(), json.dumps(server.env, sort_keys=True)), (server, self._as_installed(server, agent)))
         trials = {key: self._pool.submit(self._greet, *server) for key, server in servers.items()}
         for key, trial in trials.items():
             reason = trial.result()
             if reason:
                 area.problems.append(Problem(f"MCP {key[0]}: {reason}",
                                              tr("проверь сеть и повтори проверку; не поможет — запусти setup")))
-        area.detail = ", ".join(sorted({name for name, _signature in servers})) or tr("нет")
+        area.detail = ", ".join(sorted({key[0] for key in servers})) or tr("нет")
 
-    def _greet(self, server: McpServer, adopted: bool) -> str:
+    def _as_installed(self, server: McpServer, agent: str) -> bool:
+        """Whether the server is just what the setup registers. What any other prints may hold a secret of the person's."""
+        if server.env or server.name in self.ledger.mcp_adopted.get(agent, []):
+            return False
+        binary = Path(server.command[-1]) if server.command else None  # of the GitHub server: the install chose it
+        return any(server.name == own.name and server.signature() == own.signature() for own in McpCatalog().desired(
+            self.environment, True, self.installer.hook_python, binary, self.layout.data_dir / "mcp"))
+
+    def _greet(self, server: McpServer, quote: bool) -> str:
         """Why the server does not answer the protocol's first message; empty when it does."""
         message = json.dumps(GREETING)
         if server.url:
             try:
                 status = self.runner.post(server.url, message, timeout=ANSWER)
             except (OSError, ValueError, HTTPException) as error:  # the text may name the address, which may hold a key
-                return type(error).__name__ if adopted else cut(str(getattr(error, "reason", "") or error) or type(error).__name__)
+                return cut(str(getattr(error, "reason", "") or error)) if quote else type(error).__name__
             return "" if status < 300 or status == 401 else f"HTTP {status}"  # 401: it is there and wants a sign-in
 
         def answered(line: str) -> bool:
@@ -277,8 +296,7 @@ class ReadinessCheck:
                                       cwd=self.layout.home, until=answered)
         except CommandError as error:
             return describe(error)
-        # What a server of the person's own prints may hold a secret of theirs: only the setup's own are quoted.
-        return "" if trial.answered else trial.reason(FIRST_START, quote=not adopted)
+        return "" if trial.answered else trial.reason(FIRST_START, quote=quote)
 
     def _plugins(self, area: Area) -> None:
         plugins = PluginInstaller(self.environment, self.runner, self.ledger, native=self.profile.mode != "classic").desired()
@@ -293,11 +311,14 @@ class ReadinessCheck:
             area.problems.append(Problem(tr("список плагинов Claude не читается"), tr(SETUP)))
             return
         for plugin in plugins:
+            if plugin not in listed:
+                # The same plugin from another marketplace was the person's before the setup: it was kept, the working one first.
+                same = [other for other in listed if other.split("@", 1)[0] == plugin.split("@", 1)[0]]
+                same.sort(key=lambda other: listed[other].get("enabled") is False or bool(listed[other].get("errors")))
+                plugin = (same or [plugin])[0]
             item = listed.get(plugin)
             if item is None:
-                # The same plugin from another marketplace was the person's before the setup: it was kept.
-                if not any(other.split("@", 1)[0] == plugin.split("@", 1)[0] for other in listed):
-                    area.problems.append(Problem(tr("нет плагина {plugin}", plugin=plugin), f"claude plugin install {plugin}"))
+                area.problems.append(Problem(tr("нет плагина {plugin}", plugin=plugin), f"claude plugin install {plugin}"))
             elif item.get("errors"):
                 area.problems.append(Problem(tr("плагин {plugin}: {reason}", plugin=plugin, reason=cut(str(item["errors"]))), tr(SETUP)))
             elif item.get("enabled") is False:
