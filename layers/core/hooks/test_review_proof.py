@@ -180,7 +180,8 @@ class ReviewSandboxTest(HermeticTest):
         self.repo = Path(directory.name).resolve() / "repo"
         (self.repo / "pkg").mkdir(parents=True)
         git("init", "--quiet", cwd=self.repo)
-        (self.repo / "pkg" / "a.py").write_text("committed\n")
+        git("config", "core.autocrlf", "false", cwd=self.repo)  # Git for Windows turns it on for the machine
+        (self.repo / "pkg" / "a.py").write_bytes(b"committed\n")
         git("add", ".", cwd=self.repo)
         git("commit", "--quiet", "-m", "one", cwd=self.repo)
         (self.repo / "pkg" / "a.py").write_text("uncommitted edit\n")
@@ -2614,7 +2615,9 @@ class PublishTest(HermeticTest):
         self.commit({"README.md": "Usage\n", "m.py": "def f():\n    return 2\n"})
         self.without_a_run()
         blob = git("rev-parse", "origin/main:m.py", cwd=self.work).strip()
-        (self.work / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+        stored = self.work / ".git" / "objects" / blob[:2] / blob[2:]
+        stored.chmod(0o600)  # Windows deletes no read-only file
+        stored.unlink()
         with self.assertRaisesRegex(review_evidence.EvidenceError, "git diff"):
             self.publish()
         self.assertEqual(self.published, [])
