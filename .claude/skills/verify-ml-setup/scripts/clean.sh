@@ -51,8 +51,9 @@ port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0
 python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$STAND" >"$EVIDENCE/server.log" 2>&1 &
 server=$!
 
+echo '{"language":"en","agents":["claude","codex"],"name":"Ann","personal_email":"a@example.org","github":"login"}' > "$STAND/answers.json"
 cat > "$STAND/inside.sh" <<'INSIDE'
-# inside.sh <address> <what `check` may leave>: one person on a new machine
+# inside.sh <address> <what `check` may leave> <exit code of an install>: one person on a new machine
 export ML_SETUP_URL=$1/ml-setup.git
 cd ~ || exit 1
 bad=0
@@ -62,16 +63,15 @@ profiles() {  # without the empty line and the PATH line of uv's own installer: 
     [ -f "$file" ] && grep -v -e '^$' -e '^\. "$HOME/.local/bin/env"$' "$file" | sed "s|^|$file: |"
   done
 }
-printf '%s' '{"language":"en","agents":["claude","codex"],"name":"Ann","personal_email":"a@example.org","github":"login"}' > answers.json
 before=$(profiles)
 if command -v curl >/dev/null; then get='curl -LsSf'; else get='wget -qO-'; fi
-$get "$1/setup.sh" | sh -s -- install --yes --answers "$HOME/answers.json" > install.log 2>&1
-expect "install exits with" $? 0
+$get "$1/setup.sh" | sh -s -- install --yes --answers /answers.json > install.log 2>&1
+expect "install exits with" $? "$3"
 sh ml-setup/setup.sh check > check.log 2>&1
 expect "check exits with" $? 1
 expect "check leaves" "$(sed -n 's/^⚠ Left: //p' check.log)" "$2"
-sh ml-setup/setup.sh install --yes --answers "$HOME/answers.json" > again.log 2>&1
-expect "second run exits with" $? 0
+sh ml-setup/setup.sh install --yes --answers /answers.json > again.log 2>&1
+expect "second run exits with" $? "$3"
 expect "second run says" "$(sed -n 's/^Changed: //p' again.log)" "nothing, everything was set up already"
 # A new install is native, which has no hooks of the core: classic has them all.
 sh ml-setup/setup.sh mode classic > classic.log 2>&1 && sh ml-setup/setup.sh mode classic --agent codex >> classic.log 2>&1
@@ -87,17 +87,18 @@ exit $bad
 INSIDE
 
 drive() {  # drive <family>: the logs of one container, its result as the last line of <family>.txt
-  local family=$1 name=$RUN-$1 who=root home=/root
+  local family=$1 name=$RUN-$1 who=root home=/root code=0
   local left="the sign-in to Claude Code; the sign-in to Codex; the sign-in to GitHub CLI"
   # The container ends by itself: nothing here can wait longer.
   docker run -d --rm --name "$name" --add-host host.docker.internal:host-gateway "$(image_of "$family")" sleep 2400 >/dev/null || return 1
+  docker cp -q "$STAND/inside.sh" "$name:/inside.sh" && docker cp -q "$STAND/answers.json" "$name:/answers.json" || return 1
   if [ "$family" = debian ]; then
-    who=ann home=/home/ann left="no gh; the sign-in to Claude Code; the sign-in to Codex"
+    who=ann home=/home/ann left="no gh; the sign-in to Claude Code; the sign-in to Codex" code=3  # installed in part
     docker exec "$name" sh -c 'apt-get -qq update && apt-get -qq install -y curl ca-certificates && useradd -m -s /bin/bash ann' \
       >"$EVIDENCE/$family-prepare.log" 2>&1 || return 1
     # Without git and without rights the setup stops with the command for an administrator, who then runs it.
-    docker exec -u "$who" -e "HOME=$home" "$name" sh -c 'cd && printf "%s" "{\"language\":\"en\"}" > first.json &&
-      curl -LsSf "$1/setup.sh" | ML_SETUP_URL=$1/ml-setup.git sh -s -- install --yes --answers $HOME/first.json' \
+    docker exec -u "$who" -e "HOME=$home" "$name" sh -c 'cd &&
+      curl -LsSf "$1/setup.sh" | ML_SETUP_URL=$1/ml-setup.git sh -s -- install --yes --answers /answers.json' \
       sh "http://host.docker.internal:$port" > "$EVIDENCE/$family-first.log" 2>&1
     if [ $? = 2 ] && grep -q 'Ask the administrator to run: .*apt-get install -y git' "$EVIDENCE/$family-first.log"; then
       echo "ok   without git the setup names the command for an administrator" > "$EVIDENCE/$family.txt"
@@ -107,9 +108,8 @@ drive() {  # drive <family>: the logs of one container, its result as the last l
     fi
     docker exec "$name" apt-get -qq install -y git >> "$EVIDENCE/$family-prepare.log" 2>&1 || return 1
   fi
-  docker cp -q "$STAND/inside.sh" "$name:/inside.sh"
-  docker exec -u "$who" -e "HOME=$home" "$name" sh /inside.sh "http://host.docker.internal:$port" "$left" >> "$EVIDENCE/$family.txt" 2>&1
-  local code=$?
+  docker exec -u "$who" -e "HOME=$home" "$name" sh /inside.sh "http://host.docker.internal:$port" "$left" "$code" >> "$EVIDENCE/$family.txt" 2>&1
+  code=$?
   for log in install check again classic check-classic uninstall; do docker cp -q "$name:$home/$log.log" "$EVIDENCE/$family-$log.log" 2>/dev/null; done
   docker rm -f "$name" >/dev/null
   return $code
