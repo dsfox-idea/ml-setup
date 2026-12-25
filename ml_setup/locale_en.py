@@ -296,10 +296,6 @@ ENGLISH = {
         "The official Claude installer did not work, installing Claude from the npm registry…",
     "Официальный установщик Codex не сработал, ставлю Codex через {manager}…":
         "The official Codex installer did not work, installing Codex with {manager}…",
-    "копия сетапа теперь обновляется через git": "the setup's copy is updated through git from now on",
-    "Копия сетапа скачана архивом и пока не обновляется: подключить ее к git не вышло, следующий запуск setup попробует снова":
-        "The setup's copy was downloaded as an archive and does not update yet: connecting it to git failed, the next run "
-        "of setup tries again",
     "не умею ставить {tool} на этом Linux без apt-get: поставь его сам и запусти setup еще раз":
         "cannot install {tool} on this Linux without apt-get: install it yourself and run setup again",
     "в {asset} нет {name}": "{asset} has no {name}",

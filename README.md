@@ -48,8 +48,8 @@ irm https://raw.githubusercontent.com/dsfox-idea/ml-setup/main/setup.ps1 | iex
 ```
 
 Started this way, the launcher clones the repository into `~/ml-setup` and runs the setup from there. Without git
-it downloads the archive of the newest release instead, and the wizard, having installed git, turns that copy into
-a clone; later runs use `~/ml-setup/setup.sh` or `setup.ps1`. `setup.sh` / `setup.ps1` install
+it downloads the archive of the newest release instead, and that copy becomes a clone once the wizard has installed
+git; later runs use `~/ml-setup/setup.sh` or `setup.ps1`. `setup.sh` / `setup.ps1` install
 [uv](https://docs.astral.sh/uv/) when it is missing (it brings Python 3.12 for the wizard and the hooks),
 update the checkout and start the wizard. `~/ml-setup` follows the stable channel: the newest release tag `vX.Y.Z`,
 a version that passed the suites on Windows, and a later run moves it to a newer release, never back. To follow

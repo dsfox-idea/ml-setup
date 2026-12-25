@@ -1,6 +1,6 @@
 # Windows: installs uv when it is missing, updates this checkout, runs the wizard on Python 3.12.
 #   Run on its own (irm .../setup.ps1 | iex), it first clones the repository into ~\ml-setup. Without git it
-#   downloads the archive of the newest release instead: the wizard installs git and turns the copy into a clone.
+#   downloads the archive of the newest release instead; the wizard installs git, and the copy becomes a clone.
 #   That branch runs in the caller's session, so it neither changes $ErrorActionPreference nor calls exit.
 #   That clone follows the stable channel: the newest release tag vX.Y.Z, the version that passed the Windows suites
 #   (git -C ~\ml-setup config ml-setup.channel main follows main instead). Any other copy pulls its branch.
@@ -12,7 +12,7 @@ function Save-MlSetupRelease([string]$url, [string]$target) {
     $partial = "$target." + [IO.Path]::GetRandomFileName()
     try {
         # The list of tags git itself reads (no API, no limit of requests).
-        $reply = (Invoke-WebRequest -UseBasicParsing "$url/info/refs?service=git-upload-pack").Content
+        $reply = (Invoke-WebRequest -UseBasicParsing -TimeoutSec 60 "$url/info/refs?service=git-upload-pack").Content
         if ($reply -is [byte[]]) { $reply = [Text.Encoding]::ASCII.GetString($reply) }
         $release = [regex]::Matches($reply, "refs/tags/v(\d+\.\d+\.\d+)(?=\n)") | ForEach-Object { [version]$_.Groups[1].Value } |
             Sort-Object | Select-Object -Last 1
@@ -20,7 +20,7 @@ function Save-MlSetupRelease([string]$url, [string]$target) {
         if ((Test-Path $target) -and (Get-ChildItem -Force $target)) { throw "$target exists and is not the setup: move it away" }
         New-Item -ItemType Directory -Force $partial | Out-Null
         $archive = Join-Path $partial "setup.zip"
-        Invoke-WebRequest -UseBasicParsing (($url -replace "\.git$", "") + "/archive/refs/tags/v$release.zip") -OutFile $archive
+        Invoke-WebRequest -UseBasicParsing -TimeoutSec 600 (($url -replace "\.git$", "") + "/archive/refs/tags/v$release.zip") -OutFile $archive
         Expand-Archive $archive (Join-Path $partial "unpacked")
         $copy = (Get-ChildItem (Join-Path $partial "unpacked") | Select-Object -First 1).FullName
         [IO.File]::WriteAllText((Join-Path $copy ".ml-setup-archive"), "$url`nv$release`n")
@@ -33,6 +33,32 @@ function Save-MlSetupRelease([string]$url, [string]$target) {
     } finally {
         if (Test-Path $partial) { Remove-Item -Recurse -Force $partial }
     }
+}
+
+function Join-MlSetupArchive([string]$copy) {
+    # Once there is git, the unpacked archive becomes a clone at its release. No file of the copy changes.
+    $mark = Join-Path $copy ".ml-setup-archive"
+    if (-not (Test-Path $mark) -or -not (Get-Command git -ErrorAction SilentlyContinue)) { return }
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    if (-not (Test-Path (Join-Path $copy ".git"))) {
+        $url, $release = Get-Content $mark
+        # Made aside and moved in whole: a run cut short leaves the archive as it was.
+        $partial = Join-Path $copy ".git.part"
+        if (Test-Path $partial) { Remove-Item -Recurse -Force $partial }
+        git clone --quiet --no-checkout -- $url $partial *> $null
+        if ($LASTEXITCODE -eq 0) { git -C $partial config ml-setup.channel stable *> $null }
+        if ($LASTEXITCODE -eq 0) { git -C $partial update-ref --no-deref HEAD "refs/tags/$release^{commit}" *> $null }
+        if ($LASTEXITCODE -eq 0) { git -C $partial read-tree HEAD *> $null }
+        if ($LASTEXITCODE -eq 0) { Move-Item -Force (Join-Path $partial ".git") (Join-Path $copy ".git") }
+        if (Test-Path $partial) { Remove-Item -Recurse -Force $partial }
+    }
+    if (Test-Path (Join-Path $copy ".git")) {
+        Remove-Item -Force $mark
+    } else {
+        Write-Host "Could not connect the setup copy to its repository, so it does not update yet; the next run tries again."
+    }
+    $ErrorActionPreference = $previous
 }
 
 function Get-MlSetupRelease([string]$checkout) {
@@ -120,11 +146,20 @@ if (-not $self -or -not (Test-Path (Join-Path (Split-Path -Parent $self) "ml_set
             git -C $target checkout --quiet --detach $release *> $null
             if ($LASTEXITCODE -ne 0) { Write-Host "Could not move the setup to $release; it runs from main." }
         }
-    } elseif (Test-Path (Join-Path $target ".git")) {
+    } else {
+        Join-MlSetupArchive $target
         # Before its own script runs: an older copy's script may not know the channel yet.
-        Update-MlSetup $target
+        if (Test-Path (Join-Path $target ".git")) { Update-MlSetup $target }
     }
     powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $target "setup.ps1") @args
+    if (Test-Path (Join-Path $target ".ml-setup-archive")) {
+        # Here and not in the wizard: the release in the archive may be older than archives themselves. The git the
+        # wizard installed is on the machine's PATH, not yet on this window's.
+        $code = $LASTEXITCODE
+        $env:Path += ";" + [Environment]::GetEnvironmentVariable("Path", "Machine")
+        Join-MlSetupArchive $target
+        $global:LASTEXITCODE = $code
+    }
     return
 }
 
@@ -140,6 +175,7 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
     $env:Path = "$localBin;$env:Path"
 }
 
+Join-MlSetupArchive $repo
 if ((Test-Path (Join-Path $repo ".git")) -and (Get-Command git -ErrorAction SilentlyContinue)) {
     Update-MlSetup $repo
 }

@@ -13,13 +13,11 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
-from ml_setup.archive_copy import ArchiveCopy  # noqa: E402
-from ml_setup.runner import CommandError, CommandRunner  # noqa: E402
 from test_support import HermeticTest  # noqa: E402
 
 REPOSITORY = Path(__file__).resolve().parent.parent
+MARK = ".ml-setup-archive"  # what the launcher leaves in a copy it downloaded without git
 # The wizard of the test repository: says which version of it runs.
 MAIN = "import pathlib\nprint('usage', (pathlib.Path(__file__).parent.parent / 'VERSION').read_text().strip())\n"
 
@@ -275,50 +273,64 @@ class NoGitLauncherTest(LauncherBase):
             self.commit(version, tag=True)
         self.publish()
 
-    def adopt(self) -> bool:
-        return ArchiveCopy(CommandRunner(), shutil.which("git"), self.clone).adopt()
+    def git_arrives(self, repository: Path) -> None:
+        """git is on the machine now; it takes the copy's repository from a folder, as the server speaks no git."""
+        self.environment["PATH"] = os.environ["PATH"]
+        self.environment |= {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{repository.as_posix()}.insteadOf",
+                             "GIT_CONFIG_VALUE_0": self.url}
+
+    def assert_clone_of(self, release: str) -> None:
+        self.assertEqual(self.git(self.clone, "status", "--porcelain"), "")
+        self.assertEqual(self.git(self.clone, "describe", "--tags"), release)
+        self.assertEqual(self.git(self.clone, "config", "--get", "ml-setup.channel"), "stable")
+        self.assertFalse((self.clone / MARK).exists() or (self.clone / ".git.part").exists())
 
     def test_the_newest_release_is_downloaded_and_its_wizard_starts(self):
         self.release("v0.2.0", "v0.9.0", "v0.10.0")
         self.git(self.origin, "tag", "v0.11.0-rc1")
         self.commit("main-2")
         self.publish()
+        self.environment["ML_SETUP_HOME"] += "/"
         output = self.run_launcher(self.command(self.launcher()))
         self.assertIn("usage v0.10.0", output)
         self.assertFalse((self.clone / ".git").exists())
-        self.assertEqual((self.clone / ArchiveCopy.MARK).read_text().split(), [self.url, "v0.10.0"])
+        self.assertEqual((self.clone / MARK).read_text().split(), [self.url, "v0.10.0"])
         self.assertEqual([path.name for path in self.work.glob("ml-setup*")], ["ml-setup"], "no partial copy is left")
         # Again, still without git: the copy works as it is.
         self.assertIn("usage v0.10.0", self.run_launcher(self.command(self.launcher())))
 
     def test_the_archive_becomes_a_clone_that_later_runs_update(self):
         self.release("v0.3.0")
-        self.run_launcher(self.command(self.launcher()))
-        # git arrives: the wizard connects the copy (here to the repository itself, the server speaks no git).
-        (self.clone / ArchiveCopy.MARK).write_text(f"{self.origin}\nv0.3.0\n")
+        launcher = self.launcher()
+        self.run_launcher(self.command(launcher))
+        self.git_arrives(self.work / "nowhere")
+        output = self.run_launcher(self.command(self.clone / launcher.name))
+        self.assertIn("Could not connect", output)
+        self.assertIn("usage v0.3.0", output, "without a network the copy works as it is")
+        self.assertFalse((self.clone / ".git").exists() or (self.clone / ".git.part").exists())
         (self.clone / ".git.part").mkdir()  # a run killed in the middle left it
-        planned = CommandRunner(dry_run=True)
-        self.assertTrue(ArchiveCopy(planned, "git", self.clone).adopt())
-        self.assertFalse((self.clone / ".git").exists(), "a dry run changes nothing")
-        self.assertTrue(planned.planned)
-        self.assertTrue(self.adopt())
-        self.assertFalse(self.adopt(), "once")
-        self.assertEqual(self.git(self.clone, "status", "--porcelain"), "")
-        self.assertEqual(self.git(self.clone, "describe", "--tags"), "v0.3.0")
-        self.assertEqual(self.git(self.clone, "config", "--get", "ml-setup.channel"), "stable")
-        self.assertFalse((self.clone / ArchiveCopy.MARK).exists() or (self.clone / ".git.part").exists())
+        self.git_arrives(self.origin)
+        self.assertIn("usage v0.3.0", self.run_launcher(self.command(self.clone / launcher.name)))
+        self.assert_clone_of("v0.3.0")
         self.commit("v0.4.0", tag=True)
-        self.environment["PATH"] = os.environ["PATH"]
-        self.assertIn("usage v0.4.0", self.run_launcher(self.command(self.clone / self.launcher().name)))
+        self.assertIn("usage v0.4.0", self.run_launcher(self.command(self.clone / launcher.name)))
 
-    def test_a_failed_connection_leaves_the_archive_as_it_was(self):
+    @unittest.skipIf(sys.platform == "win32", "sh only")
+    def test_a_release_older_than_archives_is_connected_when_its_wizard_installs_git(self):
+        name = self.launcher().name
+        (self.origin / name).write_text(OLD_SH)
+        real = shutil.which("git")
+        (self.origin / "ml_setup" / "__main__.py").write_text(
+            MAIN + f"import sys\npathlib.Path({str(self.programs / 'git')!r}).symlink_to({real!r})\nsys.exit(3)\n")
         self.release("v0.3.0")
-        self.run_launcher(self.command(self.launcher()))
-        (self.clone / ArchiveCopy.MARK).write_text(f"{self.work / 'nowhere'}\nv0.3.0\n")
-        with self.assertRaises(CommandError):
-            self.adopt()
-        self.assertFalse((self.clone / ".git").exists())
-        self.assertTrue((self.clone / ArchiveCopy.MARK).is_file())
+        programs = self.environment["PATH"]
+        self.git_arrives(self.origin)
+        self.environment["PATH"] = programs
+        result = subprocess.run(self.command(self.launcher()), cwd=self.work, env=self.environment, capture_output=True,
+                                text=True, timeout=300, check=False)
+        self.assertIn("usage v0.3.0", result.stdout)
+        self.assertEqual(result.returncode, 3, "the wizard's own exit code")
+        self.assert_clone_of("v0.3.0")
 
     def test_a_failed_download_leaves_nothing_and_says_so(self):
         self.release("v0.3.0")
@@ -332,6 +344,19 @@ class NoGitLauncherTest(LauncherBase):
                 self.assertIn("Could not download", result.stdout + result.stderr)
                 self.assertNotIn("usage", result.stdout)
                 self.assertEqual(list(self.work.glob("ml-setup*")), [])
+
+    @unittest.skipIf(sys.platform == "win32", "sh only")
+    def test_a_list_of_releases_cut_short_is_not_taken_for_an_older_release(self):
+        self.release("v0.3.0", "v0.4.0")
+        real = os.path.realpath(self.programs / "curl")
+        (self.programs / "curl").unlink()
+        broken = self.programs / "curl"
+        broken.write_text(f'#!/bin/sh\n"{real}" "$@" | sed "/v0.4.0/d"\ncase "$*" in *info/refs*) exit 18 ;; esac\n')
+        broken.chmod(0o755)
+        result = subprocess.run(self.command(self.launcher()), cwd=self.work, env=self.environment, capture_output=True,
+                                text=True, timeout=300, check=False)
+        self.assertIn("Could not download", result.stderr)
+        self.assertEqual(list(self.work.glob("ml-setup*")), [])
 
     def test_a_folder_that_is_not_the_setup_is_kept(self):
         self.release("v0.3.0")
@@ -348,7 +373,7 @@ class NoGitLauncherTest(LauncherBase):
         curl = Path(os.path.realpath(self.programs / "curl"))
         (self.programs / "curl").unlink()
         wget = self.programs / "wget"
-        wget.write_text(f'#!/bin/sh\n[ "$1" = -qO- ] && exec "{curl}" -LsSf "$2"\n')
+        wget.write_text(f'#!/bin/sh\nfor url; do :; done\nexec "{curl}" -LsSf "$url"\n')
         wget.chmod(0o755)
         self.assertIn("usage v0.3.0", self.run_launcher(self.command(self.launcher())))
 
@@ -361,7 +386,7 @@ class NoGitLauncherTest(LauncherBase):
         stub.chmod(0o755)
         self.environment["PATH"] = f"{self.programs}:/usr/bin:/bin"
         self.assertIn("usage v0.3.0", self.run_launcher(self.command(self.launcher())))
-        self.assertTrue((self.clone / ArchiveCopy.MARK).is_file())
+        self.assertTrue((self.clone / MARK).is_file())
 
 
 if __name__ == "__main__":
