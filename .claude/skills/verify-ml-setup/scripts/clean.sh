@@ -30,7 +30,7 @@ server=
 cleanup() {
   # Only what this run created.
   docker ps -aq --filter "name=^$RUN-" | while read -r container; do docker rm -f "$container" >/dev/null; done
-  for image in ${downloaded[@]+"${downloaded[@]}"}; do docker image rm "$image" >/dev/null; done
+  for image in ${downloaded[@]+"${downloaded[@]}"}; do docker image rm "$image" >/dev/null 2>&1; done
   [ -z "$server" ] || kill "$server"
   rm -rf "$STAND"
   echo "cleanup: containers $RUN-*, downloaded images (${downloaded[*]-none}) and the server removed; evidence in $EVIDENCE"
@@ -123,8 +123,8 @@ while [ $# -gt 0 ]; do
   for family in "${pair[@]}"; do
     image=$(image_of "$family")
     if ! docker image inspect "$image" >/dev/null 2>&1; then
+      downloaded+=("$image")  # before the download: one that is interrupted may still leave the image
       docker pull --quiet "$image" >/dev/null || { echo "$family: no image" | tee -a "$EVIDENCE/summary.txt"; status=1; continue; }
-      downloaded+=("$image")
     fi
     drive "$family" & jobs_of+=("$!:$family")
   done
