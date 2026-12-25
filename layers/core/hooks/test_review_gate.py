@@ -1050,7 +1050,7 @@ class LostWorkTest(HermeticTest):
     def test_less_usual_commands_do_not_move_a_branch_off_its_only_commits(self):
         self.commit("topic", "one")
         here = ("reset --keep main", "reset --kee main", "reset -q --keep HEAD~1", "update-ref HEAD main",
-                "update-ref -m why HEAD main", "update-ref -d HEAD")
+                "update-ref -m why HEAD main", "update-ref -d HEAD", "update-ref -dm why refs/heads/topic")
         anywhere = ("update-ref -d refs/heads/topic", "update-ref refs/heads/topic main", "update-ref -m why refs/heads/topic main",
                     "update-ref --no-deref -d refs/heads/topic")
         elsewhere = ("fetch . +main:topic", "fetch -f . main:topic", "fetch -qf . main:refs/heads/topic", "fetch . +main:heads/topic",
@@ -1064,14 +1064,34 @@ class LostWorkTest(HermeticTest):
                                *(("main", command) for command in (
                                    "update-ref refs/heads/new topic", "update-ref refs/remotes/x/y main", "update-ref -d refs/remotes/x/y",
                                    "fetch . topic:new", "fetch . main:topic", "fetch . +topic:topic", "fetch . +refs/heads/*:refs/remotes/x/*",
-                                   "fetch -f . main", "push . :missing", "push . topic:new", "push . --delete refs/remotes/x/y", "reset --keep topic"))):
+                                   "fetch -f . main", "fetch --dry-run . +main:topic", "push --dry-run . --delete topic", "push -n . :topic",
+                                   "push . :missing", "push . topic:new", "push . --delete refs/remotes/x/y", "reset --keep topic"))):
             with self.subTest(start=start, command=command):
                 self.assertEqual(self.loses(start, command, ahead=False), (False, False))
         self.git("switch", "-q", "topic")
         for command in ("reset --soft HEAD~1", "reset HEAD~1"):  # the branch moves, the files keep the change
             self.assertEqual(self.refused(f"git {command}"), "")
         self.git("switch", "-q", "--detach")
-        self.assertEqual(self.refused("git reset --keep HEAD"), "")
+        for command in ("reset --keep HEAD", "reset --keep main", "update-ref HEAD main"):  # no branch is checked out
+            self.assertEqual(self.refused(f"git {command}"), "", command)
+        for command in ('update-ref "refs/backup/$(date +%s)" HEAD', "fetch -f --depth 1 https://localhost:1/o/r.git main"):
+            self.assertEqual(self.refused(f"git {command}"), "", command)
+
+    def test_a_line_that_takes_both_copies_is_refused(self):
+        self.commit("topic", "one")
+        for ref, lines in (("refs/tags/kept", ("git update-ref -m cleanup -d refs/tags/kept && git branch -D topic",
+                                               "git fetch . +main:refs/tags/kept +main:topic", "git fetch . +main:tags/kept && git branch -D topic",
+                                               "git fetch -p -P origin && git branch -D topic",
+                                               "git -c fetch.prune=true -c fetch.pruneTags=true fetch && git branch -D topic",
+                                               "git fetch -p origin '+refs/tags/*:refs/tags/*' && git branch -D topic")),
+                           ("refs/remotes/x/y", ("git fetch . +main:refs/remotes/x/y +main:topic", "git update-ref refs/remotes/x/y main; git branch -D topic",
+                                                 "git fetch . +main:refs/remotes/x/y && git branch -f topic x/y"))):
+            self.git("update-ref", ref, "topic")
+            for line in lines:
+                with self.subTest(line=line):
+                    self.assertIn("PUB-2", self.refused(line))
+            self.assertEqual(self.refused("git fetch --dry-run -p -P && git branch -D topic"), "")
+            self.git("update-ref", "-d", ref)
 
     def test_a_branch_a_command_does_not_show_is_not_moved(self):
         self.commit("topic", "one")
@@ -1097,6 +1117,15 @@ class LostWorkTest(HermeticTest):
                 self.assertEqual(self.refused("git branch -D topic"), "")
             self.git("config", "--unset", setting)
         self.assertIn("PUB-2", self.refused("git -c fetch.prune=true fetch && git branch -D topic"))
+        self.git("config", "fetch.prune", "true")
+        for line in ("git -c fetch.prune=false fetch && git branch -D topic", "git fetch origin main && git branch -D topic",
+                     "git fetch --depth 1 origin main && git branch -D topic"):  # named refspecs prune nothing else
+            self.assertEqual(self.refused(line), "", line)
+        self.assertIn("PUB-2", self.refused("git fetch --depth 1 origin && git branch -D topic"))
+        self.git("switch", "-q", "topic")
+        for line in ("git fetch origin && git reset --keep origin/topic", "git fetch origin main && git checkout -B topic origin/topic"):
+            self.assertEqual(self.refused(line), "", f"{line}: a start that is gone moves nothing")
+        self.assertIn("PUB-2", self.refused("git fetch origin && git reset --keep main"))
         with mock.patch.object(review_gate, "run", side_effect=lambda args, *rest: subprocess.CompletedProcess(args, 128, "", "broken")
                                if "config" in args else review_common.run(args, *rest)):
             self.assertIn("PUB-2", self.refused("git fetch && git branch -D topic"), "settings git cannot read")

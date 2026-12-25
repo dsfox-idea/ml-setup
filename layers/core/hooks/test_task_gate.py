@@ -587,6 +587,15 @@ class TaskGateTest(HermeticTest):
             self.start_run().approve("test")
             self.assertIsNone(self.edit(self.repo / "docs/guide.md"))
             self.assertEqual(listed.call_count, 1)
+        with mock.patch.object(task_run.ProjectState, "_probe", autospec=True, side_effect=task_run.ProjectState._probe) as asked:
+            self.assertIsNone(self.patch("\n*** Update File: ".join(f"src/{number}.py" for number in range(50))))
+            self.assertLess(asked.call_count, 10, "git is asked once per folder, not per file")
+
+    def test_the_spec_of_a_run_is_written_whatever_git_says(self):
+        spec = task_gate.STATE_ROOT / "project" / "runs" / "x" / "spec.md"
+        with mock.patch.object(task_run.ProjectState, "working_copy", side_effect=AssertionError("asked")):
+            self.assertIsNone(self.edit(spec))
+        self.assertTrue(self.denied(self.edit(spec.with_name("approvals.json"))))
 
     def test_the_hook_fails_open(self):
         stdout, stderr = io.StringIO(), io.StringIO()
