@@ -80,6 +80,7 @@ class Programs(CommandRunner):
     def __init__(self, tools: set[str], broken: tuple[str, ...] = ()):
         super().__init__()
         self.tools, self.broken, self.commands = set(tools), broken, []
+        self.broken_once = ""
 
     def which(self, name: str) -> str | None:
         return f"/usr/bin/{name}" if name in self.tools else None
@@ -92,7 +93,8 @@ class Programs(CommandRunner):
     def run(self, argv, **_options) -> str:
         command = " ".join(argv)
         self.commands.append(command)
-        for word in self.broken:
+        once, self.broken_once = self.broken_once, ""
+        for word in (*self.broken, *([once] if once else [])):
             if word in command:
                 raise CommandError(f"{command}: 403", command, "403")
         for tool, marks in {"codex": ("codex/install.sh", "@openai/codex", "--cask codex"), "claude": ("claude.ai/install.sh",),
@@ -184,6 +186,15 @@ class LinuxTest(HermeticTest):
                     self.assertEqual(plain[-2:], [git, gh])
                     self.assertEqual(len(plain), 3 if refreshes else 2, "the lists are fetched once")
 
+    def test_a_red_hat_without_gh_gets_it_from_the_repository_of_gh(self):
+        toolchain = self.toolchain("dnf", root=True)
+        self.runner.broken_once = "dnf install -y gh"
+        toolchain.packages.install("gh")
+        self.assertEqual([command.split()[1] for command in self.runner.commands], ["install", "install", "config-manager", "install"])
+        self.runner.broken = ("-y git",)
+        with self.assertRaises(CommandError):
+            toolchain.packages.install("git")
+
     def test_an_arch_with_package_lists_is_not_upgraded_in_part(self):
         with mock.patch("pathlib.Path.glob", return_value=iter([Path("core.db")])):
             self.toolchain("pacman", root=True).packages.install("git")
@@ -206,6 +217,8 @@ class LinuxTest(HermeticTest):
             with self.subTest(tools=tools, root=root, broken=broken):
                 self.assertIsNone(self.toolchain(*tools, broken=broken, root=root).ensure_node())
                 self.assertEqual(len(self.runner.commands), commands, self.runner.commands)
+        with self.assertNoLogs("ml_setup", "WARNING"):
+            self.toolchain("apt-get", "bash", "curl").ensure_node()
 
     def test_nodesource_runs_without_sudo_for_root(self):
         self.toolchain("apt-get", "bash", "curl", root=True).ensure_node()

@@ -217,7 +217,7 @@ class Toolchain:
         if self.packages.manager == "apk":
             self.packages.install("node")
             return
-        if self.packages.manager == "apt-get" and not own:
+        if self.packages.manager == "apt-get" and self.packages.allowed and not own:
             try:
                 self._ensure_downloader()
                 shell = " ".join(self.packages.as_root(["bash", "-"])).replace("sudo ", "sudo -E ")
@@ -252,7 +252,7 @@ class Toolchain:
         if started is None or started.returncode == 0:
             return None
         return tr("Песочница для команд агентов не запускается, система запрещает bubblewrap: {error}. Что сделать: {help}",
-                  error=started.stderr.strip().splitlines()[-1] if started.stderr.strip() else started.returncode, help=SANDBOX_HELP)
+                  error=started.stderr.strip().rstrip(".").splitlines()[-1] if started.stderr.strip() else started.returncode, help=SANDBOX_HELP)
 
     def ensure(self, tool: str) -> None:
         if self.environment.has(tool):
