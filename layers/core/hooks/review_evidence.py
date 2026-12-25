@@ -1361,15 +1361,21 @@ class EvidenceCommands:
             return spec
         if not description.is_file():
             raise EvidenceError(f"description file {description} is missing")
-        # An empty diff says nothing: a workplace base can be the pushed branch. The review of this HEAD does.
-        changed, reviewed = self._changed(), self.store.review_at(self.repository.head()) or {}
-        if not (self._documentation_only(changed) if changed else reviewed.get("requirements") == str(both_texts)):
+        text, plan = (path.read_text(encoding="utf-8", errors="replace").strip() for path in (description, spec))
+        changed = self._changed()
+        if not changed:
+            # A workplace base can be the pushed branch: nothing is left to review, what this HEAD was reviewed against
+            # stands. The PR's text can still be corrected; another spec cannot pass for the reviewed one.
+            earlier = (self.store.review_at(self.repository.head()) or {}).get("requirements")
+            if earlier == str(both_texts) and both_texts.is_file() and plan in both_texts.read_text(encoding="utf-8"):
+                return both_texts
+            return description if earlier == str(description) else spec
+        if not self._documentation_only(changed):
             return spec
         if not run.approved("spec"):  # a no-spec run: its spec.md is a draft nobody approved
             return description
         # The reviewer sees the start of a long text: beside a long spec the description keeps a quarter of that room.
         # Its rest follows, so that a change there is a change of the requirements too.
-        text, plan = (path.read_text(encoding="utf-8", errors="replace").strip() for path in (description, spec))
         share = max(DESCRIPTION_CHARS - len(tr(self.BOTH_TEXTS, description="…", spec=plan)), DESCRIPTION_CHARS // 4)
         both = tr(self.BOTH_TEXTS, description=text[:share] + ("…" if text[share:] else ""), spec=plan)
         both_texts.write_text(both + (f"\n\n…{text[share:]}" if text[share:] else ""), encoding="utf-8")

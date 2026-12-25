@@ -2495,6 +2495,31 @@ class PublishTest(HermeticTest):
         self.assertEqual(self.publish(), 0, self.output)
         self.assertTrue(self.reviewer.review_and_prove.call_args.args[0].startswith("spec.md\n"))
 
+    def test_a_pushed_documentation_branch_is_published_again_without_a_diff(self):
+        """The workplace base can be the pushed branch: nothing is left to compare, the review still stands."""
+        pushed = mock.patch.object(review_common.GitAdapter, "default_base", return_value="HEAD")
+        self.commit({"README.md": "Usage\n"})
+        self.approve_spec("Every chapter gets an example.\n")
+        self.assertEqual(self.publish(), 0, self.output)
+        with pushed:
+            self.assertEqual(self.publish(), 0, self.output)
+            self.description.write_text("# Return two\n\nA corrected text.\n", encoding="utf-8")
+            self.assertEqual(self.publish(), 0, self.output)
+        self.assertIn("A corrected text.", self.published[-1][1])
+        self.assertEqual(self.reviewer.review_and_prove.call_count, 1)
+        self.approve_spec("another spec\n")
+        with pushed, self.assertRaisesRegex(review_evidence.EvidenceError, "no code changes"):
+            self.publish()
+
+    def test_a_pushed_branch_of_a_no_spec_run_is_published_again_without_a_diff(self):
+        self.commit({"README.md": "Usage\n"})
+        self.task.path("spec").write_text("a draft\n", encoding="utf-8")
+        self.task.declare_exception("words only")
+        self.assertEqual(self.publish(), 0, self.output)
+        with mock.patch.object(review_common.GitAdapter, "default_base", return_value="HEAD"):
+            self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.reviewer.review_and_prove.call_count, 1)
+
     def test_the_draft_of_a_no_spec_run_is_not_called_an_approved_spec(self):
         self.commit({"README.md": "Usage\n"})
         self.task.path("spec").write_text("a draft\n", encoding="utf-8")
@@ -2514,10 +2539,6 @@ class PublishTest(HermeticTest):
         self.assertEqual(self.publish(), 0, self.output)
         self.assertEqual(self.publish(), 0, self.output)
         self.assertEqual(self.reviewer.review_and_prove.call_count, 1, "nothing changed")
-        # The workplace base can be the pushed branch: nothing is left to compare, the review still stands.
-        with mock.patch.object(review_common.GitAdapter, "default_base", return_value="HEAD"):
-            self.assertEqual(self.publish(), 0, self.output)
-        self.assertEqual(self.reviewer.review_and_prove.call_count, 1, "the same HEAD with an empty diff")
         self.description.write_text("# Return two\n\nSaid better.\n", encoding="utf-8")
         self.assertEqual(self.publish(), 0, self.output)
         self.assertEqual(self.reviewer.review_and_prove.call_count, 2, "a new description")
