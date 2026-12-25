@@ -31,18 +31,19 @@ AGENT_FILES = {"claude.md", "claude.local.md", "agents.md", "agents.override.md"
 AGENT_FOLDERS = {"rules", "phases", "phases.en", "skills", "agents", "commands", ".claude", ".codex"}
 
 
-def only_documentation(paths: list[PurePath], root: Path) -> bool:
+def only_documentation(paths: list[PurePath], root: Path, links: dict[Path, set[PurePath]] | None = None) -> bool:
     """Whether every file, by its path from the root of its repository, is documentation or a text result outside the
     agents' own files: such an edit needs no spec and no run (rule 41). A repository inside another one is judged by
     its place there too: `.claude/commands` may be a submodule. A document a link among the agents' own files leads to
-    (`CLAUDE.md -> docs/guide.md`) is one of them."""
+    (`CLAUDE.md -> docs/guide.md`) is one of them. `links` keeps what the links of a copy lead to from call to call."""
+    links = {} if links is None else links
     if not paths or not all(map(_prose, paths)):
         return False
     copies = [(root, PurePath()), *ProjectState(root).places()]
     if not all(_prose(place / path) for _, place in copies for path in paths):
         return False
     for copy, place in copies:
-        linked = linked_by_agents(copy)
+        linked = links[copy] = links[copy] if copy in links else linked_by_agents(copy)
         if any(not linked.isdisjoint([path, *path.parents]) for path in (_folded(place / path) for path in paths)):
             return False
     return True

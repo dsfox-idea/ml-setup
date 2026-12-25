@@ -2064,6 +2064,8 @@ class ReviewSandbox:
         self.status = status
         self.worktree: Path | None = None
         self.common: Path | None = None  # the repository's git directory, shared by its linked worktrees
+        self.own: Path | None = None  # the copy's part of it: its index and settings
+        self.sparse: dict[Path, bytes | None] = {}  # which files the copy leaves out, as it was made
         self.before: str | None = None
         # Where the reviewer puts its own files when it works in place: outside the working copy, so they do not
         # change its status (the sandboxes allow writes in the temp folder).
@@ -2123,17 +2125,20 @@ class ReviewSandbox:
         if gone:
             run(["git", "worktree", "prune"], self.root, 60)
 
-    @staticmethod
-    def reset(worktree: Path, revision: str, keep: tuple[str, ...] = ()) -> None:
-        """Puts a copy back to `revision`, the commit it was made at: what tests or proofs changed, staged, committed or
-        made goes, ignored files and nested repositories too, except the folders named in `keep`. A copy that git could
-        not put back is an error: what runs in it next would read the leftovers. The project's hooks stay off, as when
-        the copy was made."""
+    def reset(self, revision: str, keep: tuple[str, ...] = ()) -> None:
+        """Puts the copy back to `revision`, the commit it was made at: what tests or proofs changed, staged, committed or
+        made goes, ignored files and nested repositories too, except the folders named in `keep`. The files are written
+        anew without the old index, which may call a changed file unchanged (skip-worktree, line ends of a
+        .gitattributes that is gone). A copy that git could not put back is an error: what runs in it next would read the
+        leftovers. The project's hooks stay off, as when the copy was made."""
+        for path, content in self.sparse.items():
+            path.unlink(missing_ok=True) if content is None else path.write_bytes(content)
+        (self.own / "index").unlink(missing_ok=True)  # git knows no file of the copy now: clean takes them all
+        GitAdapter._checked(run(["git", "clean", "-ffdxq", *[option for name in keep for option in ("-e", name)]],
+                                self.worktree, 120), "git clean")
         with tempfile.TemporaryDirectory(prefix="review-no-hooks-") as no_hooks:
             GitAdapter._checked(run(["git", "-c", f"core.hooksPath={no_hooks}", "checkout", "--quiet", "--force", "--detach",
-                                     revision], worktree, 120), "git checkout")
-        GitAdapter._checked(run(["git", "clean", "-ffdxq", *[option for name in keep for option in ("-e", name)]],
-                                worktree, 120), "git clean")
+                                     revision], self.worktree, 300), "git checkout")
 
     @staticmethod
     def changed(worktree: Path) -> list[str]:
@@ -2156,6 +2161,9 @@ class ReviewSandbox:
         if result.returncode != 0:
             shutil.rmtree(self.worktree, ignore_errors=True)
             raise RuntimeError(f"git worktree add: {result.stderr.strip()[:300]}")
+        self.own = Path(GitAdapter._checked(run(["git", "rev-parse", "--absolute-git-dir"], self.worktree, 60), "git rev-parse").strip())
+        self.sparse = {path: path.read_bytes() if path.is_file() else None
+                       for path in (self.own / "config.worktree", self.own / "info" / "sparse-checkout")}
         top = Path(run(["git", "rev-parse", "--show-toplevel"], self.root, 60).stdout.strip() or self.root)
         # The worktree mirrors the repository from its top: the same relative folder, or the top itself. A folder
         # the change deletes (its ignored leftovers keep it on disk) is not in the copy: its nearest parent is.

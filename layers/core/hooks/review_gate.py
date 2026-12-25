@@ -109,15 +109,27 @@ REMOTE_REFS = "refs/remotes/"
 WRITES_COMMITS = {"commit", "merge", "rebase", "reset", "cherry-pick", "revert", "am", "pull"}
 
 
-def removed_refs(subcommand: str, rest: list[str]) -> set[str]:
+def deleted_by_push(rest: list[str]) -> tuple[str, list[str]]:
+    """(remote, names) of `git push <remote> --delete x`, `-d x` or `:x`; the remote is "." for this repository."""
+    remote, *refspecs = push_positional(rest) or [""]
+    names = refspecs if has_option(push_switches(rest), "--delete", "d", valued="o") else [spec[1:] for spec in refspecs if spec.startswith(":")]
+    return "." if remote and os.path.normpath(remote) == "." else remote, [name for name in names if name]
+
+
+def removed_refs(subcommand: str, rest: list[str], git_options: list[str], directory: Path, protected) -> set[str]:
     """The refs other than local branches that a command removes here; REMOTE_REFS for any of the remote-tracking ones."""
     operands = [word for word in rest if not word.startswith("-")]
-    if subcommand == "push":  # --delete x, -d x, :x
-        remote, *refspecs = push_positional(rest) or [""]
-        names = refspecs if has_option(push_switches(rest), "--delete", "d", valued="o") else [spec[1:] for spec in refspecs if spec.startswith(":")]
-        return {f"{REMOTE_REFS}{remote}/{name.removeprefix('refs/heads/')}" for name in names if name}
-    if subcommand in ("fetch", "pull") and has_option(rest, "--prune", "p") or subcommand == "remote" and (
-            operands[:1] in (["remove"], ["rm"], ["prune"]) or operands[:1] == ["update"] and has_option(rest, "--prune", "p")):
+    if subcommand == "push":
+        remote, names = deleted_by_push(rest)
+        if remote == ".":  # git takes a short name for a branch, a tag or a remote-tracking one
+            return {f"{prefix}{name}" for name in names for prefix in ("", "refs/", "refs/tags/", REMOTE_REFS)}
+        return {f"{REMOTE_REFS}{remote}/{name.removeprefix('refs/heads/')}" for name in names}
+    if subcommand == "update-ref":
+        return set(operands[:1])
+    if subcommand == "remote" and operands[:1] in (["remove"], ["rm"], ["prune"]):
+        return {REMOTE_REFS}
+    if (subcommand in ("fetch", "pull") or subcommand == "remote" and operands[:1] == ["update"]) and not has_option(rest, "--no-prune") and (
+            has_option(rest, "--prune", "p") or any("prune" in word.lower() for word in git_options) or protected.prunes(directory)):
         return {REMOTE_REFS}
     if subcommand == "tag" and has_option(rest, "--delete", "d"):
         return {f"refs/tags/{name}" for name in operands}
@@ -126,9 +138,48 @@ def removed_refs(subcommand: str, rest: list[str]) -> set[str]:
     return set()
 
 
+HEADS = "refs/heads/"
+
+
+def local_branch_of(ref: str) -> str:
+    """The local branch the target of a refspec means in this repository; "" for a ref of another kind."""
+    for prefix in (HEADS, "heads/"):
+        if ref.startswith(prefix):
+            return ref.removeprefix(prefix)
+    return "" if ref.startswith(("refs/", "tags/", "remotes/")) else ref
+
+
+def forced_fetch(subcommand: str, rest: list[str], operands: list[str]) -> tuple[str, list[str], str] | None:
+    """`git fetch . +main:topic` or `-f . main:topic` puts a local branch on another commit. What another repository's
+    ref points at is not known here."""
+    forced = has_option(rest, "--force", "f", valued="jo")
+    moves = [spec.lstrip("+").split(":", 1) for spec in operands[1:] if ":" in spec and (forced or spec.startswith("+"))]
+    moves = [(source or "HEAD", name) for source, target in moves if (name := local_branch_of(target))]
+    if not moves:
+        return None
+    known = len(moves) == 1 and "." in operands[:-1]
+    return f"{subcommand} --force", [name for _, name in moves], moves[0][0] if known else ""
+
+
 def forced_move(subcommand: str, rest: list[str]) -> tuple[str, list[str], str] | None:
-    """(command, branches, commit) of a command told to delete a branch (no commit) or to put it on another commit."""
+    """(command, branches, commit) of a command told to delete a branch (no commit) or to put it on another commit; the
+    branch HEAD is the one checked out. A command that hides its branches names none."""
     operands = [word for word in rest if not word.startswith("-")]
+    if subcommand == "reset" and has_option(rest, "--keep") and operands[:1] not in ([], ["HEAD"], ["@"]):
+        return "reset --keep", ["HEAD"], operands[0]
+    if subcommand == "update-ref":
+        if has_option(rest, "--stdin"):
+            return "update-ref --stdin", [], ""
+        ref, *commits = [word for index, word in enumerate(rest) if not word.startswith("-") and rest[max(index - 1, 0)] != "-m"] or [""]
+        if ref == "HEAD" or ref.startswith(HEADS) or opaque(ref):
+            deleted = has_option(rest, "", "d", valued="m")
+            return "update-ref", [ref.removeprefix(HEADS)], "" if deleted or not commits else commits[0]
+    if subcommand in ("fetch", "pull"):
+        return forced_fetch(subcommand, rest, operands)
+    if subcommand == "push":
+        remote, names = deleted_by_push(rest)
+        names = [local for local in map(local_branch_of, names) if local]
+        return ("push . --delete", names, "") if remote == "." and names else None
     if subcommand == "branch" and not has_option(rest, "--remotes", "r"):
         forced = has_option(rest, "--force", "f")
         if has_option(rest, "", "D") or forced and has_option(rest, "--delete", "d"):
@@ -165,6 +216,7 @@ def lost_branch(commands: list[tuple[list[str], str, list[str], Path]], protecte
         current = state.current(directory)
         if move and any((folder / ".git").exists() for folder in (directory, *directory.parents)):  # else the line makes the repository
             operation, names, start = move
+            names = [(current or "?") if name == "HEAD" else name for name in names]
             for name in [name or "?" for name in names] or ["?"]:
                 if start == name or start == "HEAD" and current == name:
                     continue  # it stays where it is
@@ -176,7 +228,7 @@ def lost_branch(commands: list[tuple[list[str], str, list[str], Path]], protecte
                 if not (start and untouched and protected.holds(directory, start, name)):
                     moved.append((operation, directory, name))
             gone |= {f"refs/heads/{name}" for name in names}
-        gone |= removed_refs(subcommand, rest)
+        gone |= removed_refs(subcommand, rest, words[:words.index(subcommand)], directory, state.protected)
         if subcommand in WRITES_COMMITS:
             written.add(current)
         elif subcommand == "branch" and (has_option(rest, "--move", "m") or has_option(rest, "", "M")):
@@ -474,6 +526,15 @@ class ProtectedBranches:
         removed = {other.casefold() for other in gone}
         return not any(holder.casefold() not in removed and not (REMOTE_REFS in gone and holder.startswith(REMOTE_REFS))
                        for holder in (holders or "").split())
+
+    def prunes(self, directory: Path) -> bool:
+        """Whether the settings make a plain fetch drop the remote-tracking branches the server no longer has. git did
+        not answer: yes."""
+        try:
+            result = run(["git", "config", "--type=bool", "--get-regexp", r"^(fetch|remote\..*)\.prune$"], directory, 20)
+        except (OSError, subprocess.SubprocessError):
+            return True
+        return any(line.endswith(" true") for line in result.stdout.splitlines()) if result.returncode in (0, 1) else True
 
     def holds(self, directory: Path, revision: str, branch: str) -> bool:
         """Whether a commit has the tip of the local branch in its history."""
@@ -1153,7 +1214,7 @@ def decide_in_time(payload: dict, deadline: float = DEADLINE, judge=None) -> dic
 
 def main() -> None:
     try:
-        decision = decide_in_time(json.loads(sys.stdin.read(1_000_000) or "{}"))
+        decision = decide_in_time(json.loads(sys.stdin.read() or "{}"))
     except Exception as error:  # noqa: BLE001 - a crash before a publication is recognised lets the command through
         print(f"review_gate failed open: {type(error).__name__}: {error}", file=sys.stderr)
         return

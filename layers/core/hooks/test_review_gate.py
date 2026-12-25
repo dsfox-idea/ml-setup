@@ -7,6 +7,7 @@ import io
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -887,6 +888,14 @@ class ProtectedBranchesTest(HermeticTest):
         self.assertEqual(review_gate.repository_slug("github-x:dsfox-idea/xray-gate-client.git"), "dsfox-idea/xray-gate-client")
 
 
+    def test_a_command_is_read_to_its_end(self):
+        command = "git push origin main # " + "x" * 1_100_000
+        out = io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps({"tool_name": "Bash", "cwd": str(Path.cwd()), "tool_input": {"command": command}}))), \
+                contextlib.redirect_stdout(out):
+            review_gate.main()
+        self.assertIn('"deny"', out.getvalue())
+
 
 class LostWorkTest(HermeticTest):
     """Commands that lose uncommitted changes or the only copy of commits (#402), each tried on a real repository: what
@@ -1021,6 +1030,76 @@ class LostWorkTest(HermeticTest):
         self.git("switch", "-q", "--detach")
         self.git("commit", "-q", "--allow-empty", "-m", "ahead")
         self.assertEqual(self.refused("git branch -f topic HEAD"), "", "it moves forward")
+
+    def loses(self, start: str, command: str, ahead: bool) -> tuple[bool, bool]:
+        """(refused, the commit of `topic` is gone) for a command on a copy of the repository with `start` checked out."""
+        base, tip = self.repo, self.git("rev-parse", "topic").stdout.strip()
+        with tempfile.TemporaryDirectory(dir=self.root) as folder:
+            self.repo = Path(shutil.copytree(base, Path(folder) / "copy"))
+            try:
+                if ahead:  # a branch with one commit more
+                    self.git("switch", "-q", "-c", "ahead", "topic")
+                    self.git("commit", "-q", "--allow-empty", "-m", "further")
+                self.git("switch", "-q", start)
+                refused = "PUB-2" in self.refused(f"git {command}")
+                self.git(*command.split())
+                return refused, not self.git("for-each-ref", "--contains", tip).stdout
+            finally:
+                self.repo = base
+
+    def test_less_usual_commands_do_not_move_a_branch_off_its_only_commits(self):
+        self.commit("topic", "one")
+        here = ("reset --keep main", "reset --kee main", "reset -q --keep HEAD~1", "update-ref HEAD main",
+                "update-ref -m why HEAD main", "update-ref -d HEAD")
+        anywhere = ("update-ref -d refs/heads/topic", "update-ref refs/heads/topic main", "update-ref -m why refs/heads/topic main",
+                    "update-ref --no-deref -d refs/heads/topic")
+        elsewhere = ("fetch . +main:topic", "fetch -f . main:topic", "fetch -qf . main:refs/heads/topic", "fetch . +main:heads/topic",
+                     "fetch --force . main:topic", "fetch . +main:refs/remotes/x/y +main:topic", "pull . +main:topic", "push . :topic",
+                     "push . --delete topic", "push -d . topic", "push ./ :refs/heads/topic", "push --delete . heads/topic")
+        for start, command in [("topic", command) for command in (*here, *anywhere)] + [("main", command) for command in (*anywhere, *elsewhere)]:
+            with self.subTest(start=start, command=command):
+                self.assertEqual(self.loses(start, command, ahead=False), (True, True))
+                self.assertEqual(self.loses(start, command, ahead=True), (False, False), "another branch keeps the commit")
+        for start, command in (*(("topic", command) for command in ("reset --keep", "reset --keep HEAD", "reset --keep @")),
+                               *(("main", command) for command in (
+                                   "update-ref refs/heads/new topic", "update-ref refs/remotes/x/y main", "update-ref -d refs/remotes/x/y",
+                                   "fetch . topic:new", "fetch . main:topic", "fetch . +topic:topic", "fetch . +refs/heads/*:refs/remotes/x/*",
+                                   "fetch -f . main", "push . :missing", "push . topic:new", "push . --delete refs/remotes/x/y", "reset --keep topic"))):
+            with self.subTest(start=start, command=command):
+                self.assertEqual(self.loses(start, command, ahead=False), (False, False))
+        self.git("switch", "-q", "topic")
+        for command in ("reset --soft HEAD~1", "reset HEAD~1"):  # the branch moves, the files keep the change
+            self.assertEqual(self.refused(f"git {command}"), "")
+        self.git("switch", "-q", "--detach")
+        self.assertEqual(self.refused("git reset --keep HEAD"), "")
+
+    def test_a_branch_a_command_does_not_show_is_not_moved(self):
+        self.commit("topic", "one")
+        for command in ("git update-ref --stdin < moves", 'git update-ref "$REF" main', "git switch topic && git reset --keep main",
+                        "git switch topic && git commit -m x && git reset --keep HEAD~1", "git fetch . '+refs/heads/*:refs/heads/*'",
+                        "git fetch -f --depth 1 origin main:topic", "git fetch origin +pull/5/head:topic",
+                        "git push . :refs/tags/kept && git branch -D topic"):
+            self.git("tag", "kept", "topic") if "kept" in command else None
+            with self.subTest(command=command):
+                self.assertIn("PUB-2", self.refused(command))
+
+    def test_a_fetch_that_prunes_by_the_settings_may_take_the_other_copy(self):
+        self.commit("topic", "one")
+        self.git("update-ref", "refs/remotes/origin/topic", "topic")
+        lines = [f"git {fetch} && git branch -D topic" for fetch in ("fetch", "fetch origin", "pull", "remote update")]
+        for setting in ("fetch.prune", "remote.origin.prune"):
+            for value, lost in (("false", False), ("true", True)):
+                self.git("config", setting, value)
+                for line in lines:
+                    with self.subTest(setting=setting, value=value, line=line):
+                        self.assertEqual("PUB-2" in self.refused(line), lost)
+                self.assertEqual(self.refused("git fetch --no-prune && git branch -D topic"), "")
+                self.assertEqual(self.refused("git branch -D topic"), "")
+            self.git("config", "--unset", setting)
+        self.assertIn("PUB-2", self.refused("git -c fetch.prune=true fetch && git branch -D topic"))
+        with mock.patch.object(review_gate, "run", side_effect=lambda args, *rest: subprocess.CompletedProcess(args, 128, "", "broken")
+                               if "config" in args else review_common.run(args, *rest)):
+            self.assertIn("PUB-2", self.refused("git fetch && git branch -D topic"), "settings git cannot read")
 
     def test_a_branch_named_in_another_case_is_the_same_one(self):
         self.commit("topic", "one")

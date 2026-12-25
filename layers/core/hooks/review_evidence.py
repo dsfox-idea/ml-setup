@@ -273,7 +273,7 @@ class BaseRun:
                 # The base's own tests must pass in the copy: otherwise the copy cannot run them at all (a file
                 # git ignores, dependencies outside the repository) and the failure says nothing about the change.
                 try:
-                    ReviewSandbox.reset(sandbox.worktree, base, keep=DEPENDENCY_FOLDERS)
+                    sandbox.reset(base, keep=DEPENDENCY_FOLDERS)
                 except (RuntimeError, OSError, subprocess.SubprocessError) as error:
                     raise EvidenceError(tr("копия базы {base} не вернулась к своему коммиту ({error}): прогон не засчитан, повтори test",
                                            base=base[:10], error=str(error)[:300])) from error
@@ -831,7 +831,7 @@ class EvidenceCommands:
                     fixed.extend(resolved)
                     kept = set()  # dependencies the proofs installed, where git does not ignore them: not the reviewer's files
                     if earlier_open and sandbox.worktree:  # the reviewer reads the commit, not what the proofs changed
-                        ReviewSandbox.reset(sandbox.worktree, head, keep=DEPENDENCY_FOLDERS)
+                        sandbox.reset(head, keep=DEPENDENCY_FOLDERS)
                         kept = set(ReviewSandbox.changed(sandbox.worktree))
                     text, known = "", []
                     if number > 1:

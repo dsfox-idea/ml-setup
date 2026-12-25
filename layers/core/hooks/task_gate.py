@@ -11,7 +11,8 @@ Events:
   the change keeps behaviour (`review_evidence.py no-spec "<why>"`). The agent's home folders are not gated.
 
 An approval comes only from what the person answered or wrote: the agent cannot record one. Writes through the shell
-(`sed -i`, `cat >`) are not seen: this guides the agent, it is no sandbox. Any error lets the command through.
+(`sed -i`, `cat >`) are not seen: this guides the agent, it is no sandbox. Any error lets the command through; an edit
+the hook could not check in time is refused.
 """
 
 from __future__ import annotations
@@ -28,7 +29,10 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_text import both, tr  # noqa: E402
+from review_gate import deny, within  # noqa: E402
 from task_run import ProjectState, TaskRun, only_documentation  # noqa: E402
+
+DEADLINE = 8  # seconds, inside the hook timeout of layer.json, past which nothing checks the edit (tests/test_hook_budgets.py)
 
 # The question header and the answer that approve, in either language (a form may be asked in either).
 HEADERS = tuple(word.casefold() for word in both("План"))
@@ -206,10 +210,10 @@ def through_links(path: Path) -> list[tuple[Path, Path]]:
     return found
 
 
-def free_to_edit(path: Path, folder: Path, root: Path) -> bool:
+def free_to_edit(path: Path, folder: Path, root: Path, links: dict) -> bool:
     """Small work that needs no spec (rule 41): documentation and text results outside the agents' own files, and
-    files git ignores."""
-    if all(only_documentation([written], copy) for written, copy in [(inside(path, root), root), *through_links(path)]):
+    files git ignores. `links`: what this decision already knows of the repositories (only_documentation)."""
+    if all(only_documentation([written], copy, links) for written, copy in [(inside(path, root), root), *through_links(path)]):
         return True
     try:
         ignored = subprocess.run(["git", "-C", str(folder), "check-ignore", "-q", str(path)],
@@ -260,28 +264,33 @@ def decide(payload: dict) -> dict | None:
                 notes.append(why or record(run, tool))
         return {"systemMessage": "; ".join(notes)} if notes else None
     if event == "PreToolUse" and tool in EDIT_TOOLS:
+        links: dict = {}
         for name in edited_files(payload):
             path = Path(name).expanduser()
             path = path if path.is_absolute() else cwd / path
             if evidence_file(path):
-                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                               "permissionDecisionReason": tr("{path} пишут только review_evidence.py и хуки: квитанции и утверждения человека не правятся вручную.", path=str(path))}}
+                return deny(tr("{path} пишут только review_evidence.py и хуки: квитанции и утверждения человека не правятся вручную.", path=str(path)))
             # Through a link the edit changes another file: both the name as written and that file have to be free.
             for place in dict.fromkeys((path, path.resolve())):
                 gated = gated_folder(place)
-                if gated is None or free_to_edit(place, *gated):
+                if gated is None:
                     continue
                 folder, root = gated
                 run = TaskRun.active(folder)
-                if run is None or not run.ready_to_edit():
-                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                   "permissionDecisionReason": refusal(place, root, run)}}
+                if not (run and run.ready_to_edit()) and not free_to_edit(place, folder, root, links):
+                    return deny(refusal(place, root, run))
     return None
 
 
 def main() -> None:
     try:
-        decision = decide(json.loads(sys.stdin.read(1_000_000) or "{}"))
+        payload = json.loads(sys.stdin.read() or "{}")
+        if payload.get("hook_event_name") == "PreToolUse":
+            finished, decision = within(DEADLINE, lambda: decide(payload))
+            if not finished:
+                decision = deny(tr("Правка остановлена: гейт правок не проверил ее за {deadline} с. Повтори правку.", deadline=DEADLINE))
+        else:
+            decision = decide(payload)
     except Exception as error:  # noqa: BLE001 - a guide must not stop work because of its own bug
         print(f"task_gate failed open: {type(error).__name__}: {error}", file=sys.stderr)
         return

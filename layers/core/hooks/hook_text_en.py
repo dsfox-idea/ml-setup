@@ -329,6 +329,8 @@ ENGLISH = {
     "Запись кода или веток через `gh api` заблокирована: код попадает в репозиторий через push рабочей ветки и PR.":
         "Writing code or branches through `gh api` is blocked: code reaches the repository through a push of a "
         "working branch and a PR.",
+    "Правка остановлена: гейт правок не проверил ее за {deadline} с. Повтори правку.":
+        "Edit stopped: the edit gate did not check it within {deadline} s. Repeat the edit.",
     "Команда остановлена: гейт публикации не проверил ее за {deadline} с. Повтори команду.":
         "Command stopped: the publication gate did not check it within {deadline} s. Repeat the command.",
     "Команда с байтом NUL или половиной суррогатной пары заблокирована: гейт не может ее прочитать. Убери этот символ и повтори.":
