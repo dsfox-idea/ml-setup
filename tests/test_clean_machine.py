@@ -331,6 +331,19 @@ class OfficialNodeTest(HermeticTest):
         self.assertNotIn(str(npm), journal.ledger.created_paths)
 
 
+class DryRunFallbackTest(HermeticTest):
+    def test_a_dry_run_does_not_download_claude_when_the_official_way_is_closed(self):
+        runner = Programs({"curl"})
+        runner.dry_run = True
+        environment = Environment(OsLayout(self.test_home, "linux"))
+        environment.refresh(runner)
+        toolchain = Toolchain(environment, runner, Questions())
+        toolchain.claude_npm.install = lambda: self.fail("a dry run installs nothing")
+        with mock.patch.object(toolchain, "refresh_path"):
+            toolchain.ensure("claude")
+        self.assertIn("npm registry", runner.planned[-1])
+
+
 class MacGitTest(HermeticTest):
     def tools(self, git: str, selected: int, system: str = "darwin") -> dict[str, str]:
         runner = Programs(set())

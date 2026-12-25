@@ -38,6 +38,7 @@ class ShellPathTest(HermeticTest):
     def use(self, shell: str, system: str) -> None:
         patcher = mock.patch.dict(os.environ, {"SHELL": shell})
         patcher.start()
+        os.environ.pop("ZDOTDIR", None)
         self.addCleanup(patcher.stop)
         self.system, self.ledger = system, Ledger()
         self.config = self.test_home / "config"
@@ -75,7 +76,7 @@ class ShellPathTest(HermeticTest):
 
     def test_a_linux_bash_finds_them_with_and_without_a_login(self):
         sourcing = ".bashrc is read: . ~/.bashrc"
-        for login, changes in ((None, 2), ("# mine\n", 2), (f"# {sourcing}\n. ~/.bashrc\n", 1)):
+        for login, changes in ((None, 2), ("# no .bashrc here\n", 2), (f"# {sourcing}\n. ~/.bashrc\n", 1)):
             for dry_run in (True, False):
                 with self.subTest(login=login, dry_run=dry_run):
                     self.use("/bin/bash", "linux")
@@ -260,6 +261,15 @@ class ShellPathTest(HermeticTest):
         with mock.patch.object(Path, "write_bytes", watched):
             self.run_step()
         self.assertEqual((seen, profile.stat().st_mode & 0o777), ([0o600], 0o600))
+
+    def test_a_zsh_folder_of_the_session_is_the_one_new_terminals_read(self):
+        if not Path("/bin/zsh").is_file():
+            self.skipTest("no zsh here")
+        self.use("/bin/zsh", "darwin")
+        (self.test_home / "zsh").mkdir()
+        with mock.patch.dict(os.environ, {"ZDOTDIR": str(self.test_home / "zsh")}):
+            self.run_step()
+        self.assertIn(START, (self.test_home / "zsh" / ".zshrc").read_text())
 
     def test_fish_gets_a_file_of_its_own(self):
         self.use("/usr/bin/fish", "linux")

@@ -114,7 +114,7 @@ class ShellPath:
             lines = [line for line in self._lines(folders, profile) if not block or line.encode() not in block.group()]
             if not lines:
                 raise OSError(tr("блок ml-setup в этом файле есть, но не действует"))
-            if self.runner.dry_run and flags == "lic" and self._planned and b".bashrc" in before:
+            if self.runner.dry_run and flags == "lic" and self._planned and re.search(rb"^[^#\n]*\.bashrc", before, re.M):
                 return ""  # the real run asks this shell after .bashrc has the block
             self._write(profile, before, block, lines, folders, record)
         except OSError as error:
@@ -218,7 +218,7 @@ class ShellPath:
                             f'echo "{MARK}path:$PATH"', f'echo "{MARK}folder:{folder}"'])
         environment = {"HOME": str(self.layout.home), "SHELL": self.shell, "TERM": "dumb", "DISABLE_AUTO_UPDATE": "true",
                        "PATH": MACOS_PATH if self.layout.is_macos else LINUX_PATH,
-                       **{key: os.environ[key] for key in ("USER", "LOGNAME", "LANG", "XDG_CONFIG_HOME") if key in os.environ}}
+                       **{key: os.environ[key] for key in ("USER", "LOGNAME", "LANG", "XDG_CONFIG_HOME", "ZDOTDIR") if key in os.environ}}
         result = self.runner.probe([self.shell, f"-{flags}", script], timeout=20, shell_env=environment)
         answers = re.findall(rf"^{MARK}(\w+):(.*)$", result.stdout, re.M) if result else []
         if not answers or answers[-1][0] != "folder":

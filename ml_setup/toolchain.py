@@ -300,6 +300,9 @@ class Toolchain:
             except (CommandError, ToolchainError) as official:
                 log.warning("official Claude installer failed, trying the npm registry: %s", official)
                 self.prompter.show(tr("Официальный установщик Claude не сработал, ставлю Claude из npm-реестра…"))
+                if self.runner.dry_run:
+                    self.runner.planned.append("download Claude Code from the npm registry")
+                    return
                 try:
                     self.claude_npm.install()
                 except (OSError, ValueError, KeyError, tarfile.TarError, http.client.HTTPException, ToolchainError) as error:
