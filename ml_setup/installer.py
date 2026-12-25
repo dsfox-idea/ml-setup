@@ -11,6 +11,7 @@ import re
 import shlex
 from pathlib import Path
 
+from .archive_copy import ArchiveCopy
 from .i18n import tr
 from .detect import Environment
 from .files import Backups, FileWriter, ManagedBlock, ReplaceQuestion
@@ -241,6 +242,7 @@ class Installer:
     def _step_programs(self, profile: Profile) -> StepResult:
         def ensure() -> None:
             self.toolchain.ensure("git")
+            self._adopt_archive_copy()
             node_before = self.toolchain.node_version()
             node_warning = self.toolchain.ensure_node()
             node_after = self.toolchain.node_version()
@@ -255,6 +257,17 @@ class Installer:
 
         changes = self._installing(ensure)
         return self._result(changes, tr("все уже стояли"))
+
+    def _adopt_archive_copy(self) -> None:
+        try:
+            if ArchiveCopy(self.runner, self._tool("git")).adopt():
+                self.changes.append(Change(ChangeKind.UPDATED, tr("копия сетапа теперь обновляется через git")))
+        except (CommandError, OSError, ValueError) as error:
+            log.warning("archive copy: %s", error)
+            note = tr("Копия сетапа скачана архивом и пока не обновляется: подключить ее к git не вышло, "
+                      "следующий запуск setup попробует снова")
+            if note not in self.warnings:
+                self.warnings.append(note)
 
     def _step_gh(self) -> StepResult:
         return self._result(self._installing(lambda: self.toolchain.ensure("gh")), tr("уже стоит"))

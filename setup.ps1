@@ -1,8 +1,39 @@
 # Windows: installs uv when it is missing, updates this checkout, runs the wizard on Python 3.12.
-#   Run on its own (irm .../setup.ps1 | iex), it first clones the repository into ~\ml-setup. That branch
-#   runs in the caller's session, so it neither changes $ErrorActionPreference nor calls exit.
+#   Run on its own (irm .../setup.ps1 | iex), it first clones the repository into ~\ml-setup. Without git it
+#   downloads the archive of the newest release instead: the wizard installs git and turns the copy into a clone.
+#   That branch runs in the caller's session, so it neither changes $ErrorActionPreference nor calls exit.
 #   That clone follows the stable channel: the newest release tag vX.Y.Z, the version that passed the Windows suites
 #   (git -C ~\ml-setup config ml-setup.channel main follows main instead). Any other copy pulls its branch.
+
+function Save-MlSetupRelease([string]$url, [string]$target) {
+    # The newest release without git; .ml-setup-archive says which. True when the copy is there.
+    $ErrorActionPreference = "Stop"
+    $ProgressPreference = "SilentlyContinue"  # its bar makes a download in Windows PowerShell 5.1 many times slower
+    $partial = "$target." + [IO.Path]::GetRandomFileName()
+    try {
+        # The list of tags git itself reads (no API, no limit of requests).
+        $reply = (Invoke-WebRequest -UseBasicParsing "$url/info/refs?service=git-upload-pack").Content
+        if ($reply -is [byte[]]) { $reply = [Text.Encoding]::ASCII.GetString($reply) }
+        $release = [regex]::Matches($reply, "refs/tags/v(\d+\.\d+\.\d+)(?=\n)") | ForEach-Object { [version]$_.Groups[1].Value } |
+            Sort-Object | Select-Object -Last 1
+        if (-not $release) { throw "no release in $url" }
+        if ((Test-Path $target) -and (Get-ChildItem -Force $target)) { throw "$target exists and is not the setup: move it away" }
+        New-Item -ItemType Directory -Force $partial | Out-Null
+        $archive = Join-Path $partial "setup.zip"
+        Invoke-WebRequest -UseBasicParsing (($url -replace "\.git$", "") + "/archive/refs/tags/v$release.zip") -OutFile $archive
+        Expand-Archive $archive (Join-Path $partial "unpacked")
+        $copy = (Get-ChildItem (Join-Path $partial "unpacked") | Select-Object -First 1).FullName
+        [IO.File]::WriteAllText((Join-Path $copy ".ml-setup-archive"), "$url`nv$release`n")
+        if (Test-Path $target) { Remove-Item $target }
+        Move-Item $copy $target
+        return $true
+    } catch {
+        Write-Host "Could not download the setup: $_. Check the network, or install git, and run this command again."
+        return $false
+    } finally {
+        if (Test-Path $partial) { Remove-Item -Recurse -Force $partial }
+    }
+}
 
 function Get-MlSetupRelease([string]$checkout) {
     # The newest vX.Y.Z tag, nothing without one.
@@ -76,8 +107,8 @@ if (-not $self -or -not (Test-Path (Join-Path (Split-Path -Parent $self) "ml_set
     $ready = Test-Path (Join-Path $target "ml_setup")
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
         if (-not $ready) {
-            Write-Host "The setup needs git. Install it (winget install --id Git.Git -e) and run this command again."
-            return
+            Write-Host "Downloading the setup into $target..."
+            if (-not (Save-MlSetupRelease $url $target)) { return }
         }
     } elseif (-not $ready) {
         Write-Host "Downloading the setup into $target..."

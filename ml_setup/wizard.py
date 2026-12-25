@@ -56,6 +56,9 @@ class Wizard:
             tr("Текущий сетап:"),
             tr("  язык: {language}", language=dict(CHOICES)[profile.language]),
             tr("  агенты: {agents}", agents=agents),
+            *([tr("  не подключен: {agents} (добавить: раздел «{section}»)", section=tr(dict(SECTIONS)["agents"]),
+                  agents=", ".join(AGENT_TITLES[agent] for agent in AGENTS if not profile.uses(agent)))]
+              if set(AGENTS) - set(profile.agents) else []),
             tr("  имя: {name}, почта: {email}", name=profile.name, email=profile.personal_email)
             + (tr(", рабочая: {email}", email=profile.work_email) if profile.work_email else ""),
             tr("  GitHub MCP: {github}",
@@ -133,18 +136,16 @@ class Wizard:
 
     def agents(self, always_ask: bool = False) -> list[str]:
         """Both agents signed in on a first run: both, without a question. Otherwise, or when the person chose to
-        change the agents on a later run, they pick."""
+        change the agents on a later run, they pick. A first run ticks both: the setup installs a missing one."""
         logins = {agent: self._login(agent) for agent in AGENTS}
         if all(login.logged_in for login in logins.values()) and not always_ask:
             return list(AGENTS)
-        if always_ask and self.previous:
-            defaults = list(self.previous.agents)
-        else:
-            defaults = [agent for agent, login in logins.items() if login.logged_in] or ["claude"]
-        options = [(agent, tr("{title}: {login}; нужна {needs}", title=AGENT_TITLES[agent], login=logins[agent].describe(),
-                              needs=tr(AGENT_NEEDS[agent]))) for agent in AGENTS]
+        defaults = list(self.previous.agents) if always_ask and self.previous else list(AGENTS)
+        options = [(agent, tr("{title}: {login}; нужна {needs}", title=AGENT_TITLES[agent], needs=tr(AGENT_NEEDS[agent]),
+                              login=login.describe() if login.installed else tr("не установлен, сетап поставит")))
+                   for agent, login in logins.items()]
         while True:
-            chosen = self.prompter.choose_many("agents", tr("Какими агентами пользуешься? Сетап настроит выбранные."), options, defaults)
+            chosen = self.prompter.choose_many("agents", tr("Какие агенты нужны? Выбранных сетап настроит, а недостающих сначала поставит."), options, defaults)
             if chosen:
                 return chosen
             self.prompter.show(tr("Нужен хотя бы один агент."))
