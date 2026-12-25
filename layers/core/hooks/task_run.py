@@ -33,14 +33,54 @@ AGENT_FOLDERS = {"rules", "phases", "phases.en", "skills", "agents", "commands",
 def only_documentation(paths: list[PurePath], root: Path) -> bool:
     """Whether every file, by its path from the root of its repository, is documentation or a text result outside the
     agents' own files: such an edit needs no spec and no run (rule 41). A repository inside another one is judged by
-    its place there too: `.claude/commands` may be a submodule."""
-    return (bool(paths) and all(map(_prose, paths))
-            and all(_prose(place / path) for place in ProjectState(root).places() for path in paths))
+    its place there too: `.claude/commands` may be a submodule. A document a link among the agents' own files leads to
+    (`CLAUDE.md -> docs/guide.md`) is one of them."""
+    if not paths or not all(map(_prose, paths)):
+        return False
+    copies = [(root, PurePath()), *ProjectState(root).places()]
+    if not all(_prose(place / path) for _, place in copies for path in paths):
+        return False
+    return not any(target == place / path or target in (place / path).parents
+                   for copy, place in ((copy, _folded(place)) for copy, place in copies)
+                   for target in linked_by_agents(copy) for path in map(_folded, paths))
 
 
 def _prose(inside: PurePath) -> bool:
-    return (inside.suffix.lower() in PROSE and inside.name.casefold() not in AGENT_FILES
-            and not AGENT_FOLDERS & {part.casefold() for part in inside.parts})
+    return inside.suffix.lower() in PROSE and not _agents_own(inside)
+
+
+def _agents_own(inside: PurePath) -> bool:
+    return inside.name.casefold() in AGENT_FILES or bool(AGENT_FOLDERS & {part.casefold() for part in inside.parts})
+
+
+def _folded(path: PurePath) -> PurePath:
+    return PurePath(str(path).casefold())
+
+
+def linked_by_agents(copy: Path) -> set[PurePath]:
+    """The files and folders the tracked symbolic links among the agents' own files lead to, by casefolded path from the
+    root of the copy, every step of a chain. A link to the root itself (a repository that is a skill) makes no document
+    the agents' own. Empty outside Git."""
+    copy, targets = copy.resolve(), set()
+    try:
+        listed = subprocess.run(["git", "ls-files", "-s", "-z"], cwd=copy, capture_output=True, timeout=5, check=False)
+    except OSError:  # no Git here: a workplace system
+        return set()
+    links = {copy / os.fsdecode(entry.split(b"\t", 1)[1]) for entry in listed.stdout.split(b"\0")
+             if entry.startswith(b"120000 ")}
+    for path in links:
+        if not _agents_own(path.relative_to(copy)):
+            continue
+        seen = set()
+        while path not in seen and (path in links or os.path.islink(path)):
+            seen.add(path)
+            try:  # with core.symlinks=false (Windows) Git checks a link out as a text file that holds the target
+                target = os.readlink(path) if os.path.islink(path) else path.read_text(encoding="utf-8")
+                path = Path(os.path.normpath(Path(os.path.realpath(path.parent), target)))
+                targets |= {path, Path(os.path.realpath(path))}
+            except (OSError, ValueError):  # deleted from the working copy, or no path in the file any more
+                break
+    return {_folded(path.relative_to(copy)) for path in targets if copy in path.parents}
 
 
 class TaskRun:

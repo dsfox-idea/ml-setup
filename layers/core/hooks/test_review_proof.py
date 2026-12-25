@@ -2435,6 +2435,69 @@ class PublishTest(HermeticTest):
         self.assertEqual(self.publish(), 0, self.output)
         self.assertEqual(self.reviewer.review_and_prove.call_args.args[0], self.description.read_text())
 
+    def test_a_document_the_agents_rules_link_to_is_not_published_without_a_run(self):
+        git("checkout", "-q", "main", cwd=self.work)
+        (self.work / "docs").mkdir()
+        try:
+            (self.work / "CLAUDE.md").symlink_to("docs/guide.md")
+        except OSError as error:
+            self.skipTest(f"no symlinks here: {error}")
+        self.commit({"docs/guide.md": "a rule\n"})
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("checkout", "-q", "-B", "feature", cwd=self.work)
+        self.commit({"docs/guide.md": "another rule\n"})
+        self.without_a_run()
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "нет активного запуска"):
+            self.publish()
+        self.assertEqual(self.published, [])
+
+    def approve_spec(self, text: str) -> None:
+        self.task.path("spec").write_text(text, encoding="utf-8")
+        self.task.approve("test")
+
+    def test_documentation_beside_an_approved_task_is_reviewed_against_both_texts(self):
+        self.approve_spec("The cart keeps {items} for a week.\n")
+        self.commit({"README.md": "Usage\n"})
+        self.assertEqual(self.publish(), 0, self.output)
+        given = self.reviewer.review_and_prove.call_args.args[0]
+        self.assertIn("ТЗ может относиться к другой задаче", given)
+        self.assertLess(given.index("f returns 2."), given.index("The cart keeps {items} for a week."))
+        self.assertNotIn("The cart", self.published[-1][1], "the PR gets the description alone")
+
+    def test_a_long_description_does_not_push_the_approved_spec_out(self):
+        self.approve_spec("Every chapter gets an example.\n")
+        self.commit({"README.md": "Usage\n"})
+        self.description.write_text("# Docs\n" + "words " * 5000, encoding="utf-8")
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertIn("Every chapter gets an example.", self.reviewer.review_and_prove.call_args.args[0])
+
+    def test_documentation_is_reviewed_again_when_either_text_changes(self):
+        self.commit({"README.md": "Usage\n"})
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.reviewer.review_and_prove.call_count, 1, "nothing changed")
+        # The workplace base can be the pushed branch: nothing is left to compare, the review still stands.
+        with mock.patch.object(review_common.GitAdapter, "default_base", return_value="HEAD"):
+            self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.reviewer.review_and_prove.call_count, 1, "the same HEAD with an empty diff")
+        self.description.write_text("# Return two\n\nSaid better.\n", encoding="utf-8")
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.reviewer.review_and_prove.call_count, 2, "a new description")
+        self.approve_spec("another spec\n")
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.reviewer.review_and_prove.call_count, 3, "a new spec")
+
+    def test_the_spec_alone_is_given_for_documentation_without_a_description_and_for_code(self):
+        self.approve_spec("Every chapter gets an example.\n")
+        self.commit({"README.md": "Usage\n"})
+        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.publish([[sys.executable, "-m", "unittest"]], None, None, None, None, None), 0)
+        self.assertEqual(self.reviewer.review_and_prove.call_args.args[0], "Every chapter gets an example.\n")
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertNotIn("f returns 2.", self.reviewer.review_and_prove.call_args.args[0])
+
     def test_documentation_without_a_run_needs_a_description(self):
         self.commit({"README.md": "Usage\n"})
         self.without_a_run()

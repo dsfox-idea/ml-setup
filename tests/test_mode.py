@@ -739,14 +739,16 @@ class ModeRulesTest(HermeticTest):
                                 "except the edits rule 41 frees from a spec, through StateM"),
             ("ru", "native"): ("новое поведение сначала допиши в план, затем",),
             ("en", "native"): ("write new behaviour into the plan first, then",)}
-        published = {"ru": "команда принимает и без запуска StateM", "en": "is accepted without a StateM run too"}
+        linked = {"ru": "`AGENTS.md` и всё, куда ведут их символьные ссылки", "en": "`AGENTS.md` and whatever their symbolic links lead to"}
+        published = {"ru": "команда принимает и без запуска StateM; если рядом есть утвержденный запуск, ревьюер получает и описание, и ТЗ",
+                     "en": "is accepted without a StateM run too; beside an approved run the reviewer gets both the description and the spec"}
         for language in ("ru", "en"):
             profile = Profile(language=language)
             stack = LayerStack([Layer.load(REPOSITORY / "layers/core")], language)
             texts = {(agent, mode): stack.rules_text(stack.renderer(profile.template_vars(), {}), agent, mode)
                      for agent in ("claude", "codex") for mode in ("classic", "native")}
             for (agent, mode), text in texts.items():
-                for mark in marks[language, mode]:
+                for mark in (*marks[language, mode], linked[language]):
                     with self.subTest(language=language, agent=agent, mode=mode, mark=mark):
                         self.assertIn(mark, text)
             phases = REPOSITORY / "layers/core" / ("phases" if language == "ru" else "phases.en")
