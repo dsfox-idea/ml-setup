@@ -577,9 +577,15 @@ class ProtectedBranches:
         return not any(holder.casefold() not in removed and not holder.startswith(kinds) for holder in (holders or "").split())
 
     def is_here(self, directory: Path, remote: str) -> bool:
-        """Whether a push or a fetch names this repository itself: `.`, `.git`, a path to it or to another working copy."""
+        """Whether a push or a fetch names this repository itself: `.`, `.git`, a path to it or to another working copy, or a
+        configured remote with such an address."""
+        remote = re.sub(r"^\$(PWD\b|\{PWD\})", lambda _match: str(directory), remote)
         if not remote or opaque(remote):
             return False
+        addresses = self._git(directory, ["remote", "get-url", "--push", "--all", remote]) or remote
+        return any(self._leads_here(directory, address) for address in addresses.splitlines())
+
+    def _leads_here(self, directory: Path, remote: str) -> bool:
         if os.path.normpath(remote) == ".":
             return True
         path = windows_drive_path(os.path.expanduser(remote.removeprefix("file://")))
@@ -851,6 +857,8 @@ class LineState:
         elif subcommand == "branch" and rest[:1] in (["-m"], ["-M"], ["--move"]):
             names = [word for word in rest[1:] if not word.startswith("-")]
             self._switch(key, names[0] if len(names) == 1 and not unresolved(names[0]) else UNKNOWN)
+        elif subcommand == "symbolic-ref" and "HEAD" in rest and rest[-1] != "HEAD":  # not a mere question
+            self._switch(key, rest[-1].removeprefix(HEADS) if rest[-1].startswith(HEADS) and not unresolved(rest[-1]) else UNKNOWN)
         elif subcommand == "remote" and rest[:1] in (["add"], ["set-url"]):
             names = [word for word in rest[1:] if not word.startswith("-")]
             if len(names) >= 2:

@@ -1132,8 +1132,23 @@ class LostWorkTest(HermeticTest):
         self.assertIn("PUB-2", self.refused("cd folder && git push ../repo :topic"), "git reads the path from the top level")
         for path in ("origin", "../other", "folder", "https://localhost:1/o/r.git", '"$REMOTE"'):
             self.assertEqual(self.refused(f"git push {path} :topic"), "", path)
-        self.git("push", str(self.repo), ":topic")
+        self.git("remote", "add", "self", str(self.repo))
+        self.git("remote", "add", "away", "https://localhost:1/o/r.git")
+        for remote in ("self", '"$PWD"', '"${PWD}"', '"$PWD/.git"'):
+            self.assertIn("PUB-2", self.refused(f"git push {remote} :topic"), remote)
+        for remote in ("away", '"$PWD/../other"', '"$PWDX"'):
+            self.assertEqual(self.refused(f"git push {remote} :topic"), "", remote)
+        self.git("push", "self", ":topic")
         self.assertEqual(self.git("branch", "--list", "topic").stdout, "")
+
+    def test_a_branch_checked_out_by_symbolic_ref_is_the_one_that_moves(self):
+        self.commit("topic", "one")
+        line = "git symbolic-ref HEAD refs/heads/topic && git reset --keep main"
+        for start in (line, line.replace("HEAD refs", "-m why HEAD refs"), line.replace("refs/heads/topic", '"$REF"')):
+            self.assertIn("PUB-2", self.refused(start), start)
+        for harmless in ("git symbolic-ref HEAD && git reset --keep topic", "git symbolic-ref --short HEAD && git reset --keep topic",
+                         "git symbolic-ref refs/remotes/origin/HEAD && git reset --keep topic"):
+            self.assertEqual(self.refused(harmless), "", harmless)
 
     def test_a_fetch_that_prunes_by_the_settings_may_take_the_other_copy(self):
         self.commit("topic", "one")

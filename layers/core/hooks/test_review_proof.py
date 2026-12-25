@@ -1940,7 +1940,7 @@ class SandboxSupportTest(HermeticTest):
                 mock.patch.object(review_common.HeadlessClaude, "ask", ask):
             answer = review_common.ClaudeReviewer(Path("/tmp")).review_and_prove("req", "diff", Path("/tmp"))
         self.assertEqual([call[1] for call in calls], ["Read,Grep,Glob,Bash", "Bash"])
-        self.assertTrue(all(call[2] == review_common.CLAUDE_SANDBOX for call in calls))
+        self.assertTrue(all(call[2]["sandbox"]["allowUnsandboxedCommands"] is False for call in calls))
         self.assertEqual(calls[1][0], review_common.PROOF_MODEL)
         self.assertTrue(answer["findings"][0]["confirmed"])
 
@@ -2236,6 +2236,80 @@ class SecondReviewOfProofTest(HermeticTest):
                 self.assertEqual(command[command.index("--tools") + 1], tools)
                 self.assertEqual(command[command.index("--disallowedTools") + 1], "mcp__*")
                 self.assertEqual("--allowedTools" in command, bool(tools))
+
+
+class ReviewedCodeSettingsTest(HermeticTest):
+    """The settings of the reviewed code do not reach its reviewer (#691); seen live with marker hooks and MCP servers."""
+
+    real_programs = ("git",)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.repo = Path(directory.name).resolve() / "a \"quoted\" répo" if os.name != "nt" else Path(directory.name).resolve() / "a répo"
+        self.git("init", "-q", "-b", "main", str(self.repo), cwd=Path(directory.name))
+        (self.repo / "pkg").mkdir()
+        (self.repo / "pkg" / "a.py").write_text("x = 1\n")
+        self.git("add", ".")
+        self.git("commit", "-qm", "base")
+
+    def git(self, *arguments: str, cwd: Path | None = None) -> str:
+        return subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.org", *arguments], cwd=cwd or self.repo,
+                              capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+
+    def command(self, call) -> list[str]:
+        with mock.patch.object(review_common, "run_tree", side_effect=RuntimeError("stop")) as run_tree, \
+                self.assertRaisesRegex(RuntimeError, "stop"):
+            call()
+        return run_tree.call_args.args[0]
+
+    def test_claude_reads_the_persons_settings_only(self):
+        command = self.command(lambda: review_common.HeadlessClaude("m", "low", "Read", self.repo).ask("p", "{}"))
+        self.assertEqual(command[command.index("--setting-sources") + 1], "user")
+
+    def test_codex_does_not_trust_the_copy(self):
+        tomllib = __import__("tomllib")
+        with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
+            command = self.command(lambda: review_common.CodexReviewer(cwd)._exec("p", Path("s.json"), "workspace-write", cwd))
+            top = self.git("rev-parse", "--show-toplevel", cwd=cwd)
+        given = [tomllib.loads(command[index + 1]) for index, word in enumerate(command) if word == "-c"]
+        projects = next(setting["projects"] for setting in given if "projects" in setting)
+        self.assertEqual({Path(folder) for folder in projects}, {cwd, Path(top)})
+        self.assertEqual({entry["trust_level"] for entry in projects.values()}, {"untrusted"})
+        self.assertIn({"approval_policy": "never"}, given, "without trust Codex would ask before it runs a proof")
+        self.assertEqual(command[command.index("-s") + 1], "workspace-write")
+
+    def test_a_folder_outside_git_is_not_trusted_either(self):
+        self.assertEqual(review_common.CodexReviewer.distrust(self.repo.parent)[-1].count("untrusted"), 1)
+        self.assertEqual(review_common.claude_sandbox(self.repo.parent), review_common.CLAUDE_SANDBOX)
+
+    def test_the_proofs_of_claude_do_not_write_to_the_git_directory(self):
+        calls = []
+
+        def ask(self, prompt, schema):
+            calls.append(self.settings)
+            if len(calls) == 1:
+                return {"completed": True, "summary": "s", "findings": [finding(command="python3 r.py", observed="boom")]}, None
+            return {"results": [{"index": 1, "exit_code": 1, "output": "boom"}]}, None
+
+        with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd, \
+                mock.patch.object(review_common.SandboxSupport, "claude", return_value=None), \
+                mock.patch.object(review_common.HeadlessClaude, "ask", ask):
+            reviewer = review_common.ClaudeReviewer(cwd)
+            answer = reviewer.review_and_prove("req", "diff", cwd)
+            reviewer.recheck(answer["findings"], cwd)
+            top, own = (Path(self.git("rev-parse", "--path-format=absolute", option, cwd=cwd)) for option in ("--show-toplevel", "--git-dir"))
+        self.assertEqual(len(calls), 3, "the review, the rerun of its proofs and the proofs of an earlier round")
+        for settings in calls:
+            closed = {Path(path) for path in settings["sandbox"]["filesystem"]["denyWrite"]}
+            self.assertEqual(closed, {top / ".git", own, self.repo / ".git"})
+            self.assertTrue(settings["sandbox"]["enabled"])
+
+    def test_the_reviewer_is_told_where_the_projects_rules_are(self):
+        for runs in (True, False):
+            text = review_common.ReviewPrompt.inline().render("req", "diff", runs=runs)
+            self.assertIn("CLAUDE.md", text)
+            self.assertIn("AGENTS.md", text)
 
 
 class CodexHookFailureTest(HermeticTest):
