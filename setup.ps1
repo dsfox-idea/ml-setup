@@ -129,6 +129,7 @@ function Update-MlSetup([string]$checkout) {
 $self = $MyInvocation.MyCommand.Path
 if (-not $self -or -not (Test-Path (Join-Path (Split-Path -Parent $self) "ml_setup"))) {
     $target = if ($env:ML_SETUP_HOME) { $env:ML_SETUP_HOME } else { Join-Path $HOME "ml-setup" }
+    $target = $target.TrimEnd("\", "/")
     $url = if ($env:ML_SETUP_URL) { $env:ML_SETUP_URL } else { "https://github.com/dsfox-idea/ml-setup.git" }
     $ready = Test-Path (Join-Path $target "ml_setup")
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
@@ -154,9 +155,9 @@ if (-not $self -or -not (Test-Path (Join-Path (Split-Path -Parent $self) "ml_set
     powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $target "setup.ps1") @args
     if (Test-Path (Join-Path $target ".ml-setup-archive")) {
         # Here and not in the wizard: the release in the archive may be older than archives themselves. The git the
-        # wizard installed is on the machine's PATH, not yet on this window's.
+        # wizard installed is on the PATH in the registry (the machine's or the person's), not yet on this window's.
         $code = $LASTEXITCODE
-        $env:Path += ";" + [Environment]::GetEnvironmentVariable("Path", "Machine")
+        foreach ($scope in "Machine", "User") { $env:Path += ";" + [Environment]::GetEnvironmentVariable("Path", $scope) }
         Join-MlSetupArchive $target
         $global:LASTEXITCODE = $code
     }

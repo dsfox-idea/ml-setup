@@ -71,6 +71,16 @@ adopt_archive() {  # adopt_archive <copy>: once there is git, the unpacked archi
   rm -f "$1/.ml-setup-archive"
 }
 
+ensure_uv() {
+  if command -v uv >/dev/null 2>&1; then return 0; fi
+  if [ ! -x "$HOME/.local/bin/uv" ]; then
+    echo "Installing uv (Python manager for the wizard)..."
+    fetch https://astral.sh/uv/install.sh | sh
+  fi
+  PATH="$HOME/.local/bin:$PATH"
+  export PATH
+}
+
 newest_release() {  # newest_release <checkout>: the newest vX.Y.Z tag, empty without one
   git -C "$1" tag -l 'v[0-9]*' --sort=-v:refname | head -n 1
 }
@@ -146,6 +156,7 @@ if [ ! -d "$repo/ml_setup" ]; then
     exec </dev/tty
   fi
   [ -f "$target/.ml-setup-archive" ] || exec sh "$target/setup.sh" "$@"
+  ensure_uv  # the release's own script may know curl only
   # Here and not in the wizard: the release in the archive may be older than archives themselves.
   code=0
   sh "$target/setup.sh" "$@" || code=$?
@@ -153,15 +164,7 @@ if [ ! -d "$repo/ml_setup" ]; then
   exit "$code"
 fi
 
-if ! command -v uv >/dev/null 2>&1; then
-  if [ ! -x "$HOME/.local/bin/uv" ]; then
-    echo "Installing uv (Python manager for the wizard)..."
-    fetch https://astral.sh/uv/install.sh | sh
-  fi
-  PATH="$HOME/.local/bin:$PATH"
-  export PATH
-fi
-
+ensure_uv
 adopt_archive "$repo"
 if [ -d "$repo/.git" ] && has_git; then
   update_checkout "$repo"

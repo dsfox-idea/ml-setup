@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -106,6 +107,16 @@ class Environment:
         environment.refresh(runner)
         return environment
 
+    def _skip_git_stub(self) -> None:
+        """A git further along PATH (Homebrew's) goes first, for the programs the setup starts too; none: no git."""
+        folders = os.environ.get("PATH", "").split(os.pathsep)
+        behind = shutil.which("git", path=os.pathsep.join(folder for folder in folders if folder != "/usr/bin"))
+        if behind:
+            self.tools["git"] = behind
+            os.environ["PATH"] = os.pathsep.join([str(Path(behind).parent), *folders])
+        else:
+            del self.tools["git"]
+
     def refresh(self, runner: CommandRunner) -> None:
         self.tools = {name: path for name in TOOLS if (path := runner.which(name))}
         for extra in (self.layout.bin_dir / "claude", self.layout.bin_dir / "claude.exe"):
@@ -115,7 +126,7 @@ class Environment:
             # Without the command line tools it is a stub that only opens a window offering to install them.
             selected = runner.probe(["xcode-select", "-p"])
             if selected and selected.returncode != 0:
-                del self.tools["git"]
+                self._skip_git_stub()
         if self.has("claude"):
             status = runner.probe([self.tools["claude"], "auth", "status", "--json"])
             has_env = any(os.environ.get(name) for name in CREDENTIAL_ENV)

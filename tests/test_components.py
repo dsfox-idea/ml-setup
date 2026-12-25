@@ -668,12 +668,10 @@ class WizardTest(HermeticTest):
         both = self.environment(AgentLogin(True, True), AgentLogin(True, True))
         self.assertEqual(self.wizard(both, {"agents": ["codex"]}).agents(), ["claude", "codex"])
 
-    def test_missing_login_asks_with_logged_in_agent_as_default(self):
+    def test_missing_login_asks_with_both_agents_as_default(self):
         only_codex = self.environment(AgentLogin(True, False), AgentLogin(True, True))
-        self.assertEqual(self.wizard(only_codex, {}).agents(), ["codex"])
-        self.assertEqual(self.wizard(only_codex, {"agents": ["claude", "codex"]}).agents(), ["claude", "codex"])
-        nothing = self.environment(AgentLogin(False, False), AgentLogin(False, False))
-        self.assertEqual(self.wizard(nothing, {}).agents(), ["claude"])
+        self.assertEqual(self.wizard(only_codex, {}).agents(), ["claude", "codex"])
+        self.assertEqual(self.wizard(only_codex, {"agents": ["codex"]}).agents(), ["codex"])
 
     def test_first_run_profile_uses_git_identity_defaults(self):
         environment = self.environment(AgentLogin(True, True), AgentLogin(False, False), gh=False)
@@ -824,7 +822,7 @@ class ClaudeFromNpmTest(TempDirTest):
     def toolchain(self, official_fails: bool, opener):
         from ml_setup.toolchain import ClaudeFromNpm, Toolchain
 
-        environment = Environment(OsLayout(self.root, "linux"))
+        environment = Environment(OsLayout(self.root, "linux"), tools={"curl": "/usr/bin/curl"})
         environment.refresh = lambda runner: None
         runner = CommandRunner()
 

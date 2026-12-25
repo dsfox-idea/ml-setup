@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import unittest
@@ -164,6 +165,17 @@ class MacGitTest(HermeticTest):
         self.assertFalse([argv for argv in self.probed if argv[0].endswith("git")], "it would open a system window")
         self.assertIn("git", self.tools("/usr/bin/git", selected=0))
         self.assertIn("git", self.tools("/opt/homebrew/bin/git", selected=2))
+
+    def test_a_git_behind_the_stub_on_path_is_taken_for_every_command(self):
+        brew = self.test_home / "brew"
+        brew.mkdir()
+        (brew / "git").write_text("#!/bin/sh\n")
+        (brew / "git").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"/usr/bin:/bin:{brew}"}):
+            self.assertEqual(self.tools("/usr/bin/git", selected=2)["git"], str(brew / "git"))
+            self.assertTrue(os.environ["PATH"].startswith(f"{brew}{os.pathsep}"))
+
+    def test_the_stub_is_known_on_macos_only(self):
         self.assertIn("git", self.tools("/usr/bin/git", selected=2, system="linux"))
 
 

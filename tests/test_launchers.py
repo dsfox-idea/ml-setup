@@ -319,6 +319,10 @@ class NoGitLauncherTest(LauncherBase):
     def test_a_release_older_than_archives_is_connected_when_its_wizard_installs_git(self):
         name = self.launcher().name
         (self.origin / name).write_text(OLD_SH)
+        (self.programs / "uv").rename(self.work / "uv")  # found only where the launcher puts it
+        local = self.test_home / ".local" / "bin"
+        local.mkdir(parents=True)
+        (self.work / "uv").rename(local / "uv")
         real = shutil.which("git")
         (self.origin / "ml_setup" / "__main__.py").write_text(
             MAIN + f"import sys\npathlib.Path({str(self.programs / 'git')!r}).symlink_to({real!r})\nsys.exit(3)\n")
