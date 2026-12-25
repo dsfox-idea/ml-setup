@@ -100,6 +100,10 @@ class GitHubPrTest(OnRequestTest):
                 data = {"title": "Add b", "body": "b holds y", "baseRefName": "main", "baseRefOid": self.base,
                         "headRefOid": self.head}
                 return subprocess.CompletedProcess(args, 0, json.dumps(data), "")
+            if args[:2] == ["gh", "api"]:
+                self.gh_calls.append(args)
+                tips = args[4].rsplit("/", 1)[1].split("...")
+                return subprocess.CompletedProcess(args, 0, git("merge-base", *tips, cwd=self.top / "origin.git"), "")
             return real_run(args, cwd, timeout, env)
 
         patcher = mock.patch.object(review_common, "run", run)
@@ -119,6 +123,24 @@ class GitHubPrTest(OnRequestTest):
         self.assertEqual(git("rev-parse", "--abbrev-ref", "HEAD", cwd=self.clone.path).strip(), "main")
         self.assertNoReceipts()
         self.assertIn("-R", self.gh_calls[0], "gh asks origin's repository, the one git fetches from")
+
+    def test_a_clone_with_a_part_of_the_history_reviews_a_pr_that_forked_before_it(self):
+        thin = self.top / "thin"
+        git("clone", "-q", "--depth", "1", f"file://{(self.top / 'origin.git').as_posix()}", str(thin), cwd=self.top)
+        self.enterContext(mock.patch.object(GitAdapter, "origin", return_value="github.com/Owner/Repo"))  # it is a folder here
+        before = [git(*command, cwd=thin) for command in (("log", "--oneline", "--all"), ("branch", "-a"), ("status", "--porcelain"))]
+        self.clone.path = thin
+        code, _, err = self.review("7")
+        self.assertEqual(code, 0, err)
+        self.assertIn("+y = 2", self.seen["patch"])
+        self.assertNotIn("c.py", self.seen["patch"], "only the PR's own changes, from the merge base")
+        self.assertEqual(self.gh_calls[-1][:5], ["gh", "api", "--hostname", "github.com", f"repos/Owner/Repo/compare/{self.base}...{self.head}"])
+        after = [git(*command, cwd=thin) for command in (("log", "--oneline", "--all"), ("branch", "-a"), ("status", "--porcelain"))]
+        self.assertEqual(after, before, "the clone shows the same history and branches")
+
+    def test_a_whole_clone_asks_git_for_the_merge_base(self):
+        self.assertEqual(self.review("7")[0], 0)
+        self.assertEqual([call[1] for call in self.gh_calls], ["pr"])
 
     def test_a_document_after_the_code_does_not_join_its_last_line(self):
         work = self.clone.path
@@ -148,9 +170,12 @@ class GitHubPrTest(OnRequestTest):
         self.assertNotIn("b holds y", self.seen["description"])
 
     def test_a_target_that_is_no_pr_reference_is_refused(self):
-        code, _, err = self.review("feature-x")
-        self.assertEqual(code, 1)
-        self.assertIn("not a PR number or link", err)
+        for target in ("feature-x", "feature", "main...feature", "..feature", "main..", "HEAD:a.py", "abc123", "refs/heads/feature"):
+            with self.subTest(target=target):
+                code, _, err = self.review(target)
+                self.assertEqual(code, 1)
+                self.assertIn("not a PR number or link", err)
+                self.assertIn("<from>..<to>", err, "it says what works")
         self.reviewer.review_and_prove.assert_not_called()
 
 
@@ -168,11 +193,92 @@ class PrLinkTest(HermeticTest):
         self.assertEqual(self.number("https://github.com/Owner/Repo/pull/5", "ssh://git@github.com:22/Owner/Repo.git"), "5")
         self.assertIsNone(self.number("12345abc"))
 
+    def origin(self, remote: str, hosts: dict | None = None) -> str:
+        def run(args, cwd, timeout=300, env=None):
+            if args[0] == "ssh":
+                return subprocess.CompletedProcess(args, 0, f"user git\nhostname {(hosts or {}).get(args[-1], args[-1].split('@')[-1])}\n", "")
+            return subprocess.CompletedProcess(args, 0, remote + "\n", "")
+
+        with mock.patch.object(review_common, "run", run):
+            self.assertEqual(GitAdapter().pr_number(Path("."), "https://github.com/owner/repo/pull/5") if hosts != {} else "5", "5")
+            return GitAdapter().origin(Path("."))
+
+    def test_github_through_ssh_is_github(self):
+        for remote in ("ssh://git@ssh.github.com:443/Owner/Repo.git", "git@ssh.github.com:Owner/Repo.git", "git@github.com:Owner/Repo"):
+            self.assertEqual(self.origin(remote), "github.com/Owner/Repo", remote)
+        for name in ("github.com", "ssh.github.com"):  # an alias of ~/.ssh/config, on either port
+            for remote in ("git@github-work:Owner/Repo.git", "ssh://git@github-work/Owner/Repo.git"):
+                self.assertEqual(self.origin(remote, {"git@github-work": name}), "github.com/Owner/Repo", remote)
+        for remote, host in (("git@ghe.example.org:Owner/Repo.git", "ghe.example.org"), ("https://ssh.github.com/Owner/Repo", "ssh.github.com"),
+                             ("git@ssh.github.com.example.org:Owner/Repo.git", "ssh.github.com.example.org")):
+            self.assertEqual(self.origin(remote, {}), f"{host}/Owner/Repo", remote)
+
     def test_a_link_to_another_repository_names_both(self):
         with self.assertRaisesRegex(RuntimeError, "other/thing.*Owner/Repo"):
             self.number("https://github.com/other/thing/pull/5")
         with self.assertRaisesRegex(RuntimeError, "ghe.example.org/Owner/Repo.*github.com/Owner/Repo"):
             self.number("https://ghe.example.org/Owner/Repo/pull/5")
+
+
+class CommitsTest(OnRequestTest):
+    def setUp(self):
+        super().setUp()
+        git("switch", "-q", "-c", "work", cwd=self.clone.path)
+        self.first = self.clone.commit("b.py", "y = 2\n", "Add b for the report")
+        self.second = self.clone.commit("c.py", "z = 3\n", "Add c for the chart")
+
+    def test_one_commit_is_reviewed_with_its_message_as_it_was(self):
+        (self.clone.path / "a.py").write_text("x = 'local edit'\n")
+        for target in (self.first, self.first[:7], self.first[:10].upper(), "HEAD~1", "HEAD^"):
+            with self.subTest(target=target):
+                code, _, err = self.review(target)
+                self.assertEqual(code, 0, err)
+                self.assertIn("+y = 2", self.seen["patch"])
+                self.assertNotIn("c.py", self.seen["patch"])
+                self.assertIn("Add b for the report", self.seen["description"])
+                self.assertNotIn("Add c", self.seen["description"])
+                self.assertEqual(sorted(self.seen["files"]), ["a.py", "b.py"], "the code of that commit")
+        self.assertEqual((self.clone.path / "a.py").read_text(), "x = 'local edit'\n")
+        self.assertNoReceipts()
+
+    def test_a_range_is_reviewed_with_its_messages(self):
+        git("switch", "-q", "main", cwd=self.clone.path)
+        self.clone.commit("d.py", "w = 4\n", "main moves on")
+        for target in ("main..work", f"{self.first}~1..{self.second}"):
+            with self.subTest(target=target):
+                self.assertEqual(self.review(target)[0], 0)
+                for part in ("+y = 2", "+z = 3"):
+                    self.assertIn(part, self.seen["patch"])
+                self.assertNotIn("d.py", self.seen["patch"], "what the other side did is not of the range")
+                for part in ("Add b for the report", "Add c for the chart"):
+                    self.assertIn(part, self.seen["description"])
+
+    def test_a_merge_is_read_against_its_first_parent_and_the_first_commit_whole(self):
+        git("switch", "-q", "main", cwd=self.clone.path)
+        self.clone.commit("d.py", "w = 4\n", "main moves on")
+        git("merge", "-q", "--no-ff", "-m", "Merge work", "work", cwd=self.clone.path)
+        self.assertEqual(self.review("HEAD")[0], 0)
+        self.assertIn("+y = 2", self.seen["patch"])
+        self.assertNotIn("d.py", self.seen["patch"])
+        self.assertEqual(self.review(git("rev-list", "--max-parents=0", "HEAD", cwd=self.clone.path).strip())[0], 0)
+        self.assertIn("+x = 1", self.seen["patch"])
+
+    def test_a_commit_that_is_not_here_is_named(self):
+        for target, missing in (("deadbeef", "deadbeef"), ("nowhere..HEAD", "nowhere"), ("HEAD~9", "HEAD~9")):
+            with self.subTest(target=target):
+                code, _, err = self.review(target)
+                self.assertEqual(code, 1)
+                self.assertIn(f"no commit {missing}", err)
+        self.reviewer.review_and_prove.assert_not_called()
+
+    def test_a_commit_at_the_edge_of_the_history_is_not_taken_for_the_first_one(self):
+        git("push", "-q", "origin", "work", cwd=self.clone.path)
+        git("clone", "-q", "--depth", "1", "-b", "work", f"file://{(self.top / 'origin.git').as_posix()}", str(self.top / "thin"), cwd=self.top)
+        self.clone.path = self.top / "thin"
+        code, _, err = self.review("HEAD")
+        self.assertEqual(code, 1)
+        self.assertIn("--deepen", err)
+        self.reviewer.review_and_prove.assert_not_called()
 
 
 class BranchTest(OnRequestTest):

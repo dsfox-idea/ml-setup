@@ -4,10 +4,20 @@
 #
 #   .githooks/release vX.Y.Z
 #
+# A run that made the tag and could not push it is continued by the next one: the tag goes out without the suites.
+#
 # The VM is VERIFY_WINDOWS or `git config verify.windows` (<user>@<host>), as for windows-check.
 set -euo pipefail
 
 say() { printf '%s\n' "release: $*" >&2; }
+
+send() {
+  if ! git push origin "refs/tags/$version"; then
+    say "$version is made here and origin did not take it: run .githooks/release $version again, the suites will not repeat"
+    exit 1
+  fi
+  say "$version is on origin: the setup scripts install it"
+}
 
 version=${1:-}
 [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { say "usage: .githooks/release vX.Y.Z"; exit 2; }
@@ -15,7 +25,24 @@ repository=$(git rev-parse --show-toplevel)
 cd "$repository"
 git fetch --quiet --tags origin || { say "could not fetch origin"; exit 1; }
 if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
-  say "$version exists"
+  listed=0
+  git ls-remote --exit-code origin "refs/tags/$version" >/dev/null || listed=$?
+  if (( listed == 0 )); then
+    say "$version exists on origin"
+    exit 1
+  elif (( listed != 2 )); then  # 2: origin answered that it has no such tag
+    say "$version exists here; origin did not say whether it has it"
+    exit 1
+  fi
+  # Only a release makes this tag: annotated, on the commit main has, after a passing run.
+  commit=$(git rev-parse "refs/tags/$version^{commit}")
+  if [[ "$(git cat-file -t "refs/tags/$version")" == tag && "$commit" == "$(git rev-parse origin/main)" ]] &&
+     "$repository/.githooks/windows-check" --passed "$commit"; then
+    say "an earlier run made $version on ${commit:0:10} and did not push it"
+    send
+    exit 0
+  fi
+  say "$version exists only here, and it is not a release of what origin/main is now, or GitHub shows no passing Windows run of it. To release anew, delete it: git tag -d $version"
   exit 1
 fi
 latest=$(git tag -l 'v[0-9]*' --sort=-v:refname | head -n 1)
@@ -38,5 +65,4 @@ if ! "$repository/.githooks/windows-check" --run "$commit" || ! "$repository/.gi
   exit 1
 fi
 git tag -a "$version" -m "$version" "$commit"
-git push origin "refs/tags/$version"
-say "$version is on origin: the setup scripts install it"
+send
