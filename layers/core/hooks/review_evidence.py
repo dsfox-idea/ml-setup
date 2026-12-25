@@ -1256,13 +1256,11 @@ class EvidenceCommands:
         # Code written past the edit gate (through the shell) reaches no PR without the person's approval either.
         task_run = TaskRun.active(self.repository.root)
         approved = task_run is not None and task_run.ready_to_edit()
-        if not approved and not self._documentation_only():
+        if not approved and not self._documentation_only(self._changed()):
             if task_run is None:
                 raise EvidenceError(tr(NO_RUN, root=shlex.quote(str(self.repository.root))))
             raise EvidenceError(tr("publish остановлен: в запуске {run} не утвержден план вместе с ТЗ (и нет no-spec)", run=str(task_run.directory)))
-        # The reviewer checks against the spec the person approved, its user path included; --description is the
-        # PR's text, and the requirements only for a no-spec change or documentation without a run.
-        requirements = task_run.path("spec") if approved and task_run.digest("spec") else description
+        requirements = self._requirements_file(task_run if approved else None, description)
         if requirements is None:
             raise EvidenceError(tr("нет ТЗ для ревьюера: ни spec.md активного запуска, ни --description FILE"))
         self._still(head)
@@ -1344,10 +1342,51 @@ class EvidenceCommands:
         print(tr("опубликовано: {url} (HEAD {head})", url=url, head=head[:10]))
         return 0
 
-    def _documentation_only(self) -> bool:
+    BOTH_TEXTS = (
+        "Ветка меняет только документацию. Ниже описание PR и ТЗ утвержденной задачи, которая сейчас в работе; ТЗ может "
+        "относиться к другой задаче. Если ветка делает работу по этому ТЗ, проверяй ее по нему. Если нет, проверяй по "
+        "описанию PR: то, что ветка не делает работу из ТЗ, тогда не находка.\n\n"
+        "# Описание PR\n\n{description}\n\n# ТЗ утвержденной задачи\n\n{spec}"
+    )
+
+    def _requirements_file(self, run: TaskRun | None, description: Path | None) -> Path | None:
+        """What the reviewer checks against: the spec the person approved, its user path included. --description is the
+        PR's text, and the requirements only for a no-spec change or documentation without a run. Documentation needs
+        no run of its own, so beside an approved one it may be the approved task or another small edit: nothing here
+        tells which, and the reviewer gets both texts."""
+        if run is None or not run.digest("spec"):
+            return description
+        spec, both_texts = run.path("spec"), run.directory / "review-requirements.md"
+        if description is None or description.resolve() == spec.resolve():
+            return spec
+        if not description.is_file():
+            raise EvidenceError(f"description file {description} is missing")
+        text, plan = (path.read_text(encoding="utf-8", errors="replace").strip() for path in (description, spec))
+        changed = self._changed()
+        if not changed:
+            # A workplace base can be the pushed branch: nothing is left to review, what this HEAD was reviewed against
+            # stands. The PR's text can still be corrected; another spec cannot pass for the reviewed one.
+            earlier = (self.store.review_at(self.repository.head()) or {}).get("requirements")
+            if earlier == str(both_texts) and both_texts.is_file() and plan in both_texts.read_text(encoding="utf-8"):
+                return both_texts
+            return description if earlier == str(description) else spec
+        if not self._documentation_only(changed):
+            return spec
+        if not run.approved("spec"):  # a no-spec run: its spec.md is a draft nobody approved
+            return description
+        # The reviewer sees the start of a long text: beside a long spec the description keeps a quarter of that room.
+        # Its rest follows, so that a change there is a change of the requirements too.
+        share = max(DESCRIPTION_CHARS - len(tr(self.BOTH_TEXTS, description="…", spec=plan)), DESCRIPTION_CHARS // 4)
+        both = tr(self.BOTH_TEXTS, description=text[:share] + ("…" if text[share:] else ""), spec=plan)
+        both_texts.write_text(both + (f"\n\n…{text[share:]}" if text[share:] else ""), encoding="utf-8")
+        return both_texts
+
+    def _changed(self) -> list[PurePosixPath]:
+        return [PurePosixPath(path) for path in self.repository.patch(self.repository.default_base()).paths()]
+
+    def _documentation_only(self, paths: list[PurePosixPath]) -> bool:
         """Whether the branch changes nothing but documentation the edit gate lets through without a run. A `.txt` is
         not enough here: requirements.txt and CMakeLists.txt change what is built."""
-        paths = [PurePosixPath(path) for path in self.repository.patch(self.repository.default_base()).paths()]
         return only_documentation(paths, self.repository.root) and all(path.suffix.lower() in DOC_SUFFIXES for path in paths)
 
     @classmethod
@@ -1444,7 +1483,8 @@ def main(arguments: list[str]) -> int:
     publish.add_argument("--description", type=Path, help="the PR description (default: spec.md of the active "
                                                           "StateM run); the reviewer's requirements are that spec.md, "
                                                           "this file only for a no-spec change or "
-                                                          "documentation without a run")
+                                                          "documentation without a run, and both for "
+                                                          "documentation beside an approved run")
     publish.add_argument("--title")
     publish.add_argument("--large-diff", metavar="REASON")
     publish.add_argument("--no-behavior-change", metavar="REASON")

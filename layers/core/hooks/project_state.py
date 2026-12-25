@@ -43,9 +43,12 @@ class ProjectState:
                 return found
         return None
 
-    def places(self) -> list[Path]:
-        """Where this working copy lies in the ones around it (a submodule, a clone inside a project). A worktree of
-        the repository around it is that repository itself, wherever its folder is."""
+    def in_git(self) -> bool:
+        return self._probe(["git", "rev-parse", "--show-toplevel"]) is not None
+
+    def places(self) -> list[tuple[Path, Path]]:
+        """(the working copy around, the place of this one inside it) for a submodule or a clone inside a project. A
+        worktree of the repository around it is that repository itself, wherever its folder is."""
         found, root = [], self.working_copy()
         inner = root
         while inner is not None:  # `root`: the folder of the repository judged, `inner`: the last one around it
@@ -57,7 +60,7 @@ class ProjectState:
             if repository is not None and repository == ProjectState(root)._probe(common):
                 root = outer
             else:
-                found.append(root.relative_to(outer))
+                found.append((outer, root.relative_to(outer)))
             inner = outer
         return found
 

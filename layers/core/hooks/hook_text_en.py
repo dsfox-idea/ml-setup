@@ -74,6 +74,14 @@ ENGLISH = {
         "what is fixed and sees what is not by its title only) → P0–P1 left after the second round and every P2–P3 are filed as backlog tasks (a "
         "GitHub issue per finding) → a push of the branch and a ready PR (an open PR is updated). Merge: in personal "
         "projects right after the checks are green, in work ones only at the person's request: review_evidence.py merge <number>.",
+    "Ветка меняет только документацию. Ниже описание PR и ТЗ утвержденной задачи, которая сейчас в работе; ТЗ может "
+    "относиться к другой задаче. Если ветка делает работу по этому ТЗ, проверяй ее по нему. Если нет, проверяй по "
+    "описанию PR: то, что ветка не делает работу из ТЗ, тогда не находка.\n\n"
+    "# Описание PR\n\n{description}\n\n# ТЗ утвержденной задачи\n\n{spec}":
+        "The branch changes documentation only. Below are the PR description and the spec of the approved task now under "
+        "way; the spec may belong to another task. If the branch does the work of this spec, check it against the spec. "
+        "If not, check it against the PR description: that the branch does not do the work of the spec is no finding then.\n\n"
+        "# PR description\n\n{description}\n\n# Spec of the approved task\n\n{spec}",
     'Мерж PR — только через review_evidence.py merge <номер>: он проверяет тесты и ревью head этого PR. В рабочих проектах — только по просьбе человека.':
         "Merge a PR only with review_evidence.py merge <number>: it checks the tests and the review of that PR's head. In work projects, only at the person's request.",
     'мерж PR {number} остановлен, у его head {head} нет доказательств:':

@@ -1242,6 +1242,17 @@ class PullRequestSource:
         return self.adapter.pr_description(p)
 
 
+GIT_ESCAPES = dict(zip(b"abtnvfr", b"\a\b\t\n\v\f\r"))
+
+
+def real_name(name: str) -> str:
+    """The path behind the form Git prints in quotes (`docs/\\320\\277.md`): a path with a backslash is always quoted."""
+    if "\\" not in name:
+        return name
+    return os.fsdecode(re.sub(rb"\\([0-7]{3}|.)", lambda match: bytes([
+        int(match[1], 8) if len(match[1]) == 3 else GIT_ESCAPES.get(match[1][0], match[1][0])]), os.fsencode(name)))
+
+
 class PatchSet:
     """Per-file patches. `parts` and `files` are what the digest, the size limit and the rounds count: the code, or the
     documents when nothing else changed. The reviewer also reads the documents of a change with code (`doc_parts`):
@@ -1291,14 +1302,15 @@ class PatchSet:
         return None
 
     def paths(self) -> list[str]:
-        """Every path the diff touches, the one a file is moved from too; "" for a header that does not parse."""
+        """Every path the diff touches, by its real name, the one a file is moved from too; "" for a header that does
+        not parse."""
         found = []
         for chunk in self.parts + self.doc_parts:
             found.append(self.name(chunk) or "")
             for line in chunk.split("\n@@", 1)[0].split("\n")[1:]:
                 if line.startswith("rename from "):
                     found.append(line[len("rename from "):].strip('"'))
-        return found
+        return [real_name(name) for name in found]
 
     @property
     def truncated(self) -> bool:

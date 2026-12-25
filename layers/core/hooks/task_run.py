@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path, PurePath
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -33,14 +34,81 @@ AGENT_FOLDERS = {"rules", "phases", "phases.en", "skills", "agents", "commands",
 def only_documentation(paths: list[PurePath], root: Path) -> bool:
     """Whether every file, by its path from the root of its repository, is documentation or a text result outside the
     agents' own files: such an edit needs no spec and no run (rule 41). A repository inside another one is judged by
-    its place there too: `.claude/commands` may be a submodule."""
-    return (bool(paths) and all(map(_prose, paths))
-            and all(_prose(place / path) for place in ProjectState(root).places() for path in paths))
+    its place there too: `.claude/commands` may be a submodule. A document a link among the agents' own files leads to
+    (`CLAUDE.md -> docs/guide.md`) is one of them."""
+    if not paths or not all(map(_prose, paths)):
+        return False
+    copies = [(root, PurePath()), *ProjectState(root).places()]
+    if not all(_prose(place / path) for _, place in copies for path in paths):
+        return False
+    for copy, place in copies:
+        linked = linked_by_agents(copy)
+        if any(not linked.isdisjoint([path, *path.parents]) for path in (_folded(place / path) for path in paths)):
+            return False
+    return True
 
 
 def _prose(inside: PurePath) -> bool:
-    return (inside.suffix.lower() in PROSE and inside.name.casefold() not in AGENT_FILES
-            and not AGENT_FOLDERS & {part.casefold() for part in inside.parts})
+    return inside.suffix.lower() in PROSE and not _agents_own(inside)
+
+
+def _agents_own(inside: PurePath) -> bool:
+    return inside.name.casefold() in AGENT_FILES or bool(AGENT_FOLDERS & {part.casefold() for part in inside.parts})
+
+
+def _folded(path: PurePath) -> PurePath:
+    """One spelling for the names a file system takes for one: case, and composed or decomposed letters."""
+    return PurePath(unicodedata.normalize("NFC", str(path)).casefold())
+
+
+def linked_by_agents(copy: Path) -> set[PurePath]:
+    """The files and folders the tracked symbolic links among the agents' own files lead to, by folded path from the
+    root of the copy: every step of a chain, and where the links inside a folder so reached lead. A link to the root
+    itself (a repository that is a skill) makes no document the agents' own. Empty outside Git."""
+    copy = copy.resolve()
+    try:
+        links = _tracked_links(copy)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # Git that cannot list its links clears no document: the whole copy counts as theirs.
+        return {PurePath()} if ProjectState(copy).in_git() else set()
+    found, pending = set(), [link for link in links if _agents_own(link.relative_to(copy))]
+    while pending:
+        new = {path for link in pending for path in _trail(link, links, copy) if copy in path.parents} - found
+        found |= new
+        pending = [link for link in links if not new.isdisjoint(link.parents)]
+    return {_folded(path.relative_to(copy)) for path in found}
+
+
+def _tracked_links(copy: Path) -> dict[Path, str]:
+    """Each symbolic link in the index and its target. From Git, not from the disk: with core.symlinks=false (Windows)
+    a link is checked out as a text file, and a sparse checkout leaves it out."""
+    def git(*arguments: str, given: bytes = b"") -> bytes:
+        return subprocess.run(["git", *arguments], cwd=copy, input=given, capture_output=True, timeout=4, check=True).stdout
+
+    entries = [entry.split(b"\t", 1) for entry in git("ls-files", "-s", "-z").split(b"\0") if entry.startswith(b"120000 ")]
+    blobs, links = git("cat-file", "--batch", given=b"".join(head.split()[1] + b"\n" for head, _ in entries)) if entries else b"", {}
+    for _, name in entries:
+        header, blobs = blobs.split(b"\n", 1)  # <sha> blob <size>
+        size = int(header.split()[-1])
+        links[copy / os.fsdecode(name)], blobs = os.fsdecode(blobs[:size]), blobs[size + 1:]
+    return links
+
+
+def _trail(link: Path, links: dict[Path, str], copy: Path) -> set[Path]:
+    """The links passed on the way from a link to its file, and that file. The path is walked here, not by the system,
+    which may not know the links (see _tracked_links)."""
+    passed, at, rest, followed = set(), copy, list(link.relative_to(copy).parts), 0
+    while rest:
+        part = rest.pop(0)
+        at = at.parent if part == ".." else at / part
+        if part == ".." or not (at in links or os.path.islink(at)):
+            continue
+        followed += 1
+        if followed > 40:  # a circle: the system gives up there too
+            return passed
+        passed.add(at)
+        rest, at = [*PurePath(links.get(at) or os.readlink(at)).parts, *rest], at.parent
+    return passed | {at}
 
 
 class TaskRun:
