@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -314,6 +315,24 @@ class CommitsTest(OnRequestTest):
         code, out, _ = self.review(self.first)
         self.assertEqual(code, 0)
         self.assertIn("+y = 2", self.seen["patch"])
+
+    def test_a_short_hash_that_begins_another_object_too_is_the_commits(self):
+        """Git reads `<hash>` as the commit when a file of the repository begins with the same digits."""
+        about = f"tree {git('rev-parse', 'HEAD^{tree}', cwd=self.clone.path).strip()}\nparent {self.second}\n" \
+                "author T <t@example.org> 1700000000 +0000\ncommitter T <t@example.org> 1700000000 +0000\n\nTry "
+        found: dict[str, dict[str, str]] = {"commit": {}, "blob": {}}
+        for number in range(200_000):
+            for kind, text in (("commit", f"{about}{number}\n"), ("blob", f"{number}\n")):
+                found[kind][hashlib.sha1(f"{kind} {len(text)}\0{text}".encode()).hexdigest()[:7]] = text
+            short = next((name for name in list(found["commit"])[-1:] + list(found["blob"])[-1:]
+                          if name in found["commit"] and name in found["blob"] and not name.isdigit()), None)
+            if short:
+                break
+        for kind in found:
+            subprocess.run(["git", "hash-object", "-w", "--stdin", "-t", kind], cwd=self.clone.path, check=True, capture_output=True,
+                           input=found[kind][short].encode())
+        code, _, err = self.review(short)
+        self.assertIn("no changes to review", err, "an empty commit was found")
 
     def test_a_tag_object_is_read_by_its_own_hash(self):
         git("tag", "-a", "-m", "v1", "v1", self.first, cwd=self.clone.path)

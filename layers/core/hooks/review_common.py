@@ -1030,9 +1030,10 @@ def on_github(url: str, hostname=ssh_hostname) -> bool:
     """Whether a remote URL points at github.com: by its host, or for an SSH host alias (`git@github-work:o/r`)
     by the host name ssh resolves it to. Local paths and other hosts are not."""
     url = url.strip()
-    match = re.match(r"(https?|git)://(?:[^@/?#\\]*@)?([^/:]+)", url, re.IGNORECASE)
-    if match:
-        return match.group(2).lower() == GITHUB
+    match = re.match(r"(?:https?|git)://([^/?#]*)", url, re.IGNORECASE)
+    if match:  # programs disagree on where the host is after a second @ or a backslash
+        user, _, host = match.group(1).rpartition("@")
+        return host.partition(":")[0].lower() == GITHUB and not re.search(r"[@\\]", user)
     match = (re.match(r"(?:ssh|git\+ssh|ssh\+git)://(?:([^@/]*)@)?([^/:]+)(?::(\d+))?", url, re.IGNORECASE)
              or re.match(r"(?:([^@/:]+)@)?([^/:]{2,}):(?!//)()", url))  # scp-like host:path; `C:` is a drive
     if not match:
@@ -1201,7 +1202,7 @@ class GitAdapter(VcsAdapter):
             return ""
 
     PR_LINK = re.compile(r"^https?://(?P<host>[^/]+)/(?P<slug>[^/]+/[^/]+)/pull/(?P<number>\d+)(?:[/?#].*)?$")
-    REMOTE = re.compile(r"^(?:[a-z+]+://)?(?:[^@/?#\\]+@)?(?P<host>[^/:]+)(?::\d+)?[:/](?P<slug>[^/:]+/[^/]+?)(?:\.git)?/?$")
+    REMOTE = re.compile(r"^(?:[a-z+]+://)?(?:[^@/]+@)?(?P<host>[^/:]+)(?::\d+)?[:/](?P<slug>[^/:]+/[^/]+?)(?:\.git)?/?$")
 
     def origin(self, root: Path) -> str:
         """origin as gh's -R names a repository: HOST/OWNER/REPO, or the remote's address when it does not parse. GitHub
@@ -1293,8 +1294,8 @@ class GitAdapter(VcsAdapter):
             raise RuntimeError(f"no commit {name} in this clone")
         # Git takes a branch or a tag of that name before the hash it was meant as.
         stem = re.split(r"[~^]", name)[0]
-        if re.fullmatch(r"[0-9a-fA-F]{7,64}", stem) and not run(
-                ["git", "rev-parse", "--verify", "--quiet", stem], root, 30).stdout.startswith(stem.lower()):
+        named = run(["git", "rev-parse", "--verify", "--quiet", stem], root, 30).stdout  # empty: a file's hash begins so too
+        if re.fullmatch(r"[0-9a-fA-F]{7,64}", stem) and named and not named.startswith(stem.lower()):
             raise RuntimeError(f"{stem} is a branch or a tag here: give the whole hash, or refs/heads/{stem}, refs/tags/{stem}")
         return found.stdout.strip()
 

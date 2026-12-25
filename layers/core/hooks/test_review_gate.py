@@ -865,10 +865,12 @@ class ProtectedBranchesTest(HermeticTest):
                           ("local", (self.root / "remote.git").as_posix()), ("work", "git@github-work:o/r.git")):
             self.git("-C", str(self.work), "remote", "add", name, url)
         for name, url in (("port", "ssh://git@ssh.github.com:443/o/r.git"), ("like", "git@ssh.github.com.example:o/r.git"),
-                          ("query", "https://gitlab.example?@github.com/o/r.git"), ("mark", "https://gitlab.example#@github.com/o/r.git")):
+                          ("query", "https://gitlab.example?@github.com/o/r.git"), ("mark", "https://gitlab.example#@github.com/o/r.git"),
+                          ("slash", "https://github.com:p\\w@gitlab.example/o/r.git"), ("back", "https://gitlab.example\\@github.com/o/r.git"),
+                          ("two", "https://github.com:p@w@gitlab.example/o/r.git")):
             self.git("-C", str(self.work), "remote", "add", name, url)
         topics = Topics({"o/r": {"agent-direct-push"}})
-        for remote in ("lab", "web", "local", "like", "query", "mark"):
+        for remote in ("lab", "web", "local", "like", "query", "mark", "slash", "back", "two"):
             with self.subTest(remote=remote):
                 self.assertEqual(self.decide(f"git push {remote} main", topics=topics)["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIsNone(self.decide("git push work feature", topics=topics))
