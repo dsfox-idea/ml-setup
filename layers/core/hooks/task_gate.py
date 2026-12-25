@@ -129,8 +129,10 @@ def run_for(question: str, cwd: Path) -> tuple[TaskRun | None, str]:
 
 
 def unrecorded(run: TaskRun, why: str) -> str:
-    """Why an answer approved nothing, and the phrase that approves the plan of the active run."""
-    return tr("утверждение не записано: {why}. Чтобы утвердить план задачи {run}, напиши «утверждаю план»", why=why, run=run.directory.name)
+    """Why an answer approved nothing, and the phrase that approves the plan of the active run. Whether the person has
+    seen that plan only they know."""
+    return tr("утверждение не записано: {why}. Если план задачи {run} показан тебе целиком и с тех пор не менялся, "
+              "напиши «утверждаю план», иначе попроси показать его", why=why, run=run.directory.name)
 
 
 def show_again(run: TaskRun, why: str) -> str:
@@ -202,11 +204,14 @@ class PlanQuestion:
             return without_files(run, missing)
         if not asked:
             return unrecorded(run, tr("последняя строка сообщения не вопрос «Утвердить? (y/yes) / Отклонить (n/no)»"))
-        shown = "\n".join(lines[:-1])
-        named = [(match.group(1), shown[max(0, match.start() - 1000):match.start()]) for match in PLAN_PATH.finditer(shown)]
+        # The path stands on a line of its own right before the question, or in the few lines there: the steps of the plan
+        # may name other plans.
+        alone = len(lines) > 1 and PLAN_PATH.search(lines[-2]) and not re.search(r"[\s<]", lines[-2].strip())  # `<!--` hides it
+        near = "\n".join(lines[-2:-1] if alone else lines[-5:-1])
+        named = [(match.group(1), near[max(0, match.start() - 1000):match.start()]) for match in PLAN_PATH.finditer(near)]
         if any(run_id != run.directory.name or not cls._of_project(before, run) for run_id, before in named):
-            return show_again(run, tr("в сообщении назван план другой задачи"))
-        if not PLAN_PATH.search("\n".join(lines[-5:-1])):  # a path far above belongs to the text of something else
+            return show_again(run, tr("рядом с вопросом назван план другой задачи"))
+        if not named:
             return unrecorded(run, tr("перед вопросом нет пути runs/{run}/plan.md", run=run.directory.name))
         return "" if len(lines) > 2 else show_again(run, tr("в сообщении с вопросом нет текста плана"))
 
@@ -319,7 +324,7 @@ def refusal(path: Path, copy: Path, run: TaskRun | None) -> str:
               "Правка без смены поведения: python3 ~/.claude/hooks/review_evidence.py no-spec \"<почему>\" --repo {root}",
               path=str(path), run=str(run.directory), id=run.directory.name, root=root) + (
         "" if run.was_approved() else  # else the plan changed since: the person has not seen it
-        " " + tr("Если человек уже ответил на показанный план, а утверждение не записано, попроси его написать «утверждаю план»."))
+        " " + tr("Если человек уже ответил на показанный план и план с тех пор не менялся, попроси его написать «утверждаю план»."))
 
 
 def decide(payload: dict) -> dict | None:

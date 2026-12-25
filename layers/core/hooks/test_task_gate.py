@@ -215,14 +215,22 @@ class TaskGateTest(HermeticTest):
     def test_a_message_that_names_another_plan_approves_none(self):
         run = self.start_run()
         for lines in ("runs/other/plan.md", "`runs/other/plan.md`\nПосле него вернусь к runs/task/plan.md.", "runs/other/plan.md (заменяет runs/task/plan.md)",
-                      "[runs/other/plan.md](runs/task/plan.md)", "runs/other/plan.md\n<!-- runs/task/plan.md -->", "~/.local/state/statem/elsewhere/runs/task/plan.md",
+                      "[runs/other/plan.md](runs/task/plan.md)", "runs/other/plan.md\n<!-- runs/task/plan.md -->", "runs/other/plan.md\n<!--runs/task/plan.md-->", "~/.local/state/statem/elsewhere/runs/task/plan.md",
                       f"/s/.{self.state.name}/runs/task/plan.md", "/s/.other/runs/task/plan.md", "/s/e/runs/task/plan.md", "$OTHER/runs/task/plan.md",
                       "/s/other(1)/runs/task/plan.md", "docs/runs/task/plan.md"):
             with self.subTest(lines=lines):
                 told = self.asked(f"1. Удалить базу.\n{lines}\n{self.QUESTION}", "y", run)
-                self.assertIn("назван план другой задачи", told)
+                self.assertIn("рядом с вопросом назван план другой задачи", told)
                 self.assertNotIn("утверждаю план", told, "the person has not seen the plan it would approve")
                 self.assertFalse(run.ready_to_edit())
+
+    def test_the_steps_of_a_plan_may_name_other_plans(self):
+        for steps in ("1. Continue runs/old/plan.md.\n2. Add tests.", "1. Fix docs/runs/task/plan.md.", "1. runs/old/plan.md\n" + "2. Test.\n" * 5 + "Итого:"):
+            for path in ("runs/task/plan.md", f"[план]({self.state}/runs/task/plan.md)"):
+                with self.subTest(steps=steps, path=path):
+                    shutil.rmtree(self.state, ignore_errors=True)
+                    run = self.start_run()
+                    self.assertIn("утверждены", self.asked(f"{steps}\n{path}\n{self.QUESTION}", "y", run))
 
     def test_a_reason_is_not_given_for_a_plan_that_changed_since(self):
         run = self.start_run()
@@ -275,7 +283,7 @@ class TaskGateTest(HermeticTest):
         for codex in ({}, {"session_id": "chat", "turn_id": "second"}):
             for prompt in ("Утвердить", "утверждаю", "Approve."):
                 answer = self.decide({"hook_event_name": "UserPromptSubmit", "prompt": prompt, **codex})
-                self.assertIn("«утверждаю план»", answer["systemMessage"], prompt)
+                self.assertIn("не менялся, напиши «утверждаю план», иначе попроси показать", answer["systemMessage"], prompt)
                 self.assertFalse(run.ready_to_edit())
             for prompt in ("y", "да", "Отклонить", "Утвердить список файлов"):
                 self.assertIsNone(self.decide({"hook_event_name": "UserPromptSubmit", "prompt": prompt, **codex}), prompt)

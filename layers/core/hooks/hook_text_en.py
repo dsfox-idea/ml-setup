@@ -20,16 +20,16 @@ ENGLISH = {
         'the approval of the plan was not recorded: there is no active StateM run (statem start ~/.claude/statem/dev-task.yaml --run-id <task>)',
     'утверждение не записано: в запуске {run} нет {missing} или файл пуст':
         'the approval was not recorded: the run {run} has no {missing} or the file is empty',
-    "утверждение не записано: {why}. Чтобы утвердить план задачи {run}, напиши «утверждаю план»":
-        'the approval was not recorded: {why}. To approve the plan of the task {run}, write "approve plan"',
+    "утверждение не записано: {why}. Если план задачи {run} показан тебе целиком и с тех пор не менялся, напиши «утверждаю план», иначе попроси показать его":
+        'the approval was not recorded: {why}. If you were shown the whole plan of the task {run} and it has not changed since, write "approve plan", else ask to be shown it',
     "утверждение не записано: {why}. Попроси показать план задачи {run} заново":
         "the approval was not recorded: {why}. Ask to be shown the plan of the task {run} again",
-    "Если человек уже ответил на показанный план, а утверждение не записано, попроси его написать «утверждаю план».":
-        'If the person has already answered the plan shown and the approval is not recorded, ask them to write "approve plan".',
+    "Если человек уже ответил на показанный план и план с тех пор не менялся, попроси его написать «утверждаю план».":
+        'If the person has already answered the plan shown and it has not changed since, ask them to write "approve plan".',
     "последняя строка сообщения не вопрос «Утвердить? (y/yes) / Отклонить (n/no)»":
         'the last line of the message is not the question "Approve? (y/yes) / Reject (n/no)"',
     "перед вопросом нет пути runs/{run}/plan.md": "there is no path runs/{run}/plan.md before the question",
-    "в сообщении назван план другой задачи": "the message names the plan of another task",
+    "рядом с вопросом назван план другой задачи": "the plan of another task is named near the question",
     "в сообщении с вопросом нет текста плана": "the message with the question has no text of the plan",
     "после вопроса активной стала другая задача": "another task became the active one after the question",
     "перед ответом не было вопроса об утверждении плана": "no question about approving the plan came before the answer",
