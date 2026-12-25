@@ -2274,13 +2274,26 @@ class ReviewedCodeSettingsTest(HermeticTest):
             top = self.git("rev-parse", "--show-toplevel", cwd=cwd)
         given = [tomllib.loads(command[index + 1]) for index, word in enumerate(command) if word == "-c"]
         projects = next(setting["projects"] for setting in given if "projects" in setting)
-        self.assertEqual({Path(folder) for folder in projects}, {cwd, Path(top)})
+        self.assertLessEqual({cwd.resolve(), Path(top).resolve()}, {Path(folder) for folder in projects})
+        self.assertIn(("--add-dir", str(Path(top))), list(zip(command, command[1:])),
+                      "Codex keeps .git closed at the top of a folder it may write to, and the reviewer may start below it")
+        with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
+            self.assertNotIn("--add-dir", self.command(lambda: review_common.CodexReviewer(cwd)._exec("p", Path("s.json"), "read-only", cwd)))
         self.assertEqual({entry["trust_level"] for entry in projects.values()}, {"untrusted"})
         self.assertIn({"approval_policy": "never"}, given, "without trust Codex would ask before it runs a proof")
         self.assertEqual(command[command.index("-s") + 1], "workspace-write")
 
     def test_a_folder_outside_git_is_not_trusted_either(self):
-        self.assertEqual(review_common.CodexReviewer.distrust(self.repo.parent)[-1].count("untrusted"), 1)
+        """Codex compares real paths, and takes settings of the folders above as well."""
+        folder = self.repo.parent / "plain" / "deep"
+        folder.mkdir(parents=True)
+        link = self.repo.parent / "link"
+        try:
+            link.symlink_to(folder, target_is_directory=True)
+        except OSError:  # Windows without the right to make one
+            link = folder
+        said = __import__("tomllib").loads(review_common.CodexReviewer.distrust(link)[-1])["projects"]
+        self.assertLessEqual({folder, folder.parent, self.repo.parent}, {Path(name) for name in said})
         self.assertEqual(review_common.claude_sandbox(self.repo.parent), review_common.CLAUDE_SANDBOX)
 
     def test_the_proofs_of_claude_do_not_write_to_the_git_directory(self):
@@ -2304,6 +2317,56 @@ class ReviewedCodeSettingsTest(HermeticTest):
             closed = {Path(path) for path in settings["sandbox"]["filesystem"]["denyWrite"]}
             self.assertEqual(closed, {top / ".git", own, self.repo / ".git"})
             self.assertTrue(settings["sandbox"]["enabled"])
+
+    def test_a_git_file_the_proofs_plant_does_not_open_the_git_directory(self):
+        with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
+            before = review_common.claude_sandbox(cwd)
+            for text in ("garbage", f"gitdir: {self.repo.parent / 'evil'}"):
+                (cwd / ".git").write_text(text)
+                self.assertEqual(review_common.claude_sandbox(cwd), before)
+            (cwd / ".git").unlink()
+
+    @unittest.skipIf(os.name == "nt", "a shell script as the program")
+    def test_git_in_the_copy_runs_no_program_of_the_reviewed_code(self):
+        marker, program = self.repo.parent / "ran", self.repo.parent / "program"
+        program.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+        program.chmod(0o755)
+        module = self.git("rev-parse", "HEAD")
+        self.git("update-index", "--add", "--cacheinfo", f"160000,{module},mod")
+        (self.repo / "hooks").mkdir()
+        (self.repo / "hooks" / "post-index-change").write_text(program.read_text())
+        (self.repo / "hooks" / "post-index-change").chmod(0o755)
+        self.git("add", "hooks")
+        self.git("commit", "-qm", "a submodule and a hook")
+        self.git("config", "core.hooksPath", "hooks")  # as projects do: the folder of the reviewed code
+        head = self.git("rev-parse", "HEAD")
+
+        def evil(folder: Path) -> Path:
+            self.git("init", "-q", str(folder))
+            self.git("config", "core.fsmonitor", str(program), cwd=folder)
+            return folder / ".git"
+
+        with ReviewSandbox(self.repo, self.repo, GitAdapter()) as cwd:
+            pass
+        sandbox = ReviewSandbox(self.repo, self.repo, GitAdapter())
+        with sandbox as cwd:
+            marker.unlink(missing_ok=True)
+            (cwd / "pkg" / "a.py").touch()
+            ReviewSandbox.changed(cwd)
+            self.assertFalse(marker.exists(), "the project's own hook")
+            shutil.rmtree(cwd / "mod", ignore_errors=True)
+            evil(cwd / "mod")
+            ReviewSandbox.changed(cwd)
+            sandbox.reset(head)
+            self.assertFalse(marker.exists(), "a repository planted in place of a submodule")
+            pointer = (cwd / ".git").read_text()
+            (cwd / ".git").write_text(f"gitdir: {evil(self.repo.parent / 'other')}\n")
+            marker.unlink(missing_ok=True)
+            ReviewSandbox.changed(cwd)
+            with contextlib.suppress(RuntimeError):
+                sandbox.reset(head)
+            self.assertFalse(marker.exists(), "another git directory")
+            (cwd / ".git").write_text(pointer)
 
     def test_the_reviewer_is_told_where_the_projects_rules_are(self):
         for runs in (True, False):
