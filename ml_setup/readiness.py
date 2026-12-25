@@ -209,7 +209,8 @@ class ReadinessCheck:
         broken: dict[tuple[str, str], list[str]] = {}  # (script, reason) -> events: one script serves several
         python = self.runner.probe([str(self.installer.hook_python), "-c", ""])
         runs = python is not None and python.returncode == 0
-        core = {hook.script for layer, hook in self.stack.hooks(self.profile.agents) if layer.name == "core"}
+        registered = [((hook.agent, hook.script), layer.name == "core") for layer, hook in self.stack.hooks(self.profile.agents)]
+        core = {key for key, own in registered if own} - {key for key, own in registered if not own}
         with tempfile.TemporaryDirectory() as temporary:
             for agent, path, recorded in (("claude", self.layout.claude_dir / "settings.json", self.ledger.claude_hooks),
                                           ("codex", self.layout.codex_dir / "hooks.json", self.ledger.codex_hooks)):
@@ -217,12 +218,13 @@ class ReadinessCheck:
                     continue
                 entries = [HookEntry.from_dict(item) for item in recorded]
                 count += len(entries)
+                scripts = path.parent / "hooks"
                 missing = HookTable(JsonDocument(path)).missing(entries)
                 for entry in entries:
                     script = Path(self.installer.script_paths([entry])[0])
                     if entry in missing or not script.is_file():
                         broken.setdefault((script.name, tr("пропал")), []).append(entry.event)
-                    elif runs and script.name in core:  # a layer's hook is somebody else's code: it is only looked for
+                    elif runs and script.is_relative_to(scripts) and (agent, script.relative_to(scripts).as_posix()) in core:  # a layer's hook is somebody else's code: it is only looked for
                         trials.setdefault((str(script), entry.event), self._pool.submit(self._try_hook, script, entry, Path(temporary)))
             for (script, event), trial in trials.items():
                 reason = trial.result()
@@ -288,12 +290,6 @@ class ReadinessCheck:
     def _greet(self, server: McpServer, quote: bool) -> str:
         """Why the server does not answer the protocol's first message; empty when it does."""
         message = json.dumps(GREETING)
-        if server.url:
-            try:
-                status = self.runner.post(server.url, message, timeout=ANSWER)
-            except (OSError, ValueError, HTTPException) as error:  # the text may name the address, which may hold a key
-                return cut(str(getattr(error, "reason", "") or error)) if quote else type(error).__name__
-            return "" if status < 300 or status == 401 else f"HTTP {status}"  # 401: it is there and wants a sign-in
 
         def answered(line: str) -> bool:
             try:
@@ -301,6 +297,15 @@ class ReadinessCheck:
             except ValueError:
                 return False
             return isinstance(reply, dict) and reply.get("id") == GREETING["id"] and "result" in reply
+
+        if server.url:
+            try:
+                status, greeted = self.runner.post(server.url, message, timeout=ANSWER, until=answered)
+            except (OSError, ValueError, HTTPException) as error:  # the text may name the address, which may hold a key
+                return cut(str(getattr(error, "reason", "") or error)) if quote else type(error).__name__
+            if greeted or status == 401:  # 401: it is there and wants a sign-in
+                return ""
+            return tr("ответ не по протоколу MCP") if status < 300 else f"HTTP {status}"
 
         try:
             trial = self.runner.trial(list(server.command), message + "\n", timeout=FIRST_START, env={**os.environ, **server.env},
@@ -316,8 +321,9 @@ class ReadinessCheck:
             area.detail = tr("нет")
             return
         plugins = PluginInstaller(self.environment, self.runner, self.ledger, native=self.profile.mode != "classic").desired()
-        # A language server put in after the install is a matter of the next one.
-        plugins = [plugin for plugin in plugins if plugin.endswith(f"@{MARKETPLACE}") or plugin in self.ledger.plugins]
+        # Plugins of language servers go by the record: a server put in after the install is a matter of the next one.
+        plugins = [plugin for plugin in plugins if plugin.endswith(f"@{MARKETPLACE}")] + [
+            plugin for plugin in self.ledger.plugins if not plugin.endswith(f"@{MARKETPLACE}")]
         result = self.runner.probe([self.environment.tools.get("claude", "claude"), "plugin", "list", "--json"])
         try:
             # A project's copy of a plugin is the project's business.

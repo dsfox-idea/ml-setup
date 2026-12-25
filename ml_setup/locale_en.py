@@ -438,6 +438,7 @@ ENGLISH = {
         "check the network and repeat the check; if that does not help, run setup",
     "MCP {name} выключен в {agent}": "MCP {name} is turned off in {agent}",
     "включи его в {agent}: {name}": "turn it on in {agent}: {name}",
+    "ответ не по протоколу MCP": "the answer is not one of the MCP protocol",
     "список плагинов Claude не читается": "the list of Claude plugins cannot be read",
     "нет плагина {plugin}": "no plugin {plugin}",
     "плагин {plugin}: {reason}": "the plugin {plugin}: {reason}",

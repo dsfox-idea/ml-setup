@@ -93,8 +93,8 @@ class FakeRunner(CommandRunner):
         """Hooks and MCP servers work: tests/test_readiness.py starts real ones."""
         return Trial(0, answered=True)
 
-    def post(self, url, text, *, timeout):
-        return 200
+    def post(self, url, text, **_options):
+        return 200, True
 
     def run(self, argv, **kwargs) -> str:
         self.commands.append(list(argv))

@@ -38,6 +38,9 @@ class CommandError(RuntimeError):
         self.command, self.reason = command, reason
 
 
+LONGEST_LINE = 1_000_000  # characters of one line, and of the errors kept
+
+
 @dataclass(frozen=True)
 class Trial:
     """A program started to see whether it works: its exit code (None: still running when it was stopped)."""
@@ -113,12 +116,21 @@ class CommandRunner:
             self._trials.add(process)
             if self._trials_stopped:  # Ctrl+C came while it was starting
                 kill_tree(process)
-            lines: queue.Queue[str | None] = queue.Queue()
+            # Bounded, lines too: a program that prints without end is held back and does not fill the memory.
+            lines: queue.Queue[str | None] = queue.Queue(maxsize=100)
+            over = threading.Event()
 
             def read() -> None:
-                for line in process.stdout:
-                    lines.put(line)
-                lines.put(None)
+                for line in iter(lambda: process.stdout.readline(LONGEST_LINE), ""):
+                    put(line)
+                put(None)
+
+            def put(line: str | None) -> None:
+                while not over.is_set():
+                    try:
+                        return lines.put(line, timeout=0.2)
+                    except queue.Full:
+                        pass
 
             # A thread of its own: a child that left the group may hold the pipe open after the program is stopped.
             reader = threading.Thread(target=read, daemon=True)
@@ -144,6 +156,7 @@ class CommandRunner:
             except (queue.Empty, subprocess.TimeoutExpired):
                 pass
             finally:
+                over.set()
                 kill_tree(process)
                 self._trials.discard(process)
                 try:
@@ -154,7 +167,7 @@ class CommandRunner:
                 reader.join(1)
                 if not reader.is_alive():
                     process.stdout.close()
-            errors.seek(0)
+            errors.seek(max(0, errors.seek(0, os.SEEK_END) - LONGEST_LINE))
             return Trial(code, errors.read().decode("utf-8", errors="replace"), answered, "".join(printed))
 
     def stop_trials(self) -> None:
@@ -164,16 +177,21 @@ class CommandRunner:
             kill_tree(process)
 
     @staticmethod
-    def post(url: str, text: str, *, timeout: float) -> int:
-        """The HTTP status of an MCP server's answer. The request names this program and nothing about the person."""
+    def post(url: str, text: str, *, timeout: float, until: Callable[[str], bool]) -> tuple[int, bool]:
+        """The HTTP status of an MCP server's answer and whether a line of it satisfies `until`; the answer is JSON or a
+        stream of events that stays open. The request names this program and nothing about the person."""
+        deadline = time.monotonic() + timeout
         request = urllib.request.Request(url, text.encode(), {"Content-Type": "application/json", "User-Agent": "ml-setup",
                                                               "Accept": "application/json, text/event-stream"})
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
-                return response.status
+                answered, left = False, 100
+                while not answered and left and time.monotonic() < deadline and (line := response.readline(LONGEST_LINE)):
+                    answered, left = until(line.decode("utf-8", errors="replace").removeprefix("data:")), left - 1
+                return response.status, answered
         except urllib.error.HTTPError as error:
             error.close()
-            return error.code
+            return error.code, False
 
     def run(self, argv: list[str], *, cwd: Path | None = None, interactive: bool = False, timeout: float = INSTALL,
             secret_output: bool = False, env: dict[str, str] | None = None, ok: tuple[int, ...] = (0,)) -> str:

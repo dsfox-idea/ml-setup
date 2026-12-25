@@ -60,9 +60,12 @@ def close_logging() -> None:
             log.removeHandler(handler)
 
 
-def configure_logging(layout: OsLayout, verbose: bool, dry_run: bool) -> Path:
-    """setup.log in the configuration folder; a --dry-run logs to a temporary file and leaves the machine as it is."""
-    if dry_run:
+def configure_logging(layout: OsLayout, verbose: bool, dry_run: bool, keep: bool = True) -> Path:
+    """setup.log in the configuration folder; a --dry-run logs to a temporary file and leaves the machine as it is, and
+    `check` (not `keep`) logs to the screen only, with --verbose."""
+    if not keep:
+        path = Path(os.devnull)
+    elif dry_run:
         # A file of this run: a shared name in /tmp may belong to another user of the machine.
         handle, name = tempfile.mkstemp(prefix="ml-setup-dry-run-", suffix=".log")
         os.close(handle)
@@ -71,7 +74,7 @@ def configure_logging(layout: OsLayout, verbose: bool, dry_run: bool) -> Path:
         layout.config_dir.mkdir(parents=True, exist_ok=True)
         path = layout.config_dir / "setup.log"
     global LOG_PATH
-    LOG_PATH = path
+    LOG_PATH = path if keep else None
     close_logging()
     handler = logging.FileHandler(path, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
@@ -87,7 +90,8 @@ class SetupCommand:
     def __init__(self, options: argparse.Namespace):
         self.options = options
         self.layout = OsLayout.current()
-        self.log_path = configure_logging(self.layout, options.verbose, getattr(options, "dry_run", False))
+        self.log_path = configure_logging(self.layout, options.verbose, getattr(options, "dry_run", False),
+                                          keep=options.command != "check")
         self.runner = CommandRunner(dry_run=getattr(options, "dry_run", False))
         self.prompter = self._prompter()
         self.ledger = Ledger.load(self.layout.config_dir)

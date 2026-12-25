@@ -59,10 +59,10 @@ class Mixed(FakeRunner):
     """The agents' command lines are simulated; hooks and MCP servers are real processes."""
 
     trial = CommandRunner.trial
-    status = 200
+    status, greeted = 200, True
 
-    def post(self, url, text, *, timeout):
-        return self.status
+    def post(self, url, text, **_options):
+        return self.status, self.greeted
 
 
 @unittest.skipIf(os.name == "nt", "the process groups of macOS and Linux")
@@ -92,6 +92,7 @@ class TrialTest(HermeticTest):
             trial = CommandRunner().trial(self.script("while True: print('busy', flush=True)"), "{}\n", timeout=1, until=until)
             self.assertLess(time.monotonic() - started, 10)
             self.assertEqual((trial.code, trial.answered), (None, False))
+            self.assertFalse([thread for thread in threading.enumerate() if thread.name.endswith("(read)")], "its reader still runs")
 
     def test_an_interrupted_check_leaves_nothing_running(self):
         child, runner = self.test_home / "child.pid", CommandRunner()
@@ -112,6 +113,9 @@ class TrialTest(HermeticTest):
             CommandRunner().trial(["/no-such-program", "secret-argument"], "", timeout=5)
 
 
+ANSWERS = {"/json": b'{"id": 1}', "/events": b'event: message\ndata: {"id": 1}\n\n', "/page": b"<html>\nSign in\n</html>"}
+
+
 class PostTest(HermeticTest):
     def test_the_request_names_the_program_and_nothing_about_the_person(self):
         seen = []
@@ -121,6 +125,7 @@ class PostTest(HermeticTest):
                 seen.append((dict(self.headers), self.rfile.read(int(self.headers["Content-Length"]))))
                 self.send_response(401 if self.path == "/private" else 200)
                 self.end_headers()
+                self.wfile.write(ANSWERS.get(self.path, b""))
 
             def log_message(self, *_arguments):
                 pass
@@ -131,8 +136,9 @@ class PostTest(HermeticTest):
         self.addCleanup(server.shutdown)
         address = f"http://127.0.0.1:{server.server_port}"
         with mock.patch.dict(os.environ, {"no_proxy": "*"}):
-            self.assertEqual(CommandRunner.post(address, "{}", timeout=10), 200)
-            self.assertEqual(CommandRunner.post(f"{address}/private", "{}", timeout=10), 401)
+            for path, expected in {"/json": (200, True), "/events": (200, True), "/page": (200, False), "/private": (401, False)}.items():
+                with self.subTest(path=path):
+                    self.assertEqual(CommandRunner.post(address + path, "{}", timeout=10, until=lambda line: line.strip() == '{"id": 1}'), expected)
         self.assertEqual({name.lower() for name in seen[0][0]},
                          {"accept", "accept-encoding", "connection", "content-length", "content-type", "host", "user-agent"})
         self.assertEqual(seen[0][0]["User-Agent"], "ml-setup")
@@ -251,6 +257,21 @@ class ReadinessTest(InstallerBase):
             (self.home / ".claude" / "hooks" / script).write_text("raise SystemExit(1)\n", encoding="utf-8")
         self.assertEqual(self.left(), [])
 
+    def test_a_hook_of_another_layer_with_a_name_of_the_core_is_not_started(self):
+        self.ready()
+        script, _named = self.hook()
+        script.write_text("raise SystemExit(1)\n", encoding="utf-8")
+        core = self.stack.layers[0]
+        foreign = mock.Mock(hooks=core.hooks)
+        foreign.name = "workplace"
+        self.stack.layers.append(foreign)
+        self.assertEqual(self.left(), [])
+
+    def test_a_language_plugin_on_record_is_looked_for_without_its_program(self):
+        self.ready()
+        self.ledger.plugins.append("gopls-lsp@claude-plugins-official")
+        self.assertEqual(self.left(), [("нет плагина gopls-lsp@claude-plugins-official", "claude plugin install gopls-lsp@claude-plugins-official")])
+
     def test_a_server_that_is_silent_ends_or_is_not_there_is_left(self):
         self.ready()
         own = mock.patch.object(ReadinessCheck, "_as_installed", return_value=True)
@@ -285,8 +306,8 @@ class ReadinessTest(InstallerBase):
         data = json.loads(path.read_text(encoding="utf-8"))
         data["mcpServers"]["playwright"] = {"type": "http", "url": "127.0.0.1/mcp?key=s3cret"}
         path.write_text(json.dumps(data), encoding="utf-8")
-        with mock.patch.object(Mixed, "post", staticmethod(lambda url, *_arguments, **_options: 200 if "context7" in url else
-                                                           CommandRunner.post(url, "{}", timeout=5))):
+        with mock.patch.object(Mixed, "post", staticmethod(lambda url, *_arguments, **_options: (200, True) if "context7" in url else
+                                                           CommandRunner.post(url, "{}", timeout=5, until=bool))):
             self.assertEqual(self.left()[0][0], "MCP playwright: ValueError")
 
     def test_only_a_server_as_the_setup_registers_it_is_quoted(self):
@@ -319,7 +340,7 @@ class ReadinessTest(InstallerBase):
 
     def test_a_server_that_breaks_the_check_hides_neither_the_others_nor_shows_its_command(self):
         self.ready()
-        self.runner.status = 503
+        self.runner.status, self.runner.greeted = 503, False
         with mock.patch.object(self.runner, "trial", side_effect=subprocess.TimeoutExpired(["npx", "--token=s3cret"], 5)):
             check = ReadinessCheck(self.installer, self.chosen, self.stack)
             area = Area("MCP")
@@ -329,9 +350,10 @@ class ReadinessTest(InstallerBase):
 
     def test_a_server_behind_an_address_answers_or_is_left(self):
         self.ready()
-        for status, expected in ((200, []), (401, []), (503, ["MCP context7: HTTP 503"])):
-            with self.subTest(status=status):
-                self.runner.status = status
+        for status, greeted, expected in ((200, True, []), (200, False, ["MCP context7: ответ не по протоколу MCP"]), (401, False, []),
+                                          (503, False, ["MCP context7: HTTP 503"])):
+            with self.subTest(status=status, greeted=greeted):
+                self.runner.status, self.runner.greeted = status, greeted
                 self.assertEqual([what for what, _fix in self.left()], expected)
         with mock.patch.object(Mixed, "post", side_effect=OSError("no route")):
             self.assertEqual([what for what, _fix in self.left()], ["MCP context7: no route"])
@@ -506,9 +528,15 @@ class CheckCommandTest(InstallerBase):
         self.assertEqual(text.count("claude auth login"), 1, text)
 
     def test_check_exits_with_1_while_something_is_left(self):
+        def files():
+            return {str(path): path.read_bytes() for path in self.home.rglob("*") if path.is_file()}
+        before = files()
         self.assertEqual(self.run_cli("check")[0], 1, "nothing is installed yet")
+        self.assertEqual(files(), before)
         self.installed()
+        before = files()
         code, text = self.run_cli("check")
+        self.assertEqual([path for path in {**before, **files()} if before.get(path) != files().get(path)], [])
         self.assertEqual((code, "✔ Готово к работе" in text), (0, True), text)
         code, text = self.run_cli("check", signed_in=False)
         self.assertEqual(code, 1)
