@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from .runner import CommandRunner
 
 log = logging.getLogger("ml_setup")
 
-TOOLS = ("git", "node", "npx", "gh", "go", "gopls", "cargo", "claude", "codex", "brew", "winget", "apt-get", "uv")
+TOOLS = ("git", "node", "npx", "gh", "go", "gopls", "cargo", "claude", "codex", "brew", "winget", "apt-get", "curl", "uv")
 CREDENTIAL_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 
 
@@ -106,11 +107,26 @@ class Environment:
         environment.refresh(runner)
         return environment
 
+    def _skip_git_stub(self) -> None:
+        """A git further along PATH (Homebrew's) goes first, for the programs the setup starts too; none: no git."""
+        folders = os.environ.get("PATH", "").split(os.pathsep)
+        behind = shutil.which("git", path=os.pathsep.join(folder for folder in folders if folder != "/usr/bin"))
+        if behind:
+            self.tools["git"] = behind
+            os.environ["PATH"] = os.pathsep.join([str(Path(behind).parent), *folders])
+        else:
+            del self.tools["git"]
+
     def refresh(self, runner: CommandRunner) -> None:
         self.tools = {name: path for name in TOOLS if (path := runner.which(name))}
         for extra in (self.layout.bin_dir / "claude", self.layout.bin_dir / "claude.exe"):
             if "claude" not in self.tools and extra.is_file():
                 self.tools["claude"] = str(extra)
+        if self.layout.is_macos and self.tools.get("git") == "/usr/bin/git":
+            # Without the command line tools it is a stub that only opens a window offering to install them.
+            selected = runner.probe(["xcode-select", "-p"])
+            if selected and selected.returncode != 0:
+                self._skip_git_stub()
         if self.has("claude"):
             status = runner.probe([self.tools["claude"], "auth", "status", "--json"])
             has_env = any(os.environ.get(name) for name in CREDENTIAL_ENV)

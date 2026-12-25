@@ -26,6 +26,8 @@ log = logging.getLogger("ml_setup")
 
 CLAUDE_UNIX = ["bash", "-c", "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash"]
 CLAUDE_WINDOWS = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"]
+# CODEX_NON_INTERACTIVE: at a terminal it would ask whether to start Codex now.
+CODEX_UNIX = ["bash", "-c", "set -o pipefail; curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh"]
 CODEX_WINDOWS = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://chatgpt.com/codex/install.ps1 | iex"]
 
 
@@ -36,7 +38,7 @@ def windows_powershell_env() -> dict[str, str]:
 BREW_INSTALL = ["/bin/bash", "-c", "set -o pipefail; curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh | /bin/bash"]
 WINGET_IDS = {"git": "Git.Git", "node": "OpenJS.NodeJS.LTS", "gh": "GitHub.cli"}
 BREW_NAMES = {"git": ["git"], "node": ["node"], "gh": ["gh"], "codex": ["--cask", "codex"], "github-mcp-server": ["github-mcp-server"]}
-APT_NAMES = {"git": "git", "node": "nodejs npm", "gh": "gh"}
+APT_NAMES = {"git": "git", "node": "nodejs npm", "gh": "gh", "curl": "curl ca-certificates"}
 GITHUB_MCP_REPO = "github/github-mcp-server"
 NODE_MINIMUM = (20, 19)
 NODESOURCE = ["bash", "-c", "set -o pipefail; curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -"]
@@ -150,6 +152,7 @@ class Toolchain:
         elif self.layout.is_windows:
             self._winget(WINGET_IDS["node"], upgrade=version is not None)
         elif self.environment.has("apt-get"):
+            self._ensure_curl()
             self.runner.run(NODESOURCE, interactive=True)
             self.runner.run(["sudo", "apt-get", "install", "-y", "nodejs"], interactive=True)
         else:
@@ -184,24 +187,24 @@ class Toolchain:
                 if self.layout.is_windows:
                     self.runner.run(CLAUDE_WINDOWS, env=windows_powershell_env())
                 else:
+                    self._ensure_curl()
                     self.runner.run(CLAUDE_UNIX)
-            except CommandError as official:
+            except (CommandError, ToolchainError) as official:
                 log.warning("official Claude installer failed, trying the npm registry: %s", official)
                 self.prompter.show(tr("Официальный установщик Claude не сработал, ставлю Claude из npm-реестра…"))
                 try:
                     self.claude_npm.install()
                 except (OSError, ValueError, KeyError, tarfile.TarError, http.client.HTTPException, ToolchainError) as error:
                     raise ToolchainError(tr("Claude не установлен: официальный установщик ({official}) и npm-реестр ({error}) недоступны",
-                                            official=official.reason or official, error=error)) from error
+                                            official=getattr(official, "reason", "") or official, error=error)) from error
+            return
+        if tool == "codex" and self._codex_official():
             return
         if self.layout.is_macos:
             self._ensure_brew()
             self.runner.run([self.environment.tools.get("brew", "brew"), "install", *BREW_NAMES[tool]])
         elif self.layout.is_windows:
-            if tool == "codex":
-                self.runner.run(CODEX_WINDOWS, env=windows_powershell_env())
-            else:
-                self._winget(WINGET_IDS[tool])
+            self._winget(WINGET_IDS[tool])
         else:
             if tool == "codex":
                 self.ensure_node()
@@ -214,6 +217,26 @@ class Toolchain:
                 self.runner.run(["sudo", "apt-get", "install", "-y", *APT_NAMES[tool].split()], interactive=True)
             else:
                 raise ToolchainError(tr("не умею ставить {tool} на этом Linux без apt-get: поставь его сам и запусти setup еще раз", tool=tool))
+
+    def _codex_official(self) -> bool:
+        """Codex by its own installer. False: it did not work, and Homebrew (macOS) or npm (Linux) has Codex too."""
+        if self.layout.is_windows:
+            self.runner.run(CODEX_WINDOWS, env=windows_powershell_env())
+            return True
+        try:
+            self._ensure_curl()
+            self.runner.run(CODEX_UNIX)
+            return True
+        except (CommandError, ToolchainError) as official:
+            log.warning("official Codex installer failed, trying the package manager: %s", official)
+            self.prompter.show(tr("Официальный установщик Codex не сработал, ставлю Codex через {manager}…",
+                                  manager="Homebrew" if self.layout.is_macos else "npm"))
+            return False
+
+    def _ensure_curl(self) -> None:
+        """The official installers are downloaded with curl; macOS has it, a clean Linux may not."""
+        if not self.layout.is_macos and not self.environment.has("curl"):
+            self.ensure("curl")
 
     def _ensure_brew(self) -> None:
         if self.environment.has("brew"):

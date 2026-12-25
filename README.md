@@ -27,10 +27,11 @@ anything. The launcher installs the newest release, tested on Windows before it 
 ## Install
 
 You need a subscription or API key for at least one agent: Claude (Pro, Max, Team, Enterprise or Console) or
-ChatGPT for Codex. The wizard installs whatever else is missing (git, Node.js, GitHub CLI, the agent CLIs) with
-the system's usual installer: Homebrew on macOS, apt on Debian/Ubuntu, winget on Windows. Claude Code comes
-from its official installer; where that is blocked (downloads.claude.ai answers 403 in some networks), the
-wizard takes the same binary from its npm platform package and checks it against the registry's sha512.
+ChatGPT for Codex. Nothing has to be installed first: the wizard installs whatever is missing (git, Node.js,
+GitHub CLI) with the system's usual installer, Homebrew on macOS, apt on Debian/Ubuntu, winget on Windows. Claude
+Code and Codex come from their official installers. Where that is blocked (downloads.claude.ai answers 403 in some
+networks), the wizard takes the same Claude Code binary from its npm platform package and checks it against the
+registry's sha512, and Codex from Homebrew (macOS) or npm (Linux).
 
 macOS / Linux:
 
@@ -38,14 +39,17 @@ macOS / Linux:
 curl -LsSf https://raw.githubusercontent.com/dsfox-idea/ml-setup/main/setup.sh | sh
 ```
 
+On a Linux without `curl`: `wget -qO- https://raw.githubusercontent.com/dsfox-idea/ml-setup/main/setup.sh | sh`.
+
 Windows (PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/dsfox-idea/ml-setup/main/setup.ps1 | iex
 ```
 
-Started this way, the launcher clones the repository into `~/ml-setup` (git is needed for that) and runs the
-setup from there; later runs use `~/ml-setup/setup.sh` or `setup.ps1`. `setup.sh` / `setup.ps1` install
+Started this way, the launcher clones the repository into `~/ml-setup` and runs the setup from there. Without git
+it downloads the archive of the newest release instead, and that copy becomes a clone once the wizard has installed
+git; later runs use `~/ml-setup/setup.sh` or `setup.ps1`. `setup.sh` / `setup.ps1` install
 [uv](https://docs.astral.sh/uv/) when it is missing (it brings Python 3.12 for the wizard and the hooks),
 update the checkout and start the wizard. `~/ml-setup` follows the stable channel: the newest release tag `vX.Y.Z`,
 a version that passed the suites on Windows, and a later run moves it to a newer release, never back. To follow
@@ -57,7 +61,8 @@ The wizard:
    and phase rules it installs are written in it. The default is the saved choice, or your system's language;
    `ML_SETUP_LANGUAGE=en|ru` sets it for a run. A layer without an English version keeps its own texts.
 2. Finds Claude Code and Codex and whether you are signed in. Both signed in: both are set up without a
-   question. Otherwise it asks which agents you use.
+   question. Otherwise it asks which agents you need, with both ticked, and installs a missing one. Later runs keep
+   your choice; the summary names an agent that is not set up.
 3. Asks your name and emails (used in the git identity rule); in Russian also how the agent should address you
    (the masculine or feminine form).
 4. Asks whether to connect the GitHub MCP server, unless you are already signed in to GitHub CLI.

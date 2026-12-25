@@ -294,6 +294,8 @@ ENGLISH = {
     "нужен Node.js {shown}+: поставь его сам и запусти setup еще раз": "Node.js {shown}+ is needed: install it yourself and run setup again",
     "Официальный установщик Claude не сработал, ставлю Claude из npm-реестра…":
         "The official Claude installer did not work, installing Claude from the npm registry…",
+    "Официальный установщик Codex не сработал, ставлю Codex через {manager}…":
+        "The official Codex installer did not work, installing Codex with {manager}…",
     "не умею ставить {tool} на этом Linux без apt-get: поставь его сам и запусти setup еще раз":
         "cannot install {tool} on this Linux without apt-get: install it yourself and run setup again",
     "в {asset} нет {name}": "{asset} has no {name}",
@@ -331,7 +333,10 @@ ENGLISH = {
         "How to confirm the agent's actions? auto: a classifier lets safe actions through and asks about risky ones.",
     "Какие подключенные слои оставить?": "Which connected layers to keep?",
     "{title}: {login}; нужна {needs}": "{title}: {login}; needs {needs}",
-    "Какими агентами пользуешься? Сетап настроит выбранные.": "Which agents do you use? The setup configures the chosen ones.",
+    "Какие агенты нужны? Выбранных сетап настроит, а недостающих сначала поставит.":
+        "Which agents do you need? The setup configures the chosen ones and installs a missing one first.",
+    "не установлен, сетап поставит": "not installed, the setup installs it",
+    "  не подключен: {agents} (добавить: раздел «{section}»)": "  not set up: {agents} (to add: the section \"{section}\")",
     "Нужен хотя бы один агент.": "At least one agent is needed.",
     "  имя: {name}, почта: {email}": "  name: {name}, email: {email}",
     "В мужском роде («ты сделал»)": "Masculine (\"ты сделал\")",
