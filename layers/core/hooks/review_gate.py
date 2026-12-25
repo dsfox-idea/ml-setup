@@ -136,7 +136,10 @@ def removed_refs(subcommand: str, rest: list[str], git_options: list[str], direc
     if subcommand == "push":
         remote, names = deleted_by_push(rest, directory, protected)
         if remote == ".":  # git takes a short name for a branch, a tag or a remote-tracking one
-            return {f"{prefix}{name}" for name in names for prefix in ("", "refs/", TAGS, REMOTE_REFS)}
+            named = next(iter(push_positional(rest)), "")
+            tracked = [f"{REMOTE_REFS}{named}/"] if named and not opaque(named) else []  # a configured remote's copy goes too
+            return {f"{prefix}{name.removeprefix(HEADS) if prefix in tracked else name}" for name in names
+                    for prefix in ("", "refs/", TAGS, REMOTE_REFS, *tracked)}
         return {f"{REMOTE_REFS}{remote}/{name.removeprefix(HEADS)}" for name in names}
     if subcommand == "update-ref":
         return set(update_ref_operands(rest)[:1])
@@ -577,9 +580,17 @@ class ProtectedBranches:
         return not any(holder.casefold() not in removed and not holder.startswith(kinds) for holder in (holders or "").split())
 
     def is_here(self, directory: Path, remote: str) -> bool:
-        """Whether a push or a fetch names this repository itself: `.`, `.git`, a path to it or to another working copy."""
+        """Whether a push or a fetch names this repository itself: `.`, `.git`, a path to it or to another working copy, or a
+        configured remote with such an address."""
+        shell = re.match(r"\$(?:PWD\b|\{PWD\})", remote)
+        if shell:  # the shell's folder: this one, or one above it that `git -C` left
+            return any(self._leads_here(directory, f"{folder}{remote[shell.end():]}") for folder in (directory, *directory.parents))
         if not remote or opaque(remote):
             return False
+        addresses = self._git(directory, ["remote", "get-url", "--push", "--all", remote]) or remote
+        return any(self._leads_here(directory, address) for address in addresses.splitlines())
+
+    def _leads_here(self, directory: Path, remote: str) -> bool:
         if os.path.normpath(remote) == ".":
             return True
         path = windows_drive_path(os.path.expanduser(remote.removeprefix("file://")))
@@ -851,6 +862,10 @@ class LineState:
         elif subcommand == "branch" and rest[:1] in (["-m"], ["-M"], ["--move"]):
             names = [word for word in rest[1:] if not word.startswith("-")]
             self._switch(key, names[0] if len(names) == 1 and not unresolved(names[0]) else UNKNOWN)
+        elif subcommand == "symbolic-ref" and "HEAD" in (operands := update_ref_operands(rest)) and len(operands) > 1:
+            branch = operands[1].removeprefix(HEADS)
+            moved = operands == ["HEAD", HEADS + branch] and not has_option(rest, "--delete", "d", valued="m")
+            self._switch(key, branch if moved and self.protected.local_branch(directory, branch) else UNKNOWN)
         elif subcommand == "remote" and rest[:1] in (["add"], ["set-url"]):
             names = [word for word in rest[1:] if not word.startswith("-")]
             if len(names) >= 2:

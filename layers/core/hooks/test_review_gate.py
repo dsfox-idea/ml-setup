@@ -1132,8 +1132,40 @@ class LostWorkTest(HermeticTest):
         self.assertIn("PUB-2", self.refused("cd folder && git push ../repo :topic"), "git reads the path from the top level")
         for path in ("origin", "../other", "folder", "https://localhost:1/o/r.git", '"$REMOTE"'):
             self.assertEqual(self.refused(f"git push {path} :topic"), "", path)
-        self.git("push", str(self.repo), ":topic")
-        self.assertEqual(self.git("branch", "--list", "topic").stdout, "")
+        self.git("remote", "add", "self", str(self.repo))
+        self.git("remote", "add", "away", "https://localhost:1/o/r.git")
+        for remote in ("self", '"$PWD"', '"${PWD}"', '"$PWD/.git"'):
+            self.assertIn("PUB-2", self.refused(f"git push {remote} :topic"), remote)
+        for remote in ("away", '"$PWD/../other"', '"$PWDX"'):
+            self.assertEqual(self.refused(f"git push {remote} :topic"), "", remote)
+        self.git("update-ref", "refs/remotes/away/topic", "topic")
+        for remote in (".", "self", '"$PWD"'):
+            self.assertEqual(self.refused(f"git push {remote} :topic"), "", f"{remote}: another remote-tracking branch keeps the commit")
+        self.git("update-ref", "-d", "refs/remotes/away/topic")
+        for command in ('git -C repo push "$PWD/repo" :topic', "cd repo && git push self :topic"):
+            answer = review_gate.decide({"tool_name": "Bash", "cwd": str(self.root), "tool_input": {"command": command}},
+                                        review_gate.ProtectedBranches(review_gate.HookConfig({}), Topics()))
+            self.assertIn("PUB-2", answer["hookSpecificOutput"]["permissionDecisionReason"] if answer else "", command)
+        self.git("push", "self", "topic:topic")
+        self.git("fetch", "self")
+        self.git("tag", "kept", "topic")
+        self.assertEqual(self.refused("git push self :topic"), "", "the tag keeps the commit")
+        self.git("tag", "-d", "kept")
+        self.assertIn("PUB-2", self.refused("git push self :topic"), "the remote-tracking branch goes with it")
+        self.git("push", "self", ":topic")
+        self.assertEqual(self.git("for-each-ref", "refs/heads/topic", "refs/remotes/self/topic").stdout, "")
+
+    def test_a_branch_checked_out_by_symbolic_ref_is_the_one_that_moves(self):
+        self.commit("topic", "one")
+        line = "git symbolic-ref HEAD refs/heads/topic && git reset --keep main"
+        for start in (line, line.replace("HEAD refs", "-m why HEAD refs"), line.replace("refs/heads/topic", '"$REF"')):
+            self.assertIn("PUB-2", self.refused(start), start)
+        for elsewhere in ("-m HEAD refs/remotes/origin/HEAD refs/heads/topic", "-d HEAD refs/heads/topic", "HEAD x refs/heads/topic",
+                          "HEAD refs/heads/a..b", "HEAD refs/heads/missing"):  # HEAD stays on main, or it may
+            self.assertNotEqual(self.refused(f"git symbolic-ref {elsewhere}; git push origin HEAD"), "", elsewhere)
+        for harmless in ("git symbolic-ref HEAD && git reset --keep topic", "git symbolic-ref --short HEAD && git reset --keep topic",
+                         "git symbolic-ref refs/remotes/origin/HEAD && git reset --keep topic"):
+            self.assertEqual(self.refused(harmless), "", harmless)
 
     def test_a_fetch_that_prunes_by_the_settings_may_take_the_other_copy(self):
         self.commit("topic", "one")
