@@ -15,27 +15,38 @@ from .runner import CommandRunner
 
 log = logging.getLogger("ml_setup")
 
-TOOLS = ("git", "node", "npx", "gh", "go", "gopls", "cargo", "claude", "codex", "brew", "winget", "apt-get", "curl", "uv")
+TOOLS = ("git", "node", "npx", "gh", "go", "gopls", "cargo", "claude", "codex", "brew", "winget", "curl", "uv",
+         "bash", "sudo", "apt-get", "dnf", "pacman", "zypper", "apk", "bwrap", "socat")
 CREDENTIAL_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+
+
+def registry_path() -> list[Path]:
+    """The folders on the PATH a new window gets on Windows; none when it cannot be read."""
+    folders: list[Path] = []
+    try:
+        import winreg  # noqa: PLC0415 - Windows only
+
+        for hive, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+                          (winreg.HKEY_CURRENT_USER, "Environment")):
+            with winreg.OpenKey(hive, key) as handle:
+                value, _kind = winreg.QueryValueEx(handle, "Path")
+                folders += [Path(os.path.expandvars(part)) for part in value.split(";") if part]
+    except (OSError, ImportError) as error:
+        log.warning("could not read PATH from the registry: %s", error)
+    return folders
+
+
+def installer_folders(layout: OsLayout) -> list[Path]:
+    """Where the installers the setup uses put programs."""
+    folders = [layout.bin_dir, layout.data_dir / "bin"]
+    return folders if layout.is_windows else [*folders, Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
 
 
 def extend_path(layout: OsLayout) -> None:
     """Installers update PATH for new shells only: codex on Windows goes to %LOCALAPPDATA%\\Programs\\OpenAI and
     lands in the registry PATH. This process, and any later run started from an older window, needs those
     directories now."""
-    extra = [layout.bin_dir, layout.data_dir / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
-    if layout.is_windows:
-        extra = [layout.bin_dir, layout.data_dir / "bin"]
-        try:
-            import winreg  # noqa: PLC0415 - Windows only
-
-            for hive, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
-                              (winreg.HKEY_CURRENT_USER, "Environment")):
-                with winreg.OpenKey(hive, key) as handle:
-                    value, _kind = winreg.QueryValueEx(handle, "Path")
-                    extra += [Path(os.path.expandvars(part)) for part in value.split(";") if part]
-        except (OSError, ImportError) as error:
-            log.warning("could not read PATH from the registry: %s", error)
+    extra = [*installer_folders(layout), *(registry_path() if layout.is_windows else [])]
     parts = os.environ.get("PATH", "").split(os.pathsep)
     for directory in extra:
         if str(directory) not in parts and directory.is_dir():

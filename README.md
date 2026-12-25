@@ -28,10 +28,18 @@ anything. The launcher installs the newest release, tested on Windows before it 
 
 You need a subscription or API key for at least one agent: Claude (Pro, Max, Team, Enterprise or Console) or
 ChatGPT for Codex. Nothing has to be installed first: the wizard installs whatever is missing (git, Node.js,
-GitHub CLI) with the system's usual installer, Homebrew on macOS, apt on Debian/Ubuntu, winget on Windows. Claude
+GitHub CLI) with the system's usual installer: Homebrew on macOS, `apt-get`, `dnf`, `pacman`, `zypper` or `apk` on
+Linux, winget on Windows. On Linux it also installs `bubblewrap` and `socat`, which the agents' command sandbox needs;
+without them it goes on with a warning. Claude
 Code and Codex come from their official installers. Where that is blocked (downloads.claude.ai answers 403 in some
 networks), the wizard takes the same Claude Code binary from its npm platform package and checks it against the
 registry's sha512, and Codex from Homebrew (macOS) or npm (Linux).
+
+On Linux the system packages need root or `sudo`. Without either, the report gives the command for an administrator;
+Node.js, Claude Code and Codex go into your home folder. RHEL and its clones have no GitHub CLI, so the wizard adds its
+repository (cli.github.com) there. Node.js comes from NodeSource on Debian and Ubuntu, from the
+distribution on Alpine, and everywhere else (or when NodeSource is out of reach) from nodejs.org, checked against its
+published sha256, into `~/.local/share/ml-setup/node`.
 
 macOS / Linux:
 
@@ -70,6 +78,12 @@ The wizard:
 6. Asks which optional steps to run: Claude Code plugins, the sign-ins, the GitHub CLI install. All are on by
    default; an unticked one is skipped on this and later runs until you tick it again.
 7. Shows the summary and applies it after your confirmation, step by step, with a line before each step.
+
+When a new terminal would not find a program the setup installed, the wizard adds its folder to the end of PATH in
+your shell profile (`.zshrc`, `.bashrc`, `.bash_profile`, `.profile`, or a file of its own for fish), between
+`ml-setup` marks. To see what a new terminal finds, it starts your shell, as opening a terminal does, also in a dry
+run. A profile that needs nothing is not touched, a block you delete is not put back, and `uninstall` removes it. On
+Windows the report gives the command instead.
 
 Sign-ins (Claude Code, Codex, GitHub CLI) come last, after everything else is in place: each one asks first,
 and Ctrl+C during a browser sign-in skips it. The GitHub MCP server is connected after the GitHub sign-in; without

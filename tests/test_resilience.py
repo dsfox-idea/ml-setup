@@ -288,7 +288,7 @@ class PartialStepTest(ResilienceBase):
         runner = FaultyRunner(self.home)
         original = runner.probe
 
-        def probe(argv, timeout=30):
+        def probe(argv, timeout=30, **_options):
             if argv[1:4] == ["mcp", "list", "--json"]:
                 return mock.Mock(returncode=1, stdout="", stderr="config.toml: invalid")
             return original(argv, timeout)
@@ -360,7 +360,7 @@ class ThirdReviewTest(ResilienceBase):
         runner = FaultyRunner(self.home)
         original = runner.probe
 
-        def probe(argv, timeout=30):
+        def probe(argv, timeout=30, **_options):
             if argv[1:4] == ["mcp", "list", "--json"]:
                 return mock.Mock(returncode=1, stdout="", stderr="busy")
             return original(argv, timeout)

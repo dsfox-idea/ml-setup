@@ -19,6 +19,8 @@ from pathlib import Path
 
 from .i18n import tr
 from .detect import Environment, extend_path
+from .ledger import Journal, Ledger
+from .linux_packages import LinuxPackages, ToolchainError
 from .prompter import Prompter
 from .runner import DOWNLOAD, CommandError, CommandRunner
 
@@ -38,14 +40,20 @@ def windows_powershell_env() -> dict[str, str]:
 BREW_INSTALL = ["/bin/bash", "-c", "set -o pipefail; curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh | /bin/bash"]
 WINGET_IDS = {"git": "Git.Git", "node": "OpenJS.NodeJS.LTS", "gh": "GitHub.cli"}
 BREW_NAMES = {"git": ["git"], "node": ["node"], "gh": ["gh"], "codex": ["--cask", "codex"], "github-mcp-server": ["github-mcp-server"]}
-APT_NAMES = {"git": "git", "node": "nodejs npm", "gh": "gh", "curl": "curl ca-certificates"}
 GITHUB_MCP_REPO = "github/github-mcp-server"
 NODE_MINIMUM = (20, 19)
-NODESOURCE = ["bash", "-c", "set -o pipefail; curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -"]
+NODESOURCE = "set -o pipefail; curl -fsSL https://deb.nodesource.com/setup_22.x | "
+SANDBOX_HELP = "https://code.claude.com/docs/en/sandbox-troubleshooting"
 
 
-class ToolchainError(RuntimeError):
-    pass
+def download(opener, url: str, target: Path, algorithm: str):
+    """The file at `url` in `target`; returns its finished hash object."""
+    digest = hashlib.new(algorithm)
+    with opener(url, timeout=DOWNLOAD) as response, target.open("wb") as output:
+        for chunk in iter(lambda: response.read(1 << 20), b""):
+            digest.update(chunk)
+            output.write(chunk)
+    return digest
 
 
 class ClaudeFromNpm:
@@ -82,11 +90,7 @@ class ClaudeFromNpm:
         log.info("claude from %s", dist["tarball"])
         with tempfile.TemporaryDirectory() as temporary:
             archive_path = Path(temporary) / "claude.tgz"
-            digest = hashlib.sha512()
-            with self.opener(dist["tarball"], timeout=DOWNLOAD) as response, archive_path.open("wb") as archive_file:
-                for chunk in iter(lambda: response.read(1 << 20), b""):
-                    digest.update(chunk)
-                    archive_file.write(chunk)
+            digest = download(self.opener, dist["tarball"], archive_path, "sha512")
             if base64.b64encode(digest.digest()).decode() != expected:
                 raise ToolchainError(tr("контрольная сумма пакета Claude из npm-реестра не совпала с опубликованной; Claude не установлен"))
             with tarfile.open(archive_path) as archive:
@@ -102,12 +106,64 @@ class ClaudeFromNpm:
         return target
 
 
+class NodeFromOfficial:
+    """The Node.js build of nodejs.org in the person's own folder: no administrator needed. Checked against the sha256
+    list published next to it. Built for glibc: Alpine takes its own package."""
+
+    RELEASE = "https://nodejs.org/dist/latest-v22.x"
+    PROGRAMS = ("npm", "npx", "node")  # linked in this order: where there is a node, the others are there too
+
+    def __init__(self, layout, opener=urllib.request.urlopen):
+        self.layout, self.opener = layout, opener
+        self.folder = layout.data_dir / "node"
+
+    def install(self, journal) -> None:
+        machine = ClaudeFromNpm.MACHINES.get(platform.machine().lower())
+        with self.opener(f"{self.RELEASE}/SHASUMS256.txt", timeout=60) as response:
+            listed = re.search(rf"^([0-9a-f]{{64}})  (node-v[\d.]+-linux-{machine})\.tar\.gz$", response.read().decode(), re.M)
+        if listed is None:
+            raise ToolchainError(tr("нет сборки Node.js для {machine}", machine=platform.machine()))
+        expected, name = listed.groups()
+        self.folder.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self.folder.parent, prefix="node.") as temporary:
+            archive = Path(temporary) / "node.tar.gz"
+            if download(self.opener, f"{self.RELEASE}/{name}.tar.gz", archive, "sha256").hexdigest() != expected:
+                raise ToolchainError(tr("контрольная сумма Node.js не совпала с опубликованной; Node.js не установлен"))
+            with tarfile.open(archive) as unpacked:
+                unpacked.extractall(temporary, filter="data")
+            # `npm install -g` would put packages into this folder, which an upgrade and uninstall remove whole.
+            (Path(temporary) / name / "lib" / "node_modules" / "npm" / "npmrc").write_text("prefix=${HOME}/.local\n", encoding="utf-8")
+            # Each path is on record right before it exists: a killed run's Node is the setup's, and after a failed
+            # download a Node the person puts there is not.
+            journal.ledger.created(self.folder)
+            journal.save()
+            if self.folder.exists():
+                shutil.rmtree(self.folder)
+            os.replace(Path(temporary) / name, self.folder)
+        self.layout.bin_dir.mkdir(parents=True, exist_ok=True)
+        for link in (self.layout.bin_dir / program for program in self.PROGRAMS):
+            if not os.path.lexists(link):  # a file of the person's stays
+                journal.ledger.created(link)
+                journal.save()
+                link.symlink_to(self.folder / "bin" / link.name)
+
+    def owns(self, node: str) -> bool:
+        return Path(os.path.realpath(node)).is_relative_to(Path(os.path.realpath(self.folder)))
+
+    def replaced(self, path: Path) -> bool:
+        """The person put something of their own in place of a link: uninstall leaves it."""
+        return (path.parent == self.layout.bin_dir and path.name in self.PROGRAMS and os.path.lexists(path)
+                and not (path.is_symlink() and os.readlink(path) == str(self.folder / "bin" / path.name)))
+
+
 class Toolchain:
     def __init__(self, environment: Environment, runner: CommandRunner, prompter: Prompter):
         self.environment, self.runner, self.prompter = environment, runner, prompter
         self.layout = environment.layout
-        self.apt_updated = False
+        self.packages = LinuxPackages(environment, runner, prompter)
         self.claude_npm = ClaudeFromNpm(self.layout)
+        self.node_official = NodeFromOfficial(self.layout)
+        self.journal = Journal(Ledger(), None, dry_run=True)  # the installer gives its own: what is created is on record
 
     def node_version(self) -> tuple[int, int] | None:
         if not self.environment.has("node"):
@@ -127,6 +183,8 @@ class Toolchain:
         if self.layout.is_windows:
             program_files = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
             return node.is_relative_to(program_files / "nodejs")
+        if self.node_official.owns(str(node)):
+            return True
         installed = self.runner.probe(["dpkg", "-s", "nodejs"])
         return node == Path("/usr/bin/node") and bool(installed and installed.returncode == 0)
 
@@ -151,12 +209,14 @@ class Toolchain:
             self.runner.run([self.environment.tools.get("brew", "brew"), "upgrade" if version else "install", "node"])
         elif self.layout.is_windows:
             self._winget(WINGET_IDS["node"], upgrade=version is not None)
-        elif self.environment.has("apt-get"):
-            self._ensure_curl()
-            self.runner.run(NODESOURCE, interactive=True)
-            self.runner.run(["sudo", "apt-get", "install", "-y", "nodejs"], interactive=True)
         else:
-            raise ToolchainError(tr("нужен Node.js {shown}+: поставь его сам и запусти setup еще раз", shown=shown))
+            try:
+                self._linux_node(version is not None)
+            except (CommandError, ToolchainError) as error:
+                if version is None:
+                    raise
+                return tr("Node.js {major}.{minor} старше {shown}, а обновить его не удалось, MCP-серверы через npx не запустятся: {error}",
+                          major=version[0], minor=version[1], shown=shown, error=getattr(error, "reason", "") or error)
         self.refresh_path()
         self.environment.refresh(self.runner)
         version = self.node_version()
@@ -166,6 +226,54 @@ class Toolchain:
             raise ToolchainError(tr("Node.js установлен, но не найден в PATH; открой новый терминал и запусти setup еще раз"))
         return (tr("Node.js {major}.{minor} все еще первый на PATH (другой источник, например nvm): переключи его на "
                    "{shown}+, иначе MCP-серверы через npx не запустятся", major=version[0], minor=version[1], shown=shown))
+
+    def _linux_node(self, upgrade: bool) -> None:
+        """NodeSource on Debian and Ubuntu, the distribution's package on Alpine, elsewhere (and where those need an
+        administrator nobody has) the official build in the person's folder."""
+        own = upgrade and self.node_official.owns(self.environment.tools["node"])
+        if self.packages.manager == "apk":
+            self.packages.install("node")
+            return
+        if upgrade and not own and not self.packages.allowed:
+            raise self.packages.refusal(f"{NODESOURCE}bash - && apt-get install -y nodejs".removeprefix("set -o pipefail; "))
+        if self.packages.manager == "apt-get" and self.packages.allowed and not own:
+            try:
+                self._ensure_downloader()
+                shell = " ".join(self.packages.as_root(["bash", "-"])).replace("sudo ", "sudo -E ")
+                self.runner.run(["bash", "-c", NODESOURCE + shell], interactive=True)
+                self.runner.run(self.packages.as_root(["apt-get", "install", "-y", "nodejs"]), interactive=True)
+                return
+            except (CommandError, ToolchainError) as error:
+                if upgrade:  # the system's Node is before the person's folder on PATH: a build there would change nothing
+                    raise
+                log.warning("Node.js from NodeSource failed, taking the official build: %s", error)
+        if self.runner.dry_run:
+            self.runner.planned.append(f"download Node.js from {self.node_official.RELEASE}")
+            return
+        try:
+            self.node_official.install(self.journal)
+        except (OSError, ValueError, tarfile.TarError, http.client.HTTPException) as error:
+            raise ToolchainError(tr("Node.js не установлен: {error}", error=error)) from error
+
+    def ensure_sandbox(self) -> str | None:
+        """What both agents' command sandboxes need on Linux. The setup goes on without them: a warning is returned."""
+        missing = [tool for tool in ("bwrap", "socat") if not self.environment.has(tool)]
+        if missing:
+            self.prompter.show(tr("Ставлю {tool}…", tool=", ".join(missing)))
+            try:
+                self.packages.install(*missing)
+            except (CommandError, ToolchainError) as error:
+                return tr("Песочница для команд агентов не работает, не поставлены {tools}: {error}",
+                          tools=", ".join(missing), error=getattr(error, "reason", "") or error)
+            self.runner.planned_tools.update(missing)
+            self.environment.refresh(self.runner)
+        if self.runner.dry_run or not self.environment.has("bwrap"):
+            return None
+        started = self.runner.probe([self.environment.tools["bwrap"], "--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "true"])
+        if started is None or started.returncode == 0:
+            return None
+        return tr("Песочница для команд агентов не запускается, система запрещает bubblewrap: {error}. Что сделать: {help}",
+                  error=started.stderr.strip().rstrip(".").splitlines()[-1] if started.stderr.strip() else started.returncode, help=SANDBOX_HELP)
 
     def ensure(self, tool: str) -> None:
         if self.environment.has(tool):
@@ -187,11 +295,14 @@ class Toolchain:
                 if self.layout.is_windows:
                     self.runner.run(CLAUDE_WINDOWS, env=windows_powershell_env())
                 else:
-                    self._ensure_curl()
+                    self._ensure_downloader()
                     self.runner.run(CLAUDE_UNIX)
             except (CommandError, ToolchainError) as official:
                 log.warning("official Claude installer failed, trying the npm registry: %s", official)
                 self.prompter.show(tr("Официальный установщик Claude не сработал, ставлю Claude из npm-реестра…"))
+                if self.runner.dry_run:
+                    self.runner.planned.append("download Claude Code from the npm registry")
+                    return
                 try:
                     self.claude_npm.install()
                 except (OSError, ValueError, KeyError, tarfile.TarError, http.client.HTTPException, ToolchainError) as error:
@@ -210,13 +321,8 @@ class Toolchain:
                 self.ensure_node()
                 npm = shutil.which("npm") or "npm"
                 self.runner.run([npm, "install", "-g", "--prefix", str(self.layout.home / ".local"), "@openai/codex"])
-            elif self.environment.has("apt-get"):
-                if not self.apt_updated:
-                    self.runner.run(["sudo", "apt-get", "update"], interactive=True)
-                    self.apt_updated = True
-                self.runner.run(["sudo", "apt-get", "install", "-y", *APT_NAMES[tool].split()], interactive=True)
             else:
-                raise ToolchainError(tr("не умею ставить {tool} на этом Linux без apt-get: поставь его сам и запусти setup еще раз", tool=tool))
+                self.packages.install(tool)
 
     def _codex_official(self) -> bool:
         """Codex by its own installer. False: it did not work, and Homebrew (macOS) or npm (Linux) has Codex too."""
@@ -224,7 +330,7 @@ class Toolchain:
             self.runner.run(CODEX_WINDOWS, env=windows_powershell_env())
             return True
         try:
-            self._ensure_curl()
+            self._ensure_downloader()
             self.runner.run(CODEX_UNIX)
             return True
         except (CommandError, ToolchainError) as official:
@@ -233,10 +339,12 @@ class Toolchain:
                                   manager="Homebrew" if self.layout.is_macos else "npm"))
             return False
 
-    def _ensure_curl(self) -> None:
-        """The official installers are downloaded with curl; macOS has it, a clean Linux may not."""
-        if not self.layout.is_macos and not self.environment.has("curl"):
-            self.ensure("curl")
+    def _ensure_downloader(self) -> None:
+        """The official installers are bash scripts downloaded with curl; macOS has both, a clean Linux may not."""
+        if self.layout.is_macos:
+            return
+        for tool in ("bash", "curl"):
+            self.ensure(tool)
 
     def _ensure_brew(self) -> None:
         if self.environment.has("brew"):

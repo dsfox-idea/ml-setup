@@ -2074,7 +2074,7 @@ class SandboxSupport:
         if os.name == "nt":
             return tr("на Windows у Claude Code нет песочницы для команд")
         if sys.platform.startswith("linux") and not (shutil.which("bwrap") and shutil.which("socat")):
-            return tr("для песочницы Claude Code на Linux нужны bubblewrap и socat: sudo apt-get install bubblewrap socat")
+            return tr("для песочницы Claude Code на Linux нужны bubblewrap и socat: запусти setup ml-setup снова, он их поставит")
         return None
 
     @staticmethod

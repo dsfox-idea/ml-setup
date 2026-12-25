@@ -199,8 +199,8 @@ ENGLISH = {
         "since round {round}, its proof did not run: if you fixed it, dispute it with the reason, review_evidence.py dispute <number> --reason",
     "подтверждена запуском": "confirmed by a run",
     "на Windows у Claude Code нет песочницы для команд": "Claude Code has no command sandbox on Windows",
-    "для песочницы Claude Code на Linux нужны bubblewrap и socat: sudo apt-get install bubblewrap socat":
-        "the Claude Code sandbox on Linux needs bubblewrap and socat: sudo apt-get install bubblewrap socat",
+    "для песочницы Claude Code на Linux нужны bubblewrap и socat: запусти setup ml-setup снова, он их поставит":
+        "the Claude Code sandbox on Linux needs bubblewrap and socat: run ml-setup's setup again, it installs them",
     "Проверь каждый класс ошибок из чек-листа (каждый пункт уже находил реальные дефекты):\n":
         "Check every failure class of the checklist (each item has found real defects before):\n",
     "находки не подтверждались запуском: {reason}": "findings were not confirmed by a run: {reason}",

@@ -822,7 +822,7 @@ class ClaudeFromNpmTest(TempDirTest):
     def toolchain(self, official_fails: bool, opener):
         from ml_setup.toolchain import ClaudeFromNpm, Toolchain
 
-        environment = Environment(OsLayout(self.root, "linux"), tools={"curl": "/usr/bin/curl"})
+        environment = Environment(OsLayout(self.root, "linux"), tools={"curl": "/usr/bin/curl", "bash": "/bin/bash"})
         environment.refresh = lambda runner: None
         runner = CommandRunner()
 
