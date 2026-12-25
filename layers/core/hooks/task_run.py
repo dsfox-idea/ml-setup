@@ -241,6 +241,10 @@ class TaskRun:
         self._write(self.APPROVALS, approvals)
         return None
 
+    def was_approved(self) -> bool:
+        """Whether the person approved a plan of this run, this version or an earlier one."""
+        return "plan" in self._read(self.APPROVALS)
+
     def approved(self, kind: str) -> bool:
         record = self._read(self.APPROVALS).get(kind)
         digest = self.digest(kind)
@@ -252,6 +256,10 @@ class TaskRun:
     def exception(self) -> str | None:
         reason = self._read(self.EXCEPTION).get("reason")
         return reason if isinstance(reason, str) and reason.strip() else None
+
+    def awaits_approval(self) -> bool:
+        """Whether there is a plan the person has not approved yet."""
+        return self.digest("plan") is not None and not self.ready_to_edit()
 
     def ready_to_edit(self) -> bool:
         return bool(self.exception()) or (self.approved("spec") and self.approved("plan"))

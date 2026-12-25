@@ -157,6 +157,172 @@ class TaskGateTest(HermeticTest):
         self.reply("y")
         self.assertFalse(run.ready_to_edit())
 
+    def asked(self, message: str, answer: str, run: TaskRun) -> str:
+        """What the person is told after `answer` to a message of Codex; "" when the hook keeps silent. A refusal names
+        what to do: the phrase, or the plan again when the person has not seen the one it would approve."""
+        self.decide({"hook_event_name": "Stop", "session_id": "chat", "turn_id": "first", "last_assistant_message": message})
+        told = (self.reply(answer) or {}).get("systemMessage", "")
+        self.assertFalse(told and not run.ready_to_edit() and "утверждаю план" not in told and "план задачи" not in told, f"no way out: {told}")
+        return told
+
+    QUESTION = "Утвердить? (y/yes) / Отклонить (n/no)"
+
+    def test_the_agreed_answers_approve_the_shown_plan(self):
+        for answer in ("y", "yes", "да", "Да.", "утвердить", "Утверждаю!", "approve", " YES "):
+            with self.subTest(answer=answer):
+                shutil.rmtree(self.state, ignore_errors=True)
+                run = self.start_run()
+                self.assertIn("утверждены", self.asked(f"1. Tests.\nruns/task/plan.md\n{self.QUESTION}", answer, run))
+                self.assertIsNone(self.patch())
+
+    def test_the_question_and_the_path_are_known_in_any_dress(self):
+        def named(path: str, question: str = self.QUESTION, between: str = "") -> str:
+            return f"# План\n1. Tests.\n\n{path}\n{between}\n{question}"
+        project = self.state.name  # the folder of the project's runs
+        for message in (*(named("runs/task/plan.md", question) for question in (
+                            f"**{self.QUESTION}**", f"`{self.QUESTION}`", f"> {self.QUESTION}.", self.QUESTION.upper(), "**Approve? (y/yes) / Reject (n/no)**")),
+                        *(named(path) for path in (
+                            "`runs/task/plan.md`", str(self.state / "runs/task/plan.md"), f"~/.local/state/statem/{project}/runs/task/plan.md",
+                            f"[план](file:{self.state}/runs/task/plan.md)", f"План: [runs/task/plan.md]({self.state}/runs/task/plan.md).",
+                            "$STATEM_STATE_DIR/runs/task/plan.md", f"C:\\Users\\Me Too\\{project}\\runs\\task\\plan.md")),
+                        named("runs/task/plan.md", between="Код пока не меняла.\n"), f"```\n{named('runs/task/plan.md')}\n```"):
+            with self.subTest(message=message):
+                shutil.rmtree(self.state, ignore_errors=True)
+                run = self.start_run()
+                self.assertIn("утверждены", self.asked(message, "y", run))
+
+    def test_an_answer_that_is_not_recorded_says_why(self):
+        run = self.start_run()
+        for message, why in ((f"1. Tests.\n{self.QUESTION}", "нет пути runs/task/plan.md"),
+                             (f"1. Tests.\nruns/<id>/plan.md\n{self.QUESTION}", "нет пути runs/task/plan.md"),
+                             (f"runs/task/plan.md\n{self.QUESTION}", "нет текста плана"),
+                             ("runs/task/plan.md\n" + "Another text.\n" * 9 + self.QUESTION, "нет пути runs/task/plan.md"),
+                             (f"1. Tests.\ndocs/reruns/task/plan.md\n{self.QUESTION}", "нет пути runs/task/plan.md"),
+                             *((f"1. Tests.\nruns/task/plan.md{more}\n{self.QUESTION}", "нет пути runs/task/plan.md")
+                               for more in (".bak", ".old", "~", "_old", "-2", "/x", "%20x", "x")),
+                             ("1. Tests.\nruns/task/plan.md\nЖду утверждения плана.", "последняя строка"),
+                             (f"1. Tests.\nruns/task/plan.md\n{self.QUESTION}\nКод пока не меняла.", "последняя строка"),
+                             ("План с `y/yes` пока не утверждён. Ничего не меняла.", "последняя строка"),
+                             ("1. Tests.\nruns/task/plan.md\nApprove the plan?", "последняя строка")):
+            for answer in ("y", "да", "Утвердить"):
+                with self.subTest(message=message, answer=answer):
+                    self.assertIn(why, self.asked(message, answer, run))
+                    self.assertFalse(run.ready_to_edit())
+            for answer in ("n", "нет", "да, но поменяй пункт 3", "покажи diff", "~~да~~", "!yes", "> y", "да...", "-y"):
+                self.assertEqual(self.asked(message, answer, run), "", answer)
+        self.assertIn("утверждены", self.reply("утверждаю план")["systemMessage"], "the way out it names works")
+
+    def test_a_message_that_names_another_plan_approves_none(self):
+        run = self.start_run()
+        for lines in ("runs/other/plan.md", "`runs/other/plan.md`\nПосле него вернусь к runs/task/plan.md.", "runs/other/plan.md (заменяет runs/task/plan.md)",
+                      "[runs/other/plan.md](runs/task/plan.md)", "runs/other/plan.md\n<!-- runs/task/plan.md -->", "runs/other/plan.md\n<!--runs/task/plan.md-->", "~/.local/state/statem/elsewhere/runs/task/plan.md",
+                      f"/s/.{self.state.name}/runs/task/plan.md", "/s/.other/runs/task/plan.md", "/s/e/runs/task/plan.md", "$OTHER/runs/task/plan.md",
+                      "/s/other(1)/runs/task/plan.md", "docs/runs/task/plan.md"):
+            with self.subTest(lines=lines):
+                told = self.asked(f"1. Удалить базу.\n{lines}\n{self.QUESTION}", "y", run)
+                self.assertIn("рядом с вопросом назван план другой задачи", told)
+                self.assertNotIn("утверждаю план", told, "the person has not seen the plan it would approve")
+                self.assertFalse(run.ready_to_edit())
+
+    def test_the_steps_of_a_plan_may_name_other_plans(self):
+        for steps in ("1. Continue runs/old/plan.md.\n2. Add tests.", "1. Fix docs/runs/task/plan.md.", "1. runs/old/plan.md\n" + "2. Test.\n" * 5 + "Итого:"):
+            for path in ("runs/task/plan.md", f"[план]({self.state}/runs/task/plan.md)"):
+                with self.subTest(steps=steps, path=path):
+                    shutil.rmtree(self.state, ignore_errors=True)
+                    run = self.start_run()
+                    self.assertIn("утверждены", self.asked(f"{steps}\n{path}\n{self.QUESTION}", "y", run))
+
+    def test_a_reason_is_not_given_for_a_plan_that_changed_since(self):
+        run = self.start_run()
+        for prepare, why in ((lambda: run.path("plan").write_text("drop database"), "изменились"),
+                             (lambda: (self.state / "active_run").write_text("other"), "другая задача")):
+            shutil.copytree(run.directory, self.state / "runs" / "other", dirs_exist_ok=True)
+            self.show_plan(body="1. Add tests.")
+            prepare()
+            told = self.reply("y")["systemMessage"]
+            self.assertIn(why, told)
+            self.assertNotIn("утверждаю план", told)
+
+    def test_a_reply_that_takes_the_phrase_back_or_quotes_it_approves_nothing(self):
+        run = self.start_run()
+        for prompt in ("~~утверждаю план~~", "> утверждаю план", "!утверждаю план", "утверждаю план?", "утверждаю план..."):
+            self.assertIsNone(self.decide({"hook_event_name": "UserPromptSubmit", "prompt": prompt}), prompt)
+        self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "утверждаю план", "agent_id": "child"})
+        self.assertFalse(run.ready_to_edit())
+        self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "Утверждаю план."})
+        self.assertTrue(run.ready_to_edit())
+
+    def test_a_long_message_is_read_in_time(self):
+        run, started = self.start_run(), time.monotonic()
+        for filler in ("A" * 80_000, "runs/" * 20_000, "a/" * 40_000, "runs/task/plan.md " * 5_000, "." * 80_000):
+            self.assertIn("утверждены", self.asked(f"1. x\n{filler}\nruns/task/plan.md\n{self.QUESTION}", "y", run))
+        for prompt in ("!" * 80_000 + "x", " " * 80_000 + "x" + " " * 80_000 + "y"):
+            self.reply(prompt)
+        self.assertLess(time.monotonic() - started, 8)
+
+    def test_an_answer_after_the_task_changed_says_so(self):
+        run = self.start_run()
+        self.show_plan()
+        other = self.state / "runs" / "other"
+        shutil.copytree(run.directory, other)
+        (self.state / "active_run").write_text("other")
+        told = self.reply("да")["systemMessage"]
+        self.assertIn("другая задача", told)
+        self.assertIn("other", told)
+        self.assertNotIn("утверждаю план", told, "its plan has not been shown")
+        self.assertFalse(run.ready_to_edit() or TaskRun(other).ready_to_edit())
+        shutil.rmtree(self.state)
+        self.show_plan()
+        self.assertIn("нет активного запуска", self.reply("да")["systemMessage"])
+
+    def test_an_approving_word_without_a_question_is_explained_in_both_harnesses(self):
+        self.assertIsNone(self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "Утвердить"}), "no task: about something else")
+        run = self.start_run(plan=None)
+        self.assertIsNone(self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "Утвердить"}), "no plan yet")
+        run.path("plan").write_text("steps\n")
+        for codex in ({}, {"session_id": "chat", "turn_id": "second"}):
+            for prompt in ("Утвердить", "утверждаю", "Approve."):
+                answer = self.decide({"hook_event_name": "UserPromptSubmit", "prompt": prompt, **codex})
+                self.assertIn("не менялся, напиши «утверждаю план», иначе попроси показать", answer["systemMessage"], prompt)
+                self.assertFalse(run.ready_to_edit())
+            for prompt in ("y", "да", "Отклонить", "Утвердить список файлов"):
+                self.assertIsNone(self.decide({"hook_event_name": "UserPromptSubmit", "prompt": prompt, **codex}), prompt)
+        self.assertIsNone(self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "Утвердить", "agent_id": "child"}))
+        self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "утверждаю план"})
+        self.assertTrue(run.ready_to_edit())
+        self.assertIsNone(self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "Утвердить"}), "it is approved already")
+
+    def test_a_short_answer_to_an_ordinary_question_stays_unnoticed(self):
+        run = self.start_run()
+        self.assertEqual(self.asked("Готово.\nЗапустить тесты?", "y", run), "")
+        self.assertEqual(self.asked("План утвердили вчера.\nСписок файлов ниже.\na.py\nb.py\nПродолжить?", "да", run), "", "far above the question")
+        self.assertEqual(self.asked("The reviewer approved PR #12.\nDeploy it?", "y", run), "")
+        self.assertEqual(self.asked("Письмо утвердил Петр.\nОтправить его клиенту?", "да", run), "")
+        self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "утверждаю план"})
+        self.assertEqual(self.asked("План утвержден.\nНачинаю?", "да", run), "")
+        shutil.rmtree(self.state)
+        self.assertEqual(self.asked("Утвердить этот текст письма?", "да", run), "", "no task")
+
+    def test_the_agent_learns_what_the_person_is_told(self):
+        """Codex drops an answer with a field it does not know: only these two."""
+        run = self.start_run()
+        self.show_plan(body="1. Add tests.")
+        refused, _ = self.reply("y"), self.show_plan()
+        for event, answer in (("UserPromptSubmit", refused), ("UserPromptSubmit", self.reply("y")),
+                              ("PostToolUse", self.claude_answer("План", "Утвердить")), ("PostToolUse", self.codex_answer("План", "Утвердить"))):
+            self.assertEqual(set(answer), {"systemMessage", "hookSpecificOutput"})
+            self.assertEqual(set(answer["hookSpecificOutput"]), {"hookEventName", "additionalContext"})
+            self.assertEqual(answer["hookSpecificOutput"]["hookEventName"], event)
+            self.assertIn(answer["systemMessage"], answer["hookSpecificOutput"]["additionalContext"])
+        self.assertTrue(run.ready_to_edit())
+
+    def test_a_refused_edit_names_the_phrase_that_works(self):
+        run = self.start_run()
+        self.assertIn("«утверждаю план»", self.edit()["hookSpecificOutput"]["permissionDecisionReason"])
+        self.claude_answer("План", "Утвердить")
+        run.path("plan").write_text("drop database")
+        self.assertNotIn("утверждаю план", self.edit()["hookSpecificOutput"]["permissionDecisionReason"], "it changed after the approval: show it")
+
     def test_plan_choices(self):
         for answer in (self.claude_answer, self.codex_answer):
             shutil.rmtree(self.state, ignore_errors=True)
