@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .i18n import plural, tr
 from .changes import ChangeKind
+from .readiness import CHECK_TITLE, Readiness
 from .steps import SetupStopped, Status, Step, StepResult, is_change
 
 log = logging.getLogger("ml_setup")
@@ -28,9 +29,11 @@ EXIT_DONE, EXIT_DECLINED, EXIT_STOPPED, EXIT_PARTIAL, EXIT_INTERRUPTED = 0, 1, 2
 
 class Report:
     def __init__(self, results: list[tuple[Step, StepResult]], log_path: Path, stopped: SetupStopped | None = None,
-                 dry_run: bool = False, planned: list[str] | None = None, warnings: list[str] | None = None):
+                 dry_run: bool = False, planned: list[str] | None = None, warnings: list[str] | None = None,
+                 readiness: Readiness | None = None):
         self.results, self.log_path, self.stopped = results, log_path, stopped
         self.dry_run, self.planned, self.warnings = dry_run, planned or [], warnings or []
+        self.readiness = readiness  # what the check after the install found; None: it did not run
 
     def _count(self, *statuses: Status) -> int:
         return sum(1 for _step, result in self.results if result.status in statuses)
@@ -75,19 +78,21 @@ class Report:
 
     def hints(self) -> list[str]:
         found: list[str] = []
-        for _step, result in self.results:
+        for step, result in self.results:
             if result.hint and result.status not in (Status.DONE, Status.UNCHANGED) and result.hint not in found:
-                found.append(result.hint)
-        return found
+                # The check names the sign-ins that are left itself.
+                if step.kind != "logins" or self.readiness is None:
+                    found.append(result.hint)
+        return found + [fix for fix in (self.readiness.fixes() if self.readiness else []) if fix not in found]
 
     def text(self, main_part: bool = False) -> str:
         """The whole report; `main_part`: a short one for the part before the sign-ins, which then follow."""
-        width = max((len(step.title) for step, _result in self.results), default=0)
+        width = max([len(step.title) for step, _result in self.results] + [len(tr(CHECK_TITLE))])
         if main_part:
             passed = self._count(Status.DONE, Status.UNCHANGED)
             return (tr("\nОсновная часть готова: {passed} из {total} шагов. {changed}\nДальше — входы в аккаунты; полный итог — "
                        "после них.", passed=passed, total=len(self.results), changed=self.changed()))
-        lines = [self.verdict(), ""]
+        lines = [self.verdict(), *([self.readiness.verdict()] if self.readiness else []), ""]
         for step, result in self.results:
             summary = result.summary or (tr("не запускался") if result.status is Status.NOT_RUN else "")
             if self.dry_run and result.changes and step.kind != "mcp":  # MCP lines are marks (+name), no tense
@@ -95,13 +100,19 @@ class Report:
             if len(summary) > SUMMARY_WIDTH and result.status not in (Status.FAILED, Status.SKIPPED_AFTER_FAILURE):
                 summary = summary[:SUMMARY_WIDTH - 1].rstrip() + "…"
             lines.append(f"  {ICONS[result.status]} {step.title:<{width}}  {summary}".rstrip())
+        if self.readiness:
+            left = len(self.readiness.problems)
+            lines.append(f"  {'⚠' if left else '✔'} {tr(CHECK_TITLE):<{width}}  " + (tr("осталось: {left}", left=left) if left else tr("все работает")))
+        elif self.dry_run:
+            lines.append(f"  {ICONS[Status.NOT_RUN]} {tr(CHECK_TITLE):<{width}}  " + tr("после установки: пробный прогон проверять не может"))
         lines += ["", self.changed()]
         hints = self.hints()
         if hints:
             # A step's default hint is kept in the code's language; the ones built for this run are translated.
             lines += [tr("Сделай вручную:"), *[f"  - {tr(hint)}" for hint in hints]]
-        if self.warnings:
-            lines += [tr("Обрати внимание:"), *[f"  ! {warning}" for warning in self.warnings]]
+        warnings = list(dict.fromkeys([*self.warnings, *(self.readiness.notes if self.readiness else [])]))
+        if warnings:
+            lines += [tr("Обрати внимание:"), *[f"  ! {warning}" for warning in warnings]]
         if self.dry_run and self.planned:
             lines += [tr("Команды, которые выполнит сетап:"), *[f"  $ {command}" for command in self.planned]]
         lines.append(tr("Лог: {log_path}", log_path=self.log_path))

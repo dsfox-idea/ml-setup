@@ -4,12 +4,18 @@ from __future__ import annotations
 
 import logging
 import os
+import queue
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+import urllib.error
+import urllib.request
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -32,6 +38,25 @@ class CommandError(RuntimeError):
         self.command, self.reason = command, reason
 
 
+LONGEST_LINE = 1_000_000  # characters of one line, and of the errors kept
+
+
+@dataclass(frozen=True)
+class Trial:
+    """A program started to see whether it works: its exit code (None: still running when it was stopped)."""
+
+    code: int | None
+    error: str = ""
+    answered: bool = False
+    output: str = ""  # the last lines it printed
+
+    def reason(self, timeout: float, quote: bool = True) -> str:
+        if self.code is None:
+            return tr("не ответил за {timeout} с", timeout=int(timeout))
+        last = next((line.strip() for line in reversed(self.error.splitlines()) if line.strip()), "") if quote else ""
+        return tr("код {returncode}: {tail}", returncode=self.code, tail=last[-200:]) if last else tr("код {returncode}", returncode=self.code)
+
+
 @dataclass
 class CommandRunner:
     """Runs commands; with `dry_run` it records what it would run and runs nothing that changes the machine."""
@@ -41,6 +66,8 @@ class CommandRunner:
     heartbeat: float = 30.0
     # Programs a dry run planned to install: found from then on, as the real run finds them after installing.
     planned_tools: set[str] = field(default_factory=set)
+    _trials: set = field(default_factory=set, init=False, repr=False)
+    _trials_stopped: bool = field(default=False, init=False, repr=False)
 
     def which(self, name: str) -> str | None:
         if self.dry_run and name in self.planned_tools:
@@ -74,6 +101,97 @@ class CommandRunner:
                 raise
             output.seek(0)
             return subprocess.CompletedProcess(argv, returncode, output.read().decode(errors="replace"), "")
+
+    def trial(self, argv: list[str], text: str, *, timeout: float, env: dict[str, str] | None = None, cwd: Path | None = None,
+              until: Callable[[str], bool] | None = None) -> Trial:
+        """Starts the program with `text` as its input and stops it with its children: when it ends, when a line of its
+        output satisfies `until` (a server runs on after its answer), or past `timeout`."""
+        group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
+        with tempfile.TemporaryFile() as errors:
+            try:
+                process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
+                                           text=True, encoding="utf-8", errors="replace", **group)
+            except OSError as error:
+                raise CommandError(f"{argv[0]}: {error}", argv[0], str(error)) from error
+            self._trials.add(process)
+            if self._trials_stopped:  # Ctrl+C came while it was starting
+                kill_tree(process)
+            # Bounded, lines too: a program that prints without end is held back and does not fill the memory.
+            lines: queue.Queue[str | None] = queue.Queue(maxsize=100)
+            over = threading.Event()
+
+            def read() -> None:
+                for line in iter(lambda: process.stdout.readline(LONGEST_LINE), ""):
+                    put(line)
+                put(None)
+
+            def put(line: str | None) -> None:
+                while not over.is_set():
+                    try:
+                        return lines.put(line, timeout=0.2)
+                    except queue.Full:
+                        pass
+
+            # A thread of its own: a child that left the group may hold the pipe open after the program is stopped.
+            reader = threading.Thread(target=read, daemon=True)
+            reader.start()
+            deadline, answered, code = time.monotonic() + timeout, False, None
+            printed: deque[str] = deque(maxlen=20)
+            try:
+                try:
+                    process.stdin.write(text)
+                    process.stdin.flush()
+                    if until is None:
+                        process.stdin.close()
+                except OSError:
+                    pass  # it ended without reading: its exit code says why
+                while not answered and time.monotonic() < deadline:  # one that never stops printing has its limit too
+                    line = lines.get(timeout=max(0.01, deadline - time.monotonic()))
+                    if line is None:
+                        break
+                    printed.append(line)
+                    answered = until is not None and until(line)
+                if not answered:
+                    code = process.wait(timeout=max(0.01, deadline - time.monotonic()))
+            except (queue.Empty, subprocess.TimeoutExpired):
+                pass
+            finally:
+                over.set()
+                kill_tree(process)
+                self._trials.discard(process)
+                try:
+                    process.wait(timeout=5)
+                    process.stdin.close()
+                except (OSError, subprocess.TimeoutExpired) as error:  # killed, and the system has not let go of it yet
+                    log.info("%s: %s after the kill", argv[0], type(error).__name__)
+                reader.join(1)
+                if not reader.is_alive():
+                    process.stdout.close()
+            errors.seek(max(0, errors.seek(0, os.SEEK_END) - LONGEST_LINE))
+            return Trial(code, errors.read().decode("utf-8", errors="replace"), answered, "".join(printed))
+
+    def stop_trials(self) -> None:
+        """Ctrl+C during the checks: nothing they started stays behind, or starts after it."""
+        self._trials_stopped = True
+        for process in list(self._trials):
+            kill_tree(process)
+
+    @staticmethod
+    def post(url: str, text: str, *, timeout: float, until: Callable[[str], bool]) -> tuple[int, bool]:
+        """The HTTP status of an MCP server's answer and whether a line of it satisfies `until`; the answer is JSON or a
+        stream of events that stays open. The request names this program and nothing about the person."""
+        deadline = time.monotonic() + timeout
+        request = urllib.request.Request(url, text.encode(), {"Content-Type": "application/json", "User-Agent": "ml-setup",
+                                                              "Accept": "application/json, text/event-stream"})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                answered, left = False, 100
+                while not answered and left and time.monotonic() < deadline and (line := response.readline(LONGEST_LINE)):
+                    answered, left = until(line.decode("utf-8", errors="replace").removeprefix("data:")), left - 1
+                return response.status, answered
+        except urllib.error.HTTPError as error:
+            error.close()
+            return error.code, False
 
     def run(self, argv: list[str], *, cwd: Path | None = None, interactive: bool = False, timeout: float = INSTALL,
             secret_output: bool = False, env: dict[str, str] | None = None, ok: tuple[int, ...] = (0,)) -> str:
@@ -139,9 +257,8 @@ class CommandRunner:
                 raise
 
 
-def stop_tree(process: subprocess.Popen, shown: str) -> str:
-    """Kills the command and every process it started (its process group; the process tree on Windows); returns what
-    it printed until then."""
+def kill_tree(process: subprocess.Popen) -> None:
+    """Kills the command and every process it started (its process group; the process tree on Windows)."""
     if os.name == "nt":
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False, timeout=30)
     else:
@@ -150,6 +267,11 @@ def stop_tree(process: subprocess.Popen, shown: str) -> str:
         except (ProcessLookupError, PermissionError):
             pass
     process.kill()
+
+
+def stop_tree(process: subprocess.Popen, shown: str) -> str:
+    """Kills the command with its children; returns what it printed until then."""
+    kill_tree(process)
     try:
         output, _ = process.communicate(timeout=5)
         return output or ""

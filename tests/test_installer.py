@@ -35,7 +35,7 @@ from ml_setup.mcp import McpInstaller  # noqa: E402
 from ml_setup.oslayout import OsLayout  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
-from ml_setup.runner import CommandError, CommandRunner  # noqa: E402
+from ml_setup.runner import CommandError, CommandRunner, Trial  # noqa: E402
 from ml_setup.settings import runs_script  # noqa: E402
 from ml_setup.steps import SetupStopped, Status  # noqa: E402
 
@@ -76,12 +76,25 @@ class FakeRunner(CommandRunner):
             return mock.Mock(returncode=0, stdout=f"{has}ml-setup:folder:\n", stderr="")
         if argv[1:] == ["--version"] and Path(argv[0]).name == "node":
             return mock.Mock(returncode=0, stdout="v22.12.0\n", stderr="")
+        if argv[1:] in (["--version"], ["-c", ""]) or (argv[1:] == ["--help"] and Path(argv[0]).name == "statem" and Path(argv[0]).is_file()):
+            return mock.Mock(returncode=0, stdout="1.0.0\n", stderr="")
+        if argv[1:4] == ["plugin", "list", "--json"]:
+            path = self.home / ".claude" / "settings.json"
+            enabled = json.loads(path.read_text(encoding="utf-8")).get("enabledPlugins", {}) if path.is_file() else {}
+            return mock.Mock(returncode=0, stdout=json.dumps([{"id": name, "enabled": on} for name, on in enabled.items()]), stderr="")
         if argv[1:4] == ["plugin", "marketplace", "list"]:
             return mock.Mock(returncode=0, stdout="\n".join(self.marketplaces), stderr="")
         if argv[1:4] == ["mcp", "list", "--json"]:
             data = [{"name": name, "transport": {"url": value}} for name, value in self.codex_servers.items()]
             return mock.Mock(returncode=0, stdout=json.dumps(data), stderr="")
         return None
+
+    def trial(self, argv, text, **_options):
+        """Hooks and MCP servers work: tests/test_readiness.py starts real ones."""
+        return Trial(0, answered=True)
+
+    def post(self, url, text, **_options):
+        return 200, True
 
     def run(self, argv, **kwargs) -> str:
         self.commands.append(list(argv))
@@ -378,7 +391,7 @@ class CodexHookCommandTest(InstallerBase):
             for entry in self.entries(home):
                 with self.subTest(command=entry.command):
                     self.assertTrue(entry.command.startswith(start))
-                    script = Installer._script_paths([entry])[0]
+                    script = Installer.script_paths([entry])[0]
                     self.assertTrue(script.startswith(f"{home}/.codex/hooks/"))
                     self.assertTrue(runs_script({"command": entry.command}, [script], Path(home)))
 
@@ -414,7 +427,7 @@ class CodexHookCommandTest(InstallerBase):
         for name in ("ann", "Ann Lee"):
             entry = self.entries((self.home / name).as_posix())[0]
             venv.create(self.layout.venv)
-            script = Path(Installer._script_paths([entry])[0])
+            script = Path(Installer.script_paths([entry])[0])
             script.parent.mkdir(parents=True)
             script.write_text("import sys; print(sys.stdin.read().strip(), sys.flags.utf8_mode)", encoding="utf-8")
             for shell in shells:

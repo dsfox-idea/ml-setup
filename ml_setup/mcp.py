@@ -6,8 +6,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .i18n import tr
@@ -21,6 +22,7 @@ from .steps import describe
 log = logging.getLogger("ml_setup")
 REPOSITORY = Path(__file__).resolve().parent.parent
 CATALOG = REPOSITORY / "mcp" / "catalog.json"
+VARIABLE = re.compile(r"\$\{([A-Za-z_]\w*)(?::-([^}]*))?\}")
 
 
 @dataclass(frozen=True)
@@ -28,6 +30,15 @@ class McpServer:
     name: str
     url: str | None = None
     command: tuple[str, ...] = ()
+    env: dict[str, str] = field(default_factory=dict, repr=False, compare=False)  # of a registered server; may hold a secret
+    enabled: bool = field(default=True, compare=False)
+
+    def expanded(self) -> "McpServer":
+        """With ${VAR} and ${VAR:-default} filled in, as Claude Code does before it starts a server."""
+        def fill(text: str) -> str:
+            return VARIABLE.sub(lambda found: os.environ.get(found[1], found[0] if found[2] is None else found[2]), str(text))
+        return replace(self, url=fill(self.url) if self.url else None, command=tuple(map(fill, self.command)),
+                       env={name: fill(value) for name, value in self.env.items()})
 
     def signature(self) -> str:
         return self.url or " ".join(self.command)
@@ -75,8 +86,18 @@ class McpInstaller:
         return self.environment.tools.get(self.agent, self.agent)
 
     def existing(self) -> dict[str, str] | None:
-        """Server name -> signature (URL or command line), read without env or header values; None when the list
-        could not be read."""
+        """Server name -> signature (URL or command line); None when the list could not be read."""
+        registered = self.registered()
+        return None if registered is None else {name: server.signature() for name, server in registered.items()}
+
+    @staticmethod
+    def _server(name: str, data: dict, enabled: bool = True) -> McpServer:
+        env = data.get("env")
+        return McpServer(name, data.get("url") or None, tuple(filter(None, [data.get("command"), *(data.get("args") or [])])),
+                         env if isinstance(env, dict) else {}, enabled)
+
+    def registered(self) -> dict[str, McpServer] | None:
+        """The servers as the agent has them; None when the list could not be read."""
         if self.agent == "claude":
             path = self.environment.layout.home / ".claude.json"
             try:
@@ -85,8 +106,7 @@ class McpInstaller:
                 return {}
             except (OSError, ValueError):
                 return None
-            return {name: value.get("url") or " ".join([value.get("command", ""), *value.get("args", [])]).strip()
-                    for name, value in servers.items() if isinstance(value, dict)}
+            return {name: self._server(name, value) for name, value in servers.items() if isinstance(value, dict)}
         result = self.runner.probe([self._cli(), "mcp", "list", "--json"])
         if result is None or result.returncode != 0:
             return None
@@ -97,10 +117,9 @@ class McpInstaller:
         names = {}
         for item in data if isinstance(data, list) else []:
             if isinstance(item, dict) and isinstance(item.get("name"), str):
-                transport = item.get("transport") or {}
-                url = transport.get("url") if isinstance(transport, dict) else None
-                command = " ".join([transport.get("command", ""), *transport.get("args", [])]).strip() if isinstance(transport, dict) else ""
-                names[item["name"]] = url or command
+                transport = item.get("transport")
+                names[item["name"]] = self._server(item["name"], transport if isinstance(transport, dict) else {},
+                                                  item.get("enabled") is not False)
         return names
 
     def apply(self, desired: list[McpServer], keep: set[str] = frozenset()) -> None:

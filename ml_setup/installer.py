@@ -162,7 +162,7 @@ class Installer:
         changes = [self._short(change) for change in changes]
         return StepResult.from_changes(changes, unchanged, summary or compact(changes))
 
-    def _logged_in(self, tool: str) -> bool:
+    def logged_in(self, tool: str) -> bool:
         return self.environment.gh_logged_in if tool == "gh" else getattr(self.environment, tool).logged_in
 
     # ---- install -------------------------------------------------------------------------------------------------
@@ -190,7 +190,7 @@ class Installer:
                           hint=tr("запусти setup снова: команды слоя повторяются при каждой установке"))]
               if stack.commands(profile.agents) else []),
             self._step("logins", lambda: self._step_logins(profile), optional=True, kind="logins",
-                       hint=tr("войди позже: ") + ", ".join(LOGIN_HINTS[tool] for tool in self._pending_logins(profile))),
+                       hint=tr("войди позже: ") + ", ".join(LOGIN_HINTS[tool] for tool in self.pending_logins(profile))),
             self._step("github_mcp", lambda: self._step_github_mcp(profile), kind="mcp"),
         ]
         return steps
@@ -215,7 +215,7 @@ class Installer:
         except SetupStopped as stop:
             stop.results += [(step, StepResult(Status.NOT_RUN)) for step in late]
             raise
-        if between is not None and "logins" not in profile.skipped_steps and self._pending_logins(profile):
+        if between is not None and "logins" not in profile.skipped_steps and self.pending_logins(profile):
             between(results)
         try:
             results = results + runner.run_all(late)
@@ -447,14 +447,14 @@ class Installer:
             raise CommandError(tr("не удались: {failures}", failures=", ".join(failures)))
         return StepResult(Status.DONE, ", ".join(done))
 
-    def _pending_logins(self, profile: Profile) -> list[str]:
-        pending = [agent for agent in profile.agents if not self._logged_in(agent)]
-        if profile.github_mcp and self.environment.has("gh") and not self._logged_in("gh"):
+    def pending_logins(self, profile: Profile) -> list[str]:
+        pending = [agent for agent in profile.agents if not self.logged_in(agent)]
+        if profile.github_mcp and self.environment.has("gh") and not self.logged_in("gh"):
             pending.append("gh")
         return pending
 
     def _step_logins(self, profile: Profile) -> StepResult:
-        pending = self._pending_logins(profile)
+        pending = self.pending_logins(profile)
         if not pending:
             return StepResult(Status.UNCHANGED, tr("все входы уже выполнены"))
         # Every sign-in is offered in turn; one that fails does not cancel the others. The failures then fail the
@@ -471,7 +471,7 @@ class Installer:
                 self.prompter.show(tr("\n{title}: вход пропущен.", title=title))
             except ToolchainError as error:
                 failures.append(f"{tool}: {error}")
-            done = self._logged_in(tool)
+            done = self.logged_in(tool)
             outcomes.append(f"{tool} {'✔' if done else '↷'}")
             if not done:
                 later.append(LOGIN_HINTS[tool])
@@ -672,7 +672,7 @@ class Installer:
                 and mode in (hook.modes or (("classic",) if layer.name == "core" else MODES))]
 
     @staticmethod
-    def _script_paths(entries: list[HookEntry]) -> list[str]:
+    def script_paths(entries: list[HookEntry]) -> list[str]:
         """The script each hook runs: a hook installed by hand with another Python runs the same script."""
         return [entry.command.rsplit('"', 2)[-2] for entry in entries]
 
@@ -685,7 +685,7 @@ class Installer:
         kept_commands = {(entry.event, entry.command) for entry in settled}  # `remove` goes by the command
         table.remove([entry for entry in before if (entry.event, entry.command) not in kept_commands])
         replaced = self.ledger.replaced_hooks.setdefault(agent, [])
-        scripts = self._script_paths(entries) + list(kept) + [f"/{name}" for name in superseded]
+        scripts = self.script_paths(entries) + list(kept) + [f"/{name}" for name in superseded]
         # A hook of the person's that no layer replaces any more (its layer was turned off) comes back.
         still = [item for item in replaced if runs_script(item["hook"], scripts, self.layout.home)]
         table.restore([item for item in replaced if item not in still])
@@ -708,7 +708,7 @@ class Installer:
         # them back.
         classic = self._hook_entries(dataclasses.replace(profile, mode="classic"), stack, "claude") if native else []
         self._replace_hooks(HookTable(document), "claude", self.ledger.claude_hooks, entries, stack.superseded(),
-                            self._script_paths(classic))
+                            self.script_paths(classic))
         desired = stack.settings("claude")
         if native:
             extra = json.loads((NATIVE / "settings.json").read_text(encoding="utf-8"))
@@ -997,7 +997,7 @@ class Installer:
                 continue
             for entry in missing:
                 found.append(tr("хук удален или изменен вручную: {event} {script} в {path}", event=entry.event,
-                                 script=self._script_paths([entry])[0], path=path))
+                                 script=self.script_paths([entry])[0], path=path))
             for key in changed:
                 found.append(tr("настройка изменена вручную: {key} в {path}", key=key, path=path))
         return found
