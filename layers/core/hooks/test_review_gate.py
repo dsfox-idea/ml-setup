@@ -931,8 +931,8 @@ class LostWorkTest(HermeticTest):
         self.git("commit", "-qm", "1", cwd=repo)
         return repo
 
-    def refused(self, command: str) -> str:
-        payload = {"tool_name": "Bash", "cwd": str(self.repo), "tool_input": {"command": command}}
+    def refused(self, command: str, tool: str = "Bash") -> str:
+        payload = {"tool_name": tool, "cwd": str(self.repo), "tool_input": {"command": command}}
         answer = review_gate.decide(payload, review_gate.ProtectedBranches(review_gate.HookConfig({}), Topics()))
         return answer["hookSpecificOutput"]["permissionDecisionReason"] if answer else ""
 
@@ -1125,10 +1125,13 @@ class LostWorkTest(HermeticTest):
         self.git("worktree", "add", "-q", "--detach", str(self.root / "copy"))
         (self.repo / "folder").mkdir()
         self.make("other")
-        for path in (".git", str(self.repo), f"{self.repo}/", f"file://{self.repo.as_posix()}", "../repo", "../copy", str(self.repo / ".git")):
-            for command in (f"push {path} :topic", f"push {path} --delete topic"):
-                with self.subTest(command=command):
-                    self.assertIn("PUB-2", self.refused(f"git {command}"))
+        repo = self.repo.as_posix()  # Bash takes a bare backslash for an escape; PowerShell gives git the path as Windows writes it
+        for tool, paths in (("Bash", (".git", repo, f"{repo}/", f"file://{repo}", "../repo", "../copy", f"{repo}/.git")),
+                            ("PowerShell", (str(self.repo), f"{self.repo}{os.sep}", str(self.repo / ".git"), os.path.join("..", "copy")))):
+            for path in paths:
+                for command in (f"push {path} :topic", f"push {path} --delete topic"):
+                    with self.subTest(tool=tool, command=command):
+                        self.assertIn("PUB-2", self.refused(f"git {command}", tool))
         self.assertIn("PUB-2", self.refused("cd folder && git push ../repo :topic"), "git reads the path from the top level")
         for path in ("origin", "../other", "folder", "https://localhost:1/o/r.git", '"$REMOTE"'):
             self.assertEqual(self.refused(f"git push {path} :topic"), "", path)

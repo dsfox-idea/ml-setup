@@ -229,6 +229,7 @@ class LinuxTest(HermeticTest):
         with self.assertNoLogs("ml_setup", "WARNING"):
             self.toolchain("apt-get", "bash", "curl").ensure_node()
 
+    @unittest.skipIf(os.name == "nt", "the folder of the system's programs is a path of Linux")
     def test_an_old_node_of_the_system_is_upgraded_there_or_the_report_says_how(self):
         old = subprocess.CompletedProcess([], 0, "v18.1.0\n", "")
         for tools, broken, said in (({"sudo"}, ("nodesource",), "403"), (set(), (), "setup_22.x | bash - && apt-get install -y nodejs")):
@@ -314,6 +315,7 @@ class OfficialNodeTest(HermeticTest):
             self.node().install(self.journal())
         self.assertFalse(os.path.lexists(self.test_home / ".local" / "bin" / "node"))
 
+    @unittest.skipIf(os.name == "nt", "Windows writes the target of a link in another way")
     def test_a_node_put_in_place_of_the_link_is_the_persons(self):
         node, bin_dir = self.node(), self.test_home / ".local" / "bin"
         node.install(self.journal())
@@ -344,6 +346,7 @@ class DryRunFallbackTest(HermeticTest):
         self.assertIn("npm registry", runner.planned[-1])
 
 
+@unittest.skipIf(os.name == "nt", "the paths and PATH of macOS")
 class MacGitTest(HermeticTest):
     def tools(self, git: str, selected: int, system: str = "darwin") -> dict[str, str]:
         runner = Programs(set())
