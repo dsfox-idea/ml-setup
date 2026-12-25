@@ -253,5 +253,9 @@ class TaskRun:
         reason = self._read(self.EXCEPTION).get("reason")
         return reason if isinstance(reason, str) and reason.strip() else None
 
+    def awaits_approval(self) -> bool:
+        """Whether there is a plan the person has not approved yet."""
+        return self.digest("plan") is not None and not self.ready_to_edit()
+
     def ready_to_edit(self) -> bool:
         return bool(self.exception()) or (self.approved("spec") and self.approved("plan"))

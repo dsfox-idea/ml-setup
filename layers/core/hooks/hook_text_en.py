@@ -2,8 +2,8 @@
 
 ENGLISH = {
     # task_gate, task_run and the task commands of review_evidence
-    'Правка {path} остановлена: в запуске {run} не утвержден план (или spec.md или plan.md изменен после утверждения). Покажи полный план и запроси утверждение по правилу 41 с путем runs/{id}/plan.md. Правка без смены поведения: python3 ~/.claude/hooks/review_evidence.py no-spec "<почему>" --repo {root}':
-        'Editing {path} stopped: in the run {run} the plan is not approved (or spec.md or plan.md changed after the approval). Show the full plan and request approval under rule 41 with the path runs/{id}/plan.md. A change that keeps behaviour: python3 ~/.claude/hooks/review_evidence.py no-spec "<why>" --repo {root}',
+    'Правка {path} остановлена: в запуске {run} не утвержден план (или spec.md или plan.md изменен после утверждения). Покажи полный план и запроси утверждение по правилу 41 с путем runs/{id}/plan.md. Если человек уже ответил, а утверждение не записано, попроси его написать «утверждаю план». Правка без смены поведения: python3 ~/.claude/hooks/review_evidence.py no-spec "<почему>" --repo {root}':
+        'Editing {path} stopped: in the run {run} the plan is not approved (or spec.md or plan.md changed after the approval). Show the full plan and request approval under rule 41 with the path runs/{id}/plan.md. If the person has already answered and the approval is not recorded, ask them to write "approve plan". A change that keeps behaviour: python3 ~/.claude/hooks/review_evidence.py no-spec "<why>" --repo {root}',
     'Правка {path} остановлена: у задачи нет запуска StateM с утвержденным планом (правило 41). Начни запуск: cd {root} && statem start ~/.claude/statem/dev-task.yaml --run-id <задача>, запиши в его каталог spec.md и plan.md и запроси утверждение обоих по правилу 41. Правка без смены поведения (запуск начнется сам): python3 ~/.claude/hooks/review_evidence.py no-spec "<почему>" --repo {root}':
         'Editing {path} stopped: the task has no StateM run with an approved plan (rule 41). Start a run: cd {root} && statem start ~/.claude/statem/dev-task.yaml --run-id <task>, write spec.md and plan.md in its folder and request approval of both under rule 41. A change that keeps behaviour (the run starts by itself): python3 ~/.claude/hooks/review_evidence.py no-spec "<why>" --repo {root}',
     "План": "Plan",
@@ -12,12 +12,24 @@ ENGLISH = {
     "Утверждаю": "Approve",
     "Утвердить": "Approve",
     "утверждаю план": "approve plan",
+    "да": "yes",
+    "утвер": "approv",
     'план и ТЗ утверждены человеком':
         'the plan and the spec approved by the person',
     'утверждение плана не записано: нет активного запуска StateM (statem start ~/.claude/statem/dev-task.yaml --run-id <задача>)':
         'the approval of the plan was not recorded: there is no active StateM run (statem start ~/.claude/statem/dev-task.yaml --run-id <task>)',
     'утверждение не записано: в запуске {run} нет {missing} или файл пуст':
         'the approval was not recorded: the run {run} has no {missing} or the file is empty',
+    "утверждение не записано: {why}. Чтобы утвердить план задачи {run}, напиши «утверждаю план»":
+        'the approval was not recorded: {why}. To approve the plan of the task {run}, write "approve plan"',
+    "последняя строка сообщения не вопрос «Утвердить? (y/yes) / Отклонить (n/no)»":
+        'the last line of the message is not the question "Approve? (y/yes) / Reject (n/no)"',
+    "перед вопросом нет пути runs/{run}/plan.md": "there is no path runs/{run}/plan.md before the question",
+    "перед вопросом указан план другой задачи: {path}": "the path before the question is the plan of another task: {path}",
+    "в сообщении с вопросом нет текста плана": "the message with the question has no text of the plan",
+    "после вопроса активной стала другая задача": "another task became the active one after the question",
+    "перед ответом не было вопроса об утверждении плана": "no question about approving the plan came before the answer",
+    "Гейт правок сообщил человеку: {said}": "The edit gate told the person: {said}",
     '{name} не утвержден человеком или изменен после утверждения: {path}':
         '{name} is not approved by the person or changed after the approval: {path}',
     '\n\nАгент начал правки без утвержденных ТЗ и плана, заявив, что изменение не меняет поведение: {reason}. Проверь это утверждение: изменение поведения без ТЗ — находка.':

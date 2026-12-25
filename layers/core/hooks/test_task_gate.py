@@ -157,6 +157,115 @@ class TaskGateTest(HermeticTest):
         self.reply("y")
         self.assertFalse(run.ready_to_edit())
 
+    def asked(self, message: str, answer: str, run: TaskRun) -> str:
+        """What the person is told after `answer` to a message of Codex; "" when the hook keeps silent."""
+        self.decide({"hook_event_name": "Stop", "session_id": "chat", "turn_id": "first", "last_assistant_message": message})
+        told = (self.reply(answer) or {}).get("systemMessage", "")
+        self.assertFalse(told and not run.ready_to_edit() and "утверждаю план" not in told, f"no way out: {told}")
+        return told
+
+    QUESTION = "Утвердить? (y/yes) / Отклонить (n/no)"
+
+    def test_the_agreed_answers_approve_the_shown_plan(self):
+        for answer in ("y", "yes", "да", "Да.", "утвердить", "Утверждаю!", "approve", " YES "):
+            with self.subTest(answer=answer):
+                shutil.rmtree(self.state, ignore_errors=True)
+                run = self.start_run()
+                self.assertIn("утверждены", self.asked(f"1. Tests.\nruns/task/plan.md\n{self.QUESTION}", answer, run))
+                self.assertIsNone(self.patch())
+
+    def test_the_question_and_the_path_are_known_in_any_dress(self):
+        def named(path: str, question: str = self.QUESTION, between: str = "") -> str:
+            return f"# План\n1. Tests.\n\n{path}\n{between}\n{question}"
+        project = self.state.name  # the folder of the project's runs
+        for message in (*(named("runs/task/plan.md", question) for question in (
+                            f"**{self.QUESTION}**", f"`{self.QUESTION}`", f"> {self.QUESTION}.", self.QUESTION.upper(), "**Approve? (y/yes) / Reject (n/no)**")),
+                        *(named(path) for path in (
+                            "`runs/task/plan.md`", str(self.state / "runs/task/plan.md"), f"~/.local/state/statem/{project}/runs/task/plan.md",
+                            f"[план](file:{self.state}/runs/task/plan.md)", f"План: [runs/task/plan.md]({self.state}/runs/task/plan.md).",
+                            "$STATEM_STATE_DIR/runs/task/plan.md", f"C:\\Users\\Me Too\\{project}\\runs\\task\\plan.md")),
+                        named("runs/task/plan.md", between="Код пока не меняла.\n"), f"```\n{named('runs/task/plan.md')}\n```"):
+            with self.subTest(message=message):
+                shutil.rmtree(self.state, ignore_errors=True)
+                run = self.start_run()
+                self.assertIn("утверждены", self.asked(message, "y", run))
+
+    def test_an_answer_that_is_not_recorded_says_why(self):
+        run = self.start_run()
+        for message, why in ((f"1. Tests.\n{self.QUESTION}", "нет пути runs/task/plan.md"),
+                             (f"1. Tests.\nruns/<id>/plan.md\n{self.QUESTION}", "нет пути runs/task/plan.md"),
+                             (f"runs/task/plan.md\n{self.QUESTION}", "нет текста плана"),
+                             (f"1. Tests.\nruns/other/plan.md\n{self.QUESTION}", "runs/other/plan.md"),
+                             (f"1. Tests.\n~/.local/state/statem/elsewhere/runs/task/plan.md\n{self.QUESTION}", "elsewhere/runs/task/plan.md"),
+                             ("1. Tests.\nruns/task/plan.md\nЖду утверждения плана.", "последняя строка"),
+                             (f"1. Tests.\nruns/task/plan.md\n{self.QUESTION}\nКод пока не меняла.", "последняя строка"),
+                             ("План с `y/yes` пока не утверждён. Ничего не меняла.", "последняя строка"),
+                             ("1. Tests.\nruns/task/plan.md\nApprove the plan?", "последняя строка")):
+            for answer in ("y", "да", "Утвердить"):
+                with self.subTest(message=message, answer=answer):
+                    self.assertIn(why, self.asked(message, answer, run))
+                    self.assertFalse(run.ready_to_edit())
+            for answer in ("n", "нет", "да, но поменяй пункт 3", "покажи diff"):
+                self.assertEqual(self.asked(message, answer, run), "", answer)
+        self.assertIn("утверждены", self.reply("утверждаю план")["systemMessage"], "the way out it names works")
+
+    def test_an_answer_after_the_task_changed_says_so(self):
+        run = self.start_run()
+        self.show_plan()
+        other = self.state / "runs" / "other"
+        shutil.copytree(run.directory, other)
+        (self.state / "active_run").write_text("other")
+        told = self.reply("да")["systemMessage"]
+        self.assertIn("другая задача", told)
+        self.assertIn("other", told, "the explicit phrase approves the task it names")
+        self.assertFalse(run.ready_to_edit() or TaskRun(other).ready_to_edit())
+        shutil.rmtree(self.state)
+        self.show_plan()
+        self.assertIn("нет активного запуска", self.reply("да")["systemMessage"])
+
+    def test_an_approving_word_without_a_question_is_explained_in_both_harnesses(self):
+        self.assertIsNone(self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "Утвердить"}), "no task: about something else")
+        run = self.start_run(plan=None)
+        self.assertIsNone(self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "Утвердить"}), "no plan yet")
+        run.path("plan").write_text("steps\n")
+        for codex in ({}, {"session_id": "chat", "turn_id": "second"}):
+            for prompt in ("Утвердить", "утверждаю", "Approve."):
+                answer = self.decide({"hook_event_name": "UserPromptSubmit", "prompt": prompt, **codex})
+                self.assertIn("«утверждаю план»", answer["systemMessage"], prompt)
+                self.assertFalse(run.ready_to_edit())
+            for prompt in ("y", "да", "Отклонить", "Утвердить список файлов"):
+                self.assertIsNone(self.decide({"hook_event_name": "UserPromptSubmit", "prompt": prompt, **codex}), prompt)
+        self.assertIsNone(self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "Утвердить", "agent_id": "child"}))
+        self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "утверждаю план"})
+        self.assertTrue(run.ready_to_edit())
+        self.assertIsNone(self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "Утвердить"}), "it is approved already")
+
+    def test_a_short_answer_to_an_ordinary_question_stays_unnoticed(self):
+        run = self.start_run()
+        self.assertEqual(self.asked("Готово.\nЗапустить тесты?", "y", run), "")
+        self.assertEqual(self.asked("План утвердили вчера.\nСписок файлов ниже.\na.py\nb.py\nПродолжить?", "да", run), "", "far above the question")
+        self.decide({"hook_event_name": "UserPromptSubmit", "prompt": "утверждаю план"})
+        self.assertEqual(self.asked("План утвержден.\nНачинаю?", "да", run), "")
+        shutil.rmtree(self.state)
+        self.assertEqual(self.asked("Утвердить этот текст письма?", "да", run), "", "no task")
+
+    def test_the_agent_learns_what_the_person_is_told(self):
+        """Codex drops an answer with a field it does not know: only these two."""
+        run = self.start_run()
+        self.show_plan(body="1. Add tests.")
+        refused, _ = self.reply("y"), self.show_plan()
+        for event, answer in (("UserPromptSubmit", refused), ("UserPromptSubmit", self.reply("y")),
+                              ("PostToolUse", self.claude_answer("План", "Утвердить")), ("PostToolUse", self.codex_answer("План", "Утвердить"))):
+            self.assertEqual(set(answer), {"systemMessage", "hookSpecificOutput"})
+            self.assertEqual(set(answer["hookSpecificOutput"]), {"hookEventName", "additionalContext"})
+            self.assertEqual(answer["hookSpecificOutput"]["hookEventName"], event)
+            self.assertIn(answer["systemMessage"], answer["hookSpecificOutput"]["additionalContext"])
+        self.assertTrue(run.ready_to_edit())
+
+    def test_a_refused_edit_names_the_phrase_that_works(self):
+        self.start_run()
+        self.assertIn("«утверждаю план»", self.edit()["hookSpecificOutput"]["permissionDecisionReason"])
+
     def test_plan_choices(self):
         for answer in (self.claude_answer, self.codex_answer):
             shutil.rmtree(self.state, ignore_errors=True)
