@@ -147,6 +147,9 @@ class NodeFromOfficial:
                 journal.save()
                 link.symlink_to(self.folder / "bin" / link.name)
 
+    def owns(self, node: str) -> bool:
+        return Path(os.path.realpath(node)).is_relative_to(Path(os.path.realpath(self.folder)))
+
     def replaced(self, path: Path) -> bool:
         """The person put something of their own in place of a link: uninstall leaves it."""
         return (path.parent == self.layout.bin_dir and path.name in self.PROGRAMS and os.path.lexists(path)
@@ -180,7 +183,7 @@ class Toolchain:
         if self.layout.is_windows:
             program_files = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
             return node.is_relative_to(program_files / "nodejs")
-        if node.is_relative_to(Path(os.path.realpath(self.node_official.folder))):
+        if self.node_official.owns(str(node)):
             return True
         installed = self.runner.probe(["dpkg", "-s", "nodejs"])
         return node == Path("/usr/bin/node") and bool(installed and installed.returncode == 0)
@@ -207,7 +210,13 @@ class Toolchain:
         elif self.layout.is_windows:
             self._winget(WINGET_IDS["node"], upgrade=version is not None)
         else:
-            self._linux_node(version is not None)
+            try:
+                self._linux_node(version is not None)
+            except (CommandError, ToolchainError) as error:
+                if version is None:
+                    raise
+                return tr("Node.js {major}.{minor} старше {shown}, а обновить его не удалось, MCP-серверы через npx не запустятся: {error}",
+                          major=version[0], minor=version[1], shown=shown, error=getattr(error, "reason", "") or error)
         self.refresh_path()
         self.environment.refresh(self.runner)
         version = self.node_version()
@@ -221,10 +230,12 @@ class Toolchain:
     def _linux_node(self, upgrade: bool) -> None:
         """NodeSource on Debian and Ubuntu, the distribution's package on Alpine, elsewhere (and where those need an
         administrator nobody has) the official build in the person's folder."""
-        own = upgrade and self.node_official.folder.exists()
+        own = upgrade and self.node_official.owns(self.environment.tools["node"])
         if self.packages.manager == "apk":
             self.packages.install("node")
             return
+        if upgrade and not own and not self.packages.allowed:
+            raise self.packages.refusal(f"{NODESOURCE}bash - && apt-get install -y nodejs".removeprefix("set -o pipefail; "))
         if self.packages.manager == "apt-get" and self.packages.allowed and not own:
             try:
                 self._ensure_downloader()
@@ -233,6 +244,8 @@ class Toolchain:
                 self.runner.run(self.packages.as_root(["apt-get", "install", "-y", "nodejs"]), interactive=True)
                 return
             except (CommandError, ToolchainError) as error:
+                if upgrade:  # the system's Node is before the person's folder on PATH: a build there would change nothing
+                    raise
                 log.warning("Node.js from NodeSource failed, taking the official build: %s", error)
         if self.runner.dry_run:
             self.runner.planned.append(f"download Node.js from {self.node_official.RELEASE}")

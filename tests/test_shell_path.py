@@ -22,7 +22,7 @@ from test_support import HermeticTest  # noqa: E402
 PROGRAMS = ["ml-one", "ml-two"]
 CASES = [(shell, system, profile) for shell, system, profile in (
     ("/bin/zsh", "darwin", ".zshrc"), ("/bin/zsh", "linux", ".zshrc"), ("/bin/bash", "darwin", ".bash_profile"),
-    ("/bin/bash", "linux", ".bashrc"), ("/bin/sh", "linux", ".profile")) if Path(shell).is_file()]
+    ("/bin/sh", "linux", ".profile")) if Path(shell).is_file()]
 
 
 @unittest.skipIf(os.name == "nt", "a shell profile is a matter of macOS and Linux")
@@ -73,6 +73,57 @@ class ShellPathTest(HermeticTest):
                     self.assertEqual(profile.read_bytes() if profile.exists() else None, before)
                     self.assertEqual(self.ledger.shell_profiles, {})
 
+    def test_a_linux_bash_finds_them_with_and_without_a_login(self):
+        sourcing = ".bashrc is read: . ~/.bashrc"
+        for login, changes in ((None, 2), ("# mine\n", 2), (f"# {sourcing}\n. ~/.bashrc\n", 1)):
+            for dry_run in (True, False):
+                with self.subTest(login=login, dry_run=dry_run):
+                    self.use("/bin/bash", "linux")
+                    for name in (".bashrc", ".bash_profile"):
+                        (self.test_home / name).unlink(missing_ok=True)
+                    if login:
+                        (self.test_home / ".bash_profile").write_text(login)
+                    step = self.run_step(dry_run)
+                    self.assertEqual((len(step.changes), step.warnings), (changes, []))
+                    if not dry_run:
+                        self.assertEqual(self.run_step().changes, [])
+                        self.remove()
+                        self.assertFalse((self.test_home / ".bashrc").exists())
+                        left = self.test_home / ".bash_profile"
+                        self.assertEqual(left.read_text() if left.exists() else None, login)
+
+    def test_a_program_of_the_persons_that_one_start_finds_needs_no_warning(self):
+        self.use("/bin/bash", "linux")
+        folder = self.test_home / "volta"
+        folder.mkdir()
+        (self.folder / "ml-one").rename(folder / "ml-one")
+        environment = Environment(OsLayout(self.test_home, "linux"), tools={"ml-one": str(folder / "ml-one")})
+        for name in (".bash_profile", ".bashrc"):
+            with self.subTest(profile=name):
+                for other in (".bash_profile", ".bashrc"):
+                    (self.test_home / other).write_text('PATH="$HOME/volta:$PATH"\n' if other == name else "")
+                step = ShellPath(environment, CommandRunner(), self.ledger, Journal(self.ledger, self.config, False))
+                step.apply(["ml-one"])
+                self.assertEqual((step.changes, step.warnings), ([], []))
+
+    def test_the_lines_of_another_machine_stay_in_a_shared_profile(self):
+        profile = self.test_home / ".profile"
+        shared = f"{START}\ncase of the other machine\n{shell_path.END}\n".replace("case of", ": of")
+        profile.write_text(shared)
+        self.assertEqual(self.run_step().warnings, [])
+        self.assertIn(": of the other machine", profile.read_text())
+        self.remove()
+        self.assertEqual(profile.read_text(), shared)
+
+    def test_the_command_of_the_setup_itself_is_found_too(self):
+        wrapper = self.test_home / ".local" / "bin" / "statem"
+        wrapper.parent.mkdir(parents=True)
+        wrapper.write_text("#!/bin/sh\n")
+        wrapper.chmod(0o755)
+        step = ShellPath(Environment(OsLayout(self.test_home, "linux")), CommandRunner(), self.ledger, Journal(self.ledger, self.config, False))
+        step.apply(["statem"])
+        self.assertEqual((len(step.changes), step.warnings), (1, []))
+
     def test_the_folder_goes_to_the_end_of_path(self):
         self.run_step()
         found = subprocess.run(["/bin/sh", "-c", f'. "{self.test_home}/.profile"; echo "$PATH"'], env={"PATH": "/usr/bin:/bin"},
@@ -100,6 +151,13 @@ class ShellPathTest(HermeticTest):
         self.assertEqual(len(self.run_step().changes), 1)
         self.remove()
         self.assertFalse((self.test_home / ".profile").exists())
+
+    def test_a_run_killed_after_the_write_still_leaves_a_deleted_block_deleted(self):
+        self.run_step()
+        next(iter(self.ledger.shell_profiles.values()))["written"] = False
+        self.run_step()
+        (self.test_home / ".profile").write_text("")
+        self.assertEqual(self.run_step().changes, [])
 
     def test_text_added_after_the_block_stays_on_its_own_line(self):
         profile = self.test_home / ".profile"

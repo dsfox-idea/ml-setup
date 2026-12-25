@@ -294,6 +294,8 @@ ENGLISH = {
     "нет сборки Node.js для {machine}": "there is no Node.js build for {machine}",
     "контрольная сумма Node.js не совпала с опубликованной; Node.js не установлен":
         "the checksum of Node.js does not match the published one; Node.js is not installed",
+    "Node.js {major}.{minor} старше {shown}, а обновить его не удалось, MCP-серверы через npx не запустятся: {error}":
+        "Node.js {major}.{minor} is older than {shown} and could not be upgraded, MCP servers through npx will not start: {error}",
     "Node.js не установлен: {error}": "Node.js is not installed: {error}",
     "Песочница для команд агентов не работает, не поставлены {tools}: {error}":
         "The agents' command sandbox does not work, {tools} not installed: {error}",

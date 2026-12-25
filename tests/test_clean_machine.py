@@ -208,6 +208,10 @@ class LinuxTest(HermeticTest):
     def test_without_root_and_sudo_the_error_names_the_command(self):
         with self.assertRaisesRegex(ToolchainError, "Попроси администратора выполнить: dnf install -y git "):
             self.toolchain("dnf").ensure("git")
+        with self.assertRaisesRegex(ToolchainError, "apt-get update && apt-get install -y git "):
+            self.toolchain("apt-get").ensure("git")
+        with mock.patch.object(Path, "exists", return_value=False), self.assertRaisesRegex(ToolchainError, "gh-cli.repo && dnf install -y gh "):
+            self.toolchain("dnf").packages.install("gh")
         self.assertEqual(self.runner.commands, [])
 
     def test_an_unknown_distribution_says_what_it_looked_for(self):
@@ -224,6 +228,16 @@ class LinuxTest(HermeticTest):
                 self.assertEqual(len(self.runner.commands), commands, self.runner.commands)
         with self.assertNoLogs("ml_setup", "WARNING"):
             self.toolchain("apt-get", "bash", "curl").ensure_node()
+
+    def test_an_old_node_of_the_system_is_upgraded_there_or_the_report_says_how(self):
+        old = subprocess.CompletedProcess([], 0, "v18.1.0\n", "")
+        for tools, broken, said in (({"sudo"}, ("nodesource",), "403"), (set(), (), "setup_22.x | bash - && apt-get install -y nodejs")):
+            with self.subTest(tools=tools):
+                toolchain = self.toolchain("apt-get", "bash", "curl", "node", *tools, broken=broken)
+                self.runner.probe = lambda argv, **_options: old
+                toolchain.node_official.folder.mkdir(parents=True, exist_ok=True)  # left by an earlier run
+                toolchain.node_official.install = lambda journal: self.fail("a second Node behind the first changes nothing")
+                self.assertIn(said, toolchain.ensure_node())
 
     def test_nodesource_runs_without_sudo_for_root(self):
         self.toolchain("apt-get", "bash", "curl", root=True).ensure_node()

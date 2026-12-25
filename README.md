@@ -79,11 +79,11 @@ The wizard:
    default; an unticked one is skipped on this and later runs until you tick it again.
 7. Shows the summary and applies it after your confirmation, step by step, with a line before each step.
 
-When a new terminal would not find a program the setup uses, the wizard adds its folder to the end of PATH in your
-shell profile (`.zshrc`, `.bashrc`, `.bash_profile`, `.profile`, or a file of its own for fish), between `ml-setup`
-marks. To see what a new
-terminal finds, the wizard starts your shell once, as opening a terminal does, also in a dry run. A profile that needs nothing is not touched, a block you delete is not put back, and `uninstall` removes it.
-On Windows the report gives the command instead.
+When a new terminal would not find a program the setup installed, the wizard adds its folder to the end of PATH in
+your shell profile (`.zshrc`, `.bashrc`, `.bash_profile`, `.profile`, or a file of its own for fish), between
+`ml-setup` marks. To see what a new terminal finds, it starts your shell, as opening a terminal does, also in a dry
+run. A profile that needs nothing is not touched, a block you delete is not put back, and `uninstall` removes it. On
+Windows the report gives the command instead.
 
 Sign-ins (Claude Code, Codex, GitHub CLI) come last, after everything else is in place: each one asks first,
 and Ctrl+C during a browser sign-in skips it. The GitHub MCP server is connected after the GitHub sign-in; without

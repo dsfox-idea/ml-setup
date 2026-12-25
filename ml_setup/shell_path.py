@@ -28,6 +28,7 @@ LINUX_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap
 MACOS_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
 POSIX_SHELLS = ("sh", "dash", "ash", "ksh", "mksh")
 MARK = "ml-setup:"
+OWN = (*AGENTS, "statem")
 
 
 class ShellPath:
@@ -36,6 +37,8 @@ class ShellPath:
         self.layout = environment.layout
         self.changes: list[Change] = []
         self.warnings: list[str] = []
+        self._told: set[str] = set()  # programs the person already has a line for
+        self._planned = False
 
     @property
     def shell(self) -> str:
@@ -51,71 +54,98 @@ class ShellPath:
 
     def apply(self, programs: list[str]) -> str:
         """Makes a new terminal find `programs`; returns what the step's line says when nothing changed."""
-        tools = {name: Path(self.environment.tools[name]) for name in programs if name in self.environment.tools}
-        # An agent a dry run only plans to install has no path yet: their installers use this folder.
-        found = {name: path if path.is_absolute() else self.layout.bin_dir / name for name, path in tools.items()
-                 if path.is_absolute() or name in AGENTS}
+        found = {}
+        for name in programs:
+            path = Path(self.environment.tools.get(name, ""))
+            if path.is_absolute():
+                found[name] = path
+            elif name in OWN:  # the setup's wrapper, or an agent a dry run only plans: their installers use this folder
+                found[name] = self.layout.bin_dir / name
         if self.layout.is_windows:
             return self._windows(found)
-        answer = self._ask(found)
+        for path, record in self.ledger.shell_profiles.items():
+            # A run killed right after the write did not get to say so.
+            record["written"] = record["written"] or self._has_block(Path(path))
         name = Path(self.shell).name
-        if answer is None:
-            log.info("the shell %s did not say what it finds", self.shell)
-            return tr("не удалось спросить оболочку {shell}, профиль не тронут", shell=name)
-        missing, profile = answer
-        record = self.ledger.shell_profiles.get(str(profile))
+        unknown = tr("не удалось спросить оболочку {shell}, профиль не тронут", shell=name)
+        starts = self._starts(name)
+        said = [] if starts else [unknown]
+        for flags in starts:
+            answer = self._ask(found, flags)
+            if answer is None:
+                log.info("the shell %s did not say what it finds", self.shell)
+                said.append(unknown)
+            else:
+                missing = [program for program in answer[0] if program not in self._told]
+                if missing:
+                    said.append(self._add(missing, found, self._profile(name, flags, answer[1]), flags))
+        return next((text for text in said if text), tr("новый терминал находит все"))
+
+    @staticmethod
+    def _has_block(profile: Path) -> bool:
         try:
-            before = profile.read_bytes() if profile.is_file() else b""
-        except OSError as error:
-            if missing:
-                self._by_hand(missing, self._folders(missing, found), profile, str(error))
-            return tr("профиль не тронут")
-        present = BLOCK.search(before) is not None
-        if record and present:
-            record["written"] = True  # a run killed right after the write did not get to say so
-        if not missing:
-            return tr("новый терминал находит все")
+            return BLOCK.search(profile.read_bytes()) is not None
+        except OSError:
+            return False
+
+    def _add(self, missing: list[str], found: dict[str, Path], profile: Path, flags: str) -> str:
         # A folder of a project (direnv, node_modules/.bin) the wizard was started with must not stay on PATH for good.
         installers = {*installer_folders(self.layout), *(Path(brew).parent for brew in [self.environment.tools.get("brew")] if brew)}
         foreign = [program for program in missing if found[program].parent not in installers]
+        name = Path(self.shell).name
         if foreign:
-            self._by_hand(foreign, self._folders(foreign, found), profile, tr("эту папку выбирал не сетап"))
+            lost = foreign
+            if self.layout.is_linux and name in ("bash", "zsh"):
+                # Enough that one start finds it: a login profile gives its PATH to every window of the session.
+                other = self._ask({program: found[program] for program in foreign}, "ic" if flags == "lic" else "lic")
+                lost = other[0] if other else foreign
+            if lost:
+                self._by_hand(lost, self._folders(lost, found), profile, tr("эту папку выбирал не сетап"))
             missing = [program for program in missing if program not in foreign]
             if not missing:
-                return tr("профиль не тронут")
+                return tr("профиль не тронут") if lost else ""
         folders = self._folders(missing, found)
-        if record and record["written"] and not present:
-            self._by_hand(missing, folders, profile, tr("блок ml-setup из этого файла удален, сетап его не возвращает"))
-            return tr("профиль не тронут")
-        known = record["folders"] if record else []
-        if present and set(folders) <= set(known):
-            self._by_hand(missing, folders, profile, tr("блок ml-setup в этом файле есть, но не действует"))
-            return tr("профиль не тронут")
+        record = self.ledger.shell_profiles.get(str(profile))
         try:
-            self._write(profile, before, [*known, *(folder for folder in folders if folder not in known)], record)
+            before = profile.read_bytes() if profile.is_file() else b""
+            block = BLOCK.search(before)
+            if record and record["written"] and not block:
+                raise OSError(tr("блок ml-setup из этого файла удален, сетап его не возвращает"))
+            lines = [line for line in self._lines(folders, profile) if not block or line.encode() not in block.group()]
+            if not lines:
+                raise OSError(tr("блок ml-setup в этом файле есть, но не действует"))
+            if self.runner.dry_run and flags == "lic" and self._planned and b".bashrc" in before:
+                return ""  # the real run asks this shell after .bashrc has the block
+            self._write(profile, before, block, lines, folders, record)
         except OSError as error:
             self._by_hand(missing, folders, profile, str(error))
             return tr("профиль не тронут")
-        self.changes.append(Change(ChangeKind.UPDATED if present else ChangeKind.ADDED,
+        self._planned = True
+        self.changes.append(Change(ChangeKind.UPDATED if block else ChangeKind.ADDED,
                                    tr("PATH для новых терминалов: {path}", path=profile)))
-        if not self.runner.dry_run:
-            again = self._ask({program: found[program] for program in missing})
-            if again is not None and again[0]:
-                self._by_hand(again[0], folders, profile, tr("блок ml-setup в этом файле есть, но не действует"))
+        again = None if self.runner.dry_run else self._ask({program: found[program] for program in missing}, flags)
+        if again is not None and again[0]:
+            self._by_hand(again[0], folders, profile, tr("блок ml-setup в этом файле есть, но не действует"))
         return ""
 
     def remove(self) -> None:
-        """Takes the blocks out: a profile nobody else changed is what it was before, byte for byte."""
+        """Takes the setup's lines out: a profile nobody else changed is what it was before, byte for byte."""
         for name, record in list(self.ledger.shell_profiles.items()):
             path = Path(name)
             try:
                 before = path.read_bytes() if path.is_file() else b""
                 block = BLOCK.search(before)
                 if block is not None:
+                    inner = block.group()
+                    for line in self._lines(record["folders"], path):
+                        inner = inner.replace(line.encode() + b"\n", b"")
                     start = block.start()
-                    if record["newline"] and block.end() == len(before) and before[:start].endswith(b"\n"):
-                        start -= 1
-                    after = before[:start] + before[block.end():]
+                    if inner.split() != f"{START} {END}".encode().split():
+                        after = before[:start] + inner + before[block.end():]  # lines of another machine (shared dotfiles)
+                    else:
+                        if record["newline"] and block.end() == len(before) and before[:start].endswith(b"\n"):
+                            start -= 1
+                        after = before[:start] + before[block.end():]
                     if record["created"] and not after:
                         self.journal.remove(path)
                     else:
@@ -130,17 +160,20 @@ class ShellPath:
     def _folders(programs: list[str], found: dict[str, Path]) -> list[str]:
         return list(dict.fromkeys(str(found[program].parent) for program in programs))
 
-    def _write(self, profile: Path, before: bytes, folders: list[str], record: dict | None) -> None:
-        block = f"{START}\n{self._line(folders)}\n{END}\n".encode()
-        present = BLOCK.search(before)
-        if present:
-            after = before[:present.start()] + block + before[present.end():]
+    def _write(self, profile: Path, before: bytes, block: re.Match | None, lines: list[str], folders: list[str],
+               record: dict | None) -> None:
+        added = "".join(line + "\n" for line in lines).encode()
+        newline = block is None and bool(before) and not before.endswith(b"\n")
+        if block:
+            end = block.start() + block.group().index(END.encode())
+            after = before[:end] + added + before[end:]
         else:
-            after = before + (b"\n" if before and not before.endswith(b"\n") else b"") + block
-        entry = {"folders": folders, "created": not os.path.lexists(profile), "written": False,
-                 "newline": not present and bool(before) and not before.endswith(b"\n")}
-        if present and record:
-            entry.update(created=record["created"], newline=record["newline"])
+            after = before + (b"\n" if newline else b"") + START.encode() + b"\n" + added + END.encode() + b"\n"
+        entry = {"folders": folders, "created": not os.path.lexists(profile), "written": False, "newline": newline}
+        if record:
+            entry["folders"] = list(dict.fromkeys([*record["folders"], *folders]))
+            if block:
+                entry.update(created=record["created"], newline=record["newline"])
         self.ledger.shell_profiles[str(profile)] = entry
         self.journal.save()
         try:
@@ -153,29 +186,34 @@ class ShellPath:
             raise
         entry["written"] = True
 
-    def _line(self, folders: list[str]) -> str:
-        if Path(self.shell).name == "fish":
+    @staticmethod
+    def _lines(folders: list[str], profile: Path) -> list[str]:
+        if profile.suffix == ".fish":
             quoted = ["'" + folder.replace("\\", "\\\\").replace("'", "\\'") + "'" for folder in folders]
-            return "\n".join(f"contains -- {folder} $PATH; or set -gx PATH $PATH {folder}" for folder in quoted)
-        return "\n".join(f'case ":$PATH:" in *:{shlex.quote(folder)}:*) ;; *) export PATH="$PATH":{shlex.quote(folder)} ;; esac'
-                         for folder in folders)
+            return [f"contains -- {folder} $PATH; or set -gx PATH $PATH {folder}" for folder in quoted]
+        return [f'case ":$PATH:" in *:{shlex.quote(folder)}:*) ;; *) export PATH="$PATH":{shlex.quote(folder)} ;; esac' for folder in folders]
 
     def _by_hand(self, missing: list[str], folders: list[str], profile: Path, reason: str) -> None:
+        self._told.update(missing)
         self.warnings.append(tr("Новый терминал не найдет {programs} ({path}: {reason}). Добавь в профиль оболочки сам: {line}",
-                                programs=", ".join(missing), path=profile, reason=reason, line=self._line(folders).replace("\n", "; ")))
+                                programs=", ".join(missing), path=profile, reason=reason, line="; ".join(self._lines(folders, profile))))
 
-    def _ask(self, found: dict[str, Path]) -> tuple[list[str], Path] | None:
-        """The programs a new terminal does not find and the profile it reads; None when the shell does not answer."""
-        name = Path(self.shell).name
-        folder = {"zsh": "$ZDOTDIR", "fish": "$__fish_config_dir"}.get(name, "")
-        # Interactive, as a terminal starts it; fish refuses that without a terminal and reads its files either way.
-        flags = "c" if name == "fish" else "ic"
+    def _starts(self, name: str) -> list[str]:
+        """The flags of each way a terminal starts this shell; none for a shell the setup cannot ask."""
         if name in POSIX_SHELLS:
-            flags = "lc"
-        elif name not in ("zsh", "bash", "fish"):
-            return None
-        elif self.layout.is_macos:
-            flags = "l" + flags  # Terminal and iTerm start login shells
+            return ["lc"]
+        if name == "fish":  # it refuses -i without a terminal and reads its files either way
+            return ["c"]
+        if name not in ("zsh", "bash"):
+            return []
+        if self.layout.is_macos:  # Terminal and iTerm start login shells
+            return ["lic"]
+        # A window and a container start bash without a login, SSH and a console with one, and it reads other files then.
+        return ["ic", "lic"] if name == "bash" else ["ic"]
+
+    def _ask(self, found: dict[str, Path], flags: str) -> tuple[list[str], str] | None:
+        """The programs a new terminal does not find and the shell's own folder; None when the shell does not answer."""
+        folder = {"zsh": "$ZDOTDIR", "fish": "$__fish_config_dir"}.get(Path(self.shell).name, "")
         script = "; ".join(["echo", *(f"command -v {program} >/dev/null 2>&1 && echo {MARK}has:{program}" for program in found),
                             f'echo "{MARK}path:$PATH"', f'echo "{MARK}folder:{folder}"'])
         environment = {"HOME": str(self.layout.home), "SHELL": self.shell, "TERM": "dumb", "DISABLE_AUTO_UPDATE": "true",
@@ -190,21 +228,20 @@ class ShellPath:
         has = {value for key, value in answers if key == "has"}
         path = next((value.split(":") for key, value in answers if key == "path"), [])
         # Planned by a dry run and not there yet: found when its folder is on PATH.
-        has |= {program for program, place in found.items() if not Path(self.environment.tools[program]).is_absolute()
-                and str(place.parent) in path}
-        return [program for program in found if program not in has], self._profile(name, answers[-1][1])
+        has |= {program for program, place in found.items() if not place.exists() and str(place.parent) in path}
+        return [program for program in found if program not in has], answers[-1][1]
 
-    def _profile(self, name: str, folder: str) -> Path:
+    def _profile(self, name: str, flags: str, folder: str) -> Path:
         home = self.layout.home
         if name == "zsh":
             return Path(folder or home) / ".zshrc"
         if name == "fish":
             return Path(folder or home / ".config" / "fish") / "conf.d" / "ml-setup.fish"
-        if name == "bash" and not self.layout.is_macos:
+        if name == "bash" and flags == "ic":
             return home / ".bashrc"
         if name == "bash":  # a login bash reads the first of these only
             candidates = [home / file for file in (".bash_profile", ".bash_login", ".profile")]
-            return next((path for path in candidates if path.is_file()), candidates[0])
+            return next((path for path in candidates if path.is_file()), candidates[0 if self.layout.is_macos else -1])
         return home / ".profile"
 
     def _windows(self, found: dict[str, Path]) -> str:

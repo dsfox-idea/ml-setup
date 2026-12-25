@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -67,20 +68,29 @@ class LinuxPackages:
             return argv
         if self.environment.has("sudo"):
             return ["sudo", *argv]
-        raise ToolchainError(tr("нужны права администратора, а sudo нет. Попроси администратора выполнить: {command} "
-                                "- и запусти setup еще раз", command=" ".join(argv)))
+        raise self.refusal(" ".join(argv))
+
+    @staticmethod
+    def refusal(command: str) -> ToolchainError:
+        return ToolchainError(tr("нужны права администратора, а sudo нет. Попроси администратора выполнить: {command} "
+                                "- и запусти setup еще раз", command=command))
 
     def install(self, *tools: str) -> None:
         if self.manager is None:
             raise ToolchainError(tr("не умею ставить {tool} на этом Linux: нет ни одного из {managers}. Поставь его сам и запусти setup еще раз",
                                     tool=", ".join(tools), managers=", ".join(MANAGERS)))
         manager = MANAGERS[self.manager]
-        command = self.as_root([*manager.install, *(name for tool in tools for name in manager.packages(tool))])
-        if manager.refresh and not self.refreshed and not (manager.lists and any(Path(manager.lists).glob("*.db"))):
-            self.runner.run(self.as_root(list(manager.refresh)), interactive=True)
-        self.refreshed = True
+        install = [*manager.install, *(name for tool in tools for name in manager.packages(tool))]
+        refresh = manager.refresh and not self.refreshed and not (manager.lists and any(Path(manager.lists).glob("*.db")))
         # Fedora has every program itself: a failure there is the network or a password.
         repository = [] if Path("/etc/fedora-release").exists() else [step for tool in tools for step in manager.repositories.get(tool, ())]
+        if not self.allowed:
+            steps = [*([manager.refresh] if refresh else []), *repository, install]
+            raise self.refusal(" && ".join(shlex.join(step) for step in steps))
+        command = self.as_root(install)
+        if refresh:
+            self.runner.run(self.as_root(list(manager.refresh)), interactive=True)
+        self.refreshed = True
         try:
             self.runner.run(command, interactive=True)
         except CommandError:

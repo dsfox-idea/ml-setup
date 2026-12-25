@@ -403,7 +403,7 @@ class Installer:
     def _step_shell_path(self, profile: Profile) -> StepResult:
         shell = ShellPath(self.environment, self.runner, self.ledger, self.journal)
         try:
-            unchanged = shell.apply(["git", "node", "npx", "uv", *profile.agents, *(["gh"] if profile.github_mcp else [])])
+            unchanged = shell.apply(["git", "node", "npx", "uv", "statem", *profile.agents, *(["gh"] if profile.github_mcp else [])])
         finally:
             self.changes += shell.changes
             self.warnings += [warning for warning in shell.warnings if warning not in self.warnings]
