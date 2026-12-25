@@ -43,7 +43,7 @@ class ShellPathTest(HermeticTest):
         self.config = self.test_home / "config"
 
     def run_step(self, dry_run: bool = False) -> ShellPath:
-        environment = Environment(OsLayout(self.test_home, self.system), tools={name: str(self.folder / name) for name in PROGRAMS})
+        environment = Environment(OsLayout(self.test_home, self.system), tools={name: str(self.folder / name) for name in [*PROGRAMS, "brew"]})
         step = ShellPath(environment, CommandRunner(dry_run=dry_run), self.ledger, Journal(self.ledger, self.config, dry_run))
         self.line = step.apply(PROGRAMS)
         return step
@@ -112,10 +112,11 @@ class ShellPathTest(HermeticTest):
 
     def test_a_second_folder_joins_the_same_block(self):
         self.run_step()
-        other = self.test_home / "other"
-        other.mkdir()
+        other = self.test_home / ".local" / "bin"
+        other.mkdir(parents=True)
         (self.folder / "ml-two").rename(other / "ml-two")
-        environment = Environment(OsLayout(self.test_home, "linux"), tools={"ml-one": str(self.folder / "ml-one"), "ml-two": str(other / "ml-two")})
+        environment = Environment(OsLayout(self.test_home, "linux"), tools={"ml-one": str(self.folder / "ml-one"), "ml-two": str(other / "ml-two"),
+                                                                           "brew": str(self.folder / "brew")})
         step = ShellPath(environment, CommandRunner(), self.ledger, Journal(self.ledger, self.config, False))
         step.apply(PROGRAMS)
         text = (self.test_home / ".profile").read_text()
@@ -126,6 +127,21 @@ class ShellPathTest(HermeticTest):
         self.assertEqual(len(self.run_step(dry_run=True).changes), 1)
         self.assertFalse((self.test_home / ".profile").exists())
         self.assertFalse(self.config.exists())
+
+    def test_a_dry_run_counts_the_folder_of_an_agent_it_plans_to_install(self):
+        environment = Environment(OsLayout(self.test_home, "linux"), tools={"claude": "claude"})
+        for profile, changes in (("", 1), ('PATH="$PATH:$HOME/.local/bin"\n', 0)):
+            (self.test_home / ".profile").write_text(profile)
+            step = ShellPath(environment, CommandRunner(dry_run=True), self.ledger, Journal(self.ledger, None, True))
+            step.apply(["claude"])
+            self.assertEqual(len(step.changes), changes, step.changes)
+
+    def test_a_profile_that_cannot_be_read_does_not_stop_the_setup(self):
+        (self.test_home / ".profile").write_text("# mine\n")
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("no access")):
+            step = self.run_step()
+        self.assertEqual(step.changes, [])
+        self.assertIn("no access", step.warnings[0])
 
     def test_a_profile_that_cannot_be_written_gets_a_line_to_paste(self):
         with mock.patch.object(Journal, "write_bytes", side_effect=PermissionError("read-only")):
@@ -156,14 +172,45 @@ class ShellPathTest(HermeticTest):
         self.run_step()
         self.assertIn(START, (self.test_home / "zsh" / ".zshrc").read_text())
 
+    def test_a_relative_zsh_folder_is_not_guessed(self):
+        self.use("/bin/zsh", "linux")
+        with mock.patch.object(CommandRunner, "probe", return_value=subprocess.CompletedProcess([], 0, "ml-setup:folder:.zsh\n", "")):
+            self.assertEqual(self.run_step().changes, [])
+
+    def test_a_folder_of_a_project_is_named_and_not_added(self):
+        folder = self.test_home / "project" / "node_modules" / ".bin"
+        environment = Environment(OsLayout(self.test_home, "linux"), tools={"ml-one": str(folder / "ml-one")})
+        step = ShellPath(environment, CommandRunner(), self.ledger, Journal(self.ledger, self.config, False))
+        step.apply(["ml-one"])
+        self.assertEqual((step.changes, (self.test_home / ".profile").exists()), ([], False))
+        self.assertIn(str(folder), step.warnings[0])
+
+    def test_the_copy_of_a_private_profile_is_private_while_it_is_written(self):
+        profile = self.test_home / ".profile"
+        profile.write_text("export TOKEN=x\n")
+        profile.chmod(0o600)
+        seen = []
+        partial = profile.with_name(".profile.part")
+        write = Path.write_bytes
+
+        def watched(path, data):
+            written = write(path, data)
+            if path == partial:
+                seen.append(path.stat().st_mode & 0o777)
+            return written
+
+        with mock.patch.object(Path, "write_bytes", watched):
+            self.run_step()
+        self.assertEqual((seen, profile.stat().st_mode & 0o777), ([0o600], 0o600))
+
     def test_fish_gets_a_file_of_its_own(self):
         self.use("/usr/bin/fish", "linux")
         runner = CommandRunner()
         runner.probe = lambda argv, **_options: subprocess.CompletedProcess(argv, 0, f"\nml-setup:folder:{self.test_home}/fish\n", "")
-        environment = Environment(OsLayout(self.test_home, "linux"), tools={"ml-one": "/opt/x/ml-one"})
+        environment = Environment(OsLayout(self.test_home, "linux"), tools={"ml-one": "/opt/it's/ml-one", "brew": "/opt/it's/brew"})
         ShellPath(environment, runner, self.ledger, Journal(self.ledger, self.config, False)).apply(["ml-one"])
         written = self.test_home / "fish" / "conf.d" / "ml-setup.fish"
-        self.assertIn("set -gx PATH $PATH /opt/x", written.read_text())
+        self.assertIn("set -gx PATH $PATH '/opt/it\\'s'", written.read_text())
         self.remove()
         self.assertFalse(written.exists())
 

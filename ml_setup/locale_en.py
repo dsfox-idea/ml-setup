@@ -301,6 +301,9 @@ ENGLISH = {
         "The agents' command sandbox does not start, the system forbids bubblewrap: {error}. What to do: {help}",
     "нужны права администратора, а sudo нет. Попроси администратора выполнить: {command} - и запусти setup еще раз":
         "administrator rights are needed and there is no sudo. Ask the administrator to run: {command} - and run setup again",
+    "{tool} нет в этом дистрибутиве, подключаю репозиторий самой программы…":
+        "This distribution has no {tool}, adding the program's own repository…",
+    "эту папку выбирал не сетап": "the setup did not choose this folder",
     "Команды в новом терминале": "Commands in a new terminal",
     "не удалось спросить оболочку {shell}, профиль не тронут": "could not ask the shell {shell}, its profile is untouched",
     "новый терминал находит все": "a new terminal finds everything",

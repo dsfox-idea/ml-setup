@@ -128,6 +128,9 @@ class Journal:
         partial = path.with_name(path.name + ".part")
         if mode is None and path.exists():
             mode = path.stat().st_mode & 0o7777
+        if mode is not None:  # a private file's copy is private from its first byte
+            partial.unlink(missing_ok=True)
+            partial.touch(mode=0o600)
         fill(partial)
         if mode is not None:
             partial.chmod(mode)

@@ -189,8 +189,13 @@ class LinuxTest(HermeticTest):
     def test_a_red_hat_without_gh_gets_it_from_the_repository_of_gh(self):
         toolchain = self.toolchain("dnf", root=True)
         self.runner.broken_once = "dnf install -y gh"
-        toolchain.packages.install("gh")
+        with mock.patch.object(Path, "exists", return_value=False):
+            toolchain.packages.install("gh")
         self.assertEqual([command.split()[1] for command in self.runner.commands], ["install", "install", "config-manager", "install"])
+        toolchain = self.toolchain("dnf", root=True, broken=("-y gh",))
+        with mock.patch.object(Path, "exists", return_value=True), self.assertRaises(CommandError):
+            toolchain.packages.install("gh")
+        self.assertEqual(len(self.runner.commands), 1, "Fedora has gh: no repository is added")
         self.runner.broken = ("-y git",)
         with self.assertRaises(CommandError):
             toolchain.packages.install("git")
@@ -253,8 +258,8 @@ class OfficialNodeTest(HermeticTest):
     def node(self, content: bytes = b"node", checksum: str | None = None) -> NodeFromOfficial:
         archive = io.BytesIO()
         with tarfile.open(fileobj=archive, mode="w:gz") as packed:
-            for name in NodeFromOfficial.PROGRAMS:
-                member = tarfile.TarInfo(f"{self.NAME}/bin/{name}")
+            for name in (*(f"bin/{program}" for program in NodeFromOfficial.PROGRAMS), "lib/node_modules/npm/index.js"):
+                member = tarfile.TarInfo(f"{self.NAME}/{name}")
                 member.size, member.mode = len(content), 0o755
                 packed.addfile(member, io.BytesIO(content))
         checksum = checksum or hashlib.sha256(archive.getvalue()).hexdigest()
@@ -277,10 +282,30 @@ class OfficialNodeTest(HermeticTest):
         self.assertEqual((bin_dir / "npx").read_bytes(), b"newer")
         self.assertEqual([path.name for path in (self.test_home / ".local" / "share" / "ml-setup").iterdir()], ["node"])
 
-    def test_a_wrong_checksum_installs_nothing(self):
+    def test_a_wrong_checksum_installs_nothing_and_claims_nothing(self):
+        journal = self.journal()
         with self.assertRaisesRegex(ToolchainError, "контрольная сумма"):
-            self.node(checksum="1" * 64).install(self.journal())
+            self.node(checksum="1" * 64).install(journal)
         self.assertFalse(os.path.lexists(self.test_home / ".local" / "bin" / "node"))
+        self.assertEqual(journal.ledger.created_paths, [], "a Node the person puts there later is theirs")
+
+    def test_a_run_killed_between_the_links_leaves_no_node_to_take_for_a_whole_one(self):
+        real = Path.symlink_to
+
+        def once(path, target):
+            real(path, target)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(Path, "symlink_to", once), self.assertRaises(KeyboardInterrupt):
+            self.node().install(self.journal())
+        self.assertFalse(os.path.lexists(self.test_home / ".local" / "bin" / "node"))
+
+    def test_a_node_put_in_place_of_the_link_is_the_persons(self):
+        node, bin_dir = self.node(), self.test_home / ".local" / "bin"
+        node.install(self.journal())
+        (bin_dir / "node").unlink()
+        (bin_dir / "node").write_text("mine")
+        self.assertEqual([node.replaced(bin_dir / name) for name in ("node", "npx")], [True, False])
 
     def test_a_file_of_the_persons_is_neither_replaced_nor_recorded(self):
         npm = self.test_home / ".local" / "bin" / "npm"

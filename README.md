@@ -36,7 +36,8 @@ networks), the wizard takes the same Claude Code binary from its npm platform pa
 registry's sha512, and Codex from Homebrew (macOS) or npm (Linux).
 
 On Linux the system packages need root or `sudo`. Without either, the report gives the command for an administrator;
-Node.js, Claude Code and Codex go into your home folder. Node.js comes from NodeSource on Debian and Ubuntu, from the
+Node.js, Claude Code and Codex go into your home folder. RHEL and its clones have no GitHub CLI, so the wizard adds its
+repository (cli.github.com) there. Node.js comes from NodeSource on Debian and Ubuntu, from the
 distribution on Alpine, and everywhere else (or when NodeSource is out of reach) from nodejs.org, checked against its
 published sha256, into `~/.local/share/ml-setup/node`.
 
@@ -80,7 +81,8 @@ The wizard:
 
 When a new terminal would not find a program the setup uses, the wizard adds its folder to the end of PATH in your
 shell profile (`.zshrc`, `.bashrc`, `.bash_profile`, `.profile`, or a file of its own for fish), between `ml-setup`
-marks. A profile that needs nothing is not touched, a block you delete is not put back, and `uninstall` removes it.
+marks. To see what a new
+terminal finds, the wizard starts your shell once, as opening a terminal does, also in a dry run. A profile that needs nothing is not touched, a block you delete is not put back, and `uninstall` removes it.
 On Windows the report gives the command instead.
 
 Sign-ins (Claude Code, Codex, GitHub CLI) come last, after everything else is in place: each one asks first,

@@ -111,7 +111,7 @@ class NodeFromOfficial:
     list published next to it. Built for glibc: Alpine takes its own package."""
 
     RELEASE = "https://nodejs.org/dist/latest-v22.x"
-    PROGRAMS = ("node", "npm", "npx")
+    PROGRAMS = ("npm", "npx", "node")  # linked in this order: where there is a node, the others are there too
 
     def __init__(self, layout, opener=urllib.request.urlopen):
         self.layout, self.opener = layout, opener
@@ -124,11 +124,6 @@ class NodeFromOfficial:
         if listed is None:
             raise ToolchainError(tr("нет сборки Node.js для {machine}", machine=platform.machine()))
         expected, name = listed.groups()
-        links = [self.layout.bin_dir / program for program in self.PROGRAMS]
-        # On record before they exist: a killed run's Node is the setup's, and uninstall removes it.
-        for path in (self.folder, *(link for link in links if not os.path.lexists(link))):
-            journal.ledger.created(path)
-        journal.save()
         self.folder.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.folder.parent, prefix="node.") as temporary:
             archive = Path(temporary) / "node.tar.gz"
@@ -136,20 +131,33 @@ class NodeFromOfficial:
                 raise ToolchainError(tr("контрольная сумма Node.js не совпала с опубликованной; Node.js не установлен"))
             with tarfile.open(archive) as unpacked:
                 unpacked.extractall(temporary, filter="data")
+            # `npm install -g` would put packages into this folder, which an upgrade and uninstall remove whole.
+            (Path(temporary) / name / "lib" / "node_modules" / "npm" / "npmrc").write_text("prefix=${HOME}/.local\n", encoding="utf-8")
+            # Each path is on record right before it exists: a killed run's Node is the setup's, and after a failed
+            # download a Node the person puts there is not.
+            journal.ledger.created(self.folder)
+            journal.save()
             if self.folder.exists():
                 shutil.rmtree(self.folder)
             os.replace(Path(temporary) / name, self.folder)
         self.layout.bin_dir.mkdir(parents=True, exist_ok=True)
-        for link in links:
+        for link in (self.layout.bin_dir / program for program in self.PROGRAMS):
             if not os.path.lexists(link):  # a file of the person's stays
+                journal.ledger.created(link)
+                journal.save()
                 link.symlink_to(self.folder / "bin" / link.name)
+
+    def replaced(self, path: Path) -> bool:
+        """The person put something of their own in place of a link: uninstall leaves it."""
+        return (path.parent == self.layout.bin_dir and path.name in self.PROGRAMS and os.path.lexists(path)
+                and not (path.is_symlink() and os.readlink(path) == str(self.folder / "bin" / path.name)))
 
 
 class Toolchain:
     def __init__(self, environment: Environment, runner: CommandRunner, prompter: Prompter):
         self.environment, self.runner, self.prompter = environment, runner, prompter
         self.layout = environment.layout
-        self.packages = LinuxPackages(environment, runner)
+        self.packages = LinuxPackages(environment, runner, prompter)
         self.claude_npm = ClaudeFromNpm(self.layout)
         self.node_official = NodeFromOfficial(self.layout)
         self.journal = Journal(Ledger(), None, dry_run=True)  # the installer gives its own: what is created is on record

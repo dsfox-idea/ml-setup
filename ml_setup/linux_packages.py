@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .detect import Environment
 from .i18n import tr
+from .prompter import Prompter
 from .runner import CommandError, CommandRunner
 
 
@@ -44,8 +45,8 @@ MANAGERS = {
 
 
 class LinuxPackages:
-    def __init__(self, environment: Environment, runner: CommandRunner):
-        self.environment, self.runner = environment, runner
+    def __init__(self, environment: Environment, runner: CommandRunner, prompter: Prompter):
+        self.environment, self.runner, self.prompter = environment, runner, prompter
         self.refreshed = False
 
     @property
@@ -78,12 +79,14 @@ class LinuxPackages:
         if manager.refresh and not self.refreshed and not (manager.lists and any(Path(manager.lists).glob("*.db"))):
             self.runner.run(self.as_root(list(manager.refresh)), interactive=True)
         self.refreshed = True
-        repository = [step for tool in tools for step in manager.repositories.get(tool, ())]
+        # Fedora has every program itself: a failure there is the network or a password.
+        repository = [] if Path("/etc/fedora-release").exists() else [step for tool in tools for step in manager.repositories.get(tool, ())]
         try:
             self.runner.run(command, interactive=True)
         except CommandError:
             if not repository:
                 raise
+            self.prompter.show(tr("{tool} нет в этом дистрибутиве, подключаю репозиторий самой программы…", tool=", ".join(tools)))
             for step in repository:
                 self.runner.run(self.as_root(list(step)), interactive=True)
             self.runner.run(command, interactive=True)

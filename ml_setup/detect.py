@@ -36,13 +36,17 @@ def registry_path() -> list[Path]:
     return folders
 
 
+def installer_folders(layout: OsLayout) -> list[Path]:
+    """Where the installers the setup uses put programs."""
+    folders = [layout.bin_dir, layout.data_dir / "bin"]
+    return folders if layout.is_windows else [*folders, Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+
+
 def extend_path(layout: OsLayout) -> None:
     """Installers update PATH for new shells only: codex on Windows goes to %LOCALAPPDATA%\\Programs\\OpenAI and
     lands in the registry PATH. This process, and any later run started from an older window, needs those
     directories now."""
-    extra = [layout.bin_dir, layout.data_dir / "bin", Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
-    if layout.is_windows:
-        extra = [layout.bin_dir, layout.data_dir / "bin", *registry_path()]
+    extra = [*installer_folders(layout), *(registry_path() if layout.is_windows else [])]
     parts = os.environ.get("PATH", "").split(os.pathsep)
     for directory in extra:
         if str(directory) not in parts and directory.is_dir():

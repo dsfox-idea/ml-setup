@@ -956,6 +956,8 @@ class Installer:
         self.warnings += shell.warnings
         for name in reversed(self.ledger.created_paths):
             path = Path(name)
+            if self.toolchain.node_official.replaced(path):
+                continue
             self.changes.append(Change(ChangeKind.REMOVED, tr("удалено созданное сетапом: {path}", path=path)))
             self.journal.remove(path)
         self.ledger.created_paths = []
