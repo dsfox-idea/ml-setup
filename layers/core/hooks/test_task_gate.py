@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -548,6 +549,53 @@ class TaskGateTest(HermeticTest):
             with self.subTest(path=path.name):
                 self.assertTrue(self.denied(self.edit(path)))
         self.assertIsNone(self.edit(run.directory / "spec.md"), "the spec is the agent's to write")
+
+    def answer(self, payload: dict) -> str:
+        """What the hook prints for a payload read from its input."""
+        stdout = io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps({"cwd": str(self.repo), **payload}))), contextlib.redirect_stdout(stdout):
+            task_gate.main()
+        return stdout.getvalue()
+
+    def test_an_edit_git_answers_too_late_about_is_refused(self):
+        real = task_run.ProjectState.working_copy
+
+        def slow(state):
+            time.sleep(1)
+            return real(state)
+
+        edit = {"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": str(self.repo / "README.md")}}
+        self.assertEqual(self.answer(edit), "")
+        with mock.patch.object(task_run.ProjectState, "working_copy", slow), mock.patch.object(task_gate, "DEADLINE", 0.3):
+            started = time.monotonic()
+            answer = self.answer(edit)
+            self.assertLess(time.monotonic() - started, 0.9)
+        self.assertIn('"deny"', answer)
+        self.assertIn("не проверил ее за", answer)
+
+    def test_a_long_edit_is_read_to_its_end(self):
+        self.assertIn('"deny"', self.answer({"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {
+            "content": "x" * 1_100_000, "file_path": str(self.repo / "app.py")}}))
+
+    def test_links_are_listed_once_and_not_at_all_with_an_approved_plan(self):
+        self.files("docs/guide.md")
+        self.link("CLAUDE.md", "docs/guide.md")
+        names = "\n*** Update File: ".join(f"docs/{number}.md" for number in range(5))
+        with mock.patch.object(task_run, "_tracked_links", wraps=task_run._tracked_links) as listed:
+            self.assertIsNone(self.patch(names))
+            self.assertEqual(listed.call_count, 1)
+            self.start_run().approve("test")
+            self.assertIsNone(self.edit(self.repo / "docs/guide.md"))
+            self.assertEqual(listed.call_count, 1)
+        with mock.patch.object(task_run.ProjectState, "_probe", autospec=True, side_effect=task_run.ProjectState._probe) as asked:
+            self.assertIsNone(self.patch("\n*** Update File: ".join(f"src/{number}.py" for number in range(50))))
+            self.assertLess(asked.call_count, 10, "git is asked once per folder, not per file")
+
+    def test_the_spec_of_a_run_is_written_whatever_git_says(self):
+        spec = task_gate.STATE_ROOT / "project" / "runs" / "x" / "spec.md"
+        with mock.patch.object(task_run.ProjectState, "working_copy", side_effect=AssertionError("asked")):
+            self.assertIsNone(self.edit(spec))
+        self.assertTrue(self.denied(self.edit(spec.with_name("approvals.json"))))
 
     def test_the_hook_fails_open(self):
         stdout, stderr = io.StringIO(), io.StringIO()

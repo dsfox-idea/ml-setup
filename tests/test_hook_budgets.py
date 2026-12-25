@@ -17,9 +17,10 @@ from test_support import HermeticTest  # noqa: E402
 
 import main_push  # noqa: E402
 import review_gate  # noqa: E402
+import task_gate  # noqa: E402
 
 # Seconds a gate needs beyond its main budget: printing its answer.
-MARGIN = {"review_gate.py": 5, "main_push.py": 5}
+MARGIN = {"review_gate.py": 5, "main_push.py": 5, "task_gate.py": 2}
 
 
 class HookBudgetTest(HermeticTest):
@@ -28,7 +29,8 @@ class HookBudgetTest(HermeticTest):
         return [hook["timeout"] for hook in layer["hooks"] if hook["script"] == script]
 
     def test_each_gate_finishes_before_its_hook_times_out(self):
-        budgets = {"review_gate.py": review_gate.DEADLINE, "main_push.py": main_push.DEADLINE}
+        budgets = {"review_gate.py": review_gate.DEADLINE, "main_push.py": main_push.DEADLINE,
+                   "task_gate.py": task_gate.DEADLINE}
         for script, budget in budgets.items():
             timeouts = self.registered(script)
             with self.subTest(script=script):

@@ -11,7 +11,8 @@ Events:
   the change keeps behaviour (`review_evidence.py no-spec "<why>"`). The agent's home folders are not gated.
 
 An approval comes only from what the person answered or wrote: the agent cannot record one. Writes through the shell
-(`sed -i`, `cat >`) are not seen: this guides the agent, it is no sandbox. Any error lets the command through.
+(`sed -i`, `cat >`) are not seen: this guides the agent, it is no sandbox. Any error lets the command through; an edit
+the hook could not check in time is refused.
 """
 
 from __future__ import annotations
@@ -28,7 +29,10 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_text import both, tr  # noqa: E402
-from task_run import ProjectState, TaskRun, only_documentation  # noqa: E402
+from review_gate import deny, within  # noqa: E402
+from task_run import STATE_ROOT, ProjectState, TaskRun, once, only_documentation  # noqa: E402
+
+DEADLINE = 8  # seconds, inside the hook timeout of layer.json, past which nothing checks the edit (tests/test_hook_budgets.py)
 
 # The question header and the answer that approve, in either language (a form may be asked in either).
 HEADERS = tuple(word.casefold() for word in both("План"))
@@ -167,13 +171,15 @@ def evidence_file(path: Path) -> bool:
     return receipts == resolved or receipts in resolved.parents or (resolved.name in RUN_RECORDS and "runs" in resolved.parts)
 
 
-def gated_folder(path: Path) -> tuple[Path, Path] | None:
+def gated_folder(path: Path, known: dict) -> tuple[Path, Path] | None:
     """The existing folder of a file inside a working copy that is not an agent home, and that copy's root; None when it
-    is not gated."""
+    is not gated. The spec and the plan of a run are written before any approval, whatever git says of their folder."""
+    if STATE_ROOT.resolve() in path.resolve().parents:
+        return None
     folder = path.parent
     while not folder.is_dir() and folder != folder.parent:
         folder = folder.parent
-    root = ProjectState(folder).working_copy()
+    root = once(known, ("copy", folder), ProjectState(folder).working_copy)
     if root is None:
         return None
     resolved = root.resolve()
@@ -194,22 +200,22 @@ def inside(path: Path, root: Path) -> Path:
     return path
 
 
-def through_links(path: Path) -> list[tuple[Path, Path]]:
+def through_links(path: Path, known: dict) -> list[tuple[Path, Path]]:
     """(path as written, root) for every working copy a linked folder of the path stands in: `.claude/commands` may be
     a link to another repository, whose own path says nothing of the agents."""
     found = []
     for link in path.parents:
         if link.is_symlink():
-            root = ProjectState(link.parent).working_copy()
+            root = once(known, ("copy", link.parent), ProjectState(link.parent).working_copy)
             if root is not None:
                 found.append((link.parent.resolve().relative_to(root) / path.relative_to(link.parent), root))
     return found
 
 
-def free_to_edit(path: Path, folder: Path, root: Path) -> bool:
+def free_to_edit(path: Path, folder: Path, root: Path, known: dict) -> bool:
     """Small work that needs no spec (rule 41): documentation and text results outside the agents' own files, and
     files git ignores."""
-    if all(only_documentation([written], copy) for written, copy in [(inside(path, root), root), *through_links(path)]):
+    if all(only_documentation([written], copy, known) for written, copy in [(inside(path, root), root), *through_links(path, known)]):
         return True
     try:
         ignored = subprocess.run(["git", "-C", str(folder), "check-ignore", "-q", str(path)],
@@ -260,28 +266,35 @@ def decide(payload: dict) -> dict | None:
                 notes.append(why or record(run, tool))
         return {"systemMessage": "; ".join(notes)} if notes else None
     if event == "PreToolUse" and tool in EDIT_TOOLS:
+        known: dict = {}
         for name in edited_files(payload):
             path = Path(name).expanduser()
             path = path if path.is_absolute() else cwd / path
             if evidence_file(path):
-                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                               "permissionDecisionReason": tr("{path} пишут только review_evidence.py и хуки: квитанции и утверждения человека не правятся вручную.", path=str(path))}}
+                return deny(tr("{path} пишут только review_evidence.py и хуки: квитанции и утверждения человека не правятся вручную.", path=str(path)))
             # Through a link the edit changes another file: both the name as written and that file have to be free.
             for place in dict.fromkeys((path, path.resolve())):
-                gated = gated_folder(place)
-                if gated is None or free_to_edit(place, *gated):
+                gated = gated_folder(place, known)
+                if gated is None:
                     continue
                 folder, root = gated
-                run = TaskRun.active(folder)
-                if run is None or not run.ready_to_edit():
-                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                   "permissionDecisionReason": refusal(place, root, run)}}
+                run = once(known, ("run", root), lambda: TaskRun.active(root))
+                if not (run and run.ready_to_edit()) and not free_to_edit(place, folder, root, known):
+                    return deny(refusal(place, root, run))
     return None
 
 
 def main() -> None:
     try:
-        decision = decide(json.loads(sys.stdin.read(1_000_000) or "{}"))
+        payload = json.loads(sys.stdin.read() or "{}")
+        if payload.get("hook_event_name") == "PreToolUse":
+            finished, decision = within(DEADLINE, lambda: decide(payload))
+            if not finished:
+                decision = deny(tr("Правка остановлена: гейт правок не проверил ее за {deadline} с. Повтори ее, а патч из многих файлов "
+                                   "раздели. Если отказ повторяется, git или программа рабочей системы не отвечает: скажи об этом человеку.",
+                                   deadline=DEADLINE))
+        else:
+            decision = decide(payload)
     except Exception as error:  # noqa: BLE001 - a guide must not stop work because of its own bug
         print(f"task_gate failed open: {type(error).__name__}: {error}", file=sys.stderr)
         return

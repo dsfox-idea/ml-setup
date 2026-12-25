@@ -206,7 +206,8 @@ class ReviewSandboxTest(HermeticTest):
         hook.parent.mkdir(exist_ok=True)  # a git without hook templates makes no hooks folder
         hook.write_text("#!/bin/sh\ntouch \"$(git rev-parse --show-toplevel)/pkg/hooked.db\"\n")
         hook.chmod(0o755)
-        with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
+        sandbox = ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter())
+        with sandbox as cwd:
             (cwd / "a.py").write_text("changed by a proof\n")
             (cwd / "repro.py").write_text("print('x')\n")
             (cwd / "state.db").write_text("ignored state\n")
@@ -215,7 +216,7 @@ class ReviewSandboxTest(HermeticTest):
             (cwd / "node_modules").mkdir()
             cwd.parent.joinpath("node_modules").mkdir()
             self.assertEqual(sorted(ReviewSandbox.changed(cwd.parent)), ["pkg/a.py", "pkg/repro.py"])
-            ReviewSandbox.reset(cwd.parent, "HEAD", keep=("node_modules",))
+            sandbox.reset("HEAD", keep=("node_modules",))
             self.assertEqual((cwd / "a.py").read_text(), "committed\n")
             self.assertFalse((cwd / "repro.py").exists())
             self.assertFalse((cwd / "state.db").exists(), "an ignored file a proof made goes too")
@@ -225,7 +226,8 @@ class ReviewSandboxTest(HermeticTest):
 
     def test_a_reset_undoes_what_a_proof_staged_committed_or_made_a_repository_of(self):
         head = git("rev-parse", "HEAD", cwd=self.repo).strip()
-        with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
+        sandbox = ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter())
+        with sandbox as cwd:
             def stage(name: str, content: str) -> None:
                 (cwd / name).write_text(content)
                 git("add", "-A", cwd=cwd)
@@ -239,29 +241,62 @@ class ReviewSandboxTest(HermeticTest):
                 git("init", "-q", cwd=cwd / "nested")
                 (cwd / "nested" / "f.py").write_text("x\n")
 
-            for name, spoil in (("staged edit", lambda: stage("a.py", "staged\n")), ("staged new file", lambda: stage("new.py", "x\n")),
+            def hidden(flag: str) -> None:
+                git("update-index", flag, "a.py", cwd=cwd)
+                (cwd / "a.py").write_text("hidden from git\n")
+
+            def line_ends() -> None:
+                (cwd.parent / ".gitattributes").write_text("* text eol=crlf\n")
+                (cwd / "a.py").unlink()
+                git("checkout", "a.py", cwd=cwd)
+                self.assertEqual((cwd / "a.py").read_bytes(), b"committed\r\n")
+
+            for name, spoil in (("skip-worktree", lambda: hidden("--skip-worktree")), ("assume-unchanged", lambda: hidden("--assume-unchanged")),
+                                ("sparse checkout", lambda: git("sparse-checkout", "set", "--no-cone", "/nothing", cwd=cwd.parent)),
+                                ("line ends", line_ends),
+                                ("staged edit", lambda: stage("a.py", "staged\n")), ("staged new file", lambda: stage("new.py", "x\n")),
                                 ("commit", commit), ("nested repository", nested)):
                 with self.subTest(name):
                     spoil()
-                    ReviewSandbox.reset(cwd.parent, head)
-                    self.assertEqual((cwd / "a.py").read_text(), "committed\n")
+                    sandbox.reset(head)
+                    self.assertEqual((cwd / "a.py").read_bytes(), b"committed\n")
                     self.assertEqual(sorted(path.name for path in cwd.iterdir()), ["a.py"])
                     self.assertEqual(git("rev-parse", "HEAD", cwd=cwd).strip(), head)
                     self.assertEqual(git("status", "--porcelain", cwd=cwd), "")
         self.assertEqual(git("rev-parse", "HEAD", cwd=self.repo).strip(), head, "the repository's own branch stays")
 
+    def test_a_sparse_copy_stays_as_sparse_as_it_was_made(self):
+        (self.repo / "big").mkdir()
+        (self.repo / "big" / "b.py").write_text("x\n")
+        git("add", "big", cwd=self.repo)
+        git("commit", "--quiet", "-m", "two", cwd=self.repo)
+        git("checkout", "--quiet", "--", "pkg/a.py", cwd=self.repo)
+        git("sparse-checkout", "set", "pkg", cwd=self.repo)
+        sandbox = ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter())
+        with sandbox as cwd:
+            if (cwd.parent / "big").exists():
+                self.skipTest("this git makes a full copy of a sparse one")
+            for spoil in (["sparse-checkout", "disable"], ["sparse-checkout", "set", "big"]):
+                with self.subTest(spoil):
+                    git(*spoil, cwd=cwd.parent)
+                    sandbox.reset("HEAD")
+                    self.assertEqual((cwd / "a.py").read_text(), "committed\n")
+                    self.assertFalse((cwd.parent / "big").exists())
+                    self.assertEqual(git("status", "--porcelain", cwd=cwd.parent), "")
+
     def test_a_copy_git_cannot_put_back_or_read_is_an_error(self):
         real = review_common.run
-        for broken, call in (("checkout", lambda top: ReviewSandbox.reset(top, "HEAD")), ("clean", lambda top: ReviewSandbox.reset(top, "HEAD")),
-                             ("status", ReviewSandbox.changed)):
+        for broken, call in (("checkout", lambda sandbox: sandbox.reset("HEAD")), ("clean", lambda sandbox: sandbox.reset("HEAD")),
+                             ("status", lambda sandbox: sandbox.changed(sandbox.worktree))):
             def run(args, *rest, **options):
                 if broken in args:
                     return subprocess.CompletedProcess(args, 1, "", f"fatal: {broken} is broken")
                 return real(args, *rest, **options)
 
-            with self.subTest(broken), ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd, \
+            sandbox = ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter())
+            with self.subTest(broken), sandbox, \
                     mock.patch.object(review_common, "run", run), self.assertRaisesRegex(RuntimeError, f"{broken} is broken"):
-                call(cwd.parent)
+                call(sandbox)
 
     def test_the_worktree_goes_away_also_when_the_review_fails(self):
         with self.assertRaises(RuntimeError):
@@ -2603,6 +2638,15 @@ class PublishTest(HermeticTest):
             git("update-index", "--add", "--cacheinfo", f"160000,{head},vendored", cwd=self.work)
             git("commit", "-qm", "a submodule", cwd=self.work)
 
+        def ignored():  # the repository's own setting, committed
+            (self.work / ".gitmodules").write_text('[submodule "vendored"]\n\tpath = vendored\n\turl = ../vendored\n\tignore = all\n')
+            module("diff.renames", "true")
+            git("push", "-q", "-f", "origin", "HEAD:refs/heads/with-module", cwd=self.work)
+            git("update-index", "--cacheinfo", f"160000,{git('rev-parse', 'HEAD', cwd=self.work).strip()},vendored", cwd=self.work)
+            git("commit", "-qm", "move the submodule", cwd=self.work)
+            touched = review_evidence.Repository(self.work).patch("origin/with-module").paths()
+            self.assertEqual(touched, ["vendored"])
+
         def driver():
             (self.work / ".git" / "info" / "attributes").write_text("*.py diff=quiet\n", encoding="utf-8")
             git("config", "diff.quiet.command", "true", cwd=self.work)
@@ -2622,7 +2666,7 @@ class PublishTest(HermeticTest):
         for number, change in enumerate((code, rule, agents, lambda: move("rules/x.md"), lambda: move("app.py"), strange, nothing,
                                           override,
                                           lambda: module("diff.submodule", "log"), lambda: module("diff.ignoreSubmodules", "all"),
-                                          driver, converted, text)):
+                                          ignored, driver, converted, text)):
             with self.subTest(change=number):
                 git("checkout", "-q", "-B", f"change-{number}", "origin/main", cwd=self.work)
                 change()

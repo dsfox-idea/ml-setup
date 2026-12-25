@@ -93,7 +93,7 @@ def script_interpreter(words: list[str]) -> str | None:
 
 def main() -> None:
     try:
-        decision = decide(json.loads(sys.stdin.read(1_000_000) or "{}"))
+        decision = decide(json.loads(sys.stdin.read() or "{}"))
     except Exception as error:  # noqa: BLE001 - a slip guard must never block work by its own failure
         print(f"shell_quoting failed open: {type(error).__name__}: {error}", file=sys.stderr)
         return

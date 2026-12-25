@@ -34,6 +34,8 @@ DEADLINE = 50  # seconds, inside the hook timeout of layer.json (tests/test_hook
 
 
 PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--recurse-submodules"}
+FETCH_OPTIONS_WITH_VALUE = {"--depth", "--deepen", "--shallow-since", "--shallow-exclude", "--upload-pack", "-o", "--server-option",
+                            "--negotiation-tip", "--refmap", "--filter", "--cleanup", "-j", "--jobs", "-s", "--strategy", "-X", "--strategy-option"}
 
 
 def history_rewrite(command: str, cwd: Path, protected=None) -> str | None:
@@ -105,20 +107,43 @@ def forced_loss(subcommand: str, rest: list[str], directory: Path, protected) ->
     return None
 
 
-REMOTE_REFS = "refs/remotes/"
+HEADS, REMOTE_REFS, TAGS = "refs/heads/", "refs/remotes/", "refs/tags/"
 WRITES_COMMITS = {"commit", "merge", "rebase", "reset", "cherry-pick", "revert", "am", "pull"}
 
 
-def removed_refs(subcommand: str, rest: list[str]) -> set[str]:
-    """The refs other than local branches that a command removes here; REMOTE_REFS for any of the remote-tracking ones."""
+def may_be(ref: str, kind: str) -> bool:
+    """Whether a ref is of a kind (HEADS, REMOTE_REFS, TAGS), or may be: a pattern, a name the shell or xargs completes,
+    or none on the line (it comes from a pipe) shows only its beginning."""
+    shown, *hidden = re.split(r"[$`*?\[{]", ref, maxsplit=1)
+    return ref.startswith(kind) or (bool(hidden) or not ref) and (kind.startswith(shown) or shown.startswith(kind))
+
+
+def deleted_by_push(rest: list[str], directory: Path, protected) -> tuple[str, list[str]]:
+    """(remote, names) of `git push <remote> --delete x`, `-d x` or `:x`; the remote is "." for this repository, a name
+    that comes from a pipe is "*"."""
+    remote, *refspecs = push_positional(rest) or [""]
+    if has_option(push_switches(rest), "--delete", "d", valued="o"):
+        names = refspecs or ["*"]
+    else:
+        names = [spec[1:] for spec in refspecs if spec.startswith(":") and spec != ":"]
+    return "." if names and protected.is_here(directory, remote) else remote, names
+
+
+def removed_refs(subcommand: str, rest: list[str], git_options: list[str], directory: Path, protected) -> set[str]:
+    """The refs other than local branches that a command removes or moves here; REMOTE_REFS for any of the remote-tracking
+    ones, TAGS for any tag."""
     operands = [word for word in rest if not word.startswith("-")]
-    if subcommand == "push":  # --delete x, -d x, :x
-        remote, *refspecs = push_positional(rest) or [""]
-        names = refspecs if has_option(push_switches(rest), "--delete", "d", valued="o") else [spec[1:] for spec in refspecs if spec.startswith(":")]
-        return {f"{REMOTE_REFS}{remote}/{name.removeprefix('refs/heads/')}" for name in names if name}
-    if subcommand in ("fetch", "pull") and has_option(rest, "--prune", "p") or subcommand == "remote" and (
-            operands[:1] in (["remove"], ["rm"], ["prune"]) or operands[:1] == ["update"] and has_option(rest, "--prune", "p")):
+    if subcommand == "push":
+        remote, names = deleted_by_push(rest, directory, protected)
+        if remote == ".":  # git takes a short name for a branch, a tag or a remote-tracking one
+            return {f"{prefix}{name}" for name in names for prefix in ("", "refs/", TAGS, REMOTE_REFS)}
+        return {f"{REMOTE_REFS}{remote}/{name.removeprefix(HEADS)}" for name in names}
+    if subcommand == "update-ref":
+        return set(update_ref_operands(rest)[:1])
+    if subcommand == "remote" and operands[:1] in (["remove"], ["rm"], ["prune"]):
         return {REMOTE_REFS}
+    if subcommand in ("fetch", "pull") or subcommand == "remote" and operands[:1] == ["update"]:
+        return fetched_over(subcommand, rest, git_options, directory, protected)
     if subcommand == "tag" and has_option(rest, "--delete", "d"):
         return {f"refs/tags/{name}" for name in operands}
     if subcommand == "branch" and has_option(rest, "--remotes", "r") and (has_option(rest, "--delete", "d") or has_option(rest, "", "D")):
@@ -126,9 +151,80 @@ def removed_refs(subcommand: str, rest: list[str]) -> set[str]:
     return set()
 
 
-def forced_move(subcommand: str, rest: list[str]) -> tuple[str, list[str], str] | None:
-    """(command, branches, commit) of a command told to delete a branch (no commit) or to put it on another commit."""
+def update_ref_operands(rest: list[str]) -> list[str]:
+    """The ref and the commits of `git update-ref`, without the text of -m (`-dm why` too)."""
+    kept, value = [], False
+    for word in rest:
+        if value or word.startswith("-"):
+            value = not value and not word.startswith("--") and word.find("m") == len(word) - 1
+        else:
+            kept.append(word)
+    return kept
+
+
+def local_branch_of(ref: str) -> str:
+    """The local branch the target of a refspec means in this repository, a pattern when it may be one (`refs/*`); ""
+    for a ref of another kind."""
+    for prefix in (HEADS, "heads/"):
+        if ref.startswith(prefix):
+            return ref.removeprefix(prefix)
+    return "" if ref.startswith(("refs/", "tags/", "remotes/")) and not may_be(ref, HEADS) else ref
+
+
+def forced_refspecs(rest: list[str]) -> tuple[str, list[tuple[str, str]]]:
+    """(remote, [(source, target)]) of the refspecs a fetch or a pull is told to force: `+main:topic`, `-f main:topic`, and
+    a pattern with --prune, which deletes what the source does not have."""
+    remote, *refspecs = [word for word in without_option_values(rest, FETCH_OPTIONS_WITH_VALUE) if not word.startswith("-")] or [""]
+    forced, prunes = has_option(rest, "--force", "f", valued="jo"), has_option(rest, "--prune", "p", valued="jo")
+    pairs = [spec.lstrip("+").split(":", 1) for spec in refspecs if ":" in spec and (forced or spec.startswith("+") or prunes and "*" in spec)]
+    return remote, [(source or "HEAD", target) for source, target in pairs]
+
+
+def fetched_over(subcommand: str, rest: list[str], git_options: list[str], directory: Path, protected) -> set[str]:
+    """The refs other than local branches a fetch may take off their commits: those it is told to overwrite, and those it
+    prunes, by its options or by the settings. With refspecs on the line git prunes only what a pattern of theirs names."""
+    refspecs = [word for word in without_option_values(rest, FETCH_OPTIONS_WITH_VALUE) if not word.startswith("-")][1:]
+    targets = {f"refs/{target.removeprefix('refs/')}" for _source, target in forced_refspecs(rest)[1] if not local_branch_of(target)}
+    if has_option(rest, "--no-prune") or subcommand != "remote" and refspecs and not has_option(rest, "--multiple") \
+            and not any("*" in spec for spec in refspecs):
+        return targets
+    settings = protected.prune_settings(directory, git_options)
+    if not has_option(rest, "--prune", "p") and "prune" not in settings:
+        return targets
+    tags = (has_option([word for word in rest if word != "--prune"], "--prune-tags", "P") or "prunetags" in settings
+            or any(f":{TAGS}" in spec for spec in refspecs))
+    return targets | {REMOTE_REFS} | ({TAGS} if tags else set())
+
+
+def rehearsal(subcommand: str, rest: list[str]) -> bool:
+    return subcommand in ("fetch", "pull", "push", "remote") and has_option(
+        push_switches(rest) if subcommand == "push" else rest, "--dry-run", "n" if subcommand in ("push", "remote") else "", valued="o")
+
+
+def forced_move(subcommand: str, rest: list[str], directory: Path, protected) -> tuple[str, list[str], str] | None:
+    """(command, branches, commit) of a command told to delete a branch (no commit) or to put it on another commit; the
+    branch HEAD is the one checked out. A command that hides its branches names none."""
     operands = [word for word in rest if not word.startswith("-")]
+    if subcommand == "reset" and has_option(rest, "--keep") and operands[:1] not in ([], ["HEAD"], ["@"]):
+        return "reset --keep", ["HEAD"], operands[0]
+    if subcommand == "update-ref":
+        if has_option(rest, "--stdin"):
+            return "update-ref --stdin", [], ""
+        ref, *commits = update_ref_operands(rest) or [""]
+        if ref == "HEAD" or may_be(ref, HEADS):
+            deleted = has_option(rest, "", "d", valued="m")
+            return "update-ref", [ref.removeprefix(HEADS)], "" if deleted or not commits else commits[0]
+    if subcommand in ("fetch", "pull"):
+        if has_option(rest, "--stdin"):
+            return f"{subcommand} --stdin", [], ""
+        remote, pairs = forced_refspecs(rest)
+        moves = [(source, name) for source, target in pairs if (name := local_branch_of(target))]
+        known = len(moves) == 1 and remote == "."  # what a ref of another repository points at is not known here
+        return (f"{subcommand} --force", [name for _source, name in moves], moves[0][0] if known else "") if moves else None
+    if subcommand == "push":
+        remote, names = deleted_by_push(rest, directory, protected)
+        names = [local for local in map(local_branch_of, names) if local]
+        return ("push . --delete", names, "") if remote == "." and names else None
     if subcommand == "branch" and not has_option(rest, "--remotes", "r"):
         forced = has_option(rest, "--force", "f")
         if has_option(rest, "", "D") or forced and has_option(rest, "--delete", "d"):
@@ -157,7 +253,8 @@ def lost_branch(commands: list[tuple[list[str], str, list[str], Path]], protecte
     """The command of a line that deletes a branch, or moves it, off commits that no other branch, remote-tracking ref or
     tag keeps. The line is read to its end first: the other copy may go before the branch or after it. What the line does
     not show plainly (names from a pipe or a variable, commits the same line adds) counts as lost."""
-    moves = [forced_move(subcommand, rest) for _words, subcommand, rest, _directory in commands]
+    commands = [command for command in commands if not rehearsal(command[1], command[2])]
+    moves = [forced_move(subcommand, rest, directory, protected) for _words, subcommand, rest, directory in commands]
     if not any(moves):
         return None
     state, gone, written, moved = LineState(protected), set(), set(), []
@@ -165,7 +262,11 @@ def lost_branch(commands: list[tuple[list[str], str, list[str], Path]], protecte
         current = state.current(directory)
         if move and any((folder / ".git").exists() for folder in (directory, *directory.parents)):  # else the line makes the repository
             operation, names, start = move
-            for name in [name or "?" for name in names] or ["?"]:
+            if names == ["HEAD"]:
+                names = [current or "?"]
+                if current is None and state.untouched(directory) and protected.detached(directory):
+                    names, move = [], None  # no branch is checked out: none moves
+            for name in [name or "?" for name in names] or (["?"] if move else []):
                 if start == name or start == "HEAD" and current == name:
                     continue  # it stays where it is
                 if (opaque(name) or not plain_branch(name) or name.startswith("-") or "{" in name or name in written
@@ -176,12 +277,13 @@ def lost_branch(commands: list[tuple[list[str], str, list[str], Path]], protecte
                 if not (start and untouched and protected.holds(directory, start, name)):
                     moved.append((operation, directory, name))
             gone |= {f"refs/heads/{name}" for name in names}
-        gone |= removed_refs(subcommand, rest)
+        gone |= removed_refs(subcommand, rest, words[:words.index(subcommand)], directory, state.protected)
         if subcommand in WRITES_COMMITS:
             written.add(current)
         elif subcommand == "branch" and (has_option(rest, "--move", "m") or has_option(rest, "", "M")):
             written.update([word for word in rest if not word.startswith("-")][-1:])  # another branch's commits
         state.follow(words, directory)
+    gone |= {kind for kind in (REMOTE_REFS, TAGS) for ref in gone if opaque(ref) or "{" in ref if may_be(ref, kind)}
     return next((unconfirmed(operation, name) for operation, directory, name in moved if protected.only_copy(directory, name, gone)), None)
 
 
@@ -471,9 +573,38 @@ class ProtectedBranches:
         if tip is None:
             return False
         holders = self._git(directory, ["for-each-ref", "--contains", tip, "--format=%(refname)", "refs/heads", REMOTE_REFS, "refs/tags"])
-        removed = {other.casefold() for other in gone}
-        return not any(holder.casefold() not in removed and not (REMOTE_REFS in gone and holder.startswith(REMOTE_REFS))
-                       for holder in (holders or "").split())
+        removed, kinds = {other.casefold() for other in gone}, tuple(gone & {REMOTE_REFS, TAGS})
+        return not any(holder.casefold() not in removed and not holder.startswith(kinds) for holder in (holders or "").split())
+
+    def is_here(self, directory: Path, remote: str) -> bool:
+        """Whether a push or a fetch names this repository itself: `.`, `.git`, a path to it or to another working copy."""
+        if not remote or opaque(remote):
+            return False
+        if os.path.normpath(remote) == ".":
+            return True
+        path = windows_drive_path(os.path.expanduser(remote.removeprefix("file://")))
+        for base in {directory, Path(self.root(directory))}:  # git reads the path from the top level
+            if (base / path / ".git").exists() or (base / path / "HEAD").is_file():
+                own, other = (self._git(place, ["rev-parse", "--git-common-dir"]) for place in (base, base / path))
+                if None in (own, other) or (base / own).resolve() == (base / path / other).resolve():
+                    return True
+        return False
+
+    def detached(self, directory: Path) -> bool:
+        return self._git(directory, ["rev-parse", "--abbrev-ref", "HEAD"]) == "HEAD"
+
+    def prune_settings(self, directory: Path, git_options: list[str]) -> set[str]:
+        """"prune" and "prunetags" when the settings, `git -c` ones too, make a plain fetch drop the remote-tracking
+        branches or the tags the server no longer has. git did not answer: both."""
+        given = [part for index, word in enumerate(git_options) if word == "-c" for part in git_options[index:index + 2]]
+        try:
+            result = run(["git", *given, "config", "--type=bool", "--get-regexp", r"^(fetch|remote\..*)\.prune(tags)?$"], directory, 20)
+        except (OSError, subprocess.SubprocessError):
+            return {"prune", "prunetags"}
+        if result.returncode not in (0, 1) or any(word.startswith("--config-env") for word in git_options):
+            return {"prune", "prunetags"}
+        values = dict(line.rsplit(" ", 1) for line in result.stdout.splitlines())  # the last value of a key counts
+        return {key.rsplit(".", 1)[1] for key, value in values.items() if value == "true"}
 
     def holds(self, directory: Path, revision: str, branch: str) -> bool:
         """Whether a commit has the tip of the local branch in its history."""
@@ -651,12 +782,19 @@ def pushed_remote(arguments: list[str]) -> str | None:
     return None
 
 
-def without_option_values(arguments: list[str]) -> list[str]:
-    """`-o --dry-run origin` -> [`-o`, `origin`]: the value of an option is neither a switch nor a ref."""
+def without_option_values(arguments: list[str], valued: set[str] = PUSH_OPTIONS_WITH_VALUE) -> list[str]:
+    """`-o --dry-run origin` -> [`-o`, `origin`]: the value of an option is neither a switch nor a ref. git reads a
+    shortened option (`--filt x`) and the last letter of a bundle (`-qo x`) the same way."""
+    def takes_next(word: str) -> bool:
+        if word.startswith("--"):
+            return len(word) > 2 and any(option.startswith(word) for option in valued)
+        letters = [index for index, char in enumerate(word) if index and f"-{char}" in valued]
+        return word.startswith("-") and letters[:1] == [len(word) - 1]
+
     kept, index = [], 0
     while index < len(arguments):
         kept.append(arguments[index])
-        index += 2 if arguments[index] in PUSH_OPTIONS_WITH_VALUE else 1
+        index += 2 if takes_next(arguments[index]) else 1
     return kept
 
 
@@ -708,6 +846,9 @@ class LineState:
         self.blocks: list[set[str]] = []  # per open script block: the working copies whose branch it changed
         self.branches: dict[str, str] = {}
         self.remotes: dict[tuple[str, str], str] = {}
+
+    def untouched(self, directory: Path) -> bool:
+        return self.protected.root(directory) not in self.branches
 
     def _switch(self, key: str, branch: str) -> None:
         self.branches[key] = branch
@@ -1153,7 +1294,7 @@ def decide_in_time(payload: dict, deadline: float = DEADLINE, judge=None) -> dic
 
 def main() -> None:
     try:
-        decision = decide_in_time(json.loads(sys.stdin.read(1_000_000) or "{}"))
+        decision = decide_in_time(json.loads(sys.stdin.read() or "{}"))
     except Exception as error:  # noqa: BLE001 - a crash before a publication is recognised lets the command through
         print(f"review_gate failed open: {type(error).__name__}: {error}", file=sys.stderr)
         return
