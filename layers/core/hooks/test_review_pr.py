@@ -92,7 +92,7 @@ class GitHubPrTest(OnRequestTest):
         git("push", "-q", "origin", "HEAD:main", cwd=work)
         git("reset", "-q", "--hard", "HEAD~1", cwd=work)
         real_run = review_common.run
-        self.gh_calls = []
+        self.gh_calls, self.fork = [], None
 
         def run(args, cwd, timeout=300, env=None):
             if args[:3] == ["gh", "pr", "view"]:
@@ -103,7 +103,7 @@ class GitHubPrTest(OnRequestTest):
             if args[:2] == ["gh", "api"]:
                 self.gh_calls.append(args)
                 tips = args[4].rsplit("/", 1)[1].split("...")
-                return subprocess.CompletedProcess(args, 0, git("merge-base", *tips, cwd=self.top / "origin.git"), "")
+                return subprocess.CompletedProcess(args, 0, self.fork or git("merge-base", *tips, cwd=self.top / "origin.git"), "")
             return real_run(args, cwd, timeout, env)
 
         patcher = mock.patch.object(review_common, "run", run)
@@ -137,6 +137,32 @@ class GitHubPrTest(OnRequestTest):
         self.assertEqual(self.gh_calls[-1][:5], ["gh", "api", "--hostname", "github.com", f"repos/Owner/Repo/compare/{self.base}...{self.head}"])
         after = [git(*command, cwd=thin) for command in (("log", "--oneline", "--all"), ("branch", "-a"), ("status", "--porcelain"))]
         self.assertEqual(after, before, "the clone shows the same history and branches")
+
+    def test_a_clone_that_has_only_the_tips_of_the_branches_gets_the_commit_the_pr_forked_at(self):
+        git("push", "-q", "origin", "feature", cwd=self.clone.path)
+        thin = self.top / "thin"
+        git("clone", "-q", "--depth", "1", "--no-single-branch", f"file://{(self.top / 'origin.git').as_posix()}", str(thin), cwd=self.top)
+        self.enterContext(mock.patch.object(GitAdapter, "origin", return_value="github.com/Owner/Repo"))
+        before = git("log", "--oneline", "--all", cwd=thin)
+        self.clone.path = thin
+        code, _, err = self.review("7")
+        self.assertEqual(code, 0, err)
+        self.assertIn("+y = 2", self.seen["patch"])
+        self.assertNotIn("c.py", self.seen["patch"])
+        self.assertEqual(git("log", "--oneline", "--all", cwd=thin), before)
+
+    def test_an_answer_that_is_no_commit_id_reaches_no_git_command(self):
+        written = self.top / "written"
+        thin = self.top / "thin"
+        git("clone", "-q", "--depth", "1", f"file://{(self.top / 'origin.git').as_posix()}", str(thin), cwd=self.top)
+        self.clone.path = thin
+        self.enterContext(mock.patch.object(GitAdapter, "origin", return_value="github.com/Owner/Repo"))
+        self.head, head = f"--output={written}", self.head
+        self.assertIn("no commit id", self.review("7")[2])
+        self.head, self.fork = head, f"--output={written}"
+        self.assertIn("no commit id", self.review("7")[2])
+        self.assertFalse(written.exists())
+        self.reviewer.review_and_prove.assert_not_called()
 
     def test_a_whole_clone_asks_git_for_the_merge_base(self):
         self.assertEqual(self.review("7")[0], 0)
@@ -210,7 +236,8 @@ class PrLinkTest(HermeticTest):
             for remote in ("git@github-work:Owner/Repo.git", "ssh://git@github-work/Owner/Repo.git"):
                 self.assertEqual(self.origin(remote, {"git@github-work": name}), "github.com/Owner/Repo", remote)
         for remote, host in (("git@ghe.example.org:Owner/Repo.git", "ghe.example.org"), ("https://ssh.github.com/Owner/Repo", "ssh.github.com"),
-                             ("git@ssh.github.com.example.org:Owner/Repo.git", "ssh.github.com.example.org")):
+                             ("git@ssh.github.com.example.org:Owner/Repo.git", "ssh.github.com.example.org"),
+                             ("ssh://git@ghe.example.org:443/Owner/Repo.git", "ghe.example.org")):
             self.assertEqual(self.origin(remote, {}), f"{host}/Owner/Repo", remote)
 
     def test_a_link_to_another_repository_names_both(self):
@@ -229,7 +256,9 @@ class CommitsTest(OnRequestTest):
 
     def test_one_commit_is_reviewed_with_its_message_as_it_was(self):
         (self.clone.path / "a.py").write_text("x = 'local edit'\n")
-        for target in (self.first, self.first[:7], self.first[:10].upper(), "HEAD~1", "HEAD^"):
+        # Digits only are a PR number, and one hash in thirty starts with seven of them.
+        short = next(self.first[:length] for length in range(7, 41) if not self.first[:length].isdigit())
+        for target in (self.first, short, short.upper(), "HEAD~1", "HEAD^"):
             with self.subTest(target=target):
                 code, _, err = self.review(target)
                 self.assertEqual(code, 0, err)
@@ -270,6 +299,59 @@ class CommitsTest(OnRequestTest):
                 self.assertEqual(code, 1)
                 self.assertIn(f"no commit {missing}", err)
         self.reviewer.review_and_prove.assert_not_called()
+
+    def test_a_tag_named_like_a_hash_is_not_taken_for_the_commit(self):
+        short = next(self.first[:length] for length in range(7, 40) if not self.first[:length].isdigit())
+        git("tag", short, self.second, cwd=self.clone.path)
+        for target in (short, short.upper(), f"{short}..HEAD", f"HEAD~2..{short}", f"{short}~1..HEAD"):
+            if target == short.upper() and not (self.clone.path / ".git/refs/tags" / target).exists():
+                continue  # a file system that tells the case apart has no such tag
+            with self.subTest(target=target):
+                code, _, err = self.review(target)
+                self.assertEqual(code, 1)
+                self.assertIn("a branch or a tag here", err)
+        self.reviewer.review_and_prove.assert_not_called()
+        code, out, _ = self.review(self.first)
+        self.assertEqual(code, 0)
+        self.assertIn("+y = 2", self.seen["patch"])
+
+    def test_a_tag_object_is_read_by_its_own_hash(self):
+        git("tag", "-a", "-m", "v1", "v1", self.first, cwd=self.clone.path)
+        self.assertEqual(self.review(git("rev-parse", "v1", cwd=self.clone.path).strip())[0], 0)
+        self.assertIn("+y = 2", self.seen["patch"])
+
+    def test_a_range_whose_history_is_cut_is_refused(self):
+        """The common commit is behind the cut, and an older one is still reached through a merged branch."""
+        work = self.clone.path
+        git("switch", "-q", "main", cwd=work)
+        git("branch", "side", cwd=work)
+        self.clone.commit("guard.py", "g = 1\n", "add the guard")
+        git("branch", "fork", cwd=work)
+        for name in ("p", "q", "r"):
+            self.clone.commit(f"{name}.py", "1\n", name)
+        git("switch", "-q", "side", cwd=work)
+        self.clone.commit("s.py", "1\n", "s")
+        git("switch", "-q", "main", cwd=work)
+        git("merge", "-q", "--no-ff", "-m", "merge side", "side", cwd=work)
+        git("switch", "-q", "-c", "topic", "fork", cwd=work)
+        git("rm", "-q", "guard.py", cwd=work)
+        git("commit", "-q", "-m", "remove the guard", cwd=work)
+        for name in ("t", "u", "v"):
+            self.clone.commit(f"{name}.py", "1\n", name)
+        git("switch", "-q", "-c", "side2", "side~1", cwd=work)
+        self.clone.commit("w.py", "1\n", "w")
+        git("switch", "-q", "topic", cwd=work)
+        git("merge", "-q", "--no-ff", "-m", "merge side2", "side2", cwd=work)
+        git("push", "-q", "-f", "origin", "main", "topic", cwd=work)
+        thin = self.top / "thin"
+        git("clone", "-q", "--depth", "3", "--no-single-branch", f"file://{(self.top / 'origin.git').as_posix()}", str(thin), cwd=self.top)
+        self.assertEqual(self.review("main..topic")[0], 0)
+        self.assertIn("guard.py", self.seen["patch"])
+        self.clone.path = thin
+        code, _, err = self.review("origin/main..origin/topic")
+        self.assertEqual(code, 1, "the removed guard would be missing from the diff")
+        self.assertIn("--unshallow", err)
+        self.assertEqual(self.review("origin/topic~1..origin/topic")[0], 0, "this part of the history is whole")
 
     def test_a_commit_at_the_edge_of_the_history_is_not_taken_for_the_first_one(self):
         git("push", "-q", "origin", "work", cwd=self.clone.path)

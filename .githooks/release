@@ -24,6 +24,14 @@ version=${1:-}
 repository=$(git rev-parse --show-toplevel)
 cd "$repository"
 git fetch --quiet --tags origin || { say "could not fetch origin"; exit 1; }
+latest=$(git tag -l 'v[0-9]*' --sort=-v:refname | head -n 1)
+if [[ -n "$latest" && "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)" != "$version" ]]; then
+  say "$version is not newer than $latest"
+  exit 1
+fi
+[[ -z "$(git status --porcelain)" ]] || { say "the working copy has changes: commit or put them aside first"; exit 1; }
+commit=$(git rev-parse HEAD)
+[[ "$commit" == "$(git rev-parse origin/main)" ]] || { say "HEAD is not origin/main: release the commit main has"; exit 1; }
 if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
   listed=0
   git ls-remote --exit-code origin "refs/tags/$version" >/dev/null || listed=$?
@@ -35,8 +43,7 @@ if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
     exit 1
   fi
   # Only a release makes this tag: annotated, on the commit main has, after a passing run.
-  commit=$(git rev-parse "refs/tags/$version^{commit}")
-  if [[ "$(git cat-file -t "refs/tags/$version")" == tag && "$commit" == "$(git rev-parse origin/main)" ]] &&
+  if [[ "$(git cat-file -t "refs/tags/$version")" == tag && "$(git rev-parse "refs/tags/$version^{commit}")" == "$commit" ]] &&
      "$repository/.githooks/windows-check" --passed "$commit"; then
     say "an earlier run made $version on ${commit:0:10} and did not push it"
     send
@@ -45,14 +52,6 @@ if git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
   say "$version exists only here, and it is not a release of what origin/main is now, or GitHub shows no passing Windows run of it. To release anew, delete it: git tag -d $version"
   exit 1
 fi
-latest=$(git tag -l 'v[0-9]*' --sort=-v:refname | head -n 1)
-if [[ -n "$latest" && "$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)" != "$version" ]]; then
-  say "$version is not newer than $latest"
-  exit 1
-fi
-[[ -z "$(git status --porcelain)" ]] || { say "the working copy has changes: commit or put them aside first"; exit 1; }
-commit=$(git rev-parse HEAD)
-[[ "$commit" == "$(git rev-parse origin/main)" ]] || { say "HEAD is not origin/main: release the commit main has"; exit 1; }
 VERIFY_WINDOWS=${VERIFY_WINDOWS:-$(git config --get verify.windows || true)}
 [[ -n "$VERIFY_WINDOWS" ]] || { say "no Windows VM: set VERIFY_WINDOWS or git config verify.windows <user>@<host>"; exit 1; }
 export VERIFY_WINDOWS

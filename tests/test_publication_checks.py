@@ -500,6 +500,24 @@ class ReleaseTest(WindowsFixture):
         self.assertEqual(result.returncode, 1)
         self.assertIn("exists on origin", result.stderr)
 
+    def test_a_tag_origin_did_not_take_stays_here_once_a_newer_one_is_out(self):
+        hook = self.refuse_tags()
+        self.release(VERIFY_WINDOWS="fox@vm")
+        hook.unlink()
+        self.git("tag", "-a", "v0.3.0", "-m", "v0.3.0")
+        self.git("push", "-q", "origin", "v0.3.0")
+        result = self.release()
+        self.assertEqual((result.returncode, self.remote_tags()), (1, ["v0.3.0"]), result.stderr)
+        self.assertIn("not newer than v0.3.0", result.stderr)
+
+    def test_a_tag_origin_did_not_take_goes_out_from_a_clean_copy_of_main_only(self):
+        hook = self.refuse_tags()
+        self.release(VERIFY_WINDOWS="fox@vm")
+        hook.unlink()
+        (self.repo / "dirty.txt").write_text("x\n")
+        self.assertIn("the working copy has changes", self.release().stderr)
+        self.assertEqual(self.remote_tags(), [])
+
     def test_a_local_tag_this_release_did_not_make_stays_here(self):
         self.check("--run", self.head, VERIFY_WINDOWS="fox@vm")
         runs, passed = self.vm_runs(), self.head

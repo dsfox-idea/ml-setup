@@ -8,6 +8,7 @@ outside a publication: nothing is recorded, nothing blocks, nothing is posted. T
 
 TARGET is a PR number or link of the working copy's system (a GitHub PR for git; a workplace layer adds its own), or in
 git a commit (its hash, HEAD~n) or a range `<from>..<to>`, reviewed with the commit messages as the requirements.
+Digits only are a PR number: give more of a hash that starts with them.
 Without it, the branch from the publication base to HEAD is reviewed, with its commit messages as the requirements.
 """
 
@@ -58,7 +59,7 @@ class OnRequestReview:
                 raise EvidenceError(f"{target} is not a PR number or link of this {self.repository.vcs} working copy" + (
                     "" if self.in_place else ", nor a commit (its hash, HEAD~n) or a range <from>..<to>. A branch is reviewed "
                                              "checked out, without an argument"))
-            label = f"commits {target}" if number is None else f"PR {number}"
+            label = f"commits {target} ({source.revision[:10]})" if number is None else f"PR {number}"
         else:
             number, source, label = None, self._branch(), "branch"
         text = requirements.read_text(encoding="utf-8", errors="replace") if requirements else \
