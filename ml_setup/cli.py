@@ -2,9 +2,12 @@
 
     setup.sh [install] [--layer PATH]... [--answers FILE] [--dry-run] [--yes]
     setup.sh status
+    setup.sh check
     setup.sh uninstall [--yes]
     setup.sh mode classic|native|fast [--agent claude|codex] [--dry-run]
 
+`check` tries what the setup put in place (a new terminal, sign-ins, hooks, MCP servers, plugins) and says what is left;
+it changes nothing. Exit code: 0 ready, 1 something is left.
 `mode` switches the selected agent between classic, native and fast. With both installed it defaults to Claude Code.
 
 A second `install` shows the current setup and asks only what to change; it also updates everything from the
@@ -32,6 +35,7 @@ from .layers import Layer, LayerError, LayerStack
 from .ledger import Ledger
 from .oslayout import OsLayout
 from .profile import AGENTS, LANGUAGES, MODES, Profile
+from .readiness import CHECK_TITLE, Readiness, ReadinessCheck
 from .report import EXIT_DECLINED, EXIT_DONE, EXIT_INTERRUPTED, EXIT_PARTIAL, EXIT_STOPPED, Report
 from .prompter import AnswersPrompter, ConsolePrompter, Prompter
 from .runner import CommandError, CommandRunner
@@ -157,6 +161,7 @@ class SetupCommand:
             self.ledger.completed = self.ledger.completed or status in ("done", "partial")
             self.ledger.save(self.layout.config_dir)
         succeeded = not self.runner.dry_run and report.exit_code in (EXIT_DONE, EXIT_PARTIAL)
+        readiness = self._readiness(installer, profile, stack) if succeeded else None
         doctor = not completed_before and profile.uses("claude") and succeeded
         # At the terminal a key under the report starts the agent in the home folder: Claude Code (with /doctor
         # after the first install), or Codex without it.
@@ -166,12 +171,34 @@ class SetupCommand:
             installer.warnings.append(
                 tr("После нажатия клавиши откроется Claude Code с /doctor" if opens else "Запусти Claude Code и набери /doctor")
                 + tr(": разовая проверка установки и чистка лишнего (неиспользуемые MCP, плагины, скиллы, дубли в инструкциях)"))
-            report = Report(results, self.log_path, stopped, self.runner.dry_run, self.runner.planned, installer.warnings)
+        if succeeded:
+            report = Report(results, self.log_path, warnings=installer.warnings, readiness=readiness)
         report.log_changes()
         self.prompter.show(report.text())
         if harness and Finale(stack.finale()).run():
             self._open_harness(harness)
         return report.exit_code
+
+    def _readiness(self, installer: Installer, profile: Profile, stack: LayerStack) -> Readiness | None:
+        """The last step. The install is done and on record by now: Ctrl+C here leaves only the check out."""
+        self.prompter.show(f"→ {tr(CHECK_TITLE)}…")
+        try:
+            return ReadinessCheck(installer, profile, stack).run()
+        except KeyboardInterrupt:
+            installer.warnings.append(tr("Проверка готовности прервана. Повтори ее, когда удобно: {command}", command="setup.sh check"))
+            return None
+
+    def check(self) -> int:
+        if self.previous is None:
+            self.prompter.show(tr("Сетап на этой машине еще не ставился."))
+            return 1
+        installer = Installer(Environment.detect(self.layout, self.runner), self.runner, self.prompter, self.ledger)
+        check = ReadinessCheck(installer, self.previous, self.stack(self.previous))
+        self.prompter.show(f"→ {tr(CHECK_TITLE)}…")
+        readiness = check.run()
+        readiness.areas.insert(0, check.recorded())
+        self.prompter.show(readiness.text())
+        return 1 if readiness.problems else 0
 
     @staticmethod
     def _harness(environment: Environment, profile, doctor: bool) -> list[str] | None:
@@ -308,7 +335,7 @@ class SetupCommand:
 
 def parse(arguments: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="setup", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", nargs="?", default="install", choices=("install", "status", "uninstall", "mode", "rules"))
+    parser.add_argument("command", nargs="?", default="install", choices=("install", "status", "check", "uninstall", "mode", "rules"))
     parser.add_argument("target", nargs="?", choices=MODES, help="mode or rules: classic, native or fast")
     parser.add_argument("--agent", choices=AGENTS, help="mode or rules: select an agent")
     parser.add_argument("--language", choices=LANGUAGES, help="rules: the language of the printed rules")
@@ -336,7 +363,7 @@ def main(arguments: list[str] | None = None) -> int:
     Language.use(Language.detect())  # until the saved profile or the question says otherwise
     try:
         command = SetupCommand(options)
-        return {"install": command.install, "status": command.status, "uninstall": command.uninstall,
+        return {"install": command.install, "status": command.status, "check": command.check, "uninstall": command.uninstall,
                 "mode": command.mode, "rules": command.rules}[options.command]()
     except (LayerError, ToolchainError, CommandError, ValueError, RuntimeError) as error:
         log.error("setup stopped: %s", error)

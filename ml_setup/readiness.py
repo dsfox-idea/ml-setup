@@ -1,0 +1,315 @@
+"""Whether the environment works as a person will use it: what a new terminal finds, programs, sign-ins, hooks, MCP
+servers and plugins, each tried for real within a time limit. Changes nothing and calls no model."""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import os
+import re
+import tempfile
+from concurrent.futures import ThreadPoolExecutor, wait
+from dataclasses import dataclass, field
+from http.client import HTTPException
+from pathlib import Path
+
+from .i18n import tr
+from .installer import AGENT_TITLES, LOGIN_HINTS, LOGIN_TITLES, Installer, package_digest
+from .layers import LayerStack
+from .ledger import Journal
+from .mcp import McpCatalog, McpInstaller, McpServer
+from .plugins import MARKETPLACE, PluginInstaller
+from .profile import Profile
+from .runner import CommandError
+from .settings import HookEntry, HookTable, JsonDocument
+from .shell_path import ShellPath
+from .steps import cut, describe
+from .toolchain import NODE_MINIMUM
+
+log = logging.getLogger("ml_setup")
+
+CHECK_TITLE = "Проверка готовности"
+SETUP = "запусти setup"
+FIRST_START = 120  # the first `npx` of a server downloads it
+ANSWER = 20
+# What an agent sends its hooks, in its most harmless form; hooks decide about real commands, so this one is `true`.
+EVENTS = {
+    "UserPromptSubmit": {"prompt": "hello"}, "SessionStart": {"source": "startup"}, "Stop": {"stop_hook_active": False},
+    "PreToolUse": {"tool_name": "Bash", "tool_input": {"command": "true"}},
+    "PostToolUse": {"tool_name": "Bash", "tool_input": {"command": "true"}, "tool_response": {}},
+}
+KEPT_VARIABLES = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "USER", "USERNAME")
+GREETING = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+    "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "ml-setup", "version": "1"}}}
+
+
+@dataclass(frozen=True)
+class Problem:
+    """What does not work, and the command or action that fixes it."""
+
+    what: str
+    fix: str
+
+
+@dataclass
+class Area:
+    title: str
+    detail: str = ""
+    problems: list[Problem] = field(default_factory=list)
+
+
+@dataclass
+class Readiness:
+    areas: list[Area]
+    notes: list[str]
+
+    @property
+    def problems(self) -> list[Problem]:
+        return [problem for area in self.areas for problem in area.problems]
+
+    def verdict(self) -> str:
+        if not self.problems:
+            return tr("✔ Готово к работе")
+        return tr("⚠ Осталось: {left}", left="; ".join(problem.what for problem in self.problems))
+
+    def fixes(self) -> list[str]:
+        return list(dict.fromkeys(problem.fix for problem in self.problems))
+
+    def text(self) -> str:
+        width = max(len(area.title) for area in self.areas)
+        lines = [self.verdict(), ""]
+        for area in self.areas:
+            said = "; ".join(problem.what for problem in area.problems) or area.detail
+            lines.append(f"  {'⚠' if area.problems else '✔'} {area.title:<{width}}  {said}".rstrip())
+        if self.problems:
+            lines += [tr("Сделай вручную:"), *[f"  - {fix}" for fix in self.fixes()]]
+        if self.notes:
+            lines += [tr("Обрати внимание:"), *[f"  ! {note}" for note in self.notes]]
+        return "\n".join(lines)
+
+
+class ReadinessCheck:
+    """The checks for one profile. What the person chose to skip is not checked."""
+
+    def __init__(self, installer: Installer, profile: Profile, stack: LayerStack):
+        self.installer, self.profile, self.stack = installer, profile, stack
+        self.environment, self.runner, self.ledger = installer.environment, installer.runner, installer.ledger
+        self.layout = installer.layout
+        self.notes: list[str] = []
+
+    def run(self) -> Readiness:
+        """The checks run side by side; every 30 seconds a line names the ones still running."""
+        checks = [(tr("Программы"), self._programs), (tr("Новый терминал"), self._terminal), (tr("Входы"), self._logins),
+                  (tr("Хуки"), self._hooks), (tr("MCP-серверы"), self._servers)]
+        if self.profile.uses("claude") and "plugins" not in self.profile.skipped_steps:
+            checks.append((tr("Плагины Claude"), self._plugins))
+        if self.layout.is_linux:
+            checks.append((tr("Песочница"), self._sandbox))
+        areas = [Area(title) for title, _check in checks]
+        # A pool per level: a check that waits for its own servers or hooks must not take their places.
+        with ThreadPoolExecutor(len(checks)) as pool, ThreadPoolExecutor(8) as self._pool:
+            try:
+                running = {pool.submit(self._guarded, check, area): area for area, (_title, check) in zip(areas, checks)}
+                left = set(running)
+                while left:
+                    done, left = wait(left, timeout=30)
+                    for finished in done:
+                        finished.result()
+                    if left:
+                        self.installer.prompter.show(tr("  еще проверяю: {titles}", titles=", ".join(running[item].title for item in left)))
+            except BaseException:
+                self._pool.shutdown(wait=False, cancel_futures=True)
+                self.runner.stop_trials()
+                raise
+        return Readiness(areas, self.notes)
+
+    @staticmethod
+    def _guarded(check, area: Area) -> None:
+        try:
+            check(area)
+        except Exception as error:  # noqa: BLE001 - a check that breaks is a line of the report, not the end of an install
+            log.info("check %s failed: %s", area.title, error, exc_info=True)
+            area.problems.append(Problem(f"{area.title}: {describe(error)}", tr(SETUP)))
+
+    def recorded(self) -> Area:
+        """What the record of the last install says; for `check` only: an install has just written it."""
+        area = Area(tr("Установка"), tr("завершена"))
+        found = area.problems
+        if self.ledger.last_run.get("status") in ("stopped", "running"):
+            found.append(Problem(tr("установка не дошла до конца"), tr(SETUP)))
+        elif self.ledger.package != package_digest(self.stack):
+            self.notes.append(tr("Пакет сетапа новее установленного: {fix}", fix=tr(SETUP)))
+        for agent, target in self.ledger.pending_modes.items():
+            found.append(Problem(tr("переключение режима {agent} не завершено", agent=AGENT_TITLES[agent]), f"setup.sh mode {target} --agent {agent}"))
+        return area
+
+    def _wanted_programs(self) -> list[str]:
+        github = self.profile.github_mcp and "gh" not in self.profile.skipped_steps
+        return ["git", "node", "uv", *self.profile.agents, *(["gh"] if github else [])]
+
+    def _programs(self, area: Area) -> None:
+        said = []
+        for tool in self._wanted_programs():
+            fix = tr("поставь GitHub CLI (https://cli.github.com) и запусти setup снова") if tool == "gh" else tr(SETUP)
+            if not self.environment.has(tool):
+                area.problems.append(Problem(tr("нет {tool}", tool=tool), fix))
+                continue
+            result = self.runner.probe([self.environment.tools[tool], "--version"])
+            if result is None or result.returncode != 0:
+                area.problems.append(Problem(tr("{tool} не запускается", tool=tool), fix))
+                continue
+            version = re.search(r"\d+\.\d+(?:\.\d+)?", result.stdout)
+            if tool == "node" and version and tuple(map(int, version[0].split(".")[:2])) < NODE_MINIMUM:
+                shown = ".".join(map(str, NODE_MINIMUM))
+                area.problems.append(Problem(tr("Node.js {version} старше {shown}", version=version[0], shown=shown),
+                                             tr("обнови Node.js до {shown} или новее (nvm install 22) и запусти setup", shown=shown)))
+            else:
+                said.append(f"{tool} {version[0]}" if version else tool)
+        area.detail = ", ".join(said)
+
+    def _terminal(self, area: Area) -> None:
+        # The step's own logic with a journal that writes nothing and a copy of the record.
+        ledger = copy.deepcopy(self.ledger)
+        shell = ShellPath(self.environment, self.runner, ledger, Journal(ledger, None, dry_run=True))
+        present = [tool for tool in self._wanted_programs() if self.environment.has(tool)]
+        area.detail = shell.apply([*present, *(["npx"] if "node" in present else []), "statem"])
+        if not shell.lost and area.detail != tr("новый терминал находит все"):
+            self.notes.append(area.detail)
+        lost: dict[str, list[str]] = {}  # bash is asked twice and may miss the same programs both times
+        for programs, line in shell.lost:
+            known = lost.setdefault(line, [])
+            known += [program for program in programs if program not in known]
+        for line, programs in lost.items():
+            if self.layout.is_windows:
+                fix = tr("выполни в PowerShell: {line}", line=line)
+            else:
+                fix = tr("добавь в профиль оболочки: {line}", line=line) if line else tr(SETUP)
+            area.problems.append(Problem(tr("новый терминал не находит {programs}", programs=", ".join(programs)), fix))
+
+    def _logins(self, area: Area) -> None:
+        wanted = [*self.profile.agents, *(["gh"] if self.profile.github_mcp else [])]
+        wanted = [tool for tool in wanted if self.environment.has(tool)]
+        missing = [] if "logins" in self.profile.skipped_steps else [
+            tool for tool in self.installer.pending_logins(self.profile) if tool in wanted]
+        area.problems += [Problem(tr("вход в {title}", title=LOGIN_TITLES[tool]), LOGIN_HINTS[tool]) for tool in missing]
+        area.detail = ", ".join(LOGIN_TITLES[tool] for tool in wanted if self.installer.logged_in(tool)) or tr("пропущены тобой")
+
+    def _hooks(self, area: Area) -> None:
+        count, trials = 0, {}
+        broken: dict[tuple[str, str], list[str]] = {}  # (script, reason) -> events: one script serves several
+        core = {hook.script for layer, hook in self.stack.hooks(self.profile.agents) if layer.name == "core"}
+        with tempfile.TemporaryDirectory() as temporary:
+            for agent, path, recorded in (("claude", self.layout.claude_dir / "settings.json", self.ledger.claude_hooks),
+                                          ("codex", self.layout.codex_dir / "hooks.json", self.ledger.codex_hooks)):
+                entries = [HookEntry.from_dict(item) for item in recorded] if self.profile.uses(agent) else []
+                count += len(entries)
+                missing = HookTable(JsonDocument(path)).missing(entries)
+                for entry in entries:
+                    script = Path(self.installer.script_paths([entry])[0])
+                    if entry in missing or not script.is_file():
+                        broken.setdefault((script.name, tr("пропал")), []).append(entry.event)
+                    elif script.name in core:  # a layer's hook is somebody else's code: it is only looked for
+                        trials.setdefault((str(script), entry.event), self._pool.submit(self._try_hook, script, entry, Path(temporary)))
+            for (script, event), trial in trials.items():
+                reason = trial.result()
+                if reason:
+                    broken.setdefault((Path(script).name, reason), []).append(event)
+        for (script, reason), events in broken.items():
+            area.problems.append(Problem(tr("хук {script} ({events}): {reason}", script=script, events=", ".join(dict.fromkeys(events)),
+                                            reason=reason), tr(SETUP)))
+        area.detail = tr("на месте {count}, запущено {tried}", count=count, tried=len(trials))
+
+    def _try_hook(self, script: Path, entry: HookEntry, home: Path) -> str:
+        """The hook gets the person's configuration and an empty home, so its records stay out of the real one; -B: no bytecode either."""
+        event = {"session_id": "ml-setup-check", "cwd": str(home), "transcript_path": str(home / "session.jsonl"),
+                 "hook_event_name": entry.event, **EVENTS.get(entry.event, {})}
+        config = self.layout.config_dir.parent
+        variables = {**{name: os.environ[name] for name in KEPT_VARIABLES if name in os.environ}, "HOME": str(home), "USERPROFILE": str(home),
+                     "LOCALAPPDATA": str(home), "APPDATA" if self.layout.is_windows else "XDG_CONFIG_HOME": str(config)}
+        trial = self.runner.trial([str(self.installer.hook_python), "-B", "-X", "utf8", "-I", "-S", str(script)], json.dumps(event),
+                                  timeout=entry.timeout, env=variables, cwd=home)
+        return "" if trial.code == 0 else trial.reason(entry.timeout)
+
+    def _servers(self, area: Area) -> None:
+        servers: dict[tuple[str, str], tuple[McpServer, bool]] = {}
+        github = self.profile.github_mcp and self.environment.has("gh") and self.environment.gh_logged_in
+        always = [entry["name"] for entry in McpCatalog().entries if entry["choice"] != "auto" and (github or entry["choice"] != "github")]
+        for agent in self.profile.agents:
+            recorded = self.ledger.mcp.get(agent, [])
+            registered = McpInstaller(agent, self.environment, self.runner, self.ledger, self.installer.prompter).registered()
+            if registered is None:
+                area.problems.append(Problem(tr("список MCP у {agent} не читается", agent=AGENT_TITLES[agent]), tr(SETUP)))
+                continue
+            for name in dict.fromkeys([*recorded, *always]):
+                if name not in registered:
+                    area.problems.append(Problem(tr("MCP {name} не подключен к {agent}", name=name, agent=AGENT_TITLES[agent]), tr(SETUP)))
+                elif name in recorded:  # otherwise the person kept a server of their own under this name
+                    server = registered[name]
+                    servers.setdefault((name, server.signature()), (server, name in self.ledger.mcp_adopted.get(agent, [])))
+        trials = {key: self._pool.submit(self._greet, *server) for key, server in servers.items()}
+        for key, trial in trials.items():
+            reason = trial.result()
+            if reason:
+                area.problems.append(Problem(f"MCP {key[0]}: {reason}",
+                                             tr("проверь сеть и повтори проверку; не поможет — запусти setup")))
+        area.detail = ", ".join(sorted({name for name, _signature in servers})) or tr("нет")
+
+    def _greet(self, server: McpServer, adopted: bool) -> str:
+        """Why the server does not answer the protocol's first message; empty when it does."""
+        message = json.dumps(GREETING)
+        if server.url:
+            try:
+                status = self.runner.post(server.url, message, timeout=ANSWER)
+            except (OSError, ValueError, HTTPException) as error:  # the text may name the address, which may hold a key
+                return type(error).__name__ if adopted else cut(str(getattr(error, "reason", "") or error) or type(error).__name__)
+            return "" if status < 300 or status == 401 else f"HTTP {status}"  # 401: it is there and wants a sign-in
+
+        def answered(line: str) -> bool:
+            try:
+                reply = json.loads(line)
+            except ValueError:
+                return False
+            return isinstance(reply, dict) and reply.get("id") == GREETING["id"] and "result" in reply
+
+        try:
+            trial = self.runner.trial(list(server.command), message + "\n", timeout=FIRST_START, env={**os.environ, **server.env},
+                                      cwd=self.layout.home, until=answered)
+        except CommandError as error:
+            return describe(error)
+        # What a server of the person's own prints may hold a secret of theirs: only the setup's own are quoted.
+        return "" if trial.answered else trial.reason(FIRST_START, quote=not adopted)
+
+    def _plugins(self, area: Area) -> None:
+        plugins = PluginInstaller(self.environment, self.runner, self.ledger, native=self.profile.mode != "classic").desired()
+        # A language server put in after the install is a matter of the next one.
+        plugins = [plugin for plugin in plugins if plugin.endswith(f"@{MARKETPLACE}") or plugin in self.ledger.plugins]
+        result = self.runner.probe([self.environment.tools.get("claude", "claude"), "plugin", "list", "--json"])
+        try:
+            listed = {item["id"]: item for item in json.loads(result.stdout)} if result and result.returncode == 0 else None
+        except (ValueError, KeyError, TypeError):
+            listed = None
+        if listed is None:
+            area.problems.append(Problem(tr("список плагинов Claude не читается"), tr(SETUP)))
+            return
+        for plugin in plugins:
+            item = listed.get(plugin)
+            if item is None:
+                # The same plugin from another marketplace was the person's before the setup: it was kept.
+                if not any(other.split("@", 1)[0] == plugin.split("@", 1)[0] for other in listed):
+                    area.problems.append(Problem(tr("нет плагина {plugin}", plugin=plugin), f"claude plugin install {plugin}"))
+            elif item.get("errors"):
+                area.problems.append(Problem(tr("плагин {plugin}: {reason}", plugin=plugin, reason=cut(str(item["errors"]))), tr(SETUP)))
+            elif item.get("enabled") is False:
+                area.problems.append(Problem(tr("плагин {plugin} выключен", plugin=plugin), f"claude plugin enable {plugin}"))
+        area.detail = ", ".join(plugin.split("@", 1)[0] for plugin in plugins)
+
+    def _sandbox(self, area: Area) -> None:
+        missing = [tool for tool in ("bwrap", "socat") if not self.environment.has(tool)]
+        if missing:
+            area.detail = tr("нет {tools}; это не мешает", tools=", ".join(missing))
+            return
+        refusal = self.installer.toolchain.sandbox_refusal()
+        if refusal:
+            self.notes.append(refusal)
+        area.detail = tr("не работает, это не мешает") if refusal else tr("запускается")

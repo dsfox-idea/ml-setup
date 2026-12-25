@@ -39,6 +39,7 @@ class ShellPath:
         self.warnings: list[str] = []
         self._told: set[str] = set()  # programs the person already has a line for
         self._planned = False
+        self.lost: list[tuple[list[str], str]] = []  # programs a new terminal misses, with the line to paste ("": the setup adds it)
 
     @property
     def shell(self) -> str:
@@ -114,16 +115,17 @@ class ShellPath:
             lines = [line for line in self._lines(folders, profile) if not block or line.encode() not in block.group()]
             if not lines:
                 raise OSError(tr("блок ml-setup в этом файле есть, но не действует"))
-            if self.runner.dry_run and flags == "lic" and self._planned and re.search(rb"^[^#\n]*\.bashrc", before, re.M):
+            if self.journal.dry_run and flags == "lic" and self._planned and re.search(rb"^[^#\n]*\.bashrc", before, re.M):
                 return ""  # the real run asks this shell after .bashrc has the block
             self._write(profile, before, block, lines, folders, record)
         except OSError as error:
             self._by_hand(missing, folders, profile, str(error))
             return tr("профиль не тронут")
         self._planned = True
+        self.lost.append((missing, ""))
         self.changes.append(Change(ChangeKind.UPDATED if block else ChangeKind.ADDED,
                                    tr("PATH для новых терминалов: {path}", path=profile)))
-        again = None if self.runner.dry_run else self._ask({program: found[program] for program in missing}, flags)
+        again = None if self.journal.dry_run else self._ask({program: found[program] for program in missing}, flags)
         if again is not None and again[0]:
             self._by_hand(again[0], folders, profile, tr("блок ml-setup в этом файле есть, но не действует"))
         return ""
@@ -195,6 +197,7 @@ class ShellPath:
 
     def _by_hand(self, missing: list[str], folders: list[str], profile: Path, reason: str) -> None:
         self._told.update(missing)
+        self.lost.append((missing, "; ".join(self._lines(folders, profile))))
         self.warnings.append(tr("Новый терминал не найдет {programs} ({path}: {reason}). Добавь в профиль оболочки сам: {line}",
                                 programs=", ".join(missing), path=profile, reason=reason, line="; ".join(self._lines(folders, profile))))
 
@@ -251,7 +254,8 @@ class ShellPath:
         if not known or not folders:
             return tr("новый терминал находит все")
         added = re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", ";".join(folders))  # PowerShell ends a string at each of them
+        line = f"[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';{added}', 'User')"
+        self.lost.append((sorted(tool for tool, path in found.items() if str(path.parent) in folders), line))
         self.warnings.append(tr("Новый терминал не найдет программы из {folders}. Добавь папку в PATH командой PowerShell: {line}",
-                                folders=", ".join(folders),
-                                line=f"[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';{added}', 'User')"))
+                                folders=", ".join(folders), line=line))
         return tr("реестр не тронут")

@@ -267,8 +267,10 @@ class Toolchain:
                           tools=", ".join(missing), error=getattr(error, "reason", "") or error)
             self.runner.planned_tools.update(missing)
             self.environment.refresh(self.runner)
-        if self.runner.dry_run or not self.environment.has("bwrap"):
-            return None
+        return None if self.runner.dry_run or not self.environment.has("bwrap") else self.sandbox_refusal()
+
+    def sandbox_refusal(self) -> str | None:
+        """Why bubblewrap does not start here; None when it does."""
         started = self.runner.probe([self.environment.tools["bwrap"], "--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "true"])
         if started is None or started.returncode == 0:
             return None

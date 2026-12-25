@@ -142,9 +142,18 @@ of a working copy waits for an approved plan. Finish or close them first.
 ~/ml-setup/setup.sh            # shows the current setup, asks what to change, updates everything
 ~/ml-setup/setup.sh status     # current setup and what was edited by hand: setup files, rules blocks,
                                # hooks, settings keys, settings files that no longer parse
+~/ml-setup/setup.sh check      # tries everything for real and says what is left to do; changes nothing
 ~/ml-setup/setup.sh uninstall  # removes what the wizard added; your own files and edits stay
 ~/ml-setup/setup.sh --dry-run  # what would change, without changing anything
 ```
+
+`check` also runs at the end of every install. It asks a new terminal for the programs, asks each program for its version
+and each account for its sign-in, starts the setup's own hooks with a harmless event in a temporary home, sends the first
+message of the protocol to every MCP server of the setup, and looks at the Claude Code plugins and the Linux sandbox. Hooks of
+other layers are only looked for. The verdict is one line, `✔ Ready to work` or `⚠ Left: ...`, with the commands that fix it
+below. `check` exits with 0 when everything works and with 1 when something is left; an install keeps its own exit code. It
+sends no request to a model, so it spends no limits and "ready" means signed in. The first start of a server through
+`npx` downloads it, for at most two minutes. What you chose to skip is not checked.
 
 Answers, the record of what was installed, backups and `setup.log` live in `~/.config/ml-setup`
 (`%APPDATA%\ml-setup` on Windows).
@@ -280,8 +289,8 @@ uv run --no-project --python 3.12 python -m unittest discover -s layers/core/hoo
 
 Changes are verified locally with the `verify-ml-setup` skill (`.claude/skills/verify-ml-setup`): both suites
 and a dry run on macOS, and in a Linux VM, for a fresh user each time, an install with the network closed off
-that must stop with a report, the install that continues it, a rerun that must change nothing, `status` and
-`uninstall`. On Windows the same runs in a Windows VM over SSH (its `scripts/windows.sh`: both suites, a hook
+that must stop with a report, the install that continues it, `check`, a rerun that must change nothing, `status` and
+`uninstall`. Its `scripts/clean.sh` runs the README command in empty containers of five Linux families. On Windows the same runs in a Windows VM over SSH (its `scripts/windows.sh`: both suites, a hook
 started as the setup registers it, the install). That VM runs for a release only: `.githooks/release vX.Y.Z` puts
 the suites through it on `origin/main`'s commit (starting the VM itself, `git config verify.windowsVm`, UTM) and tags
 and pushes the version only when they pass; the pre-push hook refuses a `v` tag on a commit without such a run. A

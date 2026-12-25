@@ -34,6 +34,8 @@ SAYS = {
     "hints": {"ru": "Сделай вручную:", "en": "Do by hand:"},
     "installed": {"ru": "✔ Сетап установлен", "en": "✔ The setup is installed"},
     "nothing changed": {"ru": "Изменено: ничего, все уже было настроено", "en": "Changed: nothing, everything was set up already"},
+    "left": {"ru": "⚠ Осталось: ", "en": "⚠ Left: "},
+    "a sign-in": {"ru": "вход в ", "en": "the sign-in to "},
     "no hand edits": {"ru": "Сетап вручную не менялся.", "en": "Nobody changed the setup by hand."},
 }
 LANGUAGE = "ru"
@@ -140,6 +142,10 @@ def main() -> int:
     first = wizard("install", "--answers", str(answers), "--yes", "--verbose")
     assert says("installed") in first, "no success verdict after the continued install"
     check_installed(agents)
+    # Nobody signs in on such a machine: everything else works.
+    checked = wizard("check", expect=(1,))
+    left = next(line for line in checked.splitlines() if line.startswith(says("left"))).removeprefix(says("left")).split("; ")
+    assert all(item.startswith(says("a sign-in")) for item in left), f"check leaves more than the sign-ins: {left}"
     rules = text(HOME / ".claude" / "CLAUDE.md") + text(CODEX / "AGENTS.md")
     assert (re.search("[\u0400-\u04ff]", rules) is not None) == (LANGUAGE == "ru"), f"rules not in {LANGUAGE}"
     second = wizard("install", "--answers", str(answers), "--yes")

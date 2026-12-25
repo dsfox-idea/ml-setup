@@ -1,0 +1,113 @@
+#!/bin/bash
+# From nothing to ready: the README command in throwaway containers of five Linux families, with the committed code.
+#
+#   .claude/skills/verify-ml-setup/scripts/clean.sh [family...]     # fedora almalinux opensuse alpine debian
+#
+# In each: install, `check` (only the sign-ins may be left), a second run that changes nothing, uninstall, and the shell
+# profiles as they were. Debian runs as a user without sudo, the others as root. Two containers at a time.
+# Needs Docker whose containers reach this machine's 127.0.0.1 as host.docker.internal (Docker Desktop, colima).
+# Evidence goes to /tmp/verify-ml-setup/<time>-clean/ and stays. The containers, the images this run downloaded and the
+# server are removed at the end; images that were there before stay.
+set -u
+REPO=$(cd "$(dirname "$0")/../../../.." && pwd)
+EVIDENCE=/tmp/verify-ml-setup/$(date +%Y%m%d-%H%M%S)-clean
+RUN=mlclean$$
+[ $# -gt 0 ] || set -- fedora almalinux opensuse alpine debian
+
+image_of() {
+  case $1 in
+    fedora) echo fedora:43 ;; almalinux) echo almalinux:9 ;; opensuse) echo opensuse/leap:16.0 ;;
+    alpine) echo alpine:3.23 ;; debian) echo debian:bookworm-slim ;; *) return 1 ;;
+  esac
+}
+for family in "$@"; do image_of "$family" >/dev/null || { echo "unknown family $family" >&2; exit 2; }; done
+docker info >/dev/null 2>&1 || { echo "Docker does not answer" >&2; exit 2; }
+mkdir -p "$EVIDENCE"
+STAND=$(mktemp -d /tmp/ml-setup-stand.XXXXXX)
+downloaded=()
+server=
+
+cleanup() {
+  # Only what this run created.
+  docker ps -aq --filter "name=^$RUN-" | while read -r container; do docker rm -f "$container" >/dev/null; done
+  for image in ${downloaded[@]+"${downloaded[@]}"}; do docker image rm "$image" >/dev/null; done
+  [ -z "$server" ] || kill "$server"
+  rm -rf "$STAND"
+  echo "cleanup: containers $RUN-*, downloaded images (${downloaded[*]-none}) and the server removed; evidence in $EVIDENCE"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# What GitHub gives the README command: setup.sh, the repository, the archive of the newest release (here: HEAD).
+git clone --quiet --bare "$REPO" "$STAND/ml-setup.git" || exit 1
+commit=$(git -C "$REPO" rev-parse HEAD)
+(cd "$STAND/ml-setup.git" && git tag | xargs git tag -d >/dev/null && git update-ref refs/heads/main "$commit" &&
+  git symbolic-ref HEAD refs/heads/main && git tag v99.0.0 "$commit" && git update-server-info &&
+  mkdir -p "$STAND/ml-setup/archive/refs/tags" &&
+  git archive --prefix=ml-setup-99.0.0/ -o "$STAND/ml-setup/archive/refs/tags/v99.0.0.tar.gz" "$commit" &&
+  git show "$commit:setup.sh" > "$STAND/setup.sh") || exit 1
+port=$(python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$STAND" >"$EVIDENCE/server.log" 2>&1 &
+server=$!
+
+cat > "$STAND/inside.sh" <<'INSIDE'
+# inside.sh <address> <what `check` may leave>: one person on a new machine
+export ML_SETUP_URL=$1/ml-setup.git
+cd ~ || exit 1
+bad=0
+expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $2, expected $3"; bad=1; fi; }
+profiles() { cksum .profile .bashrc .bash_profile .bash_login .zshrc .config/fish/conf.d/ml-setup.fish 2>/dev/null; }
+printf '%s' '{"language":"en","agents":["claude","codex"],"name":"Ann","personal_email":"a@example.org","github":"login"}' > answers.json
+before=$(profiles)
+if command -v curl >/dev/null; then get='curl -LsSf'; else get='wget -qO-'; fi
+$get "$1/setup.sh" | sh -s -- install --yes --answers "$HOME/answers.json" > install.log 2>&1
+expect "install exits with" $? 0
+sh ml-setup/setup.sh check > check.log 2>&1
+expect "check exits with" $? 1
+expect "check leaves" "$(sed -n 's/^⚠ Left: //p' check.log)" "$2"
+sh ml-setup/setup.sh install --yes --answers "$HOME/answers.json" > again.log 2>&1
+expect "second run exits with" $? 0
+expect "second run says" "$(sed -n 's/^Changed: //p' again.log)" "nothing, everything was set up already"
+sh ml-setup/setup.sh uninstall --yes > uninstall.log 2>&1
+expect "uninstall exits with" $? 0
+expect "profiles after it" "$(profiles)" "$before"
+exit $bad
+INSIDE
+
+drive() {  # drive <family>: the logs of one container, its result as the last line of <family>.txt
+  local family=$1 name=$RUN-$1 who=root home=/root
+  local left="the sign-in to Claude Code; the sign-in to Codex; the sign-in to GitHub CLI"
+  # The container ends by itself: nothing here can wait longer.
+  docker run -d --rm --name "$name" --add-host host.docker.internal:host-gateway "$(image_of "$family")" sleep 2400 >/dev/null || return 1
+  if [ "$family" = debian ]; then
+    who=ann home=/home/ann left="no gh; the sign-in to Claude Code; the sign-in to Codex"
+    docker exec "$name" sh -c 'apt-get -qq update && apt-get -qq install -y curl ca-certificates && useradd -m -s /bin/bash ann' \
+      >"$EVIDENCE/$family-prepare.log" 2>&1 || return 1
+  fi
+  docker cp -q "$STAND/inside.sh" "$name:/inside.sh"
+  docker exec -u "$who" -e "HOME=$home" "$name" sh /inside.sh "http://host.docker.internal:$port" "$left" > "$EVIDENCE/$family.txt" 2>&1
+  local code=$?
+  for log in install check again uninstall; do docker cp -q "$name:$home/$log.log" "$EVIDENCE/$family-$log.log" 2>/dev/null; done
+  docker rm -f "$name" >/dev/null
+  return $code
+}
+
+echo "commit $(git -C "$REPO" rev-parse --short HEAD), $(git -C "$REPO" status --porcelain | wc -l | tr -d ' ') uncommitted files left out" | tee "$EVIDENCE/summary.txt"
+status=0
+while [ $# -gt 0 ]; do
+  pair=("${@:1:2}"); shift ${#pair[@]}
+  jobs_of=()
+  for family in "${pair[@]}"; do
+    image=$(image_of "$family")
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+      docker pull --quiet "$image" >/dev/null || { echo "$family: no image" | tee -a "$EVIDENCE/summary.txt"; status=1; continue; }
+      downloaded+=("$image")
+    fi
+    drive "$family" & jobs_of+=("$!:$family")
+  done
+  for job in ${jobs_of[@]+"${jobs_of[@]}"}; do
+    if wait "${job%%:*}"; then said=ok; else said=FAILED; status=1; fi
+    { echo "${job#*:}: $said"; sed 's/^/  /' "$EVIDENCE/${job#*:}.txt" 2>/dev/null; } | tee -a "$EVIDENCE/summary.txt"
+  done
+done
+exit $status

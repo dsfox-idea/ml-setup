@@ -1,0 +1,451 @@
+"""The readiness check: real hooks, MCP servers and terminals started in a temporary home, what is said about the broken
+ones, and nothing left running or changed."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_installer import FakeRunner, InstallerBase  # noqa: E402
+
+from ml_setup import cli, readiness  # noqa: E402
+from ml_setup.detect import AgentLogin  # noqa: E402
+from ml_setup.installer import Installer, package_digest  # noqa: E402
+from ml_setup.layers import Layer, LayerStack  # noqa: E402
+from ml_setup.readiness import Area, Problem, Readiness, ReadinessCheck  # noqa: E402
+from ml_setup.report import EXIT_DONE  # noqa: E402
+from ml_setup.runner import CommandError, CommandRunner, Trial  # noqa: E402
+from test_support import HermeticTest  # noqa: E402
+
+REPOSITORY = Path(__file__).resolve().parent.parent
+# A server as the protocol has it: a line that is no answer first, then the answer; it runs on until its input ends.
+SERVER = """
+import json, sys
+message = json.loads(sys.stdin.readline())
+assert message["method"] == "initialize"
+print("starting", flush=True)
+print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": {"capabilities": {}}}), flush=True)
+sys.stdin.read()
+"""
+# Says nothing and has a child: both must be gone when the time is over.
+SILENT = """
+import pathlib, subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"])
+pathlib.Path(sys.argv[1]).write_text(str(child.pid))
+time.sleep(60)
+"""
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, check=False,
+                          timeout=10).stdout.strip()[:1] not in ("", "Z")
+
+
+class Mixed(FakeRunner):
+    """The agents' command lines are simulated; hooks and MCP servers are real processes."""
+
+    trial = CommandRunner.trial
+    status = 200
+
+    def post(self, url, text, *, timeout):
+        return self.status
+
+
+@unittest.skipIf(os.name == "nt", "the process groups of macOS and Linux")
+class TrialTest(HermeticTest):
+    def script(self, code: str, *arguments: str) -> list[str]:
+        path = self.test_home / "program.py"
+        path.write_text(code, encoding="utf-8")
+        return [sys.executable, "-I", str(path), *arguments]
+
+    def test_a_program_that_ends_gives_its_code_and_last_error_line(self):
+        trial = CommandRunner().trial(self.script("import sys; print(sys.stdin.read()); print('first\\nlast', file=sys.stderr); sys.exit(3)"),
+                                      "hello", timeout=20)
+        self.assertEqual((trial.code, trial.reason(20)), (3, "код 3: last"))
+        self.assertEqual(trial.reason(20, quote=False), "код 3")
+
+    def test_a_silent_program_is_stopped_with_its_children(self):
+        child = self.test_home / "child.pid"
+        started = time.monotonic()
+        trial = CommandRunner().trial(self.script(SILENT, str(child)), "{}\n", timeout=2, until=lambda line: True)
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual((trial.code, trial.answered, trial.reason(2)), (None, False, "не ответил за 2 с"))
+        self.assertFalse(alive(int(child.read_text())), "a child of the stopped program still runs")
+
+    def test_an_interrupted_check_leaves_nothing_running(self):
+        child, runner = self.test_home / "child.pid", CommandRunner()
+        trials = []
+        worker = threading.Thread(target=lambda: trials.append(runner.trial(self.script(SILENT, str(child)), "", timeout=60)))
+        worker.start()
+        deadline = time.monotonic() + 20
+        while not (child.is_file() and child.read_text()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        runner.stop_trials()
+        worker.join(15)
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(alive(int(child.read_text())))
+        self.assertIsNotNone(runner.trial(self.script("import time; time.sleep(60)"), "", timeout=30).code, "a program started after Ctrl+C ran on")
+
+    def test_a_program_that_is_not_there_is_named(self):
+        with self.assertRaisesRegex(CommandError, "no-such-program"):
+            CommandRunner().trial(["/no-such-program", "secret-argument"], "", timeout=5)
+
+
+class PostTest(HermeticTest):
+    def test_the_request_names_the_program_and_nothing_about_the_person(self):
+        seen = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802 - the name http.server calls
+                seen.append((dict(self.headers), self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(401 if self.path == "/private" else 200)
+                self.end_headers()
+
+            def log_message(self, *_arguments):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        address = f"http://127.0.0.1:{server.server_port}"
+        with mock.patch.dict(os.environ, {"no_proxy": "*"}):
+            self.assertEqual(CommandRunner.post(address, "{}", timeout=10), 200)
+            self.assertEqual(CommandRunner.post(f"{address}/private", "{}", timeout=10), 401)
+        self.assertEqual({name.lower() for name in seen[0][0]},
+                         {"accept", "accept-encoding", "connection", "content-length", "content-type", "host", "user-agent"})
+        self.assertEqual(seen[0][0]["User-Agent"], "ml-setup")
+
+
+@unittest.skipIf(os.name == "nt", "a simulated Linux machine")
+class ReadinessTest(InstallerBase):
+    def setUp(self):
+        super().setUp()
+        self.runner = Mixed(self.home)
+        python = mock.patch.object(Installer, "hook_python", Path(sys.executable))
+        python.start()
+        self.addCleanup(python.stop)
+        self.server = self.home / "server.py"
+        self.server.write_text(SERVER, encoding="utf-8")
+
+    def ready(self, agents=("claude",), workplace: bool = False, **changes):
+        """An installed setup whose playwright is a small server of ours: a test downloads nothing."""
+        self.chosen = self.profile(list(agents), workplace)
+        for name, value in changes.items():
+            setattr(self.chosen, name, value)
+        self.stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(Path(path)) for path in self.chosen.layers]],
+                                self.chosen.language)
+        self.installer = self.install(self.chosen)
+        self.playwright(sys.executable, "-I", str(self.server))
+        return self
+
+    def playwright(self, *command: str, **entry) -> None:
+        path = self.home / ".claude.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["mcpServers"]["playwright"] = {"command": command[0], "args": list(command[1:]), **entry}
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def check(self) -> Readiness:
+        return ReadinessCheck(self.installer, self.chosen, self.stack).run()
+
+    def left(self) -> list[tuple[str, str]]:
+        return [(problem.what, problem.fix) for problem in self.check().problems]
+
+    def files(self) -> dict[str, bytes]:
+        return {str(path): path.read_bytes() for path in sorted(self.home.rglob("*")) if path.is_file()}
+
+    def test_an_installed_setup_is_ready_and_the_check_changes_nothing(self):
+        self.ready()
+        before, record = self.files(), json.dumps(self.ledger.__dict__, default=str)
+        found = self.check()
+        self.assertEqual((found.problems, found.verdict()), ([], "✔ Готово к работе"), found.text())
+        after = self.files()
+        self.assertEqual([path for path in {**before, **after} if before.get(path) != after.get(path)], [])
+        self.assertEqual(json.dumps(self.ledger.__dict__, default=str), record)
+
+    def hook(self) -> tuple[Path, str]:
+        """A hook of the core and how the report names it."""
+        entries = self.installer._hook_entries(self.chosen, self.stack, "claude")
+        script = next(Path(self.installer.script_paths([entry])[0]) for entry in entries if entry.event == "UserPromptSubmit")
+        events = dict.fromkeys(entry.event for entry in entries if entry.command.endswith(f'/{script.name}"'))
+        return script, f"хук {script.name} ({', '.join(events)})"
+
+    def test_a_hook_that_fails_is_named_with_its_last_line(self):
+        self.ready()
+        script, named = self.hook()
+        script.write_text("import sys\nprint('no such thing', file=sys.stderr)\nsys.exit(1)\n", encoding="utf-8")
+        self.assertEqual(self.left(), [(f"{named}: код 1: no such thing", "запусти setup")])
+
+    def test_a_hook_that_hangs_is_stopped_at_its_own_limit(self):
+        self.ready()
+        script, named = self.hook()
+        script.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+        for item in self.ledger.claude_hooks:
+            item["timeout"] = 2 if item["command"].endswith(f'{script.name}"') else item["timeout"]
+        settings = self.home / ".claude" / "settings.json"
+        data = json.loads(settings.read_text(encoding="utf-8"))
+        for groups in data["hooks"].values():
+            for hook in (hook for group in groups for hook in group["hooks"]):
+                if hook["command"].endswith(f'{script.name}"'):
+                    hook["timeout"] = 2
+        settings.write_text(json.dumps(data), encoding="utf-8")
+        started = time.monotonic()
+        self.assertEqual(self.left(), [(f"{named}: не ответил за 2 с", "запусти setup")])
+        self.assertLess(time.monotonic() - started, 30)
+
+    def test_a_deleted_hook_and_one_taken_out_of_the_settings_are_missing(self):
+        self.ready()
+        script, named = self.hook()
+        script.unlink()
+        self.assertEqual(self.left(), [(f"{named}: пропал", "запусти setup")])
+        settings = self.home / ".claude" / "settings.json"
+        data = json.loads(settings.read_text(encoding="utf-8"))
+        del data["hooks"]["Stop"]
+        settings.write_text(json.dumps(data), encoding="utf-8")
+        self.assertTrue(any(what.endswith("(Stop): пропал") for what, _fix in self.left()), self.left())
+
+    def test_a_hook_of_another_layer_is_looked_for_and_not_started(self):
+        self.ready(workplace=True)
+        core = {hook.script for layer, hook in self.stack.hooks(["claude"]) if layer.name == "core"}
+        foreign = {hook.script for layer, hook in self.stack.hooks(["claude"]) if layer.name != "core"} - core
+        self.assertTrue(foreign, "the sample layer has no hook of its own")
+        for script in foreign:
+            (self.home / ".claude" / "hooks" / script).write_text("raise SystemExit(1)\n", encoding="utf-8")
+        self.assertEqual(self.left(), [])
+
+    def test_a_server_that_is_silent_ends_or_is_not_there_is_left(self):
+        self.ready()
+        advice = "проверь сеть и повтори проверку; не поможет — запусти setup"
+        broken = self.home / "broken.py"
+        with mock.patch.object(readiness, "FIRST_START", 2):
+            broken.write_text(SILENT, encoding="utf-8")
+            self.playwright(sys.executable, "-I", str(broken), str(self.home / "child.pid"))
+            self.assertEqual(self.left(), [("MCP playwright: не ответил за 2 с", advice)])
+            self.assertFalse(alive(int((self.home / "child.pid").read_text())))
+        broken.write_text("import sys; sys.exit('no browser')", encoding="utf-8")
+        self.playwright(sys.executable, "-I", str(broken))
+        self.assertEqual(self.left(), [("MCP playwright: код 1: no browser", advice)])
+        self.playwright("/no-such-program", "secret-argument")
+        what = self.left()[0][0]
+        self.assertIn("no-such-program", what)
+        self.assertNotIn("secret-argument", what)
+
+    def test_what_a_server_of_the_person_prints_is_not_shown(self):
+        self.ready()
+        self.ledger.mcp_adopted["claude"] = ["playwright"]
+        broken = self.home / "broken.py"
+        broken.write_text("import os, sys; sys.exit('token ' + os.environ['KEY'])", encoding="utf-8")
+        self.playwright(sys.executable, "-I", str(broken), env={"KEY": "s3cret"})
+        found = self.check()
+        self.assertEqual([problem.what for problem in found.problems], ["MCP playwright: код 1"])
+        self.assertNotIn("s3cret", found.text())
+
+    def test_a_server_gets_the_variables_it_is_registered_with(self):
+        self.ready()
+        self.server.write_text("import os\nassert os.environ['KEY'] == 'value'\n" + SERVER, encoding="utf-8")
+        self.playwright(sys.executable, "-I", str(self.server), env={"KEY": "value"})
+        self.assertEqual(self.left(), [])
+
+    def test_a_server_behind_an_address_answers_or_is_left(self):
+        self.ready()
+        for status, expected in ((200, []), (401, []), (503, ["MCP context7: HTTP 503"])):
+            with self.subTest(status=status):
+                self.runner.status = status
+                self.assertEqual([what for what, _fix in self.left()], expected)
+        with mock.patch.object(Mixed, "post", side_effect=OSError("no route")):
+            self.assertEqual([what for what, _fix in self.left()], ["MCP context7: no route"])
+
+    def test_a_server_that_is_no_longer_registered_is_left_and_one_the_person_kept_is_not_ours(self):
+        self.ready()
+        path = self.home / ".claude.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        kept = data["mcpServers"].pop("playwright")
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.left(), [("MCP playwright не подключен к Claude Code", "запусти setup")])
+        data["mcpServers"]["playwright"] = {**kept, "command": "/no-such-program"}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.ledger.mcp["claude"].remove("playwright")
+        self.assertEqual(self.left(), [])
+
+    def test_the_github_server_is_expected_once_the_sign_in_is_there(self):
+        self.ready()
+        self.chosen.github_mcp = True
+        self.installer.environment.gh_logged_in = False
+        self.assertEqual(self.left(), [("вход в GitHub CLI", "gh auth login")])
+        self.installer.environment.gh_logged_in = True
+        self.assertEqual(self.left(), [("MCP github не подключен к Claude Code", "запусти setup")])
+
+    def test_plugins_removed_turned_off_or_broken_are_left(self):
+        self.ready(mode="native")
+        name = "task-pane@ml-setup"
+        for listed, expected in (
+                ([], ("нет плагина " + name, "claude plugin install " + name)),
+                ([{"id": name, "enabled": False}], (f"плагин {name} выключен", "claude plugin enable " + name)),
+                ([{"id": name, "enabled": True, "errors": ["bad manifest"]}], (f"плагин {name}: ['bad manifest']", "запусти setup")),
+                ([{"id": "task-pane@elsewhere", "enabled": True}], None),
+                ("not a list of plugins", ("список плагинов Claude не читается", "запусти setup"))):
+            with self.subTest(listed=listed):
+                real = self.runner.probe
+
+                def probe(argv, *arguments, listed=listed, real=real, **options):
+                    if argv[1:4] == ["plugin", "list", "--json"]:
+                        return mock.Mock(returncode=0, stdout=json.dumps(listed), stderr="")
+                    return real(argv, *arguments, **options)
+                with mock.patch.object(self.runner, "probe", probe):
+                    self.assertEqual(self.left(), [expected] if expected else [])
+
+    def test_a_folder_lost_from_the_path_is_left(self):
+        self.ready()
+        profile = self.home / ".profile"
+        record = self.ledger.shell_profiles[str(profile)]
+        profile.unlink()
+        what, fix = self.left()[0]
+        self.assertTrue(what.startswith("новый терминал не находит "), what)
+        self.assertTrue(fix.startswith("добавь в профиль оболочки: case "), fix)  # the block is not put back once deleted
+        self.assertFalse(profile.exists())
+        self.assertIs(self.ledger.shell_profiles[str(profile)], record)
+
+    def test_programs_that_are_missing_broken_or_old_are_left(self):
+        self.ready()
+        real = self.runner.probe
+
+        def probe(argv, *arguments, **options):
+            if argv[1:] == ["--version"] and Path(argv[0]).name in ("node", "uv"):
+                return mock.Mock(returncode=0, stdout="v18.1.0\n") if argv[0].endswith("node") else None
+            return real(argv, *arguments, **options)
+        del self.installer.environment.tools["git"]
+        with mock.patch.object(self.runner, "probe", probe):
+            left = self.left()
+        self.assertEqual([what for what, _fix in left], ["нет git", "Node.js 18.1.0 старше 20.19", "uv не запускается"])
+        self.assertIn("nvm install 22", left[1][1])
+
+    def test_sign_ins_are_left_unless_the_person_skipped_them(self):
+        self.ready()
+        self.installer.environment.claude = AgentLogin(False, False)
+        self.assertEqual(self.left(), [("вход в Claude Code", "claude auth login")])
+        self.chosen.skipped_steps = ["logins"]
+        self.assertEqual(self.left(), [])
+
+    def test_the_sandbox_is_a_note(self):
+        self.ready()
+        with mock.patch.object(type(self.installer.toolchain), "sandbox_refusal", return_value="see the page"):
+            found = self.check()
+        self.assertEqual((found.problems, found.notes), ([], ["see the page"]))
+
+    def test_a_check_that_breaks_is_a_line_of_the_report(self):
+        self.ready()
+        with mock.patch.object(ReadinessCheck, "_logins", side_effect=TypeError("a bug")):
+            self.assertEqual(self.left(), [("Входы: a bug", "запусти setup")])
+
+    def test_both_agents_are_checked_and_a_shared_server_once(self):
+        self.ready(agents=("claude", "codex"))
+        command = [sys.executable, "-I", str(self.server)]
+        real, started = self.runner.probe, []
+
+        def probe(argv, *arguments, **options):
+            if argv[1:4] == ["mcp", "list", "--json"]:
+                servers = [{"name": "playwright", "transport": {"command": command[0], "args": command[1:]}},
+                           {"name": "context7", "transport": {"url": "https://mcp.context7.com/mcp"}}]
+                return mock.Mock(returncode=0, stdout=json.dumps(servers), stderr="")
+            return real(argv, *arguments, **options)
+
+        def trial(argv, _text, **_options):
+            started.append(argv)
+            return Trial(0, answered=True)
+        with mock.patch.object(self.runner, "trial", trial), mock.patch.object(self.runner, "probe", probe):
+            self.assertEqual(self.left(), [])
+        self.assertEqual(started.count(command), 1)
+
+
+@unittest.skipIf(os.name == "nt", "a simulated Linux machine")
+class CheckCommandTest(InstallerBase):
+    """`setup.sh check` and the end of an install through cli.main."""
+
+    def run_cli(self, *arguments: str, signed_in: bool = True) -> tuple[int, str]:
+        environment, shown = self.environment(), []
+        if not signed_in:
+            environment.claude = AgentLogin(False, False)
+        with mock.patch.object(cli.OsLayout, "current", return_value=self.layout), \
+                mock.patch.object(cli.Environment, "detect", return_value=environment), \
+                mock.patch.object(cli, "CommandRunner", lambda dry_run=False: self.runner), \
+                mock.patch("ml_setup.toolchain.shutil.which",
+                           lambda name, path=None: "/usr/bin/github-mcp-server" if name == "github-mcp-server" else None), \
+                mock.patch("builtins.print", lambda *texts, **_options: shown.append(" ".join(map(str, texts)))):
+            code = cli.main(list(arguments))
+        return code, "\n".join(shown)
+
+    def installed(self, **options) -> tuple[int, str]:
+        answers = self.home / "answers.json"
+        answers.write_text(json.dumps({"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", "github": "skip"}), encoding="utf-8")
+        return self.run_cli("install", "--answers", str(answers), "--yes", **options)
+
+    def test_the_install_ends_with_the_verdict_and_keeps_its_exit_code(self):
+        code, text = self.installed()
+        self.assertEqual(code, EXIT_DONE, text)
+        self.assertLess(text.index("→ Проверка готовности…"), text.index("✔ Сетап установлен"))
+        self.assertRegex(text, r"✔ Сетап установлен: \d+ из \d+ шагов\n✔ Готово к работе\n")
+        code, text = self.installed(signed_in=False)
+        self.assertEqual(code, EXIT_DONE, text)
+        self.assertIn("\n⚠ Осталось: вход в Claude Code\n", text)
+        self.assertEqual(text.count("claude auth login"), 1, text)
+
+    def test_check_exits_with_1_while_something_is_left(self):
+        self.assertEqual(self.run_cli("check")[0], 1, "nothing is installed yet")
+        self.installed()
+        code, text = self.run_cli("check")
+        self.assertEqual((code, "✔ Готово к работе" in text), (0, True), text)
+        code, text = self.run_cli("check", signed_in=False)
+        self.assertEqual(code, 1)
+        self.assertIn("- claude auth login", text)
+
+    def test_check_names_an_unfinished_install_and_a_newer_package(self):
+        self.installed()
+        path = self.home / ".config" / "ml-setup" / "ledger.json"
+        record = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**record, "package": "older"}), encoding="utf-8")
+        code, text = self.run_cli("check")
+        self.assertEqual(code, 0)
+        self.assertIn("! Пакет сетапа новее установленного: запусти setup", text)
+        path.write_text(json.dumps({**record, "last_run": {"status": "stopped", "step": "mcp"}}), encoding="utf-8")
+        code, text = self.run_cli("check")
+        self.assertEqual(code, 1)
+        self.assertIn("⚠ Осталось: установка не дошла до конца", text)
+
+    def test_ctrl_c_in_the_check_leaves_the_install_done(self):
+        with mock.patch.object(cli.ReadinessCheck, "run", side_effect=KeyboardInterrupt):
+            code, text = self.installed()
+        self.assertEqual(code, EXIT_DONE, text)
+        self.assertIn("✔ Сетап установлен", text)
+        self.assertIn("Проверка готовности прервана", text)
+
+    def test_a_dry_run_says_that_it_checks_nothing(self):
+        self.runner.dry_run = True
+        with mock.patch.object(cli.ReadinessCheck, "run", side_effect=AssertionError("a dry run checked")):
+            answers = self.home / "answers.json"
+            answers.write_text(json.dumps({"agents": ["claude"], "name": "Ann", "personal_email": "a@example.org", "github": "skip"}), encoding="utf-8")
+            code, text = self.run_cli("install", "--dry-run", "--yes", "--answers", str(answers))
+        self.assertEqual(code, 0, text)
+        self.assertRegex(text, r"· Проверка готовности +после установки")
+
+
+class ReadinessTextTest(HermeticTest):
+    def test_the_same_fix_is_said_once(self):
+        found = Readiness([Area("One", problems=[Problem("a", "do it"), Problem("b", "do it")]), Area("Other", "fine")], ["look"])
+        self.assertEqual(found.text(), "⚠ Осталось: a; b\n\n  ⚠ One    a; b\n  ✔ Other  fine\nСделай вручную:\n  - do it\nОбрати внимание:\n  ! look")
+
+
+if __name__ == "__main__":
+    unittest.main()
