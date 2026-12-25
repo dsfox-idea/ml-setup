@@ -1138,6 +1138,10 @@ class LostWorkTest(HermeticTest):
             self.assertIn("PUB-2", self.refused(f"git push {remote} :topic"), remote)
         for remote in ("away", '"$PWD/../other"', '"$PWDX"'):
             self.assertEqual(self.refused(f"git push {remote} :topic"), "", remote)
+        self.git("update-ref", "refs/remotes/away/topic", "topic")
+        for remote in (".", "self", '"$PWD"'):
+            self.assertEqual(self.refused(f"git push {remote} :topic"), "", f"{remote}: another remote-tracking branch keeps the commit")
+        self.git("update-ref", "-d", "refs/remotes/away/topic")
         for command in ('git -C repo push "$PWD/repo" :topic', "cd repo && git push self :topic"):
             answer = review_gate.decide({"tool_name": "Bash", "cwd": str(self.root), "tool_input": {"command": command}},
                                         review_gate.ProtectedBranches(review_gate.HookConfig({}), Topics()))

@@ -2373,6 +2373,24 @@ class ReviewedCodeSettingsTest(HermeticTest):
             text = review_common.ReviewPrompt.inline().render("req", "diff", runs=runs)
             self.assertIn("CLAUDE.md", text)
             self.assertIn("AGENTS.md", text)
+            self.assertIn(".claude/CLAUDE.md", text)
+            self.assertIn("в каждом каталоге от корня", text, "a monorepo keeps rules between the root and the changed file")
+
+    def test_git_that_does_not_answer_is_an_error_and_no_open_git_directory(self):
+        real = review_common.run
+        with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
+            for answer in (subprocess.CompletedProcess([], 128, "", "fatal: broken"), subprocess.CompletedProcess([], 0, "one line\n", "")):
+                with mock.patch.object(review_common, "run", return_value=answer), self.assertRaisesRegex(RuntimeError, "git rev-parse"):
+                    review_common.claude_sandbox(cwd)
+
+            def old(args, *rest):  # git before 2.31 gives an option it does not know back as a line
+                result = real([word for word in args if not word.startswith("--path-format")], *rest)
+                result.stdout = "".join(f"{word}\n" for word in args if word.startswith("--path-format")) + result.stdout
+                return result
+
+            with mock.patch.object(review_common, "run", old):
+                closed = review_common.claude_sandbox(cwd)["sandbox"]["filesystem"]["denyWrite"]
+        self.assertIn(self.repo / ".git", [Path(path) for path in closed])
 
 
 class CodexHookFailureTest(HermeticTest):

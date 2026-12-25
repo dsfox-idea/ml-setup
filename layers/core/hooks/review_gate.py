@@ -136,9 +136,10 @@ def removed_refs(subcommand: str, rest: list[str], git_options: list[str], direc
     if subcommand == "push":
         remote, names = deleted_by_push(rest, directory, protected)
         if remote == ".":  # git takes a short name for a branch, a tag or a remote-tracking one
-            tracked = f"{REMOTE_REFS}{push_positional(rest)[0]}/" if push_positional(rest) else REMOTE_REFS  # goes with the branch
-            return {f"{prefix}{name}" for name in names for prefix in ("", "refs/", TAGS, REMOTE_REFS)} | {
-                f"{tracked}{name.removeprefix(HEADS)}" for name in names}
+            named = next(iter(push_positional(rest)), "")
+            tracked = [f"{REMOTE_REFS}{named}/"] if named and not opaque(named) else []  # a configured remote's copy goes too
+            return {f"{prefix}{name.removeprefix(HEADS) if prefix in tracked else name}" for name in names
+                    for prefix in ("", "refs/", TAGS, REMOTE_REFS, *tracked)}
         return {f"{REMOTE_REFS}{remote}/{name.removeprefix(HEADS)}" for name in names}
     if subcommand == "update-ref":
         return set(update_ref_operands(rest)[:1])
