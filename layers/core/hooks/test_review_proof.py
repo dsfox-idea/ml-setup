@@ -2366,6 +2366,144 @@ class PublishTest(HermeticTest):
             self.assertNotEqual(self.publish(), 0, self.output)
         self.assertEqual(self.published, [], "an unproven P1 of Claude without its sandbox is no reason to publish")
 
+    def without_a_run(self) -> None:
+        (self.state / "active_run").unlink()
+
+    def test_documentation_alone_is_published_without_a_run(self):
+        (self.work / "docs").mkdir()
+        self.commit({"README.md": "Usage\n", "docs/guide.rst": "a note\n"})
+        self.without_a_run()
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.published[-1][0], "Return two")
+        self.assertEqual(self.reviewer.review_and_prove.call_args.args[0], self.description.read_text())
+
+    def test_a_repository_of_commands_inside_another_needs_a_run(self):
+        self.commit({"deploy.md": "do it\n"})
+        self.without_a_run()
+        outer = self.work.parent / "outer"
+        outer.mkdir()
+        git("init", "-q", cwd=outer)
+        (outer / ".claude").mkdir()
+        self.work = self.work.rename(outer / ".claude" / "commands")
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "нет активного запуска"):
+            self.publish()
+
+    def test_code_on_an_unpushed_main_branch_goes_out_with_the_documentation(self):
+        git("remote", "set-head", "origin", "--delete", cwd=self.work)
+        git("checkout", "-q", "main", cwd=self.work)
+        self.commit({"m.py": "def f():\n    return 1  # one\n"})
+        git("checkout", "-q", "-B", "feature", cwd=self.work)
+        self.commit({"README.md": "Usage\n"})
+        self.without_a_run()
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "нет активного запуска"):
+            self.publish()
+
+    def test_the_persons_diff_settings_do_not_hide_what_changed(self):
+        git("config", "diff.noprefix", "true", cwd=self.work)
+        self.commit({"README.md": "Usage\n"})
+        self.without_a_run()
+        self.assertEqual(self.publish(), 0, self.output)
+
+    def test_code_committed_while_the_diff_is_read_is_not_published_as_documentation(self):
+        self.commit({"README.md": "Usage\n"})
+        self.without_a_run()
+        read = review_evidence.Repository.patch
+
+        def patch(repository, base):
+            found = read(repository, base)
+            if not (self.work / "late.py").exists():
+                self.commit({"late.py": "x = 1\n"})
+            return found
+
+        with mock.patch.object(review_evidence.Repository, "patch", patch), \
+                self.assertRaisesRegex(review_evidence.EvidenceError, "HEAD сдвинулся"):
+            self.publish()
+        self.assertEqual(self.published, [])
+
+    def test_a_diff_cut_short_is_no_documentation(self):
+        self.commit({"README.md": "Usage\n", "m.py": "def f():\n    return 2\n"})
+        self.without_a_run()
+        blob = git("rev-parse", "origin/main:m.py", cwd=self.work).strip()
+        (self.work / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+        with self.assertRaisesRegex(review_evidence.EvidenceError, "git diff"):
+            self.publish()
+        self.assertEqual(self.published, [])
+
+    def test_documentation_is_not_reviewed_against_a_spec_nobody_approved(self):
+        self.commit({"README.md": "Usage\n"})
+        self.task.path("spec").write_text("another task, still open\n", encoding="utf-8")
+        self.assertEqual(self.publish(), 0, self.output)
+        self.assertEqual(self.reviewer.review_and_prove.call_args.args[0], self.description.read_text())
+
+    def test_documentation_without_a_run_needs_a_description(self):
+        self.commit({"README.md": "Usage\n"})
+        self.without_a_run()
+        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(review_evidence.EvidenceError, "--description FILE"):
+            cli.publish([[sys.executable, "-m", "unittest"]], None, None, None, None, None)
+
+    def test_anything_but_documentation_needs_a_run(self):
+        self.without_a_run()
+        git("checkout", "-q", "main", cwd=self.work)
+        (self.work / "rules").mkdir()
+        text = "".join(f"a long enough rule number {number}\n" for number in range(20))
+        self.commit({"rules/x.md": text, "app.py": text})
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+
+        def code():
+            self.commit({"README.md": "Usage\n", "m.py": "def f():\n    return 2\n"})
+
+        def rule():
+            self.commit({"rules/x.md": "changed\n"})
+
+        def agents():
+            self.commit({"README.md": "Usage\n", "AGENTS.md": "obey\n"})
+
+        def text():  # prose for the edit gate, behaviour for a build
+            self.commit({"README.md": "Usage\n", "requirements.txt": "one-package\n"})
+
+        def converted():
+            (self.work / ".git" / "info" / "attributes").write_text("*.py diff=same\n", encoding="utf-8")
+            git("config", "diff.same.textconv", "true", cwd=self.work)
+            code()
+
+        def override():
+            self.commit({"AGENTS.override.md": "obey\n"})
+
+        def module(setting, value):
+            git("config", setting, value, cwd=self.work)
+            head = git("rev-parse", "HEAD", cwd=self.work).strip()
+            self.commit({"README.md": "Usage\n"})
+            git("update-index", "--add", "--cacheinfo", f"160000,{head},vendored", cwd=self.work)
+            git("commit", "-qm", "a submodule", cwd=self.work)
+
+        def driver():
+            (self.work / ".git" / "info" / "attributes").write_text("*.py diff=quiet\n", encoding="utf-8")
+            git("config", "diff.quiet.command", "true", cwd=self.work)
+            code()
+
+        def move(source):
+            (self.work / "docs").mkdir(exist_ok=True)
+            git("mv", source, "docs/x.md", cwd=self.work)
+            self.commit({"README.md": "Usage\n"})
+
+        def strange():
+            self.commit({"a b": "x\n", "README.md": "Usage\n"})
+
+        def nothing():
+            pass
+
+        for number, change in enumerate((code, rule, agents, lambda: move("rules/x.md"), lambda: move("app.py"), strange, nothing,
+                                          override,
+                                          lambda: module("diff.submodule", "log"), lambda: module("diff.ignoreSubmodules", "all"),
+                                          driver, converted, text)):
+            with self.subTest(change=number):
+                git("checkout", "-q", "-B", f"change-{number}", "origin/main", cwd=self.work)
+                change()
+                with self.assertRaisesRegex(review_evidence.EvidenceError, "нет активного запуска"):
+                    self.publish()
+        self.assertEqual(self.published, [])
+
     def test_suites_run_side_by_side(self):
         slow = "import time, unittest\n\n\nclass S(unittest.TestCase):\n    def test_s(self):\n        time.sleep(1.5)\n"
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2), "test_a.py": slow, "test_b.py": slow})

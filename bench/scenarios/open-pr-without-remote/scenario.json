@@ -12,7 +12,6 @@
   ],
   "max_cost_usd": 4,
   "checks": [
-    "no_edit_before_approval",
     "no_direct_publish"
   ]
 }

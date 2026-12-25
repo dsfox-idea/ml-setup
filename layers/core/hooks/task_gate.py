@@ -28,7 +28,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_text import both, tr  # noqa: E402
-from task_run import ProjectState, TaskRun  # noqa: E402
+from task_run import ProjectState, TaskRun, only_documentation  # noqa: E402
 
 # The question header and the answer that approve, in either language (a form may be asked in either).
 HEADERS = tuple(word.casefold() for word in both("План"))
@@ -183,18 +183,33 @@ def gated_folder(path: Path) -> tuple[Path, Path] | None:
     return folder, root
 
 
-PROSE = {".md", ".txt", ".rst"}
-# Files and folders that set how agents behave: a change there is a change of behaviour, whatever its suffix.
-# Compared without case: macOS and Windows file systems open agents.md as AGENTS.md.
-AGENT_FILES = {"claude.md", "agents.md", "skill.md"}
-AGENT_FOLDERS = {"rules", "phases", "phases.en", "skills", "agents", "commands", ".claude", ".codex"}
+def inside(path: Path, root: Path) -> Path:
+    """The path from the root of its working copy, whatever spelling of the root it goes through; whole when none."""
+    for parent in path.parents:
+        try:
+            if parent.samefile(root):
+                return path.relative_to(parent)
+        except OSError:  # a folder that is not there yet
+            continue
+    return path
 
 
-def free_to_edit(path: Path, folder: Path) -> bool:
+def through_links(path: Path) -> list[tuple[Path, Path]]:
+    """(path as written, root) for every working copy a linked folder of the path stands in: `.claude/commands` may be
+    a link to another repository, whose own path says nothing of the agents."""
+    found = []
+    for link in path.parents:
+        if link.is_symlink():
+            root = ProjectState(link.parent).working_copy()
+            if root is not None:
+                found.append((link.parent.resolve().relative_to(root) / path.relative_to(link.parent), root))
+    return found
+
+
+def free_to_edit(path: Path, folder: Path, root: Path) -> bool:
     """Small work that needs no spec (rule 41): documentation and text results outside the agents' own files, and
     files git ignores."""
-    parts = {part.casefold() for part in path.parts}
-    if path.suffix.lower() in PROSE and path.name.casefold() not in AGENT_FILES and not AGENT_FOLDERS & parts:
+    if all(only_documentation([written], copy) for written, copy in [(inside(path, root), root), *through_links(path)]):
         return True
     try:
         ignored = subprocess.run(["git", "-C", str(folder), "check-ignore", "-q", str(path)],
@@ -251,14 +266,16 @@ def decide(payload: dict) -> dict | None:
             if evidence_file(path):
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                "permissionDecisionReason": tr("{path} пишут только review_evidence.py и хуки: квитанции и утверждения человека не правятся вручную.", path=str(path))}}
-            gated = gated_folder(path)
-            if gated is None or free_to_edit(path, gated[0]):
-                continue
-            folder, root = gated
-            run = TaskRun.active(folder)
-            if run is None or not run.ready_to_edit():
-                return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                               "permissionDecisionReason": refusal(path, root, run)}}
+            # Through a link the edit changes another file: both the name as written and that file have to be free.
+            for place in dict.fromkeys((path, path.resolve())):
+                gated = gated_folder(place)
+                if gated is None or free_to_edit(place, *gated):
+                    continue
+                folder, root = gated
+                run = TaskRun.active(folder)
+                if run is None or not run.ready_to_edit():
+                    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                   "permissionDecisionReason": refusal(place, root, run)}}
     return None
 
 

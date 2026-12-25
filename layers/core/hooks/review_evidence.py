@@ -36,7 +36,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -47,7 +47,7 @@ from review_common import (  # noqa: E402
     ReviewPrompt, ReviewSandbox, SandboxSupport, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
 from hook_text import tr  # noqa: E402
-from task_run import ProjectState, TaskRun  # noqa: E402
+from task_run import ProjectState, TaskRun, only_documentation  # noqa: E402
 
 def gate_dir() -> Path:
     """Read at each use: a test (or a run) with another home keeps its receipts and log there."""
@@ -108,7 +108,14 @@ class Repository:
 
     def patch(self, base: str) -> PatchSet:
         publication = Publication(self.vcs, "create", self.root, None, base, None)
-        return PatchSet(PullRequestSource(publication).patch())
+        return self._patch(publication)
+
+    @staticmethod
+    def _patch(publication: Publication) -> PatchSet:
+        try:
+            return PatchSet(PullRequestSource(publication).patch())
+        except RuntimeError as error:  # the diff could not be read whole
+            raise EvidenceError(str(error)) from error
 
     def default_base(self) -> str:
         return self.adapter.default_base(self.root)
@@ -118,7 +125,7 @@ class Repository:
 
     def patch_between(self, old: str, new: str = "HEAD") -> PatchSet:
         publication = Publication(self.vcs, "layer", self.root, None, old, None, head=new)
-        return PatchSet(PullRequestSource(publication).patch())
+        return self._patch(publication)
 
     def is_ancestor(self, old: str) -> bool:
         return self.adapter.is_ancestor(self.root, old)
@@ -1245,18 +1252,20 @@ class EvidenceCommands:
         print(tr(self.PUBLISH_RULES) + "\n")
         if not runners:
             raise EvidenceError("publish needs --tests '<runner>' (repeat it for every suite)")
+        head = self.repository.head()
         # Code written past the edit gate (through the shell) reaches no PR without the person's approval either.
         task_run = TaskRun.active(self.repository.root)
-        if task_run is None:
-            raise EvidenceError(tr(NO_RUN, root=shlex.quote(str(self.repository.root))))
-        if not task_run.ready_to_edit():
+        approved = task_run is not None and task_run.ready_to_edit()
+        if not approved and not self._documentation_only():
+            if task_run is None:
+                raise EvidenceError(tr(NO_RUN, root=shlex.quote(str(self.repository.root))))
             raise EvidenceError(tr("publish остановлен: в запуске {run} не утвержден план вместе с ТЗ (и нет no-spec)", run=str(task_run.directory)))
         # The reviewer checks against the spec the person approved, its user path included; --description is the
-        # PR's text, and the requirements only for a no-spec change.
-        requirements = task_run.path("spec") if task_run.digest("spec") else description
+        # PR's text, and the requirements only for a no-spec change or documentation without a run.
+        requirements = task_run.path("spec") if approved and task_run.digest("spec") else description
         if requirements is None:
             raise EvidenceError(tr("нет ТЗ для ревьюера: ни spec.md активного запуска, ни --description FILE"))
-        head = self.repository.head()
+        self._still(head)
         pending = []
         for argv in runners:
             recorded = [receipt for receipt in self.store.tests(head)
@@ -1334,6 +1343,12 @@ class EvidenceCommands:
         log(f"publish {head[:10]} -> {url}")
         print(tr("опубликовано: {url} (HEAD {head})", url=url, head=head[:10]))
         return 0
+
+    def _documentation_only(self) -> bool:
+        """Whether the branch changes nothing but documentation the edit gate lets through without a run. A `.txt` is
+        not enough here: requirements.txt and CMakeLists.txt change what is built."""
+        paths = [PurePosixPath(path) for path in self.repository.patch(self.repository.default_base()).paths()]
+        return only_documentation(paths, self.repository.root) and all(path.suffix.lower() in DOC_SUFFIXES for path in paths)
 
     @classmethod
     def _grows(cls, receipt: dict, accept_growth: str | None) -> bool:
@@ -1428,7 +1443,8 @@ def main(arguments: list[str]) -> int:
                          help="a test command, as one string; repeat it for every suite")
     publish.add_argument("--description", type=Path, help="the PR description (default: spec.md of the active "
                                                           "StateM run); the reviewer's requirements are that spec.md, "
-                                                          "this file only for a no-spec change")
+                                                          "this file only for a no-spec change or "
+                                                          "documentation without a run")
     publish.add_argument("--title")
     publish.add_argument("--large-diff", metavar="REASON")
     publish.add_argument("--no-behavior-change", metavar="REASON")

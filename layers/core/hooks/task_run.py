@@ -17,11 +17,30 @@ import os
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePath
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from project_state import STATE_ROOT, ProjectState, statem_command  # noqa: E402
+
+PROSE = {".md", ".txt", ".rst"}
+# Files and folders that set how agents behave: a change there is a change of behaviour, whatever its suffix.
+# Compared without case: macOS and Windows file systems open agents.md as AGENTS.md.
+AGENT_FILES = {"claude.md", "claude.local.md", "agents.md", "agents.override.md", "skill.md", "review_checklist.md"}
+AGENT_FOLDERS = {"rules", "phases", "phases.en", "skills", "agents", "commands", ".claude", ".codex"}
+
+
+def only_documentation(paths: list[PurePath], root: Path) -> bool:
+    """Whether every file, by its path from the root of its repository, is documentation or a text result outside the
+    agents' own files: such an edit needs no spec and no run (rule 41). A repository inside another one is judged by
+    its place there too: `.claude/commands` may be a submodule."""
+    return (bool(paths) and all(map(_prose, paths))
+            and all(_prose(place / path) for place in ProjectState(root).places() for path in paths))
+
+
+def _prose(inside: PurePath) -> bool:
+    return (inside.suffix.lower() in PROSE and inside.name.casefold() not in AGENT_FILES
+            and not AGENT_FOLDERS & {part.casefold() for part in inside.parts})
 
 
 class TaskRun:
