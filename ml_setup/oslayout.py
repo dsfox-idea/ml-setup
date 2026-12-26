@@ -19,8 +19,11 @@ BARE_PATH = re.compile(r"[\w./:~-]+")
 
 def python3_runs() -> bool:
     """Whether `python3` starts a Python here. macOS without its command line tools has only a stub, which opens a window
-    offering to install them. The same as hooks/hook_text.python3_runs, which cannot import this."""
-    found = shutil.which("python3")
+    offering to install them. hooks/hook_text.python3_runs is its twin, as the hooks cannot import this."""
+    folders = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    if os.environ.get("UV") and folders[0] == str(Path(sys.prefix) / "bin"):
+        del folders[0]  # `uv run`, which starts the wizard, puts its own Python there; the agents' PATH has none
+    found = shutil.which("python3", path=os.pathsep.join(folders))
     if found != "/usr/bin/python3" or sys.platform != "darwin":
         return found is not None
     try:

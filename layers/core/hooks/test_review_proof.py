@@ -3430,7 +3430,52 @@ class HostingTest(HermeticTest):
         never_fetched = self.copy("main")
         self.assertEqual(self.adapter.default_base(never_fetched), "origin/main", "the name git then says it does not have")
         git("branch", "main", cwd=never_fetched)
-        self.assertEqual(self.adapter.default_base(never_fetched), "main", "origin/main is not here, the local one is")
+        self.assertEqual(self.adapter.default_base(never_fetched), "origin/main", "a local main may hold commits nobody pushed")
+
+    def test_a_main_branch_that_is_a_guess_or_not_here_stops_the_publication(self):
+        never_fetched, silent, known = self.copy("main"), self.copy("trunk", "main", "trunk"), self.copy("develop", "develop")
+        git("remote", "set-url", "origin", str(self.top / "gone.git"), cwd=silent)
+        for work in (never_fetched, silent):
+            with self.subTest(work=work.name), self.assertRaisesRegex(RuntimeError, "git remote set-head origin --auto"):
+                self.adapter.ready_to_publish(work)
+        self.adapter.ready_to_publish(known)
+        git("remote", "set-head", "origin", "trunk", cwd=silent)
+        self.adapter.ready_to_publish(silent)
+
+    def test_gh_is_told_the_repository_of_an_enterprise_server(self):
+        work, calls = self.copy("main", "main"), []
+        git("remote", "add", "upstream", "https://github.com/pub/r.git", cwd=work)
+        real = review_common.run
+
+        def run(args, cwd, timeout=300, env=None):
+            if args[0] != "gh":
+                return real(args, cwd, timeout, env) if "push" not in args else subprocess.CompletedProcess(args, 0, "", "")
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, f"{'a' * 40} OPEN" if "headRefOid,state" in args else "", "")
+
+        body = self.top / "body.md"
+        for url, option in (("git@ghe:priv/r.git", ["-R", "ghe.example.test/priv/r"]), ("https://github.com/o/r.git", [])):
+            git("remote", "set-url", "origin", url, cwd=work)
+            calls.clear()
+            with self.subTest(url=url), mock.patch.object(review_common, "run", run), \
+                    mock.patch.object(review_common, "ssh_hostname", {"ghe": "ghe.example.test"}.get), \
+                    mock.patch.object(review_common.shutil, "which", return_value="gh"), \
+                    mock.patch.object(review_common.GitAdapter, "default_base", return_value="origin/main"), \
+                    mock.patch.object(review_common.GitAdapter, "_signed_in", staticmethod(lambda name: name in ("ghe.example.test", "github.com"))):
+                self.adapter.publish(work, "t", body)
+                self.adapter.backlog(work, "t", body)
+                calls.append(self.adapter.merge(work, "7")[1])
+            self.assertEqual(len(calls), 6)
+            for call in calls:
+                self.assertEqual([word for word in call if word == "-R" or word.startswith("ghe.")], option, call)
+
+    @unittest.skipIf(os.name == "nt", "the fake gh is a shell script")
+    def test_an_enterprise_token_signs_in_to_its_own_host_only(self):
+        (self.top / "gh").write_text("#!/bin/sh\n[ -n \"$GH_ENTERPRISE_TOKEN\" ]\n")
+        (self.top / "gh").chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{self.top}{os.pathsep}{os.environ['PATH']}", "GH_ENTERPRISE_TOKEN": "dummy", "GH_HOST": "ghe.example.test"}):
+            self.assertTrue(self.adapter._signed_in("ghe.example.test"))
+            self.assertFalse(self.adapter._signed_in("gitlab.example.test"))
 
     def test_an_origin_that_does_not_answer_leaves_the_usual_names(self):
         for known, base in ((("main", "master"), "origin/main"), (("master",), "origin/master"), ((), "main")):
@@ -3457,15 +3502,22 @@ class HostingTest(HermeticTest):
                 self.assertEqual(self.adapter._pr_host(work), host)
 
     def test_the_link_of_the_server_is_found_in_its_answer(self):
-        for line, link in (
+        for line, link, *remote in (
                 ("remote:   https://gitlab.example.test/o/r/-/merge_requests/new?merge_request%5Bsource_branch%5D=b   ",
                  "https://gitlab.example.test/o/r/-/merge_requests/new?merge_request%5Bsource_branch%5D=b"),
                 ("remote:   https://bitbucket.example.test/o/r/pull-requests/new?source=b&t=1", "https://bitbucket.example.test/o/r/pull-requests/new?source=b&t=1"),
                 ("remote:   http://gitea.example.test/o/r/compare/main...b", "http://gitea.example.test/o/r/compare/main...b"),
                 ("remote: Visit https://gitea.example.test/o/r/pulls/3", "https://gitea.example.test/o/r/pulls/3"),
+                ("remote: https://git.example.test:8443/o/r/pulls/3", "https://git.example.test:8443/o/r/pulls/3", "ssh://git@ssh.example.test:2222/o/r.git"),
+                ("remote: https://other.example.org/o/r/pulls/3", "", "https://git.example.test/o/r.git"),
+                ("remote: https://git.example.test/pull/new?x=`id`", ""), ("remote: https://git.example.test/pull/" + "x" * 500, ""),
                 ("remote: see https://example.test/news\x1b[31m", ""), ("To https://example.test/o/compare.git", ""), ("", "")):
-            with self.subTest(line=line):
-                self.assertEqual(self.adapter._server_link(f"remote: \nremote: hello\n{line}\n * [new branch] b -> b\n"), link)
+            with self.subTest(line=line[:80]):
+                answer = f"remote: \nremote: hello\n{line}\n * [new branch] b -> b\n"
+                self.assertEqual(self.adapter._server_link(answer, *(remote or ["https://git.example.test/o/r.git"])), link)
+        started = time.monotonic()
+        self.assertEqual(self.adapter._server_link("remote: " + "http://" * 100_000, ""), "")
+        self.assertLess(time.monotonic() - started, 5, "a long line of the server holds nothing up")
 
 
 class LevelTest(HermeticTest):

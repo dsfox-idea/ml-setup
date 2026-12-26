@@ -437,4 +437,6 @@ ENGLISH = {
         "Where: {url}\nTitle: {title}\nDescription: {path}",
     "на сайте хостинга, ссылку сервер не прислал":
         "on the hosting's site, the server sent no link",
+    "неизвестна основная ветка origin, или ее нет в этой копии: git fetch origin && git remote set-head origin --auto":
+        "the main branch of origin is not known, or is not in this copy: git fetch origin && git remote set-head origin --auto",
 }

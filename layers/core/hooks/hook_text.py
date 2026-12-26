@@ -52,7 +52,7 @@ def tr(text: str, **values) -> str:
 @functools.lru_cache(maxsize=1)
 def python3_runs() -> bool:
     """Whether `python3` starts a Python here. macOS without its command line tools has only a stub, which opens a window
-    offering to install them. The same as ml_setup.oslayout.python3_runs."""
+    offering to install them. ml_setup.oslayout.python3_runs is its twin."""
     found = shutil.which("python3")
     if found != "/usr/bin/python3" or sys.platform != "darwin":
         return found is not None

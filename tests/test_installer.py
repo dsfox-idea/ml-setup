@@ -879,6 +879,21 @@ class WindowsInstallTest(InstallerBase):
             with mock.patch.object(oslayout, "python3_runs", return_value=True):
                 self.assertEqual(layout.runnable(text), text)
 
+    @unittest.skipIf(os.name == "nt", "Windows never takes python3")
+    def test_the_python_of_uv_is_not_the_machines_python3(self):
+        own, machine = self.home / "uv-python", self.home / "usr"
+        for folder in (own, machine):
+            (folder / "bin").mkdir(parents=True)
+        (own / "bin" / "python3").write_text("#!/bin/sh\n")
+        (own / "bin" / "python3").chmod(0o755)
+
+        def runs(*folders: Path) -> bool:
+            with mock.patch.dict(os.environ, {"UV": "/bin/uv", "PATH": os.pathsep.join(str(folder / "bin") for folder in folders)}), \
+                    mock.patch.object(sys, "prefix", str(own)):
+                return oslayout.python3_runs()
+        self.assertFalse(runs(own, machine))
+        self.assertTrue(runs(own, machine, own), "uv took the machine's own Python")
+
     def test_a_home_the_shells_split_is_quoted_behind_uv(self):
         for home in ("C:/Users/Ann B", "C:/Users/O'Brien"):
             command = OsLayout(Path(home), "win32").runnable("python3 ~/.claude/hooks/env_keys.py --add X")

@@ -51,11 +51,12 @@ const PR = {
   type: 'object',
   properties: {
     url: { type: 'string', description: 'the PR, or the page where the person opens it; empty when there is none' },
+    host: { type: 'string', description: "the host of origin's address" },
     manual: { type: 'boolean', description: 'true when the branch is pushed and the person has to open the request' },
     body: { type: 'string', description: 'with manual: the path of the file with the PR body' },
     error: { type: 'string' },
   },
-  required: ['url'],
+  required: ['url', 'host'],
 }
 
 phase('Scope')
@@ -136,7 +137,9 @@ const pr = await agent(
   `another branch as it is. Otherwise run \`gh pr create --base ${base} --head ${head.branch} --title ` +
   `${JSON.stringify(options.title)} --body-file <file>\`, with \`--head <owner>:${head.branch}\` when origin is a fork. Do not merge the PR.`,
   { phase: 'Publish', label: 'publish', schema: PR, effort: 'low' })
-const sent = Boolean(pr && !pr.error && (pr.url || pr.manual))
-return { published: sent, url: pr ? pr.url : '', error: pr ? pr.error || '' : 'no answer',
-  ...(sent && pr.manual ? { next: `the branch is pushed; open the merge request by hand, its text is in ${pr.body}` } : {}),
+// Only another hosting leaves the request to the person: on GitHub a branch without its PR is not published.
+const byHand = Boolean(pr && pr.manual)
+const sent = Boolean(pr && !pr.error && (byHand ? !['', 'github.com'].includes(pr.host.trim().toLowerCase()) : pr.url))
+return { published: sent, url: pr ? pr.url : '', error: pr ? pr.error || (sent ? '' : 'no PR was opened') : 'no answer',
+  ...(sent && byHand ? { next: `the branch is pushed; open the merge request by hand, its text is in ${pr.body}` } : {}),
   findings }

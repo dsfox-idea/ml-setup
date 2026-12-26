@@ -184,7 +184,7 @@ class WorkflowBehaviourTest(HermeticTest):
 
     def publish_answer(self, caught: str = "caught: true, test: 'test_new'") -> str:
         return (f"(p, o) => o.phase === 'Scope' ? {self.HEAD} : o.phase === 'Tests' ? "
-                f"{{passed: true, applies: true, output: 'ok', {caught}}} : {{url: 'https://x/pull/1'}}")
+                f"{{passed: true, applies: true, output: 'ok', {caught}}} : {{url: 'https://x/pull/1', host: 'github.com'}}")
 
     def test_publish_stops_when_the_review_did_not_finish(self):
         result = self.run_script("ml-publish", self.publish_answer(), "{complete: false, findings: []}", self.PUBLISH_ARGS)
@@ -207,13 +207,14 @@ class WorkflowBehaviourTest(HermeticTest):
 
     def test_publish_on_another_hosting_leaves_the_request_to_the_person(self):
         review = "{complete: true, findings: []}"
-        answer = self.publish_answer().replace("{url: 'https://x/pull/1'}", "{url: '', manual: true, body: '/tmp/body.md'}")
+        answer = self.publish_answer().replace("{url: 'https://x/pull/1', host: 'github.com'}", "{url: '', host: 'gitlab.example', manual: true, body: '/tmp/body.md'}")
         ran = self.run_script("ml-publish", answer, review, self.PUBLISH_ARGS)
         self.assertTrue(ran["result"]["published"], "the branch is out, whether or not the server sent a link")
         self.assertIn("/tmp/body.md", ran["result"]["next"])
         self.assertIn("use no gh", ran["prompts"][-1])
-        for answer in ("{url: ''}", "{url: 'https://x', manual: true, error: 'the push failed'}"):
-            failed = self.publish_answer().replace("{url: 'https://x/pull/1'}", answer)
+        for answer in ("{url: '', host: 'github.com'}", "{url: '', host: 'github.com', manual: true}",
+                       "{url: 'https://x', host: 'gitlab.example', manual: true, error: 'the push failed'}"):
+            failed = self.publish_answer().replace("{url: 'https://x/pull/1', host: 'github.com'}", answer)
             self.assertFalse(self.run_script("ml-publish", failed, review, self.PUBLISH_ARGS)["result"]["published"])
 
     def test_publish_lists_every_report_of_a_joined_finding(self):
