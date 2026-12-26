@@ -26,6 +26,7 @@ sys.path.insert(0, str(REPOSITORY))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
 from test_support import HermeticTest  # noqa: E402
 
+from ml_setup import oslayout  # noqa: E402
 from ml_setup.detect import AgentLogin, Environment  # noqa: E402
 from ml_setup.files import BLOCK_START  # noqa: E402
 from ml_setup.installer import Installer  # noqa: E402
@@ -869,6 +870,15 @@ class WindowsInstallTest(InstallerBase):
         installer.install(self.profile(["claude"], workplace=False), LayerStack([Layer.load(REPOSITORY / "layers" / "core"), Layer.load(folder)]))
         self.assertEqual((self.home / ".claude/theirs/a.yaml").read_bytes(), content)
 
+    def test_the_commands_take_the_hooks_python_where_python3_is_missing(self):
+        for home, python in (("/home/ann", "/home/ann/.local/share/ml-setup/venv/bin/python"),
+                             ("/home/ann b", "'/home/ann b/.local/share/ml-setup/venv/bin/python'")):
+            layout, text = OsLayout(Path(home), "linux"), "run `python3 ~/.claude/hooks/env_keys.py --add X`, python3 -m venv"
+            with mock.patch.object(oslayout, "python3_runs", return_value=False):
+                self.assertEqual(layout.runnable(text), f"run `{python} ~/.claude/hooks/env_keys.py --add X`, python3 -m venv")
+            with mock.patch.object(oslayout, "python3_runs", return_value=True):
+                self.assertEqual(layout.runnable(text), text)
+
     def test_a_home_the_shells_split_is_quoted_behind_uv(self):
         for home in ("C:/Users/Ann B", "C:/Users/O'Brien"):
             command = OsLayout(Path(home), "win32").runnable("python3 ~/.claude/hooks/env_keys.py --add X")
@@ -877,6 +887,10 @@ class WindowsInstallTest(InstallerBase):
 
 
 class CodexHomeTest(InstallerBase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(oslayout, "python3_runs", return_value=True))
+
     def test_the_texts_name_the_folder_codex_really_has(self):
         for folder in ("codex-home", "codex home"):
             for mode in ("classic", "native"):

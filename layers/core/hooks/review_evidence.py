@@ -1252,6 +1252,10 @@ class EvidenceCommands:
         print(tr(self.PUBLISH_RULES) + "\n")
         if not runners:
             raise EvidenceError("publish needs --tests '<runner>' (repeat it for every suite)")
+        try:
+            self.repository.adapter.ready_to_publish(self.repository.root)
+        except RuntimeError as error:
+            raise EvidenceError(str(error)) from error
         head = self.repository.head()
         # Code written past the edit gate (through the shell) reaches no PR without the person's approval either.
         task_run = TaskRun.active(self.repository.root)
@@ -1339,7 +1343,15 @@ class EvidenceCommands:
             except (RuntimeError, NotImplementedError) as error:
                 raise EvidenceError(str(error)) from error
         log(f"publish {head[:10]} -> {url}")
-        print(tr("опубликовано: {url} (HEAD {head})", url=url, head=head[:10]))
+        if self.repository.adapter.opens_pr(self.repository.root):
+            print(tr("опубликовано: {url} (HEAD {head})", url=url, head=head[:10]))
+            return 0
+        kept = gate_dir() / "descriptions" / f"{head}.md"
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_text(body, encoding="utf-8")
+        print(tr("ветка отправлена (HEAD {head}), запрос на слияние на этом хостинге открывает человек.\n"
+                 "Где: {url}\nЗаголовок: {title}\nОписание: {path}", head=head[:10], path=kept,
+                 url=url or tr("на сайте хостинга, ссылку сервер не прислал"), title=title or heading or head[:10]))
         return 0
 
     BOTH_TEXTS = (

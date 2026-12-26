@@ -7,8 +7,12 @@ named fields: tr("создан: {path}", path=path). test_hook_text.py keeps eve
 
 from __future__ import annotations
 
+import functools
 import os
 import re
+import shlex
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -45,11 +49,29 @@ def tr(text: str, **values) -> str:
     return template.format(**values) if values else template
 
 
+@functools.lru_cache(maxsize=1)
+def python3_runs() -> bool:
+    """Whether `python3` starts a Python here. macOS without its command line tools has only a stub, which opens a window
+    offering to install them. The same as ml_setup.oslayout.python3_runs."""
+    found = shutil.which("python3")
+    if found != "/usr/bin/python3" or sys.platform != "darwin":
+        return found is not None
+    try:
+        return subprocess.run(["xcode-select", "-p"], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def runnable(text: str) -> str:
-    """On Windows `python3` is often only the Microsoft Store's stub: the message names the Python that runs this hook
-    and full paths, as the setup does in the rules (ml_setup.oslayout.OsLayout.runnable)."""
-    if os.name != "nt":
+    """The message names the Python that runs this hook where `python3` is missing, and on Windows (often only the
+    Microsoft Store's stub there) with full paths, as the setup does in the rules (ml_setup.oslayout.OsLayout.runnable)."""
+    if not HOOK_COMMAND.search(text):
         return text
+    if os.name != "nt":
+        if python3_runs():
+            return text
+        python = shlex.quote(sys.executable)
+        return HOOK_COMMAND.sub(lambda match: f"{python} ~/.claude/hooks/{match.group(1)}", text)
 
     def spelled(match: re.Match) -> str:
         python, script = Path(sys.executable).as_posix(), (Path.home() / ".claude" / "hooks" / match.group(1)).as_posix()

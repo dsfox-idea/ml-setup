@@ -423,4 +423,18 @@ ENGLISH = {
     "Запиши скрипт в файл (Write) и запусти {program} -I ФАЙЛ, или возьми его в одинарные кавычки.":
         "A backtick inside \"...\" of {program}: the shell runs `{body}` as a command before the script starts. "
         "Write the script to a file (Write) and run {program} -I FILE, or put it in single quotes.",
+    "PR на GitHub открывает gh, а его здесь нет: поставь его (https://cli.github.com) и войди командой gh auth login":
+        "gh opens a PR on GitHub, and it is not here: install it (https://cli.github.com) and sign in with gh auth login",
+    "gh не вошел в GitHub, без этого PR не открыть: gh auth login":
+        "gh is not signed in to GitHub, and no PR opens without that: gh auth login",
+    "у репозитория нет remote origin: публиковать некуда, коммиты остаются здесь":
+        "the repository has no remote origin: there is nowhere to publish, the commits stay here",
+    "origin не на GitHub: влей запрос {number} на сайте хостинга":
+        "origin is not on GitHub: merge the request {number} on the hosting's site",
+    "ветка отправлена (HEAD {head}), запрос на слияние на этом хостинге открывает человек.\n"
+    "Где: {url}\nЗаголовок: {title}\nОписание: {path}":
+        "the branch is sent (HEAD {head}); on this hosting the person opens the merge request.\n"
+        "Where: {url}\nTitle: {title}\nDescription: {path}",
+    "на сайте хостинга, ссылку сервер не прислал":
+        "on the hosting's site, the server sent no link",
 }

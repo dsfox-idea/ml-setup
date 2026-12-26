@@ -5,6 +5,8 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import shutil
+import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,6 +15,18 @@ from pathlib import Path
 HOOK_COMMAND = re.compile(r"python3? ~/\.(claude|codex)/hooks/(\w+\.py)")
 CODEX_PATH = re.compile(r"~/\.codex(/[\w./-]*\w)")
 BARE_PATH = re.compile(r"[\w./:~-]+")
+
+
+def python3_runs() -> bool:
+    """Whether `python3` starts a Python here. macOS without its command line tools has only a stub, which opens a window
+    offering to install them. The same as hooks/hook_text.python3_runs, which cannot import this."""
+    found = shutil.which("python3")
+    if found != "/usr/bin/python3" or sys.platform != "darwin":
+        return found is not None
+    try:
+        return subprocess.run(["xcode-select", "-p"], capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 @dataclass(frozen=True)
@@ -80,9 +94,13 @@ class OsLayout:
         """`text` with its hook commands as this system runs them, and the paths of Codex's folder where CODEX_HOME has
         it. On Windows `python3` is often only the Microsoft
         Store's stub, and PowerShell 5.1 leaves `~` to the program: the hooks' own Python and full paths work in both
-        shells. The hooks do the same for their messages (hook_text.tr)."""
+        shells. Elsewhere the hooks' own Python stands in for a `python3` the machine does not have. The hooks do the
+        same for their messages (hook_text.tr)."""
         if self.is_windows:
             text = self._windows_commands(text)
+        elif HOOK_COMMAND.search(text) and not python3_runs():
+            python = shlex.quote(self.venv_python(self.venv).as_posix())
+            text = HOOK_COMMAND.sub(lambda match: f"{python} ~/.{match.group(1)}/hooks/{match.group(2)}", text)
         if self.codex_dir == self.home / ".codex":
             return text
         return CODEX_PATH.sub(lambda match: shlex.quote(self.codex_dir.as_posix() + match.group(1)), text)

@@ -205,6 +205,17 @@ class WorkflowBehaviourTest(HermeticTest):
         self.assertIn("gh pr edit", push)
         self.assertIn("- P2 a.py:3 nicety", push)
 
+    def test_publish_on_another_hosting_leaves_the_request_to_the_person(self):
+        review = "{complete: true, findings: []}"
+        answer = self.publish_answer().replace("{url: 'https://x/pull/1'}", "{url: '', manual: true, body: '/tmp/body.md'}")
+        ran = self.run_script("ml-publish", answer, review, self.PUBLISH_ARGS)
+        self.assertTrue(ran["result"]["published"], "the branch is out, whether or not the server sent a link")
+        self.assertIn("/tmp/body.md", ran["result"]["next"])
+        self.assertIn("use no gh", ran["prompts"][-1])
+        for answer in ("{url: ''}", "{url: 'https://x', manual: true, error: 'the push failed'}"):
+            failed = self.publish_answer().replace("{url: 'https://x/pull/1'}", answer)
+            self.assertFalse(self.run_script("ml-publish", failed, review, self.PUBLISH_ARGS)["result"]["published"])
+
     def test_publish_lists_every_report_of_a_joined_finding(self):
         review = ("{complete: true, findings: [{priority: 'P2', file: 'a.py', line: 10, title: 'lost write', body: 'x', "
                   "also: [{line: 80, title: 'leaked handle'}]}]}")
