@@ -1346,8 +1346,8 @@ class EvidenceCommands:
         if self.repository.adapter.opens_pr(self.repository.root):
             print(tr("опубликовано: {url} (HEAD {head})", url=url, head=head[:10]))
             return 0
-        kept = gate_dir() / "descriptions" / f"{head}.md"
-        kept.parent.mkdir(parents=True, exist_ok=True)
+        # Not among the receipts: the gate keeps commands off them, and this text is there to be copied.
+        kept = Path(tempfile.mkdtemp(prefix="ml-setup-publish-")) / "description.md"
         kept.write_text(body, encoding="utf-8")
         print(tr("ветка отправлена (HEAD {head}), запрос на слияние на этом хостинге открывает человек.\n"
                  "Где: {url}\nЗаголовок: {title}\nОписание: {path}", head=head[:10], path=kept,

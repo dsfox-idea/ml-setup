@@ -892,6 +892,7 @@ class WindowsInstallTest(InstallerBase):
                     mock.patch.object(sys, "prefix", str(own)):
                 return oslayout.python3_runs()
         self.assertFalse(runs(own, machine))
+        self.assertFalse(runs(machine, own), "detect.py puts another git's folder first where /usr/bin/git is a stub")
         self.assertTrue(runs(own, machine, own), "uv took the machine's own Python")
 
     def test_a_home_the_shells_split_is_quoted_behind_uv(self):

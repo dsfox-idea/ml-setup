@@ -213,6 +213,7 @@ class WorkflowBehaviourTest(HermeticTest):
         self.assertIn("/tmp/body.md", ran["result"]["next"])
         self.assertIn("use no gh", ran["prompts"][-1])
         for answer in ("{url: '', host: 'github.com'}", "{url: '', host: 'github.com', manual: true}",
+                       "{url: '', host: 'ssh.github.com', manual: true}", "{url: '', host: ' ', manual: true}",
                        "{url: 'https://x', host: 'gitlab.example', manual: true, error: 'the push failed'}"):
             failed = self.publish_answer().replace("{url: 'https://x/pull/1', host: 'github.com'}", answer)
             self.assertFalse(self.run_script("ml-publish", failed, review, self.PUBLISH_ARGS)["result"]["published"])

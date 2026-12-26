@@ -1147,11 +1147,12 @@ class GitAdapter(VcsAdapter):
 
     @classmethod
     def _hosts(cls, remote: str) -> list[str]:
-        """The host of a remote's address, and the one ssh connects to when that is a name of ~/.ssh/config."""
-        found = cls.REMOTE.match(remote)
+        """The host of a remote's address, and the one ssh connects to when that is a name of ~/.ssh/config; none for a
+        local path."""
+        found = cls.REMOTE_HOST.match(remote)
         if not found:
             return []
-        named = found.group("host").lower()
+        named = (found.group("url") or found.group("scp")).lower()
         real = None if re.match(r"https?://", remote, re.IGNORECASE) else ssh_hostname(named)
         return list(dict.fromkeys(filter(None, (named, real))))
 
@@ -1171,11 +1172,11 @@ class GitAdapter(VcsAdapter):
     def opens_pr(self, root: Path) -> bool:
         return self._pr_host(root) is not None
 
-    def _repository(self, root: Path) -> list[str]:
-        """gh's option for origin on a GitHub Enterprise server: beside it gh would take a github.com remote. On
-        github.com gh finds the repository itself (in a fork, the one it was forked from)."""
+    def _gh(self, root: Path, *arguments: str, timeout: int = 60) -> subprocess.CompletedProcess:
+        """gh about origin's repository, or the one it was forked from. With origin on a GitHub Enterprise server gh is
+        told the host: it would take a github.com remote beside origin."""
         host = self._pr_host(root)
-        return [] if host in (None, GITHUB) else ["-R", f"{host}/{self.origin(root).partition('/')[2]}"]
+        return run(["gh", *arguments], root, timeout, env=None if host in (None, GITHUB) else {**os.environ, "GH_HOST": host})
 
     def _need_gh(self, root: Path) -> None:
         if self._pr_host(root) != GITHUB:
@@ -1233,18 +1234,17 @@ class GitAdapter(VcsAdapter):
         if not self.opens_pr(root):
             self.mark_published(root, branch)
             return self._server_link(pushed.stderr, run(["git", "remote", "get-url", "origin"], root, 30).stdout.strip())
-        repository = self._repository(root)
-        view = run(["gh", "pr", "view", branch, *repository, "--json", "url,state,isDraft", "-q",
-                    '.state + " " + (.isDraft | tostring) + " " + .url'], root, 60)
+        view = self._gh(root, "pr", "view", branch, "--json", "url,state,isDraft", "-q",
+                        '.state + " " + (.isDraft | tostring) + " " + .url')
         state, draft, url = (view.stdout.strip().split(" ", 2) + ["", "", ""])[:3]
         if view.returncode == 0 and state == "OPEN":
-            self._checked(run(["gh", "pr", "edit", branch, *repository, "--title", title, "--body-file", str(body)], root, 60), "gh pr edit")
+            self._checked(self._gh(root, "pr", "edit", branch, "--title", title, "--body-file", str(body)), "gh pr edit")
             if draft == "true":  # a draft from the old two-step publication
-                self._checked(run(["gh", "pr", "ready", branch, *repository], root, 60), "gh pr ready")
+                self._checked(self._gh(root, "pr", "ready", branch), "gh pr ready")
             self.mark_published(root, branch)
             return url
-        created = self._checked(run(["gh", "pr", "create", *repository, "--head", branch, "--base", default, "--title", title,
-                                     "--body-file", str(body)], root, 120), "gh pr create")
+        created = self._checked(self._gh(root, "pr", "create", "--head", branch, "--base", default, "--title", title,
+                                         "--body-file", str(body), timeout=120), "gh pr create")
         self.mark_published(root, branch)
         return created.splitlines()[-1] if created else ""
 
@@ -1254,11 +1254,16 @@ class GitAdapter(VcsAdapter):
     @classmethod
     def _server_link(cls, answer: str, remote: str) -> str:
         """The page of the request the server named. The agent and the person read it, so only one on the hosting of
-        origin counts: its host, or another name of the same domain (ssh.git.example and git.example)."""
+        origin counts: its host, the site above an ssh name (ssh.git.example, git.example), or the full name of a short
+        one (git, git.example)."""
         homes = cls._hosts(remote)
+
+        def at_home(host: str) -> bool:
+            return not homes or any(host == home or ("." in host and home.endswith(f".{host}"))
+                                    or ("." not in home and host.startswith(f"{home}.")) for home in homes)
         for word in (word for line in answer.splitlines() if line.startswith("remote:") for word in line.split() if len(word) <= 500):
             found = cls.SERVER_LINK.fullmatch(word)
-            if found and (not homes or any(found.group("host").lower().split(".")[-2:] == home.split(".")[-2:] for home in homes)):
+            if found and at_home(found.group("host").lower()):
                 return word
         return ""
 
@@ -1268,11 +1273,10 @@ class GitAdapter(VcsAdapter):
         """A GitHub issue labelled follow-up; the label is made when the repository has none yet."""
         if not self.opens_pr(root):
             raise NotImplementedError("no issues for this hosting")
-        repository = self._repository(root)
-        run(["gh", "label", "create", self.BACKLOG_LABEL, *repository, "--color", "C5DEF5", "--description",
-             "A review finding moved to the backlog"], root, 60)  # fails harmlessly when it exists
-        created = self._checked(run(["gh", "issue", "create", *repository, "--title", title, "--label", self.BACKLOG_LABEL,
-                                     "--body-file", str(body)], root, 120), "gh issue create")
+        self._gh(root, "label", "create", self.BACKLOG_LABEL, "--color", "C5DEF5", "--description",
+                 "A review finding moved to the backlog")  # fails harmlessly when it exists
+        created = self._checked(self._gh(root, "issue", "create", "--title", title, "--label", self.BACKLOG_LABEL,
+                                         "--body-file", str(body), timeout=120), "gh issue create")
         return created.splitlines()[-1] if created else ""
 
     PUBLISHED_MARK = "ml-setup-published"
@@ -1285,13 +1289,12 @@ class GitAdapter(VcsAdapter):
         if not self.opens_pr(root):
             raise RuntimeError(tr("origin не на GitHub: влей запрос {number} на сайте хостинга", number=number))
         self._need_gh(root)
-        repository = self._repository(root)
-        head = self._checked(run(["gh", "pr", "view", number, *repository, "--json", "headRefOid,state", "-q",
-                                  '.headRefOid + " " + .state'], root, 60), "gh pr view")
-        oid, _, state = head.partition(" ")
+        head = self._checked(self._gh(root, "pr", "view", number, "--json", "headRefOid,state,url", "-q",
+                                      '.headRefOid + " " + .state + " " + .url'), "gh pr view")
+        oid, state, address = (head.split(" ") + ["", ""])[:3]
         if state != "OPEN":
             raise RuntimeError(f"PR {number} is {state.lower() or 'unknown'}, not open")
-        return oid, ["gh", "pr", "merge", number, *repository, "--squash", "--match-head-commit", oid]
+        return oid, ["gh", "pr", "merge", address or number, "--squash", "--match-head-commit", oid]
 
     def resolve(self, root: Path, revision: str) -> str:
         result = run(["git", "rev-parse", "--verify", "--quiet", f"{revision}^{{commit}}"], root, 30)
@@ -1323,6 +1326,7 @@ class GitAdapter(VcsAdapter):
             return ""
 
     PR_LINK = re.compile(r"^https?://(?P<host>[^/]+)/(?P<slug>[^/]+/[^/]+)/pull/(?P<number>\d+)(?:[/?#].*)?$")
+    REMOTE_HOST = re.compile(r"[a-z][a-z+]*://(?:[^@/]*@)?(?P<url>[^/:@]+)|(?:[^@/:]+@)?(?P<scp>[^/:@]{2,}):(?!//)", re.IGNORECASE)
     REMOTE = re.compile(r"^(?:[a-z+]+://)?(?:[^@/]+@)?(?P<host>[^/:]+)(?::\d+)?[:/](?P<slug>[^/:]+/[^/]+?)(?:\.git)?/?$")
 
     def origin(self, root: Path) -> str:

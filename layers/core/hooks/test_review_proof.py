@@ -3296,6 +3296,7 @@ class PublishTest(HermeticTest):
         text = Path(self.output.rpartition("Описание: ")[2].strip()).read_text()
         self.assertIn("f returns 2.", text)
         self.assertIn("a longer name", text)
+        self.assertNotIn("review-gate", self.output, "the gate keeps the agent's commands off that folder")
         self.assertNotRegex(log.read_text(), r"(?m)^(pr|issue|label)", "gh makes no PR and no issue on another hosting")
 
     def test_a_publication_that_cannot_end_is_refused_before_the_tests_and_the_review(self):
@@ -3442,7 +3443,7 @@ class HostingTest(HermeticTest):
         git("remote", "set-head", "origin", "trunk", cwd=silent)
         self.adapter.ready_to_publish(silent)
 
-    def test_gh_is_told_the_repository_of_an_enterprise_server(self):
+    def test_gh_is_told_the_host_of_an_enterprise_server(self):
         work, calls = self.copy("main", "main"), []
         git("remote", "add", "upstream", "https://github.com/pub/r.git", cwd=work)
         real = review_common.run
@@ -3450,11 +3451,12 @@ class HostingTest(HermeticTest):
         def run(args, cwd, timeout=300, env=None):
             if args[0] != "gh":
                 return real(args, cwd, timeout, env) if "push" not in args else subprocess.CompletedProcess(args, 0, "", "")
-            calls.append(args)
-            return subprocess.CompletedProcess(args, 0, f"{'a' * 40} OPEN" if "headRefOid,state" in args else "", "")
+            calls.append((env or {}).get("GH_HOST"))
+            merging = "headRefOid,state,url" in args
+            return subprocess.CompletedProcess(args, 0, f"{'a' * 40} OPEN https://its.example.test/pull/7" if merging else "", "")
 
         body = self.top / "body.md"
-        for url, option in (("git@ghe:priv/r.git", ["-R", "ghe.example.test/priv/r"]), ("https://github.com/o/r.git", [])):
+        for url, host in (("git@ghe:priv/r.git", "ghe.example.test"), ("https://github.com/o/r.git", None)):
             git("remote", "set-url", "origin", url, cwd=work)
             calls.clear()
             with self.subTest(url=url), mock.patch.object(review_common, "run", run), \
@@ -3464,10 +3466,9 @@ class HostingTest(HermeticTest):
                     mock.patch.object(review_common.GitAdapter, "_signed_in", staticmethod(lambda name: name in ("ghe.example.test", "github.com"))):
                 self.adapter.publish(work, "t", body)
                 self.adapter.backlog(work, "t", body)
-                calls.append(self.adapter.merge(work, "7")[1])
-            self.assertEqual(len(calls), 6)
-            for call in calls:
-                self.assertEqual([word for word in call if word == "-R" or word.startswith("ghe.")], option, call)
+                command = self.adapter.merge(work, "7")[1]
+            self.assertEqual(calls, [host] * 5)
+            self.assertIn("https://its.example.test/pull/7", command, "the PR gh found, not a number of another repository")
 
     @unittest.skipIf(os.name == "nt", "the fake gh is a shell script")
     def test_an_enterprise_token_signs_in_to_its_own_host_only(self):
@@ -3503,20 +3504,23 @@ class HostingTest(HermeticTest):
 
     def test_the_link_of_the_server_is_found_in_its_answer(self):
         for line, link, *remote in (
-                ("remote:   https://gitlab.example.test/o/r/-/merge_requests/new?merge_request%5Bsource_branch%5D=b   ",
-                 "https://gitlab.example.test/o/r/-/merge_requests/new?merge_request%5Bsource_branch%5D=b"),
-                ("remote:   https://bitbucket.example.test/o/r/pull-requests/new?source=b&t=1", "https://bitbucket.example.test/o/r/pull-requests/new?source=b&t=1"),
-                ("remote:   http://gitea.example.test/o/r/compare/main...b", "http://gitea.example.test/o/r/compare/main...b"),
-                ("remote: Visit https://gitea.example.test/o/r/pulls/3", "https://gitea.example.test/o/r/pulls/3"),
-                ("remote: https://git.example.test:8443/o/r/pulls/3", "https://git.example.test:8443/o/r/pulls/3", "ssh://git@ssh.example.test:2222/o/r.git"),
-                ("remote: https://other.example.org/o/r/pulls/3", "", "https://git.example.test/o/r.git"),
+                ("remote:   https://git.example.test/o/r/-/merge_requests/new?merge_request%5Bsource_branch%5D=b   ",
+                 "https://git.example.test/o/r/-/merge_requests/new?merge_request%5Bsource_branch%5D=b"),
+                ("remote:   https://git.example.test/o/r/pull-requests/new?source=b&t=1", "https://git.example.test/o/r/pull-requests/new?source=b&t=1"),
+                ("remote:   http://git.example.test/o/r/compare/main...b", "http://git.example.test/o/r/compare/main...b"),
+                ("remote: Visit https://git.example.test/o/r/pulls/3", "https://git.example.test/o/r/pulls/3"),
+                ("remote: https://git.example.test:8443/o/r/pulls/3", "https://git.example.test:8443/o/r/pulls/3", "ssh://git@ssh.git.example.test:2222/o/r.git"),
+                ("remote: https://git.example.test/a/b/r/pulls/3", "https://git.example.test/a/b/r/pulls/3", "git@git:a/b/r.git"),
+                ("remote: https://git.example.test/o/r/pulls/3", "https://git.example.test/o/r/pulls/3", "/srv/r.git"),
+                ("remote: https://other.example.org/o/r/pulls/3", "", "https://git.example.test/a/b/r.git"),
+                ("remote: https://other.co.uk/o/r/pulls/3", "", "https://git.acme.co.uk/o/r.git"),
                 ("remote: https://git.example.test/pull/new?x=`id`", ""), ("remote: https://git.example.test/pull/" + "x" * 500, ""),
                 ("remote: see https://example.test/news\x1b[31m", ""), ("To https://example.test/o/compare.git", ""), ("", "")):
-            with self.subTest(line=line[:80]):
+            with self.subTest(line=line[:80]), mock.patch.object(review_common, "ssh_hostname", lambda name: name):
                 answer = f"remote: \nremote: hello\n{line}\n * [new branch] b -> b\n"
                 self.assertEqual(self.adapter._server_link(answer, *(remote or ["https://git.example.test/o/r.git"])), link)
         started = time.monotonic()
-        self.assertEqual(self.adapter._server_link("remote: " + "http://" * 100_000, ""), "")
+        self.assertEqual(self.adapter._server_link("remote: " + "http://" * 100_000, "https://git.example.test/o/r.git"), "")
         self.assertLess(time.monotonic() - started, 5, "a long line of the server holds nothing up")
 
 
