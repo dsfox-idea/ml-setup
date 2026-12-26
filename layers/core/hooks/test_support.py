@@ -50,7 +50,11 @@ class HermeticTest(unittest.TestCase):
             programs = Path(directory).resolve() / "bin"
             programs.mkdir()
             real_which = shutil.which
-            found = {name: real_which(name) for name in self.real_programs}
+            # git puts its own git-core first on the PATH of a hook: a push runs the suites with it. Apple's git started
+            # through a link to that one does not find its files (no hooks in a new repository, no clone).
+            machine = os.pathsep.join(folder for folder in os.environ.get("PATH", os.defpath).split(os.pathsep)
+                                      if Path(folder).name != "git-core")
+            found = {name: real_which(name, path=machine) for name in self.real_programs}
 
             temp = Path(tempfile.gettempdir()).resolve()
 
