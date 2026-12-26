@@ -35,7 +35,7 @@ EXAMPLE = re.compile(r"(?:.*\.)?(?:example\.(?:com|org|net)|example|test|invalid
 SAMPLES = {"host", "host-alias", "github-work", "b"}  # hosts of the examples in comments
 HOME = re.compile(r"(?:/Users|/home|[A-Za-z]:[\\/]{1,2}Users)[\\/]{1,2}([A-Za-z0-9][\w.-]*)")
 NO_ONES = {"linuxbrew", "Ann", "x"}  # Homebrew's own folder and the examples in comments
-MAIL = re.compile(r"[\w.+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})")
+MAIL = re.compile(r"([\w.+-]+)@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})")
 URL = re.compile(r"(?:https?|ssh|git|wss?)://(?:[^\s/@\"'`<>]+@)?([A-Za-z0-9][A-Za-z0-9.-]*)")
 SCP = re.compile(r"\bgit@([A-Za-z0-9][A-Za-z0-9.-]*):")
 # A host named without a scheme: only endings no file or attribute of the code has.
@@ -45,7 +45,7 @@ BARE = re.compile(r"(?<![\w.@/-])((?:[a-z0-9-]+\.)+(?:com|net|org|ru|io|dev|ai|a
 def offences(text: str) -> list[str]:
     found = [match.group(0) for match in HOME.finditer(text) if match.group(1) not in NO_ONES]
     found += [match.group(0) for match in MAIL.finditer(text)
-              if match.group(1).lower() not in HOSTS and not EXAMPLE.fullmatch(match.group(1).lower())]
+              if not EXAMPLE.fullmatch(match.group(2).lower()) and match.group(1) != "git"]  # git@: an address of a repository
     hosts = (match.group(1).rstrip(".") for pattern in (URL, SCP, BARE) for match in pattern.finditer(text))
     return found + [host for host in hosts if host.lower() not in {*HOSTS, *SAMPLES} and not EXAMPLE.fullmatch(host.lower())]
 
@@ -66,7 +66,7 @@ class NeutralCoreTest(HermeticTest):
         self.assertEqual(found, {}, "move it to a layer, or list the host in HOSTS with its reason")
 
     def test_each_kind_is_found(self):
-        for text in ("/Users/maria/dev", "/home/ann/.claude", r"C:\Users\ann\x", r'"C:\\Users\\ann"', "write to ann@corp-mail.ru",
+        for text in ("/Users/maria/dev", "/home/ann/.claude", r"C:\Users\ann\x", r'"C:\\Users\\ann"', "write to ann@corp-mail.ru", "ann@github.com",
                      "https://wiki.corp-name.net/page", "ssh://git@git.corp-name.net/x", "git@vcs:team/x", "http://tracker/API-1",
                      "see wiki.corp-name.ru", "tracker.corp"):
             with self.subTest(text=text):

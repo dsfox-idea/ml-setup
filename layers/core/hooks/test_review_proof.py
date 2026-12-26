@@ -3301,19 +3301,29 @@ class PublishTest(HermeticTest):
     def test_a_publication_that_cannot_end_is_refused_before_the_tests_and_the_review(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         github = ("remote", "set-url", "origin", "https://github.com/o/r.git")
-        for change, gh, said in ((github, None, "gh, а его здесь нет"), (github, 1, "gh auth login"),
-                                 (("remote", "remove", "origin"), None, "нет remote origin"),
-                                 (("checkout", "-q", "main"), None, "HEAD is on main")):
-            with self.subTest(change=change[1:2], gh=gh):
-                git(*change, cwd=self.work)
-                if gh is not None:
-                    self.fake_gh(exit_code=gh)
-                with mock.patch.object(review_evidence.EvidenceCommands, "test") as tests, \
+        for change, gh, said in ((("checkout", "-q", "main"), None, "HEAD is on main"), (("checkout", "-q", "feature"), None, None),
+                                 (github, None, "gh, а его здесь нет"), (github, "/bin/gh", "gh auth login"),
+                                 (("remote", "remove", "origin"), None, "нет remote origin")):
+            git(*change, cwd=self.work)
+            if said is None:
+                continue
+            with self.subTest(change=change[1:3], gh=gh):
+                with mock.patch.object(review_common.shutil, "which", return_value=gh), \
+                        mock.patch.object(review_common.GitAdapter, "_signed_in", return_value=False), \
+                        mock.patch.object(review_evidence.EvidenceCommands, "test") as tests, \
                         self.assertRaisesRegex(review_evidence.EvidenceError, said):
                     self.publish()
                 tests.assert_not_called()
         self.reviewer.review_and_prove.assert_not_called()
         self.assertEqual(self.published, [])
+
+    @unittest.skipIf(os.name == "nt", "the fake gh is a shell script")
+    def test_the_sign_in_is_asked_of_gh_without_its_token(self):
+        for code, signed_in in ((0, True), (1, False)):
+            log = self.fake_gh(exit_code=code)
+            self.assertIs(review_common.GitAdapter._signed_in("github.com"), signed_in)
+            self.assertEqual(log.read_text().splitlines()[0], "auth token --hostname github.com")
+            shutil.rmtree(log.parent)
 
     def test_merging_on_another_hosting_is_left_to_the_person(self):
         cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
@@ -3416,10 +3426,17 @@ class HostingTest(HermeticTest):
     def test_the_main_branch_is_known_without_origin_head(self):
         self.assertEqual(self.adapter.default_base(self.copy("master", "master")), "origin/master")
         self.assertEqual(self.adapter.default_base(self.copy("develop", "develop")), "origin/develop")
-        self.assertEqual(self.adapter.default_base(self.copy("main", "main", "master")), "origin/main")
-        with mock.patch.object(review_common.GitAdapter, "_asked_base") as asked:
-            self.adapter.default_base(self.top / "main")
-            asked.assert_not_called()
+        self.assertEqual(self.adapter.default_base(self.copy("trunk", "main", "master", "trunk")), "origin/trunk", "an old master stays beside it")
+        never_fetched = self.copy("main")
+        self.assertEqual(self.adapter.default_base(never_fetched), "origin/main", "the name git then says it does not have")
+        git("branch", "main", cwd=never_fetched)
+        self.assertEqual(self.adapter.default_base(never_fetched), "main", "origin/main is not here, the local one is")
+
+    def test_an_origin_that_does_not_answer_leaves_the_usual_names(self):
+        for known, base in ((("main", "master"), "origin/main"), (("master",), "origin/master"), ((), "main")):
+            work = self.copy(f"o{len(known)}", *known)
+            git("remote", "set-url", "origin", str(self.top / "gone.git"), cwd=work)
+            self.assertEqual(self.adapter.default_base(work), base)
 
     def test_without_a_remote_the_main_branch_is_the_one_here(self):
         for name in ("master", "main"):

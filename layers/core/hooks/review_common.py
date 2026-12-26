@@ -1108,21 +1108,26 @@ class GitAdapter(VcsAdapter):
         result = run(["git", "rev-parse", "--abbrev-ref", "origin/HEAD"], root)
         if result.returncode == 0 and result.stdout.strip():
             return result.stdout.strip()
-        # A remote added by hand has no origin/HEAD. Commits of a local main nobody pushed go out with the branch.
-        def known(names: tuple[str, ...]) -> str | None:
+        # A remote added by hand has no origin/HEAD: origin itself is asked, a branch main or master beside its main
+        # branch is no answer. Commits of a local main nobody pushed go out with the branch.
+        def known(*names: str) -> str | None:
             return next((name for name in names
-                         if run(["git", "rev-parse", "--verify", "--quiet", name], root).returncode == 0), None)
-        return known(("origin/main", "origin/master")) or self._asked_base(root) or known(("main", "master")) or "main"
+                         if run(["git", "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}"], root).returncode == 0), None)
+        asked = self._asked_base(root)
+        if asked:
+            return known(f"origin/{asked}", asked) or f"origin/{asked}"
+        return known("origin/main", "origin/master", "main", "master") or "main"
 
     @staticmethod
+    @functools.lru_cache(maxsize=None)
     def _asked_base(root: Path) -> str | None:
-        """The main branch as origin itself names it, None when it does not say."""
+        """The main branch as origin itself names it, None when it does not say; asked once per process."""
         try:
             result = run(["git", "ls-remote", "--symref", "origin", "HEAD"], root, 20, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
         except (OSError, subprocess.SubprocessError):
             return None
         named = re.match(r"ref: refs/heads/(\S+)\tHEAD$", result.stdout, re.MULTILINE)
-        return f"origin/{named.group(1)}" if named else None
+        return named.group(1) if named else None
 
     def _pr_host(self, root: Path) -> str | None:
         """The host whose PRs gh makes for origin: github.com, or a GitHub Enterprise server gh is signed in to. None:
