@@ -11,6 +11,7 @@ from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 HOOKS = REPOSITORY / "layers" / "core" / "hooks"
+REAL_WHICH = shutil.which  # HermeticTest replaces it while a test runs
 sys.path.insert(0, str(HOOKS))
 
 from test_support import HermeticTest  # noqa: E402
@@ -93,6 +94,30 @@ class HermeticTestTest(HermeticTest):
             self.assertEqual(result.errors + result.failures, [])
             self.assertEqual(git("rev-parse", "HEAD", cwd=real).stdout, before, "a test committed into the real repository")
             self.assertNotEqual(git("config", "core.bare", cwd=real).stdout.strip(), "true")
+
+    @unittest.skipIf(os.name == "nt", "the programs are linked on POSIX only")
+    def test_a_test_does_not_link_the_git_a_hook_puts_first(self):
+        # Inside `git push` PATH starts with git's own git-core. Apple's git breaks when linked from there: four tests
+        # failed in the pre-push hook only.
+        from unittest import mock
+
+        class WithGit(HermeticTest):
+            real_programs = ("git",)
+
+            def runTest(self):
+                self.found = [shutil.which("git"), str((self.test_home.parent / "bin" / "git").readlink())]
+
+        core = self.test_home / "libexec" / "git-core"
+        core.mkdir(parents=True)
+        (core / "git").write_text("#!/bin/sh\nexit 1\n")
+        (core / "git").chmod(0o755)
+        probe = WithGit()
+        with mock.patch.dict(os.environ, {"PATH": os.pathsep.join((str(core), os.environ["PATH"]))}), \
+             mock.patch("shutil.which", REAL_WHICH):
+            result = unittest.TestResult()
+            probe.run(result)
+        self.assertEqual(result.errors + result.failures, [])
+        self.assertNotIn(str(core / "git"), probe.found)
 
     def test_every_test_class_is_hermetic(self):
         loose = sorted(f"{cls.__module__}.{cls.__name__}" for start in (REPOSITORY / "tests", HOOKS)
