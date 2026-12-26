@@ -14,11 +14,14 @@ import re
 import string
 import subprocess
 import sys
+import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import hook_config  # noqa: E402
+import hook_text  # noqa: E402
 import review_common  # noqa: E402
 import shell_quoting  # noqa: E402
 from hook_text import HookLanguage, both, tr  # noqa: E402
@@ -121,13 +124,31 @@ class HookCommandTest(HermeticTest):
     TEXT = "нет успешного прогона тестов на HEAD {head}: python3 ~/.claude/hooks/review_evidence.py test --repo {root} -- <go test ... | pytest ... | npm test>"
 
     def test_a_message_names_a_python_that_runs(self):
-        message = tr(self.TEXT, head="abc", root="repo")
+        with mock.patch.object(hook_text, "python3_runs", return_value=True):
+            message = tr(self.TEXT, head="abc", root="repo")
         if os.name == "nt":
             self.assertNotIn("python3 ~", message)
             self.assertIn(Path(sys.executable).as_posix(), message)
             self.assertIn((Path.home() / ".claude/hooks/review_evidence.py").as_posix(), message)
         else:
             self.assertIn("python3 ~/.claude/hooks/review_evidence.py test", message)
+
+
+    @unittest.skipIf(os.name == "nt", "Windows never takes python3")
+    def test_without_python3_a_message_names_the_python_of_the_hooks(self):
+        with mock.patch.object(hook_text, "python3_runs", return_value=False), mock.patch.object(sys, "executable", "/opt/a b/python"):
+            self.assertIn(": '/opt/a b/python' ~/.claude/hooks/review_evidence.py test --repo repo -- ", tr(self.TEXT, head="abc", root="repo"))
+
+    @unittest.skipIf(os.name == "nt", "Windows never takes python3")
+    def test_a_stub_of_python3_is_no_python(self):
+        ask = hook_text.python3_runs.__wrapped__
+        for platform, found, tools, runs in (("darwin", "/usr/bin/python3", 0, True), ("darwin", "/usr/bin/python3", 2, False),
+                                             ("darwin", "/opt/homebrew/bin/python3", 2, True), ("linux", "/usr/bin/python3", 2, True),
+                                             ("linux", None, 0, False)):
+            with self.subTest(platform=platform, found=found, tools=tools), mock.patch.object(sys, "platform", platform), \
+                    mock.patch.object(hook_text.shutil, "which", return_value=found), \
+                    mock.patch.object(hook_text.subprocess, "run", return_value=mock.Mock(returncode=tools)):
+                self.assertIs(ask(), runs)
 
 
 class Utf8OutputTest(HermeticTest):

@@ -58,8 +58,16 @@ suite() {  # suite <folder> <what fails>
     printf '%s\n' "suite $1: reused test receipt of ${head:0:10}" >&2
     return 0
   fi
-  uv run --no-project --python 3.12 python -m unittest discover -s "$1" >/dev/null 2>&1 \
-    || { printf '%s\n' "Refusing push: $2 tests fail." >&2; exit 1; }
+  local output
+  output=$(mktemp "${TMPDIR:-/tmp}/ml-setup-push.XXXXXX")
+  if uv run --no-project --python 3.12 python -m unittest discover -s "$1" >"$output" 2>&1; then
+    rm -f "$output"
+    return 0
+  fi
+  printf '%s\n' "Refusing push: $2 tests fail." >&2
+  awk '/^(FAIL|ERROR): / && !seen[$0]++ && ++count <= 20' "$output" >&2
+  printf '%s\n' "The whole output: $output" >&2
+  exit 1
 }
 suite tests wizard
 suite layers/core/hooks hook

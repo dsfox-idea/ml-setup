@@ -26,6 +26,7 @@ sys.path.insert(0, str(REPOSITORY))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
 from test_support import HermeticTest  # noqa: E402
 
+from ml_setup import oslayout  # noqa: E402
 from ml_setup.detect import AgentLogin, Environment  # noqa: E402
 from ml_setup.files import BLOCK_START  # noqa: E402
 from ml_setup.installer import Installer  # noqa: E402
@@ -869,6 +870,31 @@ class WindowsInstallTest(InstallerBase):
         installer.install(self.profile(["claude"], workplace=False), LayerStack([Layer.load(REPOSITORY / "layers" / "core"), Layer.load(folder)]))
         self.assertEqual((self.home / ".claude/theirs/a.yaml").read_bytes(), content)
 
+    def test_the_commands_take_the_hooks_python_where_python3_is_missing(self):
+        for home, python in (("/home/ann", "/home/ann/.local/share/ml-setup/venv/bin/python"),
+                             ("/home/ann b", "'/home/ann b/.local/share/ml-setup/venv/bin/python'")):
+            layout, text = OsLayout(Path(home), "linux"), "run `python3 ~/.claude/hooks/env_keys.py --add X`, python3 -m venv"
+            with mock.patch.object(oslayout, "python3_runs", return_value=False):
+                self.assertEqual(layout.runnable(text), f"run `{python} ~/.claude/hooks/env_keys.py --add X`, python3 -m venv")
+            with mock.patch.object(oslayout, "python3_runs", return_value=True):
+                self.assertEqual(layout.runnable(text), text)
+
+    @unittest.skipIf(os.name == "nt", "Windows never takes python3")
+    def test_the_python_of_uv_is_not_the_machines_python3(self):
+        own, machine = self.home / "uv-python", self.home / "usr"
+        for folder in (own, machine):
+            (folder / "bin").mkdir(parents=True)
+        (own / "bin" / "python3").write_text("#!/bin/sh\n")
+        (own / "bin" / "python3").chmod(0o755)
+
+        def runs(*folders: Path) -> bool:
+            with mock.patch.dict(os.environ, {"UV": "/bin/uv", "PATH": os.pathsep.join(str(folder / "bin") for folder in folders)}), \
+                    mock.patch.object(sys, "prefix", str(own)):
+                return oslayout.python3_runs()
+        self.assertFalse(runs(own, machine))
+        self.assertFalse(runs(machine, own), "detect.py puts another git's folder first where /usr/bin/git is a stub")
+        self.assertTrue(runs(own, machine, own), "uv took the machine's own Python")
+
     def test_a_home_the_shells_split_is_quoted_behind_uv(self):
         for home in ("C:/Users/Ann B", "C:/Users/O'Brien"):
             command = OsLayout(Path(home), "win32").runnable("python3 ~/.claude/hooks/env_keys.py --add X")
@@ -877,6 +903,10 @@ class WindowsInstallTest(InstallerBase):
 
 
 class CodexHomeTest(InstallerBase):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(oslayout, "python3_runs", return_value=True))
+
     def test_the_texts_name_the_folder_codex_really_has(self):
         for folder in ("codex-home", "codex home"):
             for mode in ("classic", "native"):
