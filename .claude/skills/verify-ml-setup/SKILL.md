@@ -43,6 +43,7 @@ that step and the Codex path in full. Say which hosts were unreachable in the re
 VERIFY_LIMA_VM=<vm> .claude/skills/verify-ml-setup/scripts/linux.sh all tests/ci-answers-codex.json
 VERIFY_LIMA_VM=<vm> .claude/skills/verify-ml-setup/scripts/linux.sh offline tests/ci-answers.json
 .claude/skills/verify-ml-setup/scripts/clean.sh
+.claude/skills/verify-ml-setup/scripts/closed.sh
 .claude/skills/verify-ml-setup/scripts/macos.sh unit
 .claude/skills/verify-ml-setup/scripts/macos.sh dry-run
 uv run .claude/skills/verify-ml-setup/scripts/plan_form.py
@@ -52,6 +53,7 @@ VERIFY_WINDOWS=<user>@<host> .claude/skills/verify-ml-setup/scripts/windows.sh a
 `linux.sh` scenarios: `unit` (unit and hook tests), `offline` (install with the network closed off must stop
 with a verdict and a hint), `install` (install, `check`, a rerun that changes nothing, `status`, `uninstall`), `all`.
 `clean.sh` runs the README command in Docker containers that have nothing: Fedora, AlmaLinux, openSUSE, Alpine, Debian.
+`closed.sh` installs in Docker containers without a way out: behind a proxy with mirrors only, and with no network at all.
 Each is one feature of `features/`; read the feature file before claiming it works.
 
 `plan_form.py` opens a real Claude Code window with this machine's installed setup and tells where a plan is approved: it
@@ -69,4 +71,4 @@ throwaway home got no setup files (`dry-run-files.txt` is empty).
 ## Cleanup
 
 Automatic at the end of each script, also after a failure: the Linux user, its home, its processes and its
-sudoers entry; the throwaway macOS home; the containers of `clean.sh` and the images it downloaded. The VM itself and `/tmp/verify-ml-setup/` stay.
+sudoers entry; the throwaway macOS home; the containers of `clean.sh` and `closed.sh`, and the images they downloaded. The VM itself and `/tmp/verify-ml-setup/` stay.
