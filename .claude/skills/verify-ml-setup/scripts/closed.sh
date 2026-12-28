@@ -168,7 +168,8 @@ sh ml-setup/setup.sh check > check.log 2>&1
 says check.log "statem does not start"
 says check.log "or untick context7"
 
-files() { find .claude .codex .claude.json .config/ml-setup/profile.json -type f ! -path '*/.git/*' -exec sha256sum {} + 2>/dev/null | sort -k 2; }
+# .codex/tmp: Codex makes a lock there each time it starts.
+files() { find .claude .codex .claude.json .config/ml-setup/profile.json -type f ! -path '.codex/tmp/*' -exec sha256sum {} + 2>/dev/null | sort -k 2; }
 files > before
 for agent in claude codex; do
   sh ml-setup/setup.sh mode classic --agent "$agent" > "classic-$agent.log" 2>&1
