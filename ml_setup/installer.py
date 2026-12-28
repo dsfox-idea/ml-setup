@@ -29,7 +29,7 @@ from .skill_listing import SkillListing
 from .skills import ExternalSkills
 from .statem import PYTHON_VERSION, StatemInstaller
 from .changes import Change, ChangeKind
-from .steps import SetupStopped, Status, Step, StepResult, StepRunner, cut, is_change
+from .steps import SetupStopped, Status, Step, StepResult, StepRunner, cut, describe, is_change
 from .toolchain import Toolchain, ToolchainError
 
 log = logging.getLogger("ml_setup")
@@ -117,6 +117,7 @@ class Installer:
         self.warnings: list[str] = []
         self._command_failures: list[str] = []  # the warnings of the last attempt at the layer commands
         self._mcp_failures: list[str] = []  # the same for the MCP step
+        self._skill_failures: list[str] = []  # and for the skills of other repositories
         # The last run did not get to its report (stopped, or killed): its notes are repeated.
         self.continues_unfinished_run = False
 
@@ -181,7 +182,8 @@ class Installer:
             self._step("settings", lambda: self._step_settings(profile, stack),
                  hint=tr("исправь или убери файл из сообщения и запусти setup снова")),
             *([self._step("skills", lambda: self._step_skills(profile, stack))] if profile.uses("claude") else []),
-            self._step("statem", self._step_statem, kind="programs"),
+            self._step("statem", self._step_statem, optional=not profile.needs_statem, kind="programs", **({} if profile.needs_statem else
+                       {"hint": tr("StateM нужен только режиму classic: проверь сеть и запусти setup снова или сними этот шаг")})),
             self._step("mcp", lambda: self._step_mcp(profile), kind="mcp"),
             self._step("plugins", lambda: self._step_plugins(profile), optional=profile.uses("claude"),
                        kind="plugins"),
@@ -191,7 +193,7 @@ class Installer:
               if stack.commands(profile.agents) else []),
             self._step("logins", lambda: self._step_logins(profile), optional=True, kind="logins",
                        hint=tr("войди позже: ") + ", ".join(LOGIN_HINTS[tool] for tool in self.pending_logins(profile))),
-            self._step("github_mcp", lambda: self._step_github_mcp(profile), kind="mcp"),
+            self._step("github_mcp", lambda: self._step_github_mcp(profile), optional=True, kind="mcp"),
         ]
         return steps
 
@@ -274,7 +276,12 @@ class Installer:
             contents = stack.files(self.layout, self._renderer, profile.agents)
             if profile.uses("codex") and profile.codex_mode != "classic":
                 contents[self._policy_path()] = self._policy(profile.codex_mode)
-            contents.update(ExternalSkills(self.layout, self.runner, self.ledger, self._tool("git"), journal=self.journal).contents(profile.agents))
+            external = ExternalSkills(self.layout, self.runner, self.ledger, self._tool("git"), journal=self.journal)
+            contents.update(external.contents(profile.agents))
+            self.warnings = [warning for warning in self.warnings if warning not in self._skill_failures]
+            self._skill_failures = [tr("Скилл {name} не скачан, следующий запуск setup повторит: {reason}", name=name, reason=describe(error))
+                                    for name, error in external.unreachable.items()]
+            self.warnings += self._skill_failures
             wrapper = self.layout.data_dir / "mcp" / "github_mcp.py"
             contents[wrapper] = (MCP_REPOSITORY / "mcp" / "github_mcp.py").read_bytes()
             # The hooks answer in the setup's language: they read it here, as they cannot import the wizard.
@@ -284,7 +291,7 @@ class Installer:
             for path, data in sorted(contents.items()):
                 self.writer.write(path, data, executable=path.suffix == ".py" and path.parent.name == "hooks")
             statem_wrappers = {self.layout.bin_dir / "statem", self.layout.bin_dir / "statem.cmd"}
-            self.writer.remove_unowned(set(contents) | statem_wrappers)
+            self.writer.remove_unowned(set(contents) | statem_wrappers | external.installed())
             self._file_count = len(contents)
 
         self._file_count = 0
@@ -351,15 +358,29 @@ class Installer:
                             summary if changes else "")
 
     def _step_statem(self) -> StepResult:
+        return self._result(self._changes_during(self._install_statem), tr("уже стоит"))
+
+    @property
+    def has_statem(self) -> bool:
+        return StatemInstaller.wrapper(self.layout).is_file()
+
+    def _install_statem(self) -> None:
         statem = StatemInstaller(self.layout, self.runner, self.ledger, self._tool("uv"), self._tool("git"), self.journal)
+        try:
+            statem.apply(self.writer)
+        finally:
+            self.changes += statem.changes
 
-        def apply() -> None:
-            try:
-                statem.apply(self.writer)
-            finally:
-                self.changes += statem.changes
-
-        return self._result(self._changes_during(apply), tr("уже стоит"))
+    def prepare_classic(self, profile: Profile) -> None:
+        """What a switch to classic cannot do without, before anything of the old mode changes: the StateM of this
+        version, and a new terminal that finds it. Where both are there, nothing is downloaded or changed."""
+        if not StatemInstaller.works(self.layout, self.runner):
+            self.prompter.show(tr("Ставлю {tool}…", tool="StateM"))
+        try:
+            self._install_statem()
+        except (CommandError, OSError) as error:
+            raise ToolchainError(tr("режим не переключен: classic работает через StateM, а он не поставлен: {error}", error=describe(error))) from error
+        self._step_shell_path(profile)
 
     def _github_names(self) -> set[str]:
         return {entry["name"] for entry in McpCatalog().entries if entry["choice"] == "github"}
@@ -403,7 +424,9 @@ class Installer:
     def _step_shell_path(self, profile: Profile) -> StepResult:
         shell = ShellPath(self.environment, self.runner, self.ledger, self.journal)
         try:
-            unchanged = shell.apply(["git", "node", "npx", "uv", "statem", *profile.agents, *(["gh"] if profile.github_mcp else [])])
+            statem = self.has_statem or (self.runner.dry_run and not profile.skips_statem)
+            unchanged = shell.apply(["git", "node", "npx", "uv", *(["statem"] if statem else []), *profile.agents,
+                                     *(["gh"] if profile.github_mcp else [])])
         finally:
             self.changes += shell.changes
             self.warnings += [warning for warning in shell.warnings if warning not in self.warnings]
@@ -889,7 +912,7 @@ class Installer:
         servers as they are; `without`: leave these out of the list; `keep`: never remove these here."""
         github_binary = self.toolchain.github_mcp_server(self.journal) if github else None
         servers = McpCatalog().desired(self.environment, github, self.hook_python,
-                                       github_binary, self.layout.data_dir / "mcp")
+                                       github_binary, self.layout.data_dir / "mcp", profile.skipped_mcp)
         if only is None:
             # A retry removes again what the attempt before could not: what that said no longer holds.
             self.warnings = [warning for warning in self.warnings if warning not in self._mcp_failures]

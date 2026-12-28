@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import base64
 import http.client
 import hashlib
-import json
 import logging
 import os
 import platform
@@ -58,14 +56,15 @@ def download(opener, url: str, target: Path, algorithm: str):
 
 class ClaudeFromNpm:
     """The Claude Code binary from its npm platform package. The official installer downloads from
-    downloads.claude.ai, which some networks block (HTTP 403) while the npm registry stays reachable. The package
-    holds only the binary; the tarball is checked against the sha512 the registry publishes for it."""
+    downloads.claude.ai, which some networks block (HTTP 403) while an npm registry stays reachable. The package
+    holds only the binary. npm itself downloads it: from the registry, through the proxy and with the certificates and
+    the sign-in the person has in .npmrc, and checks it against the checksum the registry publishes."""
 
-    REGISTRY = "https://registry.npmjs.org/@anthropic-ai/claude-code-{platform}/stable"
+    PACKAGE = "@anthropic-ai/claude-code-{platform}@stable"
     MACHINES = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
 
-    def __init__(self, layout, opener=urllib.request.urlopen):
-        self.layout, self.opener = layout, opener
+    def __init__(self, layout, runner: CommandRunner):
+        self.layout, self.runner = layout, runner
 
     def platform(self) -> str:
         machine = self.MACHINES.get(platform.machine().lower())
@@ -81,19 +80,13 @@ class ClaudeFromNpm:
     def install(self) -> Path:
         name = "claude.exe" if self.layout.is_windows else "claude"
         target = self.layout.bin_dir / name
-        url = self.REGISTRY.format(platform=self.platform())
-        with self.opener(url, timeout=60) as response:
-            dist = json.load(response)["dist"]
-        algorithm, _, expected = dist["integrity"].partition("-")
-        if algorithm != "sha512":
-            raise ToolchainError(tr("npm-реестр дал контрольную сумму {algorithm}, а не sha512; Claude не установлен", algorithm=algorithm))
-        log.info("claude from %s", dist["tarball"])
-        with tempfile.TemporaryDirectory() as temporary:
-            archive_path = Path(temporary) / "claude.tgz"
-            digest = download(self.opener, dist["tarball"], archive_path, "sha512")
-            if base64.b64encode(digest.digest()).decode() != expected:
-                raise ToolchainError(tr("контрольная сумма пакета Claude из npm-реестра не совпала с опубликованной; Claude не установлен"))
-            with tarfile.open(archive_path) as archive:
+        self.layout.data_dir.mkdir(parents=True, exist_ok=True)
+        # Under the home folder: npm takes the .npmrc, and so the registry, of the nearest folder above that has a
+        # package.json, and in /tmp anybody can put one. (--prefix would also hide npm's machine-wide settings.)
+        with tempfile.TemporaryDirectory(dir=self.layout.data_dir, prefix="claude.") as temporary:
+            self.runner.run([shutil.which("npm") or "npm", "pack", "--loglevel=error", self.PACKAGE.format(platform=self.platform())],
+                            cwd=Path(temporary))
+            with tarfile.open(next(Path(temporary).glob("*.tgz"), Path(temporary) / "claude.tgz")) as archive:
                 member = archive.extractfile(f"package/{name}")
                 if member is None:
                     raise ToolchainError(tr("в пакете Claude из npm-реестра нет {name}", name=name))
@@ -108,18 +101,25 @@ class ClaudeFromNpm:
 
 class NodeFromOfficial:
     """The Node.js build of nodejs.org in the person's own folder: no administrator needed. Checked against the sha256
-    list published next to it. Built for glibc: Alpine takes its own package."""
+    list published next to it. Built for glibc: Alpine takes its own package. NVM_NODEJS_ORG_MIRROR, the variable of nvm,
+    names another server with the same folders."""
 
-    RELEASE = "https://nodejs.org/dist/latest-v22.x"
     PROGRAMS = ("npm", "npx", "node")  # linked in this order: where there is a node, the others are there too
 
     def __init__(self, layout, opener=urllib.request.urlopen):
         self.layout, self.opener = layout, opener
         self.folder = layout.data_dir / "node"
 
+    @property
+    def release(self) -> str:
+        mirror = os.environ.get("NVM_NODEJS_ORG_MIRROR") or "https://nodejs.org/dist"
+        if "@" in mirror:  # urllib cannot use a password there, and its error would show it
+            raise ToolchainError(tr("в NVM_NODEJS_ORG_MIRROR имя и пароль не поддерживаются: убери их из адреса"))
+        return mirror.rstrip("/") + "/latest-v22.x"
+
     def install(self, journal) -> None:
         machine = ClaudeFromNpm.MACHINES.get(platform.machine().lower())
-        with self.opener(f"{self.RELEASE}/SHASUMS256.txt", timeout=60) as response:
+        with self.opener(f"{self.release}/SHASUMS256.txt", timeout=60) as response:
             listed = re.search(rf"^([0-9a-f]{{64}})  (node-v[\d.]+-linux-{machine})\.tar\.gz$", response.read().decode(), re.M)
         if listed is None:
             raise ToolchainError(tr("нет сборки Node.js для {machine}", machine=platform.machine()))
@@ -127,7 +127,7 @@ class NodeFromOfficial:
         self.folder.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=self.folder.parent, prefix="node.") as temporary:
             archive = Path(temporary) / "node.tar.gz"
-            if download(self.opener, f"{self.RELEASE}/{name}.tar.gz", archive, "sha256").hexdigest() != expected:
+            if download(self.opener, f"{self.release}/{name}.tar.gz", archive, "sha256").hexdigest() != expected:
                 raise ToolchainError(tr("контрольная сумма Node.js не совпала с опубликованной; Node.js не установлен"))
             with tarfile.open(archive) as unpacked:
                 unpacked.extractall(temporary, filter="data")
@@ -161,7 +161,7 @@ class Toolchain:
         self.environment, self.runner, self.prompter = environment, runner, prompter
         self.layout = environment.layout
         self.packages = LinuxPackages(environment, runner, prompter)
-        self.claude_npm = ClaudeFromNpm(self.layout)
+        self.claude_npm = ClaudeFromNpm(self.layout, runner)
         self.node_official = NodeFromOfficial(self.layout)
         self.journal = Journal(Ledger(), None, dry_run=True)  # the installer gives its own: what is created is on record
 
@@ -248,7 +248,7 @@ class Toolchain:
                     raise
                 log.warning("Node.js from NodeSource failed, taking the official build: %s", error)
         if self.runner.dry_run:
-            self.runner.planned.append(f"download Node.js from {self.node_official.RELEASE}")
+            self.runner.planned.append(f"download Node.js from {self.node_official.release}")
             return
         try:
             self.node_official.install(self.journal)
@@ -306,10 +306,13 @@ class Toolchain:
                     self.runner.planned.append("download Claude Code from the npm registry")
                     return
                 try:
+                    if self.layout.is_linux and not shutil.which("npm"):
+                        self.packages.install("node")  # Debian and others package npm apart from Node.js
                     self.claude_npm.install()
-                except (OSError, ValueError, KeyError, tarfile.TarError, http.client.HTTPException, ToolchainError) as error:
+                except (OSError, KeyError, tarfile.TarError, CommandError, ToolchainError) as error:
                     raise ToolchainError(tr("Claude не установлен: официальный установщик ({official}) и npm-реестр ({error}) недоступны",
-                                            official=getattr(official, "reason", "") or official, error=error)) from error
+                                            official=getattr(official, "reason", "") or official,
+                                            error=getattr(error, "reason", "") or error)) from error
             return
         if tool == "codex" and self._codex_official():
             return

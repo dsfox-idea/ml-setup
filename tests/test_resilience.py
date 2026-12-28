@@ -394,11 +394,12 @@ class FourthReviewTest(ResilienceBase):
 
 
 class GithubReleaseTest(ResilienceBase):
-    def test_a_release_download_without_files_stops_with_a_reason_not_a_crash(self):
+    def test_a_release_download_without_files_is_skipped_with_a_reason(self):
         self.fresh()
         with mock.patch("ml_setup.toolchain.shutil.which", lambda name, path=None: None):
-            _results, stopped, report = self.run_setup(FaultyRunner(self.home))
-        self.assertEqual(stopped.step.key, "github_mcp")
+            results, stopped, report = self.run_setup(FaultyRunner(self.home))
+        self.assertIsNone(stopped)
+        self.assertEqual({step.key: result.status for step, result in results}["github_mcp"], Status.SKIPPED_AFTER_FAILURE)
         self.assertIn("контрольные суммы", report.text())
 
 

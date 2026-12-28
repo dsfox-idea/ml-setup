@@ -146,7 +146,7 @@ class InstallationTest(HermeticTest):
     def test_without_curl_and_apt_claude_still_comes_from_the_npm_registry(self):
         runner = Programs(set())
         toolchain = Toolchain(Environment(OsLayout(self.test_home, "linux")), runner, Questions())
-        with mock.patch.object(toolchain, "refresh_path"), \
+        with mock.patch.object(toolchain, "refresh_path"), mock.patch("ml_setup.toolchain.shutil.which", return_value="/opt/node/bin/npm"), \
                 mock.patch.object(toolchain.claude_npm, "install", side_effect=lambda: runner.tools.add("claude")):
             toolchain.ensure("claude")
         with mock.patch.object(toolchain, "refresh_path"), self.assertRaises(ToolchainError):

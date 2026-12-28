@@ -244,6 +244,14 @@ ENGLISH = {
     "не ответила за {timeout} с, остановлена": "did not answer within {timeout} s, stopped",
     "  еще идет: {command}, {elapsed} с": "  still running: {command}, {elapsed} s",
     # statem
+    "StateM нужен только режиму classic: проверь сеть и запусти setup снова или сними этот шаг":
+        "Only the classic mode needs StateM: check the network and run setup again, or untick this step",
+    "в NVM_NODEJS_ORG_MIRROR имя и пароль не поддерживаются: убери их из адреса":
+        "a name and password in NVM_NODEJS_ORG_MIRROR are not supported: take them out of the address",
+    "режим не переключен: classic работает через StateM, а он не поставлен: {error}":
+        "the mode is not switched: classic works through StateM, which could not be installed: {error}",
+    "Скилл {name} не скачан, следующий запуск setup повторит: {reason}":
+        "The skill {name} was not downloaded, the next run of setup tries again: {reason}",
     "StateM скачан: {source}": "StateM downloaded: {source}",
     "StateM переключен на {commit}": "StateM switched to {commit}",
     "StateM установлен в {statem_venv}": "StateM installed in {statem_venv}",
@@ -269,8 +277,6 @@ ENGLISH = {
         "hand): update it yourself (nvm install 22, for example), or MCP servers run through npx will not start",
     "Ставлю {tool}…": "Installing {tool}…",
     "нет сборки Claude Code для {machine}": "no Claude Code build for {machine}",
-    "npm-реестр дал контрольную сумму {algorithm}, а не sha512; Claude не установлен":
-        "the npm registry gave a {algorithm} checksum instead of sha512; Claude not installed",
     "Ставлю Node.js {shown}+…": "Installing Node.js {shown}+…",
     "Node.js {major} устарел, обновляю…": "Node.js {major} is outdated, updating…",
     "Node.js установлен, но не найден в PATH; открой новый терминал и запусти setup еще раз":
@@ -283,8 +289,6 @@ ENGLISH = {
     "нужен winget (App Installer из Microsoft Store), чтобы поставить недостающие программы":
         "winget (App Installer from the Microsoft Store) is needed to install the missing programs",
     "нет сборки github-mcp-server для {machine}": "no github-mcp-server build for {machine}",
-    "контрольная сумма пакета Claude из npm-реестра не совпала с опубликованной; Claude не установлен":
-        "the checksum of the Claude package from the npm registry did not match the published one; Claude not installed",
     "релиз {github_mcp_repo} не дал {asset} и контрольные суммы; файл не установлен":
         "the {github_mcp_repo} release did not give {asset} and its checksums; the file is not installed",
     "контрольная сумма {asset} не совпала с опубликованной; файл не установлен":
@@ -339,7 +343,9 @@ ENGLISH = {
     "Агенты (Claude Code / Codex)": "Agents (Claude Code / Codex)",
     "Имя, почты, обращение": "Name, emails, form of address",
     "Режим подтверждений": "Confirmation mode",
-    "Необязательные шаги (плагины, входы, GitHub CLI)": "Optional steps (plugins, sign-ins, GitHub CLI)",
+    "Необязательные шаги (плагины, StateM, входы, GitHub CLI)": "Optional steps (plugins, StateM, sign-ins, GitHub CLI)",
+    "StateM (нужен режиму classic; без него переключение на classic его поставит)":
+        "StateM (the classic mode needs it; without it a switch to classic installs it)",
     "Дополнительные слои": "Extra layers",
     "Что поменять? (ничего — просто обновить сетап)": "What to change? (nothing: just update the setup)",
     "Какие необязательные шаги выполнить? Снятые будут пропущены, поменять можно при следующем запуске.":
@@ -348,7 +354,12 @@ ENGLISH = {
     "Почта для личных проектов": "Email for personal projects",
     "Рабочая почта для рабочих проектов (пусто — нет)": "Work email for work projects (empty: none)",
     "Как агенту обращаться к тебе по-русски?": "How should the agent address you in Russian?",
-    "Подключение GitHub MCP": "GitHub MCP connection",
+    "Какие MCP-серверы подключить агентам?": "Which MCP servers to connect to the agents?",
+    "context7: свежая документация библиотек; запросы уходят на mcp.context7.com":
+        "context7: current documentation of libraries; the queries go to mcp.context7.com",
+    "playwright: управление браузером; скачивается из npm при первом запуске":
+        "playwright: drives a browser; downloaded from npm on its first start",
+    "  без MCP-серверов: {servers}": "  without the MCP servers: {servers}",
     "Подключить GitHub MCP? Ему нужен вход в GitHub CLI (gh): сетап предложит войти в конце.":
         "Connect GitHub MCP? It needs a GitHub CLI (gh) sign-in: the setup offers it at the end.",
     "Текущий сетап:": "Current setup:",
@@ -436,6 +447,7 @@ ENGLISH = {
     "MCP {name} не подключен к {agent}": "MCP {name} is not connected to {agent}",
     "проверь сеть и повтори проверку; не поможет — запусти setup":
         "check the network and repeat the check; if that does not help, run setup",
+    " или сними {name} в разделе «MCP-серверы»": " or untick {name} in the section \"MCP servers\"",
     "MCP {name} выключен в {agent}": "MCP {name} is turned off in {agent}",
     "включи его в {agent}: {name}": "turn it on in {agent}: {name}",
     "ответ не по протоколу MCP": "the answer is not one of the MCP protocol",

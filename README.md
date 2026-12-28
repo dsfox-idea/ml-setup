@@ -18,7 +18,7 @@ anything. The launcher installs the newest release, tested on Windows before it 
 | Review gate (`review_gate.py`), the same in Claude Code and Codex, deciding from the command line alone: a `git push` to main, master or the remote's default branch is refused (code goes there only through a PR); `gh pr create`, `gh pr ready` and `gh pr merge` (or a merge through `gh api`) are refused with a pointer to `review_evidence.py publish` and `merge`; writing code or refs through `gh api` is refused. `publish` asks for `gh` and its sign-in before the tests and the review; when origin is on another hosting (GitLab, Bitbucket, Gitea) it sends the branch and gives you the link and the text for the merge request, and the merge is yours. A GitHub Enterprise server counts as GitHub once `gh` is signed in to it. Repositories listed as `owner/name` in `direct_push_repos` of a layer's `hook_config`, or carrying the GitHub topic `agent-direct-push` (only a person adds it), keep pushing to their default branch | yes | yes |
 | Claude reviewer model: `review_model` and `review_effort` (`low`…`max`) in a layer's `hook_config`, which the setup writes to `hooks.json` in the configuration folder (default `claude-opus-5-5`, `high`); set a model other than the one that writes the code | yes | when Claude Code is installed |
 | Publication (`review_evidence.py publish --tests "<runner>"`): the suites side by side on HEAD and on the base (there, for `python -m unittest discover`, only the changed test modules), the review of the diff against the task's spec (or `--description`), and, with no open P0–P1, a push of the working branch and a ready PR (an open one is updated) whose description carries the P2/P3 follow-ups. A commit of tests alone does not spend the second round: the open P0–P1 stay until the code is fixed or they are disputed. `review_evidence.py merge N` merges only a PR whose head, as GitHub has it, has those receipts | yes | yes |
-| MCP: context7, playwright; GitHub (via `gh`, without the tools that write files, delete a repository or merge PRs; in Claude Code permission rules refuse them, and ask before a merge, with a GitHub server of your own too); gopls (when Go is installed) | yes | yes |
+| MCP: context7, playwright (the wizard asks about both; an unticked one is not connected); GitHub (via `gh`, without the tools that write files, delete a repository or merge PRs; in Claude Code permission rules refuse them, and ask before a merge, with a GitHub server of your own too); gopls (when Go is installed) | yes | yes |
 | The person's own browser on macOS (the `browser` skill): the agent opens a page with the person's sign-ins, reads it, runs JavaScript on it and closes its tab, through AppleScript, without an MCP server. Chromium browsers and Safari; `browser` (a bundle id) in a layer's `hook_config` picks one, otherwise it is the system's default. `open` opens only known sites: those of `browser_hosts` in a layer's `hook_config` (`.example.com` covers its subdomains) and those added with `allow`, which always asks the person in Claude Code. `js` goes through the usual permission checks, a plain read of cookies is refused, and only tabs the skill opened are closed | yes | yes |
 | Rarely used skills: a skill in `~/.claude/skills` not called for 30 days (Claude Code's own `skillUsage` counters) is listed to Claude by name only (`skillOverrides`: `name-only`), so its description stops taking room in every request; Claude still calls it by name, and the next run gives a skill called again its description back. Your own `skillOverrides` and the setup's own skills stay as they are; a wizard question turns it off | yes | — |
 | Plugins: `bg-watch` (a side pane with background tasks; classic only), `task-pane` (the steps left in the current task with their status and the StateM node; Claude keeps it current through its `task_plan` tool and is reminded when the list falls behind), Go and Rust language servers when installed | yes | — |
@@ -32,8 +32,9 @@ GitHub CLI) with the system's usual installer: Homebrew on macOS, `apt-get`, `dn
 Linux, winget on Windows. On Linux it also installs `bubblewrap` and `socat`, which the agents' command sandbox needs;
 without them it goes on with a warning. Claude
 Code and Codex come from their official installers. Where that is blocked (downloads.claude.ai answers 403 in some
-networks), the wizard takes the same Claude Code binary from its npm platform package and checks it against the
-registry's sha512, and Codex from Homebrew (macOS) or npm (Linux).
+networks), the wizard has npm download the same Claude Code binary (its platform package, checked against the registry's
+checksum), and takes Codex from Homebrew (macOS) or npm (Linux). For a network that closes more, see
+[Closed networks](#closed-networks).
 
 On Linux the system packages need root or `sudo`. Without either, the report gives the command for an administrator;
 Node.js, Claude Code and Codex go into your home folder. RHEL and its clones have no GitHub CLI, so the wizard adds its
@@ -73,10 +74,12 @@ The wizard:
    your choice; the summary names an agent that is not set up.
 3. Asks your name and emails (used in the git identity rule); in Russian also how the agent should address you
    (the masculine or feminine form).
-4. Asks whether to connect the GitHub MCP server, unless you are already signed in to GitHub CLI.
+4. Asks which MCP servers to connect: context7 (queries go to mcp.context7.com) and playwright, both ticked; then whether to
+   connect the GitHub one, unless you are already signed in to GitHub CLI.
 5. Asks the permission mode: `auto` (recommended) or the usual confirmations.
-6. Asks which optional steps to run: Claude Code plugins, the sign-ins, the GitHub CLI install. All are on by
-   default; an unticked one is skipped on this and later runs until you tick it again.
+6. Asks which optional steps to run: Claude Code plugins, StateM (only where no agent is in the classic mode, which needs it),
+   the sign-ins, the GitHub CLI install. All are on by default; an unticked one is skipped on this and later runs until you
+   tick it again. A list of your own in an answers file (`optional_steps`) names every step to run.
 7. Shows the summary and applies it after your confirmation, step by step, with a line before each step.
 
 When a new terminal would not find a program the setup installed, the wizard adds its folder to the end of PATH in
@@ -97,6 +100,44 @@ plugin commands, 5 for downloads, 15 for program installs. A failed or stopped c
 setup asks what to do: retry, skip (optional steps only) or stop. Without a terminal (`--answers`, `--yes`) an
 optional step that fails is skipped and a required one stops the setup. What was done stays done and on record;
 the next run continues without asking the same questions again.
+
+### Closed networks
+
+Whatever is already on the machine is not downloaded: a program you installed your own way is taken as it is. What the setup
+downloads itself follows the settings its tools already have; it has no mirror settings of its own.
+
+| Closed | What to do |
+| --- | --- |
+| raw.githubusercontent.com, github.com (the setup) | `git clone` a mirror into `~/ml-setup` and start `setup.sh` there, with `ML_SETUP_URL` set to the mirror when you use the one-line command |
+| astral.sh (uv) | install uv first, for example `pipx install uv` from a mirror of PyPI |
+| github.com (Python for uv) | `UV_PYTHON_INSTALL_MIRROR`; not needed when Python 3.12 is on the machine |
+| pypi.org (a build tool of StateM) | `UV_DEFAULT_INDEX` |
+| github.com (StateM and the Codex skill) | `git config --global url.https://git.example.com/.insteadOf https://github.com/` |
+| claude.ai (Claude Code) | `registry=` in `~/.npmrc`: npm then downloads it |
+| chatgpt.com (Codex) | Linux: the same `~/.npmrc`; macOS: the settings of Homebrew; Windows: install Codex first |
+| nodejs.org | `NVM_NODEJS_ORG_MIRROR`, with the folders of `https://nodejs.org/dist`; no name and password in the address |
+| Homebrew, winget, the packages of a Linux distribution, NodeSource, cli.github.com | the settings of the package manager, or install the program first |
+
+What has no mirror you can leave out. In native and fast nothing needs StateM: a failed download is skipped with a line in the
+report, and unticking the step stops the attempts. A later `mode classic` installs StateM first, and when that fails the mode stays
+as it was. The Codex skill is tried again on the next run. Untick context7 and playwright where they cannot work; otherwise
+`check` keeps naming them. In classic the setup still stops without StateM.
+
+A proxy: `HTTPS_PROXY` and `https_proxy` for the setup, git, curl, uv, npm and both agents. A certificate authority of your own:
+add it to the system's certificates (curl, git), and set `SSL_CERT_FILE` (uv, Python, Codex) and `NODE_EXTRA_CA_CERTS` (Claude Code,
+npm). `SSL_CERT_FILE` replaces the usual certificates, so it must name the whole bundle with yours in it
+(`/etc/ssl/certs/ca-certificates.crt` on Debian after `update-ca-certificates`). Codex starts MCP servers without the proxy
+variables, so for playwright put the proxy into `~/.npmrc` too:
+
+```ini
+registry=https://npm.example.com/
+https-proxy=http://proxy.example.com:8080
+cafile=/etc/ssl/certs/ca-certificates.crt
+```
+
+Checked on Debian: an install through a proxy with its own certificate authority and mirrors only, and one with no network at all
+(`closed.sh` of the `verify-ml-setup` skill). Not checked: mirrors of Homebrew and winget, Windows, and the agents' own sign-in and
+work through a proxy.
 
 ### The report
 
@@ -285,7 +326,8 @@ uv run --no-project --python 3.12 python -m unittest discover -k test_name      
 Changes are verified locally with the `verify-ml-setup` skill (`.claude/skills/verify-ml-setup`): both suites
 and a dry run on macOS, and in a Linux VM, for a fresh user each time, an install with the network closed off
 that must stop with a report, the install that continues it, `check`, a rerun that must change nothing, `status` and
-`uninstall`. Its `scripts/clean.sh` runs the README command in empty containers of five Linux families. On Windows the same runs in a Windows VM over SSH (its `scripts/windows.sh`: both suites, a hook
+`uninstall`. Its `scripts/clean.sh` runs the README command in empty containers of five Linux families, and `scripts/closed.sh` the setup in
+containers without a way out. On Windows the same runs in a Windows VM over SSH (its `scripts/windows.sh`: both suites, a hook
 started as the setup registers it, the install). That VM runs for a release only: `.githooks/release vX.Y.Z` puts
 the suites through it on `origin/main`'s commit (starting the VM itself, `git config verify.windowsVm`, UTM) and tags
 and pushes the version only when they pass; the pre-push hook refuses a `v` tag on a commit without such a run. A

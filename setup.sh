@@ -75,10 +75,15 @@ ensure_uv() {
   if command -v uv >/dev/null 2>&1; then return 0; fi
   if [ ! -x "$HOME/.local/bin/uv" ]; then
     echo "Installing uv (Python manager for the wizard)..."
-    fetch https://astral.sh/uv/install.sh | sh
+    fetch https://astral.sh/uv/install.sh | sh || true  # a pipe hides a failed download: uv itself is looked for below
   fi
   PATH="$HOME/.local/bin:$PATH"
   export PATH
+  if ! command -v uv >/dev/null 2>&1; then
+    echo "Could not install uv from https://astral.sh. Check the network, or install uv yourself (pipx install uv, or your" >&2
+    echo "package manager) and run this command again. More: \"Closed networks\" in README.md." >&2
+    exit 1
+  fi
 }
 
 newest_release() {  # newest_release <checkout>: the newest vX.Y.Z tag, empty without one
