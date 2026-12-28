@@ -2,9 +2,11 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import { Nudge, STATUSES, StatemProbe, TaskPlan, elapsed, questionRefusal, restart, timerColor } from './logic'
+import { textsFor } from './texts'
 
 const PANE = 'task-pane'
 const TITLE = 'Plan'
+let texts = textsFor(undefined) // set by register from the plugin's option
 const TOOL = 'task_plan'
 const TOOL_NAME = `mcp__task-pane__${TOOL}`
 
@@ -56,7 +58,7 @@ const runningMs = async ($: EngineInterface) => {
 
 const since = async ($: EngineInterface) => {
   const ms = await runningMs($)
-  return ms === undefined ? undefined : elapsed(ms)
+  return ms === undefined ? undefined : elapsed(ms, texts)
 }
 
 const showStatus = async ($: EngineInterface) => {
@@ -86,7 +88,8 @@ const tickFrom = async ($: EngineInterface) => {
   })
 }
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  texts = textsFor(options?.language)
   // Questions open right now: the call of AskUserQuestion lasts until the person answers.
   let asking = 0
   on('session.start', async ($, e, next) => {
@@ -106,7 +109,7 @@ export const register: Register = on => {
 
   on('command.run', { command: PANE }, async $ => {
     await $.ui.open({ id: PANE, title: TITLE })
-    return { text: 'Task pane opened.' }
+    return { text: texts.opened }
   }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: TOOL_NAME }, async ($, e) => {
@@ -195,12 +198,12 @@ export const register: Register = on => {
     const run = await read($, statemAtom)
     await read($, clockAtom)  // read while drawing: each tick redraws the pane
     const ms = await runningMs($)
-    const time = ms === undefined ? undefined : elapsed(ms)
+    const time = ms === undefined ? undefined : elapsed(ms, texts)
 
     return (
       <Box flexDirection="column">
         {run && <Text color="suggestion" wrap="truncate-end">{`◆ statem ${run.runId}: ${run.node}`}</Text>}
-        {plan.isEmpty && <Text dimColor>No steps yet.</Text>}
+        {plan.isEmpty && <Text dimColor>{texts.empty}</Text>}
         {/* the list as the agent sent it, a table of contents: finished rows stay, dimmed and struck through */}
         {plan.steps.map(step => (
           <Box flexDirection="column">

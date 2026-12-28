@@ -3,10 +3,11 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { BgTask } from '../types'
 import { SHELL_TOOLS, TaskLaunch, TaskList, TaskNotifications } from './logic'
+import { textsFor } from './texts'
 
 const PANE = 'bg-watch'
-const TITLE = 'Фоновые задачи'
 const COMMAND = 'bg-tasks'
+let texts = textsFor(undefined) // set by register from the plugin's option
 const WATCHED_TOOLS = new Set([...SHELL_TOOLS, 'Agent', 'Workflow', 'Monitor', 'TaskStop'])
 
 // Change a tag when the stored value's fields change: it declines what an earlier version stored.
@@ -39,7 +40,7 @@ const change = async ($: EngineInterface, edit: (list: TaskList, now: number) =>
   let isNew = false
   await update($, stateAtom, state => {
     const list = edit(new TaskList(state.tasks), now).pruned(now)
-    text = list.statusLine()
+    text = list.statusLine(texts)
     isNew = (text ?? '') !== state.shown
     return { tasks: list.tasks.slice(), shown: text ?? '' }
   })
@@ -64,8 +65,8 @@ const onNotice = async ($: EngineInterface, e: unknown, next: (e: unknown) => un
       await change($, (list, now) => list.finish(note.id, status, now, note.summary))
       $.ui.log(`bg-watch: notification ${note.id} -> ${status}${known ? '' : ' (not tracked)'}`, { to: 'debug' })
       if (status === 'failed' && known?.status === 'running') {
-        $.ui.toast(`✗ Фоновая задача упала: ${known.label}`)
-        void $.ui.notify(`Упала: ${known.label}`, { title: TITLE })
+        $.ui.toast(`${texts.failed}${known.label}`)
+        void $.ui.notify(`${texts.failedNotice}${known.label}`, { title: texts.title })
       }
     }
   } catch (error) {
@@ -74,17 +75,18 @@ const onNotice = async ($: EngineInterface, e: unknown, next: (e: unknown) => un
   return next(e)
 }
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  texts = textsFor(options?.language)
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: COMMAND, description: 'Show background tasks in a side pane' })
 
-    if (new TaskList(await tasksOf($)).hasRunning()) void $.ui.open({ id: PANE, title: TITLE })
+    if (new TaskList(await tasksOf($)).hasRunning()) void $.ui.open({ id: PANE, title: texts.title })
     return next(e)
   })
 
   on('command.run', { command: COMMAND }, async $ => {
-    await $.ui.open({ id: PANE, title: TITLE })
-    return { text: 'Панель фоновых задач открыта.' }
+    await $.ui.open({ id: PANE, title: texts.title })
+    return { text: texts.opened }
   }).catch(($, e, next) => next(e))
 
   on('tool.call', async ($, e, next) => {
@@ -99,7 +101,7 @@ export const register: Register = on => {
       }
       const launch = TaskLaunch.from(e.tool, input, (ran.result ?? {}) as Loose, ran.text ?? '')
       if (launch === undefined) return ran
-      void $.ui.open({ id: PANE, title: TITLE })
+      void $.ui.open({ id: PANE, title: texts.title })
       $.ui.log(`bg-watch: tracking ${launch.kind} ${launch.id} at ${launch.outputPath ?? launch.watchDir ?? '(no path)'}`, {
         to: 'debug',
       })
@@ -123,9 +125,9 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column">
-        {shown.length === 0 && <Text dimColor>Фоновых задач нет.</Text>}
+        {shown.length === 0 && <Text dimColor>{texts.empty}</Text>}
         {shown.map(task => {
-          const elapsed = TaskList.formatDuration((task.endedAt ?? now) - task.startedAt)
+          const elapsed = TaskList.formatDuration((task.endedAt ?? now) - task.startedAt, texts)
           return (
             <Box flexDirection="column">
               <Text color={COLORS[task.status]} wrap="truncate-end">

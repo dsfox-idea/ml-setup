@@ -41,10 +41,14 @@ class PluginInstaller:
     def _claude(self) -> str:
         return self.environment.tools.get("claude", "claude")
 
+    @classmethod
+    def own(cls, native: bool) -> list[str]:
+        """The plugins of this repository's marketplace that the mode uses."""
+        plugins = [f"{name}@{MARKETPLACE}" for name in cls._marketplace_plugins()]
+        return [plugin for plugin in plugins if plugin in NATIVE_PLUGINS] if native else plugins
+
     def desired(self) -> list[str]:
-        plugins = [f"{name}@{MARKETPLACE}" for name in self._marketplace_plugins()]
-        if self.native:
-            plugins = [plugin for plugin in plugins if plugin in NATIVE_PLUGINS]
+        plugins = self.own(self.native)
         if self.detect_languages:
             plugins += [f"{plugin}@{OFFICIAL}" for plugin, binary in LANGUAGE_SERVERS.items() if self.runner.which(binary)]
         return plugins

@@ -231,8 +231,9 @@ class SettingKeys:
             added.extend(item for item in items if item not in added)
         return merged
 
-    def apply(self, desired: dict, keep_edits: bool = False) -> None:
-        """`keep_edits`: a key the setup set that now holds another value (changed by hand) is left alone."""
+    def apply(self, desired: dict, keep_edits: bool = False, kept: tuple[str, ...] = ()) -> None:
+        """`keep_edits`: a key the setup set that now holds another value (changed by hand) is left alone; `kept`: the
+        same for the keys that start so, whatever `keep_edits` says."""
         flat = self.flatten(desired)
         for path in [path for path in self.record["set"] if path not in flat]:
             self._restore(path)
@@ -250,7 +251,7 @@ class SettingKeys:
                 added[:] = [item for item in added if item not in dropped]
                 added.extend(item for item in missing if item not in added)
             else:
-                if keep_edits and path in self.record["set"] and self._edited(self.record["set"][path], current, value):
+                if (keep_edits or path.startswith(kept)) and path in self.record["set"] and self._edited(self.record["set"][path], current, value):
                     continue
                 if path not in self.record["set"]:
                     self.record["set"][path] = {"previous": None if current is MISSING else current, "had": current is not MISSING}

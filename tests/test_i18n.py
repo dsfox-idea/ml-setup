@@ -10,6 +10,7 @@ in what the agents read.
 from __future__ import annotations
 
 import ast
+import dataclasses
 import json
 import os
 import re
@@ -203,3 +204,62 @@ class EnglishRunTest(ResilienceBase):
         self.assertEqual(code, 0, text)
         for name, content in self.agent_texts().items():
             self.assertIsNone(CYRILLIC.search(content), name)
+
+
+class PluginTextsTest(HermeticTest):
+    """The plugins cannot read the wizard's catalog: each keeps its texts in hooks/texts.ts, a table per language."""
+
+    PLUGINS = sorted(path.parent for path in (REPOSITORY / "plugins").glob("*/hooks"))
+
+    def test_only_the_russian_table_of_a_plugin_holds_russian(self):
+        self.assertTrue(self.PLUGINS)
+        for plugin in self.PLUGINS:
+            for path in sorted((plugin / "hooks").glob("*.ts*")):
+                text = path.read_text(encoding="utf-8")
+                if path.name == "texts.ts":
+                    text = re.sub(r"^  ru: \{.*?\},\n", "", text, flags=re.S | re.M)
+                with self.subTest(file=f"{plugin.name}/{path.name}"):
+                    self.assertEqual([line for line in text.splitlines() if CYRILLIC.search(line)], [])
+
+    def test_the_tables_have_the_same_texts(self):
+        for plugin in self.PLUGINS:
+            text = (plugin / "hooks" / "texts.ts").read_text(encoding="utf-8")
+            tables = {language: set(re.findall(r"(?:^|,)\s*(\w+): '", re.search(rf"^  {language}: \{{(.*?)\}},\n", text, re.S | re.M).group(1)))
+                      for language in ("ru", "en")}
+            with self.subTest(plugin=plugin.name):
+                self.assertTrue(tables["ru"])
+                self.assertEqual(tables["ru"], tables["en"])
+
+
+class PluginLanguageTest(ResilienceBase):
+    """The setup tells its plugins its language through their option in settings.json."""
+
+    def languages(self) -> dict[str, str]:
+        return {name: value["options"]["language"] for name, value in self.settings().get("pluginConfigs", {}).items()}
+
+    def test_the_plugins_of_the_mode_get_the_language_and_uninstall_takes_it_back(self):
+        before = self.read(".claude/settings.json")
+        for mode, language, expected in (("native", "en", {"task-pane@ml-setup": "en"}),
+                                         ("classic", "ru", {"bg-watch@ml-setup": "ru", "task-pane@ml-setup": "ru"})):
+            profile = dataclasses.replace(self.profile(["claude"], workplace=False), mode=mode, language=language)
+            self.install(profile)
+            with self.subTest(mode=mode):
+                self.assertEqual(self.languages(), expected)
+        self.uninstall()
+        self.assertEqual(json.loads(self.read(".claude/settings.json")), json.loads(before))
+
+    def test_without_the_plugins_nothing_is_set(self):
+        self.install(dataclasses.replace(self.profile(["claude"], workplace=False), skipped_steps=["plugins"]))
+        self.assertEqual(self.languages(), {})
+
+    def test_the_language_picked_by_hand_stays(self):
+        profile = self.profile(["claude"], workplace=False)
+        self.install(profile)
+        path = self.home / ".claude/settings.json"
+        data = self.settings()
+        data["pluginConfigs"]["task-pane@ml-setup"]["options"]["language"] = "en"
+        data["pluginConfigs"]["other@place"] = {"options": {"language": "de"}}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        for _run in range(2):
+            self.install(profile)
+            self.assertEqual(self.languages(), {"bg-watch@ml-setup": "ru", "task-pane@ml-setup": "en", "other@place": "de"})

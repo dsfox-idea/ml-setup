@@ -2,13 +2,14 @@ import { expect, test } from 'claude-code/testing'
 
 import type { BgTask } from '../types'
 import { KEEP_FINISHED_MS, OutputSummary, TaskLaunch, TaskList, TaskNotifications } from '../hooks/logic'
+import { TEXTS } from '../hooks/texts'
 
 const PANE = {
   plugin: 'bg-watch',
   component: 'Pane',
   requestId: 'bg-watch',
   props: {
-    title: 'Фоновые задачи',
+    title: 'Background tasks',
     isFocused: false,
     bodyColumns: 60,
     placement: 'dock',
@@ -76,10 +77,10 @@ test('launch detection per tool, foreground calls ignored', async () => {
 })
 
 test('the status line: tasks under way and failed ones, nothing without them', async () => {
-  expect(new TaskList([]).statusLine()).toBe(undefined)
+  expect(new TaskList([]).statusLine(TEXTS.en)).toBe(undefined)
   const list = new TaskList([running(), running({ id: 'b2' }), running({ id: 'b3', status: 'failed' }),
     running({ id: 'b4', status: 'completed' })])
-  expect(list.statusLine()).toBe('фон ▶2 ✗1')
+  expect(list.statusLine(TEXTS.en)).toBe('bg ▶2 ✗1')
 })
 
 test('a background Bash call shows in the pane, a failure notification marks it; no timer polls it', async ($, on) => {
@@ -111,12 +112,12 @@ test('a background Bash call shows in the pane, a failure notification marks it;
   }))
 
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.tool.call({ tool: 'Bash', command: 'sleep 999', description: 'Долгий сон' })
-  await $.tool.call({ tool: 'Bash', command: 'sleep 999', description: 'Долгий сон' })
-  expect(statuses).toEqual(['фон ▶1'])
+  await $.tool.call({ tool: 'Bash', command: 'sleep 999', description: 'long sleep' })
+  await $.tool.call({ tool: 'Bash', command: 'sleep 999', description: 'long sleep' })
+  expect(statuses).toEqual(['bg ▶1'])
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text', text: /Долгий сон/ }))?.text).toBe('▶ Долгий сон')
+  expect((await ui.find({ type: 'Text', text: /long sleep/ }))?.text).toBe('▶ long sleep')
   await ui.unmount()
 
   await $.session.append({
@@ -135,10 +136,10 @@ test('a background Bash call shows in the pane, a failure notification marks it;
   })
 
   const after = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await after.find({ type: 'Text', text: /Долгий сон/ }))?.text).toBe('✗ Долгий сон')
+  expect((await after.find({ type: 'Text', text: /long sleep/ }))?.text).toBe('✗ long sleep')
   expect((await after.find({ type: 'Text', text: /exit code 1/ }))?.text).toMatch(/failed/)
   await after.unmount()
-  expect(statuses).toEqual(['фон ▶1', 'фон ✗1'])
+  expect(statuses).toEqual(['bg ▶1', 'bg ✗1'])
   expect(timers).toBe(0)
   expect(writes).toBe(0)
 })
@@ -146,21 +147,23 @@ test('a background Bash call shows in the pane, a failure notification marks it;
 test('an empty session shows the placeholder', async ($, on) => {
   on('clock.now', () => ({ value: 1000 }))
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('Фоновых задач нет.')
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('No background tasks.')
   await ui.unmount()
 })
 
-const events = (on: Parameters<Parameters<typeof test>[1]>[1], clock: { now: number }) => {
+const events = (on: Parameters<Parameters<typeof test>[1]>[1], clock: { now: number }, isPlain = true) => {
   const seen = { statuses: [] as (string | undefined)[] }
   on('clock.now', () => ({ value: clock.now }))
-  on('ui.open', () => ({ value: { isPlaced: true } }))
+  if (isPlain) {
+    on('ui.open', () => ({ value: { isPlaced: true } }))
+    on('ui.toast', () => ({ value: undefined }))
+    on('ui.notify', () => ({ value: { isSent: true, channel: 'terminal_bell' } }))
+  }
   on('ui.status', (_, e) => {
     seen.statuses.push((e as { text?: string }).text)
     return { value: undefined }
   })
   on('ui.log', () => ({ value: undefined }))
-  on('ui.toast', () => ({ value: undefined }))
-  on('ui.notify', () => ({ value: { isSent: true, channel: 'terminal_bell' } }))
   let id = 0
   on('tool.call', (_, e) => ({ result: (e as { tool: string }).tool !== 'TaskStop' ? { backgroundTaskId: `b${++id}` } : {} }))
   return seen
@@ -197,7 +200,42 @@ test('a stop and a notification finish tasks of either shell; old finished tasks
 test('launches at once: the status line counts both and is not written twice', async ($, on) => {
   const seen = events(on, { now: 1000 })
   await Promise.all([1, 2].map(() => $.tool.call({ tool: 'Bash', command: 'sleep 5', description: 'job' })))
-  expect(seen.statuses).toEqual(['фон ▶1', 'фон ▶2'])
+  expect(seen.statuses).toEqual(['bg ▶1', 'bg ▶2'])
   await Promise.all([$.tool.call({ tool: 'TaskStop', task_id: 'b1' } as never), $.session.append(notice('b1', 'killed'))])
-  expect(seen.statuses).toEqual(['фон ▶1', 'фон ▶2', 'фон ▶1'])
+  expect(seen.statuses).toEqual(['bg ▶1', 'bg ▶2', 'bg ▶1'])
 })
+
+for (const [language, said] of [['ru', TEXTS.ru], ['en', TEXTS.en], ['de', TEXTS.en]] as const) {
+  test(`every text in the language of the option: ${language}`, { options: { language } }, async ($, on) => {
+    const clock = { now: 1000 }
+    const seen = events(on, clock, false)
+    const titles: unknown[] = []
+    const alarms: unknown[] = []
+    on('ui.open', (_, e) => {
+      titles.push((e as { title?: string }).title)
+      return { value: { isPlaced: true } }
+    })
+    on('ui.toast', (_, e) => {
+      alarms.push(JSON.stringify(e).includes(said.failed))
+      return { value: undefined }
+    })
+    on('ui.notify', (_, e) => {
+      alarms.push(JSON.stringify(e).includes(said.failedNotice) && JSON.stringify(e).includes(said.title))
+      return { value: { isSent: true, channel: 'terminal_bell' } }
+    })
+    const empty = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await empty.find({ type: 'Text' }))?.text).toBe(said.empty)
+    await empty.unmount()
+    expect(await $.command.run({ command: 'bg-tasks', args: '' } as never)).toEqual({ text: said.opened })
+    await $.tool.call({ tool: 'Bash', command: 'sleep 1', description: 'one' })
+    clock.now += 5000
+    const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+    expect((await ui.find({ type: 'Text', text: /running/ }))?.text).toBe(`  shell · 5${said.seconds} · running`)
+    await ui.unmount()
+    await $.session.append(notice('b1', 'failed'))
+    expect(titles).toEqual([said.title, said.title])
+    expect(alarms).toEqual([true, true])
+    expect(seen.statuses).toEqual([`${said.status} ▶1`, `${said.status} ✗1`])
+    expect(TaskList.formatDuration(3_720_000, said)).toBe(`1${said.hours} 2${said.minutes}`)
+  })
+}

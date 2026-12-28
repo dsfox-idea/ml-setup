@@ -776,7 +776,13 @@ class Installer:
                        if native and plugin.endswith(f"@{MARKETPLACE}") and plugin not in NATIVE_PLUGINS]
         if off:  # an empty table would be one key that replaces the person's whole enabledPlugins
             desired["enabledPlugins"] = {**from_layers, **dict.fromkeys(off, False)}
-        SettingKeys(document, record).apply(desired, keep_edits=keep_edits)
+        # The plugins say everything in the setup's language; one the person picked in /config stays.
+        speaking = {plugin for plugin in self.ledger.plugins if plugin.endswith(f"@{MARKETPLACE}")}
+        if "plugins" not in profile.skipped_steps:
+            speaking.update(PluginInstaller.own(native))
+        for plugin in sorted(speaking):
+            desired.setdefault("pluginConfigs", {}).setdefault(plugin, {}).setdefault("options", {})["language"] = profile.language
+        SettingKeys(document, record).apply(desired, keep_edits=keep_edits, kept=("pluginConfigs.",))
         for plugin in panes:
             note = tr("плагин {plugin} выключен: он показывает план в своей панели вместо формы утверждения Claude Code. "
                       "В уже открытых окнах он работает до /reload-plugins или перезапуска", plugin=plugin)
