@@ -14,11 +14,12 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_support import HermeticTest  # noqa: E402
+from test_support import HermeticTest, allow_other_vendor  # noqa: E402
 
 import hook_config  # noqa: E402
 import hook_text  # noqa: E402
 import main_push  # noqa: E402
+import review_evidence  # noqa: E402
 from review_common import ReviewPrompt  # noqa: E402
 from review_evidence import EvidenceError  # noqa: E402
 
@@ -466,6 +467,10 @@ class GitHubAnswerTest(HermeticTest):
 
 
 class ReviewTest(MainPushBase):
+    def setUp(self):
+        super().setUp()
+        allow_other_vendor()
+
     def codex(self, report: str = CLEAN, code: int = 0, stderr: str = "", available: bool = True):
         self.commands = []
 
@@ -489,6 +494,33 @@ class ReviewTest(MainPushBase):
         self.assertEqual(command[command.index("--base") + 1], self.git("rev-parse", "refs/remotes/origin/main"))
         self.assertEqual(Path(cwd).resolve(), self.repo.resolve())
         self.assertEqual(self.refusal(), "")
+
+    def test_codex_reviews_only_its_own_code_where_no_other_vendor_may_see_it(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        refused = contextlib.ExitStack()
+        for module in (main_push, review_evidence):
+            refused.enter_context(mock.patch.object(module, "other_vendor_review", return_value=False))
+        found = refused.enter_context(mock.patch.object(review_evidence.shutil, "which", return_value="/usr/bin/claude"))
+        with refused, self.codex():
+            for env in ({"CLAUDECODE": "1"}, {}):
+                with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                    code, output = self.run_command("review")
+                    self.assertEqual((code, self.commands), (2, []))
+                    self.assertIn("не разрешено", output)
+                    self.assertIn("/code-review high", output)
+            found.return_value = None  # a person's terminal on a machine without Claude Code
+            for env in ({}, {"CODEX_THREAD_ID": "t"}):
+                with self.subTest(env=env, claude=None), mock.patch.dict(os.environ, env):
+                    with self.codex(available=False):
+                        code, output = self.run_command("review")
+                    self.assertEqual(code, 2)
+                    self.assertNotIn("/code-review", output, "a command of the other vendor")
+                    with self.codex(BLOCKED):
+                        code, output = self.run_command("review")
+                    self.assertEqual(code, 1)
+                    self.assertIn("второй круг /review", output)
+                    with self.codex():
+                        self.assertEqual(self.run_command("review")[0], 0)
 
     def test_codex_gets_the_scale_of_the_other_reviewers(self):
         self.commit("change", {"a.py": "x = 1\n"})

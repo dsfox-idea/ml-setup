@@ -9,12 +9,16 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_installer import REPOSITORY, InstallerBase  # noqa: E402
 from test_support import HermeticTest  # noqa: E402
+
+from ml_setup.layers import Renderer  # noqa: E402
 
 WORKFLOWS = REPOSITORY / "layers" / "core" / "workflows"
 NAMES = ("ml-review", "ml-publish")
@@ -91,6 +95,16 @@ class WorkflowBehaviourTest(HermeticTest):
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def test_the_other_vendor_reviews_only_where_the_person_allowed_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for value, expected in (("yes", 1), ("", 0)):
+                text = Renderer({"other_vendor_review": value}, {}).render((WORKFLOWS / "ml-review.js").read_text(encoding="utf-8"), "ml-review")
+                Path(folder, "ml-review.js").write_text(text, encoding="utf-8")
+                with self.subTest(value=value), mock.patch.object(sys.modules[__name__], "WORKFLOWS", Path(folder)):
+                    ran = self.run_script("ml-review", f"(p, o) => o.phase === 'Scope' ? {SCOPE} : {{findings: []}}")
+                    self.assertEqual(len([prompt for prompt in ran["prompts"] if "codex" in prompt]), expected)
+                    self.assertTrue(ran["result"]["complete"])
 
     def test_a_reviewer_that_does_not_answer_leaves_the_review_incomplete(self):
         answer = f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.label === 'review:security' ? null : {{findings: []}}"
@@ -277,7 +291,7 @@ class WorkflowInstallTest(InstallerBase):
         self.install(self.classic)
         for name in NAMES:
             self.assertEqual(self.read(f".claude/workflows/{name}.js"),
-                             (WORKFLOWS / f"{name}.js").read_text(encoding="utf-8"))
+                             Renderer({"other_vendor_review": "yes"}, {}).render((WORKFLOWS / f"{name}.js").read_text(encoding="utf-8"), name))
         self.assertFalse([rule for rule in self.allowed() if rule.startswith("Workflow(")])
         self.install(self.native)
         for name in NAMES:

@@ -41,6 +41,24 @@ def claude_dir() -> Path:
     return Path(claude_config_dir() or Path.home() / ".claude")
 
 
+def other_vendor_review() -> bool:
+    """Whether code may go for a review to another vendor than the one it was written with; the person's answer in the
+    setup, from its own profile: hooks.json may be a version the person edited and kept. A profile from before the
+    question means yes. None at all means no, like one that cannot be read: a setup always leaves one, so the command
+    runs without the XDG_CONFIG_HOME of the install."""
+    try:
+        profile = json.loads((config_dir() / "profile.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(profile, dict) and profile.get("other_vendor_review", True) is True
+
+
+def setup_agents() -> list[str]:
+    """The agents the person set up, Claude Code first; both when the profile does not say."""
+    known, chosen = ["claude", "codex"], _read("profile.json").get("agents")
+    return [agent for agent in known if isinstance(chosen, list) and agent in chosen] or known
+
+
 class HookConfig:
     """Values a layer contributes to the hooks; empty when no layer wrote any."""
 

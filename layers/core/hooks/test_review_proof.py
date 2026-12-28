@@ -2541,12 +2541,16 @@ class PublishTest(HermeticTest):
     def test_claude_without_its_sandbox_on_codex_code_blocks_on_unproven_blockers(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         found = ({"completed": True, "summary": "bad", "findings": [finding("P1", title="division by zero")]}, 0)
-        with mock.patch.dict(os.environ, {"CODEX_THREAD_ID": "t"}), \
-                mock.patch.object(review_common.SandboxSupport, "claude", return_value="no sandbox"), \
-                mock.patch.object(review_common.HeadlessClaude, "ask", lambda *args, **kwargs: found), \
-                mock.patch.object(review_evidence.ReviewerChoice, "make", lambda *args, **kwargs: review_common.ClaudeReviewer(self.work)):
-            self.assertNotEqual(self.publish(), 0, self.output)
-        self.assertEqual(self.published, [], "an unproven P1 of Claude without its sandbox is no reason to publish")
+        # Also Claude Code's own code, where no other vendor may see it and Codex cannot run the proofs.
+        for env, allowed in (({"CODEX_THREAD_ID": "t"}, True), ({"CLAUDECODE": "1"}, False)):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env), \
+                    mock.patch.object(review_evidence, "other_vendor_review", return_value=allowed), \
+                    mock.patch.object(review_common.SandboxSupport, "claude", return_value="no sandbox"), \
+                    mock.patch.object(review_common.HeadlessClaude, "ask", lambda *args, **kwargs: found), \
+                    mock.patch.object(review_evidence.ReviewerChoice, "make", lambda *args, **kwargs: review_common.ClaudeReviewer(self.work)):
+                self.store = review_evidence.ReceiptStore(self.work.parent / f"receipts-{allowed}")
+                self.assertNotEqual(self.publish(), 0, self.output)
+                self.assertEqual(self.published, [], "an unproven P1 of Claude without its sandbox is no reason to publish")
 
     def without_a_run(self) -> None:
         (self.state / "active_run").unlink()

@@ -39,10 +39,10 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hook_config import HookConfig  # noqa: E402
+from hook_config import HookConfig, other_vendor_review  # noqa: E402
 from hook_text import tr  # noqa: E402
 from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ReviewPrompt, ShellCommand, hidden_commands, posix_spelling, program_name, reads_powershell, run, run_tree  # noqa: E402
-from review_evidence import EvidenceError, Repository, gate_dir  # noqa: E402
+from review_evidence import EvidenceError, Repository, ReviewerChoice, gate_dir  # noqa: E402
 from review_gate import DEADLINE, DIRECT_PUSH_TOPIC, PUSH_OPTIONS_WITH_VALUE, UNREADABLE, UNRESOLVED_PUSH, GhApiCall, ProtectedBranches, command_of, deny, gh_actions, git_arguments, matches_branch, protected_push, push_positional, push_switches, repository_slug, unreadable, unresolved, within  # noqa: E402
 
 MAX_LINES = 500  # added and removed in one commit, all files together
@@ -398,6 +398,8 @@ def refusals(payload: dict, protected: ProtectedBranches, branches: NotOwned, hi
 
 def codex_review(outgoing: Outgoing) -> str:
     """Codex's report on the outgoing commits; RuntimeError when there is none."""
+    if not other_vendor_review() and not ReviewerChoice.codex_alone():
+        raise RuntimeError(tr("отдавать код другому вендору не разрешено (other_vendor_review в profile.json)"))
     if not CodexReviewer.available():
         raise RuntimeError(tr("Codex не установлен или в него не выполнен вход"))
     with tempfile.TemporaryDirectory() as folder:
@@ -440,12 +442,16 @@ def review(directory: Path, to: str | None = None) -> int:
         print(tr("Ревью Codex не состоялось: {error}", error=error), file=sys.stderr)
         if isinstance(error, LimitReached):
             print(tr("Лимит Codex исчерпан: сообщи об этом человеку."), file=sys.stderr)
+        if ReviewerChoice.codex_alone():
+            print(tr("Повтори, когда Codex снова сможет: отдавать код другому вендору не разрешено (other_vendor_review в profile.json)"), file=sys.stderr)
+            return 2
         print(tr("Проведи /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}", to=option), file=sys.stderr)
         return 2
     print(report)
     if BLOCKER.search(report):
         ReviewRecord(digest).path.unlink(missing_ok=True)  # an earlier review of the same diff saw less
-        print(tr("\nЕсть P0–P1: отметки о ревью нет. Сверь их с кодом, подтвержденные исправь, проведи второй круг /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}", to=option))
+        print(tr("\nЕсть P0–P1: отметки о ревью нет. Сверь их с кодом, подтвержденные исправь, проведи второй круг {review} и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}",
+                 review="/review" if ReviewerChoice.codex_alone() else "/code-review high", to=option))
         return 1
     now, digest_now = ready(directory, to)
     if (now.repository.head(), digest_now) != (head, digest):

@@ -68,5 +68,5 @@ the agent back to `statem cur`. Do not register another one. Transition only wit
   the agent can retry.
 - Use `type: command` for deterministic shell checks and hooks.
 - Use `type: predicate` for file checks instead of shell when possible.
-- Use `type: llm_review` to call Codex, Claude, or another reviewer command.
+- Use `type: llm_review` to call {{#other_vendor_review}}Codex, Claude, or another reviewer command{{/other_vendor_review}}{{^other_vendor_review}}your own vendor's reviewer command: the code may not go to another vendor{{/other_vendor_review}}.
 - Treat blocked transitions as useful feedback: stay in the node, fix the issue, then retry.

@@ -34,6 +34,13 @@ FOLDER_VARIABLES = {"APPDATA": "AppData/Roaming", "LOCALAPPDATA": "AppData/Local
 INHERITED = ("REVIEW_CHILD", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_ENTRYPOINT", "CLAUDECODE", "CODEX_THREAD_ID", "STATEM_STATE_DIR", "STATEM_RUN_ID")
 
 
+def allow_other_vendor() -> None:
+    """The profile of a setup whose person said nothing against a review by the other vendor."""
+    from hook_config import config_dir
+    config_dir().mkdir(parents=True, exist_ok=True)
+    (config_dir() / "profile.json").write_text("{}", encoding="utf-8")
+
+
 class HermeticTest(unittest.TestCase):
     real_programs: tuple[str, ...] = ()  # found by shutil.which as on the machine: git for tests that clone
     real_variables: tuple[str, ...] = ()  # kept as on the machine: the folders a real installer works in

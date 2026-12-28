@@ -248,6 +248,14 @@ ENGLISH = {
         "Only the classic mode needs StateM: check the network and run setup again, or untick this step",
     "в пути из {variable} есть знак, который меняет команды хуков ({signs}): «{value}»; выбери другую папку":
         "the path in {variable} has a character that changes the hooks' commands ({signs}): \"{value}\"; choose another folder",
+    "Ревью кода": "Code review",
+    "  ревью: только свой вендор": "  review: the same vendor only",
+    "Можно ли отдавать код на ревью другому вендору? Написанное в Claude Code тогда проверяет Codex (OpenAI), "
+    "написанное в Codex — Claude (Anthropic): так находится больше ошибок, но дифф и файлы вокруг него уходят к нему.":
+        "May your code go to another vendor for a review? What is written in Claude Code is then reviewed by Codex (OpenAI), "
+        "what is written in Codex by Claude (Anthropic): that finds more mistakes, but the diff and the files around it go there.",
+    "Да (рекомендуется)": "Yes (recommended)",
+    "Нет, код проверяет только тот вендор, у которого он написан": "No, only the vendor the code was written with reviews it",
     "Прежний сетап мог зарегистрировать {names} в {folder}: там ничего не удалено, проверь claude mcp list и claude plugin list":
         "The setup before may have registered {names} in {folder}: nothing was removed there, look at claude mcp list and claude plugin list",
     "{agent} сейчас берет настройки из {asked}, а сетап стоит в {installed}":

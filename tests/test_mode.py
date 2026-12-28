@@ -796,7 +796,7 @@ class ModeRulesTest(HermeticTest):
                 with self.subTest(language=language, agent=agent):
                     renderer = stack.renderer(profile.template_vars(), {})
                     fast = stack.rules_text(renderer, agent, "fast")
-                    own = (REPOSITORY / "layers/core/rules" / f"{prefix}-fast{suffix}").read_text(encoding="utf-8").strip()
+                    own = renderer.render((REPOSITORY / "layers/core/rules" / f"{prefix}-fast{suffix}").read_text(encoding="utf-8").strip(), "fast")
                     self.assertIn(own, fast)
                     self.assertEqual(fast.replace("\n" + own, ""), stack.rules_text(renderer, agent, "native"))
 

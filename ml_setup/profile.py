@@ -45,6 +45,8 @@ class Profile:
     skipped_steps: list[str] = field(default_factory=list)
     # MCP servers of the catalog the person does not want; one added to the catalog later is connected.
     skipped_mcp: list[str] = field(default_factory=list)
+    # Whether code written in Claude Code may go to Codex for a review, and code written in Codex to Claude.
+    other_vendor_review: bool = True
     # A new install is native; a profile saved without the field was classic (load).
     mode: str = "native"
     codex_mode: str = "native"
@@ -67,6 +69,8 @@ class Profile:
             raise ValueError("work_email must be an address or empty")
         if self.mode not in MODES or self.codex_mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}")
+        if not isinstance(self.other_vendor_review, bool):
+            raise ValueError("other_vendor_review must be true or false")
         if not set(self.skipped_steps) <= set(SKIPPABLE_STEPS):
             raise ValueError(f"skipped_steps must be a subset of {SKIPPABLE_STEPS}")
 
@@ -127,4 +131,5 @@ class Profile:
         # The native rules number their own sections: the same address rule follows their git rule (47).
         native_address = about.replace("# D. О пользователе\n\n42. ", "48. ").rstrip("\n") + "\n" if about else ""
         return {"setup_command": setup_command(), "git_identity_rule": identity, "about_user_section": about, "native_address_rule": native_address,
+                "other_vendor_review": "yes" if self.other_vendor_review else "",
                 "name": self.name, "personal_email": self.personal_email, "work_email": self.work_email}

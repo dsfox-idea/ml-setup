@@ -46,7 +46,7 @@ from review_common import (  # noqa: E402
     BLOCKING, DESCRIPTION_CHARS, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, LimitReached, PatchSet, Publication, PullRequestSource, ShellCommand, forget_git_context,
     ReviewPrompt, ReviewSandbox, SandboxSupport, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
-from hook_config import claude_dir  # noqa: E402
+from hook_config import claude_dir, other_vendor_review, setup_agents  # noqa: E402
 from hook_text import tr  # noqa: E402
 from task_run import ProjectState, TaskRun, only_documentation  # noqa: E402
 
@@ -348,7 +348,10 @@ class ReviewerChoice:
     signed in. Either way the other one reviews when the first is missing, with the same checklist.
 
     A reviewer that fails during the review is an error to retry, never a silent switch to the other one. Only a used-up
-    limit hands the review over, and the person is told (`run`)."""
+    limit hands the review over, and the person is told (`run`).
+
+    Where the person let no other vendor see the code (hook_config.other_vendor_review), only the author's own reviews it;
+    for a person's terminal that is the agent set up, with both of them Claude, or Codex without it."""
 
     @staticmethod
     def codex_wrote() -> bool:
@@ -357,6 +360,8 @@ class ReviewerChoice:
     @classmethod
     def make(cls, workdir: Path):
         claude = shutil.which("claude")
+        if not other_vendor_review():
+            return cls._own(workdir)
         if claude and cls.codex_wrote():
             return ClaudeReviewer(workdir)
         if CodexReviewer.available():
@@ -366,8 +371,36 @@ class ReviewerChoice:
         raise EvidenceError("no reviewer: Codex is not installed or not signed in (codex login), and claude is not on PATH")
 
     @staticmethod
+    def authors() -> list[str]:
+        """Whose code this is taken for: the agent the command runs in; in a person's terminal the agents set up."""
+        if os.environ.get("CLAUDECODE"):
+            return ["claude"]
+        return ["codex"] if ReviewerChoice.codex_wrote() else setup_agents()
+
+    @classmethod
+    def own(cls) -> str | None:
+        """The reviewer of the author's own vendor on this machine."""
+        there = {"claude": lambda: shutil.which("claude"), "codex": CodexReviewer.available}
+        return next((author for author in cls.authors() if there[author]()), None)
+
+    @classmethod
+    def codex_alone(cls) -> bool:
+        """No other vendor may see the code, and Codex is the one that may."""
+        return not other_vendor_review() and "codex" in cls.authors() and cls.own() != "claude"
+
+    @classmethod
+    def _own(cls, workdir: Path):
+        own = cls.own()
+        if own:
+            return ClaudeReviewer(workdir) if own == "claude" else CodexReviewer(workdir, ReviewPrompt.from_checklist())
+        raise EvidenceError(tr("ревью не выполнено: отдавать код другому вендору не разрешено (other_vendor_review в profile.json), а {reviewer} "
+                               "не найден или в него не выполнен вход", reviewer=" / ".join(name.capitalize() for name in cls.authors())))
+
+    @staticmethod
     def instead_of(limited, workdir: Path):
-        """The other vendor's reviewer, or None when this machine has none."""
+        """The other vendor's reviewer, or None when this machine has none or the person allows none."""
+        if not other_vendor_review():
+            return None
         if isinstance(limited, ClaudeReviewer):
             return CodexReviewer(workdir, ReviewPrompt.from_checklist()) if CodexReviewer.available() else None
         return ClaudeReviewer(workdir) if shutil.which("claude") else None
@@ -383,6 +416,9 @@ class ReviewerChoice:
             first, reason = reviewer.label, str(error)
         log(f"review limit: {first}: {reason}")
         other = cls.instead_of(reviewer, workdir)
+        if other is None and not other_vendor_review():
+            raise EvidenceError(tr("ревью не выполнено: у {reviewer} исчерпан лимит ({reason}), а отдавать код другому вендору не "
+                                   "разрешено (other_vendor_review в profile.json). Скажи человеку и повтори после сброса", reviewer=first, reason=reason))
         if other is None:
             raise EvidenceError(tr("ревью не выполнено: у {reviewer} исчерпан лимит ({reason}), другого ревьюера нет. Скажи "
                                    "человеку и повтори после сброса", reviewer=first, reason=reason))
@@ -855,13 +891,13 @@ class EvidenceCommands:
                                        reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
 
         reviewer, (answer, folder, left, known), switched = ReviewerChoice.run(reviewer, workdir, attempt)
-        if (switched or ReviewerChoice.codex_wrote()) and isinstance(reviewer, ClaudeReviewer) and SandboxSupport.claude():
-            # Codex would have run their proofs: unproven here, they block until fixed or disputed.
+        if (switched or ReviewerChoice.codex_wrote() or not other_vendor_review()) and isinstance(reviewer, ClaudeReviewer) and SandboxSupport.claude():
+            # Codex would have run their proofs, had it reviewed: unproven here, they block until fixed or disputed.
             unproven = [item for item in answer["findings"] if item["priority"] in BLOCKING and not item.get("confirmed")]
             for item in unproven:
                 item["proof_unchecked"] = True
             if unproven:
-                reviewer.warnings.append(tr("после перехода P0–P1 блокируют и без запуска: исправь или оспорь с причиной, "
+                reviewer.warnings.append(tr("Claude здесь не запускает доказательства, P0–P1 блокируют и без них: исправь или оспорь с причиной, "
                                             "review_evidence.py dispute <номер> --reason"))
         for item in answer["findings"]:
             item.setdefault("cwd", folder)  # where its proof ran: a later round reruns it only from there
