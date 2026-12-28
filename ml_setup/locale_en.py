@@ -256,6 +256,8 @@ ENGLISH = {
         "what is written in Codex by Claude (Anthropic): that finds more mistakes, but the diff and the files around it go there.",
     "Да (рекомендуется)": "Yes (recommended)",
     "Нет, код проверяет только тот вендор, у которого он написан": "No, only the vendor the code was written with reviews it",
+    "Прежний сетап мог зарегистрировать {names} в {folder}: там ничего не удалено, проверь claude mcp list и claude plugin list":
+        "The setup before may have registered {names} in {folder}: nothing was removed there, look at claude mcp list and claude plugin list",
     "{agent} сейчас берет настройки из {asked}, а сетап стоит в {installed}":
         "{agent} now takes its settings from {asked}, and the setup is in {installed}",
     "запусти с {variable}={value}": "run it with {variable}={value}",

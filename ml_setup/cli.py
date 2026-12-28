@@ -97,7 +97,7 @@ class SetupCommand:
         self.prompter = self._prompter()
         self.ledger = Ledger.load(self.layout.config_dir)
         self.previous = Profile.load(self.layout.config_dir)
-        self.folders = AgentFolders(self.layout, self.ledger, self.previous.agents if self.previous else list(AGENTS))
+        self.folders = AgentFolders(self.layout, self.ledger)
         Language.use(self.previous.language if self.previous else Language.detect())
 
     def _prompter(self) -> Prompter:
@@ -271,16 +271,13 @@ class SetupCommand:
         if not self.options.yes and not self.prompter.confirm(
                 "uninstall", tr("Убрать сетап: правила, хуки, настройки, MCP и плагины, которые ставил визард? Твои файлы и правки останутся."), False):
             return 1
-        elsewhere = self.folders.registered_elsewhere()
-        if not elsewhere:
-            self.folders.use_installed()  # before the first command of an agent: it writes to its folder
+        elsewhere = self.folders.left_elsewhere()
+        self.folders.use_installed()  # before the first command of an agent: it writes to its folder
         environment = Environment.detect(self.layout, self.runner)
         installer = Installer(environment, self.runner, self.prompter, self.ledger)
         try:
-            if elsewhere:
-                installer.remove_registrations()
-                self.folders.use_installed()
             installer.uninstall()
+            installer.warnings += elsewhere
         finally:
             installer.journal.save()
         if self.runner.dry_run:

@@ -6,7 +6,6 @@ works with the folder the setup is in."""
 
 from __future__ import annotations
 
-import json
 import os
 from pathlib import Path
 
@@ -20,17 +19,23 @@ DEFAULTS = {"claude": ".claude", "codex": ".codex"}
 UNQUOTABLE = set("$`\"*{}\r\n")  # a shell, a permission rule or a text with {fields} reads more than a path in them
 
 
+def holds(ledger: Ledger, agent: str) -> bool:
+    """Whether anything of the setup is still in the agent's folder. The files all agents share are in Claude Code's."""
+    if agent == "claude":
+        return bool(ledger.files or ledger.pending or ledger.claude_hooks or ledger.mcp.get("claude") or ledger.plugins or ledger.marketplaces)
+    return bool(ledger.codex_hooks or ledger.mcp.get("codex") or any(Path(name).name == "AGENTS.md" for name in ledger.blocks))
+
+
 class AgentFolders:
-    def __init__(self, layout: OsLayout, ledger: Ledger, agents: list[str]):
-        """`agents`: whose files the setup keeps besides the ones all share, which stand in Claude Code's folder."""
+    def __init__(self, layout: OsLayout, ledger: Ledger):
         self.layout, self.ledger = layout, ledger
         self.asked = {agent: os.environ.get(variable) or "" for agent, variable in VARIABLES.items()}
-        self.recorded = bool(ledger.agent_folders)
-        there = ledger.files or ledger.pending or ledger.mcp or ledger.plugins or ledger.marketplaces
-        known = (ledger.agent_folders or self._older()) if there else {}
+        known = {agent: value for agent, value in (ledger.agent_folders or self._older()).items() if holds(ledger, agent)}
+        if os.environ.get("CODEX_THREAD_ID") and not self.asked["claude"]:
+            self.asked["claude"] = known.get("claude", "")  # Codex may not hand Claude Code's variable over: it says nothing
         # Spelled as at the install, also when the variable now names the same folder in another way (a link to it):
         # the ledger knows the files by their names.
-        self.installed = {agent: known.get(agent, value) if agent in ("claude", *agents) else value for agent, value in self.asked.items()}
+        self.installed = {agent: known.get(agent, value) for agent, value in self.asked.items()}
         self.moved = {agent: value for agent, value in self.installed.items() if self._places(agent, value) != self._places(agent, self.asked[agent])}
 
     def _older(self) -> dict[str, str]:
@@ -83,19 +88,15 @@ class AgentFolders:
             raise ValueError("; ".join([*self.differences(), self.ways_out()]))
         self.use_installed()
 
-    def registered_elsewhere(self) -> bool:
-        """An older setup wrote its files to ~/.claude whatever the variable said, but `claude`, which it ran for the
-        servers and plugins, followed the variable. True only when all its servers are there and none in the usual place:
-        servers of the same names in another folder may be the person's own."""
-        names = set(self.ledger.mcp.get("claude", [])) - set(self.ledger.mcp_adopted.get("claude", []))
-        if self.recorded or "claude" not in self.moved or not names:
-            return False
-        try:
-            usual, asked = (set(json.loads(path.read_text(encoding="utf-8")).get("mcpServers", {})) if path.exists() else set()
-                            for path in (self._record_file(""), self._record_file(self.asked["claude"])))
-        except (OSError, ValueError, AttributeError, TypeError):
-            return False
-        return names <= asked and not names & usual
+    def left_elsewhere(self) -> list[str]:
+        """For uninstall: an older setup wrote its files to ~/.claude whatever the variable said, but `claude`, which it
+        ran for the servers and plugins, followed the variable. Which folder that was nobody wrote down, and servers of
+        these names may be the person's own: they are told, and nothing is removed there."""
+        names = [*sorted(self.ledger.mcp.get("claude", [])), *sorted(self.ledger.plugins)]
+        if self.ledger.agent_folders or "claude" not in self.moved or not names:
+            return []
+        return [tr("Прежний сетап мог зарегистрировать {names} в {folder}: там ничего не удалено, проверь claude mcp list и claude plugin list",
+                   names=", ".join(names), folder=self._folder("claude", self.asked["claude"]))]
 
     def use_installed(self) -> None:
         """The setup's own folders from here on, also for the commands of the agents that are started."""

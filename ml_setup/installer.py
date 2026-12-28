@@ -11,6 +11,7 @@ import re
 import shlex
 from pathlib import Path
 
+from .agent_folders import holds
 from .i18n import tr
 from .detect import Environment
 from .files import Backups, FileWriter, ManagedBlock, ReplaceQuestion
@@ -952,7 +953,15 @@ class Installer:
     def _uninstall(self) -> None:
         self.ledger.package = ""
         self.journal.save()  # before anything is removed: `mode` must not switch what a killed run left
-        self.remove_registrations()
+        for agent in ("claude", "codex"):
+            if self.ledger.mcp.get(agent) and self.environment.has(agent):
+                servers = McpInstaller(agent, self.environment, self.runner, self.ledger, self.prompter)
+                servers.remove_all()
+                self.warnings += servers.warnings
+        if (self.ledger.plugins or self.ledger.marketplaces) and self.environment.has("claude"):
+            plugins = PluginInstaller(self.environment, self.runner, self.ledger)
+            plugins.remove_all()
+            self.warnings += plugins.warnings
         self._remove_claude_settings()
         if self.ledger.codex_hooks:
             document = JsonDocument(self.layout.codex_dir / "hooks.json")
@@ -976,20 +985,8 @@ class Installer:
             self.changes.append(Change(ChangeKind.REMOVED, tr("удалено созданное сетапом: {path}", path=path)))
             self.journal.remove(path)
         self.ledger.created_paths = []
-        if not (self.ledger.mcp or self.ledger.plugins or self.ledger.marketplaces):  # else the next run removes them there
-            self.ledger.agent_folders = {}
-
-    def remove_registrations(self) -> None:
-        """What the agents' own commands put in place: MCP servers and plugins."""
-        for agent in ("claude", "codex"):
-            if self.ledger.mcp.get(agent) and self.environment.has(agent):
-                servers = McpInstaller(agent, self.environment, self.runner, self.ledger, self.prompter)
-                servers.remove_all()
-                self.warnings += servers.warnings
-        if (self.ledger.plugins or self.ledger.marketplaces) and self.environment.has("claude"):
-            plugins = PluginInstaller(self.environment, self.runner, self.ledger)
-            plugins.remove_all()
-            self.warnings += plugins.warnings
+        # What could not be removed is looked for in the same folder by the next run.
+        self.ledger.agent_folders = {agent: folder for agent, folder in self.ledger.agent_folders.items() if holds(self.ledger, agent)}
 
     # ---- status --------------------------------------------------------------------------------------------------
 
