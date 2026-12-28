@@ -186,21 +186,6 @@ class TaskRun:
                 found.append(cls(directory))
         return found[0] if len(found) == 1 else None
 
-    @classmethod
-    def active_in(cls, state: Path) -> "TaskRun | None":
-        try:
-            run_id = (state / "active_run").read_text(encoding="utf-8").strip()
-        except OSError:
-            return None
-        directory = state / "runs" / run_id
-        if not run_id or not directory.is_dir():
-            return None
-        try:
-            current = json.loads((directory / "state.json").read_text(encoding="utf-8")).get("current")
-        except (OSError, ValueError, AttributeError):
-            current = None
-        return None if current in cls.FINAL else cls(directory)
-
     def path(self, kind: str) -> Path:
         return self.directory / self.FILES[kind]
 

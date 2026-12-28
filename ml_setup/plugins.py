@@ -62,9 +62,6 @@ class PluginInstaller:
             return {}
         return plugins if isinstance(plugins, dict) else {}
 
-    def _enabled(self) -> set[str]:
-        return {name for name, on in self._plugin_map().items() if on}
-
     def _installed(self) -> set[str]:
         """Installed plugins, enabled or disabled by the person."""
         return set(self._plugin_map())

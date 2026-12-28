@@ -672,8 +672,6 @@ class ModeProfileTest(HermeticTest):
 
 
 class ModeRulesTest(HermeticTest):
-    NUMBER = re.compile(r"^(\d+)\. ", re.M)
-
     def test_rule_12_reads_key_names_through_the_helper_everywhere(self):
         for path in ("layers/core/rules/core.md", "layers/core/rules/core.en.md", "layers/core/rules/codex.md",
                      "layers/core/rules/codex.en.md"):
