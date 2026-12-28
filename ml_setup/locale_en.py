@@ -246,6 +246,8 @@ ENGLISH = {
     # statem
     "StateM нужен только режиму classic: проверь сеть и запусти setup снова или сними этот шаг":
         "Only the classic mode needs StateM: check the network and run setup again, or untick this step",
+    "в NVM_NODEJS_ORG_MIRROR имя и пароль не поддерживаются: убери их из адреса":
+        "a name and password in NVM_NODEJS_ORG_MIRROR are not supported: take them out of the address",
     "режим не переключен: classic работает через StateM, а он не поставлен: {error}":
         "the mode is not switched: classic works through StateM, which could not be installed: {error}",
     "Скилл {name} не скачан, следующий запуск setup повторит: {reason}":

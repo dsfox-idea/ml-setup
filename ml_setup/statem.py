@@ -27,8 +27,13 @@ class StatemInstaller:
 
     @staticmethod
     def wrapper(layout: OsLayout) -> Path:
-        """The command itself, written last: with it there, StateM is installed."""
+        """The command itself, written last."""
         return layout.bin_dir / ("statem.cmd" if layout.is_windows else "statem")
+
+    @classmethod
+    def works(cls, layout: OsLayout, runner: CommandRunner) -> bool:
+        started = runner.probe([str(cls.wrapper(layout)), "--help"])
+        return started is not None and started.returncode == 0
 
     def apply(self, writer: FileWriter) -> None:
         source = self.layout.statem_source

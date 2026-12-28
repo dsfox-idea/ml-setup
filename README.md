@@ -115,7 +115,7 @@ downloads itself follows the settings its tools already have; it has no mirror s
 | github.com (StateM and the Codex skill) | `git config --global url.https://git.example.com/.insteadOf https://github.com/` |
 | claude.ai (Claude Code) | `registry=` in `~/.npmrc`: npm then downloads it |
 | chatgpt.com (Codex) | Linux: the same `~/.npmrc`; macOS: the settings of Homebrew; Windows: install Codex first |
-| nodejs.org | `NVM_NODEJS_ORG_MIRROR`, with the folders of `https://nodejs.org/dist` |
+| nodejs.org | `NVM_NODEJS_ORG_MIRROR`, with the folders of `https://nodejs.org/dist`; no name and password in the address |
 | Homebrew, winget, the packages of a Linux distribution, NodeSource, cli.github.com | the settings of the package manager, or install the program first |
 
 What has no mirror you can leave out. In native and fast nothing needs StateM: a failed download is skipped with a line in the

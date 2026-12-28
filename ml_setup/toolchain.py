@@ -81,9 +81,10 @@ class ClaudeFromNpm:
         name = "claude.exe" if self.layout.is_windows else "claude"
         target = self.layout.bin_dir / name
         with tempfile.TemporaryDirectory() as temporary:
-            # In the empty folder: an .npmrc of the project the setup was started in is not the person's.
-            self.runner.run([shutil.which("npm") or "npm", "pack", "--loglevel=error", self.PACKAGE.format(platform=self.platform())],
-                            cwd=Path(temporary))
+            # Without --prefix npm takes the .npmrc, and so the registry, of the nearest folder above that has a
+            # package.json: in /tmp anybody on the machine can put one there.
+            self.runner.run([shutil.which("npm") or "npm", "pack", "--loglevel=error", "--prefix", temporary,
+                             self.PACKAGE.format(platform=self.platform())], cwd=Path(temporary))
             with tarfile.open(next(Path(temporary).glob("*.tgz"), Path(temporary) / "claude.tgz")) as archive:
                 member = archive.extractfile(f"package/{name}")
                 if member is None:
@@ -107,7 +108,13 @@ class NodeFromOfficial:
     def __init__(self, layout, opener=urllib.request.urlopen):
         self.layout, self.opener = layout, opener
         self.folder = layout.data_dir / "node"
-        self.release = (os.environ.get("NVM_NODEJS_ORG_MIRROR") or "https://nodejs.org/dist").rstrip("/") + "/latest-v22.x"
+
+    @property
+    def release(self) -> str:
+        mirror = os.environ.get("NVM_NODEJS_ORG_MIRROR") or "https://nodejs.org/dist"
+        if "@" in mirror:  # urllib cannot use a password there, and its error would show it
+            raise ToolchainError(tr("в NVM_NODEJS_ORG_MIRROR имя и пароль не поддерживаются: убери их из адреса"))
+        return mirror.rstrip("/") + "/latest-v22.x"
 
     def install(self, journal) -> None:
         machine = ClaudeFromNpm.MACHINES.get(platform.machine().lower())

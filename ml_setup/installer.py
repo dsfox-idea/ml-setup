@@ -371,15 +371,17 @@ class Installer:
         finally:
             self.changes += statem.changes
 
-    def prepare_classic(self) -> None:
-        """What a switch to classic cannot do without, before anything of the old mode changes."""
-        if self.has_statem:
+    def prepare_classic(self, profile: Profile) -> None:
+        """What a switch to classic cannot do without, before anything of the old mode changes: a StateM that starts, and
+        that a new terminal finds."""
+        if StatemInstaller.works(self.layout, self.runner):
             return
         self.prompter.show(tr("Ставлю {tool}…", tool="StateM"))
         try:
             self._install_statem()
         except (CommandError, OSError) as error:
             raise ToolchainError(tr("режим не переключен: classic работает через StateM, а он не поставлен: {error}", error=describe(error))) from error
+        self._step_shell_path(profile)
 
     def _github_names(self) -> set[str]:
         return {entry["name"] for entry in McpCatalog().entries if entry["choice"] == "github"}

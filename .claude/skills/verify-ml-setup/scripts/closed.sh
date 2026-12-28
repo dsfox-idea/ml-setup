@@ -8,7 +8,7 @@
 #   and pypi.org are closed. Set up as README, "Closed networks", says: everything is installed, both agents and StateM too.
 # none: a machine with the programs and no network at all: native is installed without what it cannot download, a switch to
 #   classic is refused and changes nothing, and with those parts unticked nothing is missing.
-# Needs Docker (DOCKER_CONTEXT picks one). The scenarios run side by side. Evidence goes to /tmp/verify-ml-setup/<time>-closed/
+# Needs Docker (DOCKER_CONTEXT picks one) and timeout (coreutils). The scenarios run side by side. Evidence goes to /tmp/verify-ml-setup/<time>-closed/
 # and stays. The containers, the network and the images this run downloaded are removed at the end.
 set -u
 REPO=$(cd "$(dirname "$0")/../../../.." && pwd)
@@ -17,7 +17,9 @@ RUN=mlclosed$$
 GATE=mitmproxy/mitmproxy:12.1.1
 [ $# -gt 0 ] || set -- mirrors none
 for scenario in "$@"; do case $scenario in mirrors|none) ;; *) echo "unknown scenario $scenario: mirrors or none" >&2; exit 2 ;; esac; done
-docker info >/dev/null 2>&1 || { echo "Docker does not answer" >&2; exit 2; }
+command -v timeout >/dev/null || { echo "timeout is missing (macOS: brew install coreutils)" >&2; exit 2; }
+docker() { timeout --foreground 1500 docker "$@"; }  # less than the containers live
+timeout 30 docker info >/dev/null 2>&1 || { echo "Docker does not answer" >&2; exit 2; }
 mkdir -p "$EVIDENCE"
 STAND=$(mktemp -d /tmp/ml-setup-stand.XXXXXX)
 downloaded=()
@@ -121,6 +123,8 @@ git clone --quiet "$ML_SETUP_URL" ml-setup
 sh ml-setup/setup.sh install --yes --answers /stand/answers-mirrors.json > no-uv.log 2>&1
 expect "without uv setup.sh exits with" $? 1
 says no-uv.log "Could not install uv from https://astral.sh"
+# Another user of the machine names a registry of theirs in the folder npm downloads below.
+echo '{}' > /tmp/package.json; echo 'registry=https://foreign.example/' > /tmp/.npmrc
 PIP_INDEX_URL=$UV_DEFAULT_INDEX PIP_CERT=$bundle pipx install uv >> prepare.log 2>&1
 expect "uv from the mirror of PyPI exits with" $? 0
 export PATH="$HOME/.local/bin:$PATH"

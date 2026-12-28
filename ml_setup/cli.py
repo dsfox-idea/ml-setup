@@ -296,7 +296,7 @@ class SetupCommand:
         else:
             profile.mode = target
         if target == "classic":
-            installer.prepare_classic()
+            installer.prepare_classic(profile)
         if not self.runner.dry_run:
             self.ledger.pending_modes[agent] = target
             installer.journal.save()

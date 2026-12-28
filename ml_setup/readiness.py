@@ -170,11 +170,10 @@ class ReadinessCheck:
             else:
                 said.append(f"{tool} {version[0]}" if version else tool)
         if not self.profile.skips_statem:
-            result = self.runner.probe([str(StatemInstaller.wrapper(self.layout)), "--help"])
-            if result is None or result.returncode != 0:
-                area.problems.append(Problem(tr("{tool} не запускается", tool="statem"), tr(SETUP)))
-            else:
+            if StatemInstaller.works(self.layout, self.runner):
                 said.append("statem")
+            else:
+                area.problems.append(Problem(tr("{tool} не запускается", tool="statem"), tr(SETUP)))
         area.detail = ", ".join(said)
 
     def _terminal(self, area: Area) -> None:

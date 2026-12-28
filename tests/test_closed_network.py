@@ -232,6 +232,23 @@ class SwitchToClassicTest(ClosedBase):
         self.assertTrue((self.home / ".local/bin/statem").is_file())
         self.assertEqual(Profile.load(self.layout.config_dir).mode, "classic")
 
+    def test_a_statem_that_does_not_start_is_no_statem(self):
+        wrapper = self.home / ".local/bin/statem"
+        wrapper.parent.mkdir(parents=True, exist_ok=True)
+        wrapper.write_text("#!/bin/sh\nexec /gone/python\n", encoding="utf-8")
+        probe = self.runner.probe
+        with mock.patch.object(self.runner, "probe", lambda argv, **options: None if argv[0] == str(wrapper) else probe(argv, **options)):
+            code, said = self.mode("classic")
+        self.assertNotEqual(code, 0)
+        self.assertIn("режим не переключен", said)
+        self.assertEqual(Profile.load(self.layout.config_dir).mode, "native")
+
+    def test_a_new_terminal_finds_the_statem_the_switch_installed(self):
+        self.runner.closed = False
+        (self.home / ".profile").unlink()  # as where all the other programs are in the system's folders
+        self.assertEqual(self.mode("classic")[0], 0)
+        self.assertIn(".local/bin", self.read(".profile"))
+
     def test_a_switch_between_the_other_modes_needs_no_network(self):
         self.assertEqual(self.mode("fast")[0], 0)
 
@@ -277,6 +294,12 @@ class ClaudeFromNpmTest(HermeticTest):
         self.assertEqual(command[1], "pack")
         self.assertRegex(command[-1], r"^@anthropic-ai/claude-code-linux-[\w-]+@stable$")
         self.assertNotIn("registry", " ".join(command), "npm takes it from .npmrc")
+
+    def test_an_npmrc_above_the_download_folder_does_not_name_the_registry(self):
+        runner = self.install({"package/claude": b"claude binary"})
+        command = runner.commands[-1]
+        self.assertIn("--prefix", command, "without it npm looks for a project in the folders above")
+        self.assertEqual(command[command.index("--prefix") + 1], str(runner.folders[0]))
         self.assertNotEqual(runner.folders[0].resolve(), Path.cwd(), "an .npmrc of the current folder is not the person's")
 
     def test_when_npm_fails_or_gives_another_package_the_error_names_both_ways(self):
@@ -304,6 +327,17 @@ class NodeMirrorTest(HermeticTest):
                 with self.assertRaises(OSError):
                     NodeFromOfficial(OsLayout(self.test_home, "linux"), opener).install(None)
             self.assertEqual(asked, [address])
+
+    def test_a_password_in_the_mirror_address_is_refused_and_not_shown(self):
+        environment = Environment(OsLayout(self.test_home, "linux"), tools={})
+        with mock.patch.dict(os.environ, {"NVM_NODEJS_ORG_MIRROR": "https://ann:secret@mirror.example/node"}):
+            for dry_run in (True, False):
+                toolchain = Toolchain(environment, CommandRunner(dry_run=dry_run), AnswersPrompter({}))
+                toolchain.packages = mock.Mock(manager="", allowed=False)
+                with self.subTest(dry_run=dry_run), self.assertRaises(ToolchainError) as caught:
+                    toolchain._linux_node(upgrade=False)
+                self.assertIn("NVM_NODEJS_ORG_MIRROR", str(caught.exception))
+                self.assertNotIn("secret", str(caught.exception) + str(toolchain.runner.planned))
 
 
 @unittest.skipIf(sys.platform == "win32", "PowerShell does not take the proxy of the environment: it would download uv")
