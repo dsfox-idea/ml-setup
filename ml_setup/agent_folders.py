@@ -92,7 +92,7 @@ class AgentFolders:
         """For uninstall: an older setup wrote its files to ~/.claude whatever the variable said, but `claude`, which it
         ran for the servers and plugins, followed the variable. Which folder that was nobody wrote down, and servers of
         these names may be the person's own: they are told, and nothing is removed there."""
-        names = [*self.ledger.mcp.get("claude", []), *self.ledger.plugins]
+        names = [*sorted(self.ledger.mcp.get("claude", [])), *sorted(self.ledger.plugins)]
         if self.ledger.agent_folders or "claude" not in self.moved or not names:
             return []
         return [tr("Прежний сетап мог зарегистрировать {names} в {folder}: там ничего не удалено, проверь claude mcp list и claude plugin list",

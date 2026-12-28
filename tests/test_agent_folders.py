@@ -202,7 +202,7 @@ class MovedFolderTest(FoldersBase):
         (self.other / ".claude.json").write_text(json.dumps({"mcpServers": mine}), encoding="utf-8")
         code, said = self.setup_run("uninstall", CLAUDE_CONFIG_DIR=str(self.other))
         self.assertEqual(code, 0)
-        self.assertIn(f"Прежний сетап мог зарегистрировать {', '.join(mine)}", said)
+        self.assertIn(f"Прежний сетап мог зарегистрировать {', '.join(sorted(mine))}", said)
         self.assertEqual(self.servers(self.other), mine)
         self.assertEqual(self.servers(self.home), {})
 
