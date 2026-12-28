@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from hook_config import HookConfig
+from hook_config import HookConfig, claude_dir
 from hook_text_en import ENGLISH
 
 # Every hook and review_evidence imports this module. On Windows a pipe is written in the ANSI code page unless Python
@@ -28,6 +28,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 SOURCE = "ru"  # the language of the texts in the code
 HOOK_COMMAND = re.compile(r"python3? ~/\.claude/hooks/(\w+\.py)")
+CLAUDE_PATH = re.compile(r"~/\.claude(/[\w./-]*\w)")
 BARE_PATH = re.compile(r"[\w./:~-]+")
 
 
@@ -64,7 +65,16 @@ def python3_runs() -> bool:
 
 def runnable(text: str) -> str:
     """The message names the Python that runs this hook where `python3` is missing, and on Windows (often only the
-    Microsoft Store's stub there) with full paths, as the setup does in the rules (ml_setup.oslayout.OsLayout.runnable)."""
+    Microsoft Store's stub there) with full paths, and the folder of Claude Code where CLAUDE_CONFIG_DIR has it, as the
+    setup does in the rules (ml_setup.oslayout.OsLayout.runnable)."""
+    text = _started(text)
+    folder = claude_dir() if CLAUDE_PATH.search(text) else None
+    if folder in (None, Path.home() / ".claude"):
+        return text
+    return CLAUDE_PATH.sub(lambda match: shlex.quote(folder.as_posix() + match.group(1)), text)
+
+
+def _started(text: str) -> str:
     if not HOOK_COMMAND.search(text):
         return text
     if os.name != "nt":
@@ -74,7 +84,7 @@ def runnable(text: str) -> str:
         return HOOK_COMMAND.sub(lambda match: f"{python} ~/.claude/hooks/{match.group(1)}", text)
 
     def spelled(match: re.Match) -> str:
-        python, script = Path(sys.executable).as_posix(), (Path.home() / ".claude" / "hooks" / match.group(1)).as_posix()
+        python, script = Path(sys.executable).as_posix(), (claude_dir() / "hooks" / match.group(1)).as_posix()
         if BARE_PATH.fullmatch(python + script):
             return f"{python} {script}"
         return f'uv run --no-project --python "{python}" python "{script}"'  # PowerShell runs no quoted first word

@@ -213,6 +213,7 @@ class ReadinessCheck:
         registered = [((hook.agent, hook.script), layer.name == "core") for layer, hook in self.stack.hooks(self.profile.agents)]
         core = {key for key, own in registered if own} - {key for key, own in registered if not own}
         with tempfile.TemporaryDirectory() as temporary:
+            self._hook_settings(Path(temporary))
             for agent, path, recorded in (("claude", self.layout.claude_dir / "settings.json", self.ledger.claude_hooks),
                                           ("codex", self.layout.codex_dir / "hooks.json", self.ledger.codex_hooks)):
                 if not self.profile.uses(agent):
@@ -238,11 +239,22 @@ class ReadinessCheck:
                                             reason=reason), tr(SETUP)))
         area.detail = tr("на месте {count}, запущено {tried}", count=count, tried=len(trials))
 
+    def _hook_settings(self, home: Path) -> None:
+        """The person's settings of the hooks for the empty home, without the folder their records go to."""
+        try:
+            settings = json.loads((self.layout.config_dir / "hooks.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        settings.pop("claude_config_dir", None)
+        copy = home / ".config" / "ml-setup"
+        copy.mkdir(parents=True)
+        (copy / "hooks.json").write_text(json.dumps(settings, ensure_ascii=False), encoding="utf-8")
+
     def _try_hook(self, script: Path, entry: HookEntry, home: Path) -> str:
         """The hook gets the person's configuration and an empty home, so its records stay out of the real one; -B: no bytecode either."""
         event = {"session_id": "ml-setup-check", "cwd": str(home), "transcript_path": str(home / "session.jsonl"),
                  "hook_event_name": entry.event, **EVENTS.get(entry.event, {})}
-        config = self.layout.config_dir.parent
+        config = home / ".config"
         variables = {**{name: os.environ[name] for name in KEPT_VARIABLES if name in os.environ}, "HOME": str(home), "USERPROFILE": str(home),
                      "LOCALAPPDATA": str(home), "APPDATA" if self.layout.is_windows else "XDG_CONFIG_HOME": str(config)}
         trial = self.runner.trial([str(self.installer.hook_python), "-B", "-X", "utf8", "-I", "-S", str(script)], json.dumps(event),

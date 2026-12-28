@@ -21,13 +21,13 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hook_config import HookConfig  # noqa: E402
+from hook_config import HookConfig, claude_dir  # noqa: E402
 from hook_text import tr  # noqa: E402
 from review_common import SHELL_TOOLS, ShellCommand, after_global_options, posix_spelling, program_name, windows_drive_path  # noqa: E402
 
 HOME = Path.home()
-PHASES = HOME / ".claude" / "phases"
-LEDGERS = HOME / ".claude" / "state" / "phase-context"
+PHASES = claude_dir() / "phases"
+LEDGERS = claude_dir() / "state" / "phase-context"
 LEDGER_TTL_SECONDS = 14 * 24 * 3600
 STATEM_HINT = (
     "План утвержден. Если задача многошаговая, веди ее через StateM: `statem start ~/.claude/statem/dev-task.yaml "

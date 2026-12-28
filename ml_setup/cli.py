@@ -27,6 +27,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from .agent_folders import AgentFolders
 from .detect import Environment
 from .i18n import Language, tr
 from .installer import AGENT_TITLES, STEP_TITLES, Installer, package_digest
@@ -35,7 +36,7 @@ from .layers import Layer, LayerError, LayerStack
 from .ledger import Ledger
 from .oslayout import OsLayout
 from .profile import AGENTS, LANGUAGES, MODES, Profile
-from .readiness import CHECK_TITLE, Readiness, ReadinessCheck
+from .readiness import CHECK_TITLE, Problem, Readiness, ReadinessCheck
 from .report import EXIT_DECLINED, EXIT_DONE, EXIT_INTERRUPTED, EXIT_PARTIAL, EXIT_STOPPED, Report
 from .prompter import AnswersPrompter, ConsolePrompter, Prompter
 from .runner import CommandError, CommandRunner
@@ -96,6 +97,7 @@ class SetupCommand:
         self.prompter = self._prompter()
         self.ledger = Ledger.load(self.layout.config_dir)
         self.previous = Profile.load(self.layout.config_dir)
+        self.folders = AgentFolders(self.layout, self.ledger, self.previous.agents if self.previous else list(AGENTS))
         Language.use(self.previous.language if self.previous else Language.detect())
 
     def _prompter(self) -> Prompter:
@@ -109,6 +111,7 @@ class SetupCommand:
                           profile.language)
 
     def install(self) -> int:
+        self.folders.require_same()
         started = package_digest()  # the wizard waits for the person: an update meanwhile is not what runs here
         environment = Environment.detect(self.layout, self.runner)
         # The first install that gets through, also when it continues a stopped one: /doctor follows it. An
@@ -140,6 +143,7 @@ class SetupCommand:
             # on record before the new answers are: `mode` would apply them to the files of the install before.
             self.ledger.last_run = {"status": "running", "step": ""}
             self.ledger.package = ""
+            self.folders.record()
             self.ledger.save(self.layout.config_dir)
             # The answers are kept before anything changes: a run that stops halfway is continued, not asked again.
             profile.save(self.layout.config_dir)
@@ -196,11 +200,14 @@ class SetupCommand:
         if self.previous is None:
             self.prompter.show(tr("Сетап на этой машине еще не ставился."))
             return 1
+        self.folders.use_installed()
         installer = Installer(Environment.detect(self.layout, self.runner), self.runner, self.prompter, self.ledger)
         check = ReadinessCheck(installer, self.previous, self.stack(self.previous))
         self.prompter.show(f"→ {tr(CHECK_TITLE)}…")
         readiness = check.run()
-        readiness.areas.insert(0, check.recorded())
+        recorded = check.recorded()
+        recorded.problems += [Problem(difference, self.folders.ways_out()) for difference in self.folders.differences()]
+        readiness.areas.insert(0, recorded)
         self.prompter.show(readiness.text())
         return 1 if readiness.problems else 0
 
@@ -242,6 +249,9 @@ class SetupCommand:
         if self.previous is None:
             self.prompter.show(tr("Сетап на этой машине еще не ставился."))
             return 1
+        for difference in self.folders.differences():
+            self.prompter.show(f"! {difference}")
+        self.folders.use_installed()
         environment = Environment.detect(self.layout, self.runner)
         if self.ledger.pending_modes:
             for agent, target in self.ledger.pending_modes.items():
@@ -264,6 +274,11 @@ class SetupCommand:
         environment = Environment.detect(self.layout, self.runner)
         installer = Installer(environment, self.runner, self.prompter, self.ledger)
         try:
+            if self.folders.moved and not self.folders.recorded:
+                # An older setup wrote its files to ~/.claude whatever the variable said, but `claude` itself, which it
+                # ran for the servers and plugins, followed the variable.
+                installer.remove_registrations()
+            self.folders.use_installed()
             installer.uninstall()
         finally:
             installer.journal.save()
@@ -282,6 +297,7 @@ class SetupCommand:
         if not self.previous.uses(agent):
             self.prompter.show(tr("Агент {agent} не выбран при установке.", agent=AGENT_TITLES[agent]))
             return 1
+        self.folders.require_same()
         profile, target = self.previous, self.options.target
         installer = Installer(Environment.detect(self.layout, self.runner), self.runner, AnswersPrompter({}), self.ledger)
         stack = self.stack(profile)

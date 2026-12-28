@@ -58,6 +58,15 @@ class FakeRunner(CommandRunner):
     def which(name: str) -> str | None:
         return None
 
+    # As Claude Code does: CLAUDE_CONFIG_DIR holds .claude.json too.
+    @property
+    def claude_dir(self) -> Path:
+        return Path(os.environ.get("CLAUDE_CONFIG_DIR") or self.home / ".claude")
+
+    @property
+    def claude_json(self) -> Path:
+        return Path(os.environ.get("CLAUDE_CONFIG_DIR") or self.home) / ".claude.json"
+
     @property
     def codex_config(self) -> Path:
         return self.home / ".codex" / "config.toml"
@@ -80,7 +89,7 @@ class FakeRunner(CommandRunner):
         if argv[1:] in (["--version"], ["-c", ""]) or (argv[1:] == ["--help"] and Path(argv[0]).name == "statem" and Path(argv[0]).is_file()):
             return mock.Mock(returncode=0, stdout="1.0.0\n", stderr="")
         if argv[1:4] == ["plugin", "list", "--json"]:
-            path = self.home / ".claude" / "settings.json"
+            path = self.claude_dir / "settings.json"
             enabled = json.loads(path.read_text(encoding="utf-8")).get("enabledPlugins", {}) if path.is_file() else {}
             return mock.Mock(returncode=0, stdout=json.dumps([{"id": name, "enabled": on} for name, on in enabled.items()]), stderr="")
         if argv[1:4] == ["plugin", "marketplace", "list"]:
@@ -130,7 +139,7 @@ class FakeRunner(CommandRunner):
         name, _, marketplace = plugin.partition("@")
         source = REPOSITORY / "plugins" / name / ".claude-plugin" / "plugin.json"
         version = json.loads(source.read_text(encoding="utf-8"))["version"] if marketplace == "ml-setup" and source.is_file() else "1.0.0"
-        path = self.home / ".claude" / "plugins" / "installed_plugins.json"
+        path = self.claude_dir / "plugins" / "installed_plugins.json"
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):  # missing or broken: written afresh, as Claude Code does
@@ -145,7 +154,7 @@ class FakeRunner(CommandRunner):
         path.write_text(json.dumps(data))
 
     def _plugin(self, plugin: str, enabled: bool) -> None:
-        path = self.home / ".claude" / "settings.json"
+        path = self.claude_dir / "settings.json"
         data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         plugins = data.setdefault("enabledPlugins", {})
         if enabled:
@@ -160,7 +169,7 @@ class FakeRunner(CommandRunner):
         if agent == "codex":
             self.codex_commands[argv[3]] = " ".join(argv[argv.index("--") + 1:])
             return
-        path = self.home / ".claude.json"
+        path = self.claude_json
         data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         if "--transport" in argv:
             name, url = argv[-2], argv[-1]
@@ -179,7 +188,7 @@ class FakeRunner(CommandRunner):
                 text = self.codex_config.read_text(encoding="utf-8")
                 self.codex_config.write_text(re.sub(rf"\n*\[mcp_servers\.{re.escape(name)}\]\n[^\[]*", "\n", text), encoding="utf-8")
             return
-        path = self.home / ".claude.json"
+        path = self.claude_json
         data = json.loads(path.read_text(encoding="utf-8"))
         data["mcpServers"].pop(name, None)
         path.write_text(json.dumps(data))

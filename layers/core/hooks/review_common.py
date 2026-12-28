@@ -2031,7 +2031,9 @@ class HeadlessClaude:
         ] + (["--allowedTools", self.tools] if self.tools else []) + (
             ["--settings", json.dumps(self.settings, separators=(",", ":"))] if self.settings else []) + (
             ["--add-dir", str(self.writable)] if self.writable else [])
-        environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+        config = HookConfig()
+        folder = {"CLAUDE_CONFIG_DIR": config.claude_config_dir()} if config.claude_config_dir() else {}  # the sign-in is there
+        environment = {**folder, **os.environ, **config.review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
         result = run_tree(command, prompt, self.timeout, environment, self.cwd)
         message = self._failure(result.stdout)
         if message:

@@ -20,6 +20,12 @@ def config_dir() -> Path:
     return (Path(base) if base else Path.home() / ".config") / "ml-setup"
 
 
+def claude_dir() -> Path:
+    """Claude Code's folder, where the setup put the rules, the hooks and their records: the CLAUDE_CONFIG_DIR of the
+    install. The variable itself is not asked: a hook or a command that Codex starts may not have it."""
+    return Path(HookConfig().claude_config_dir() or Path.home() / ".claude")
+
+
 class HookConfig:
     """Values a layer contributes to the hooks; empty when no layer wrote any."""
 
@@ -84,6 +90,11 @@ class HookConfig:
     def language(self) -> str:
         """The language the setup was installed in: "en" or "ru" (also for a setup installed before the choice)."""
         return "en" if self.data.get("language") == "en" else "ru"
+
+    def claude_config_dir(self) -> str | None:
+        """CLAUDE_CONFIG_DIR of the person when the setup was installed; None: Claude Code uses ~/.claude."""
+        value = self.data.get("claude_config_dir")
+        return value if isinstance(value, str) and value else None
 
     def browser(self) -> str | None:
         """The bundle id of the browser the `browser` skill drives; None leaves it to the system's default one."""

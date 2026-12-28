@@ -4,7 +4,7 @@ import os
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path.home() / ".claude" / "hooks"))
+sys.path.insert(0, str(Path(__file__).absolute().parent.parent / "hooks"))
 
 from project_state import ProjectState  # noqa: E402
 
