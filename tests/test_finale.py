@@ -57,7 +57,7 @@ class FakeKeys:
         return self.key if self.reads > self.after else None
 
 
-class BrlTest(HermeticTest):
+class BrlBase(HermeticTest):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -68,6 +68,8 @@ class BrlTest(HermeticTest):
         path.write_bytes(data)
         return path
 
+
+class BrlTest(BrlBase):
     def test_the_largest_size_that_fits_is_taken(self):
         path = self.write("a.brl", brl3(brl2(10, 3, 2), brl2(20, 6, 2), brl2(40, 12, 2)))
         self.assertEqual([(v.width, v.height) for v in brl.variants(path)], [(10, 3), (20, 6), (40, 12)])
@@ -89,7 +91,7 @@ class BrlTest(HermeticTest):
                 brl.variants(self.write("c.brl", data))
 
 
-class FinaleTest(BrlTest):
+class FinaleTest(BrlBase):
     def play(self, animation: Path | None, keys: FakeKeys, columns: int = 80, rows: int = 40) -> tuple[bool, str]:
         out = io.StringIO()
         with mock.patch.object(finale.shutil, "get_terminal_size", return_value=(columns, rows)):
@@ -185,7 +187,7 @@ class FinaleTest(BrlTest):
         self.assertEqual(out.getvalue(), "press any key".center(40).rstrip() + "\n")
 
 
-class LayerFinaleTest(BrlTest):
+class LayerFinaleTest(BrlBase):
     def layer(self, name: str, finale_path: str | None) -> Path:
         root = self.folder / name
         (root / "media").mkdir(parents=True)

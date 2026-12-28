@@ -1,4 +1,4 @@
-"""The pre-push checks run a suite only when no passing run of it on the pushed commit is on record."""
+"""The pre-push checks run the suites only when no passing run of them on the pushed commit is on record."""
 
 from __future__ import annotations
 
@@ -20,10 +20,9 @@ from test_support import HermeticTest  # noqa: E402
 
 import review_evidence  # noqa: E402
 
-RUNNER = ["uv", "run", "--no-project", "--python", "3.12", "python", "-m", "unittest", "discover", "-s"]
-SUITES = ("tests", "layers/core/hooks")
+RUNNER = ["uv", "run", "--no-project", "--python", "3.12", "python", "-m", "unittest", "discover"]
 FAKE_UV = """#!/bin/bash
-# uv for the test: the receipt lookup runs with this Python, a suite run is only logged.
+# uv for the test: the receipt lookup runs with this Python, a run of the suites is only logged.
 if [[ "$*" == *tested.py* ]]; then
   shift 5
   exec "{python}" "$@"
@@ -35,7 +34,7 @@ exit "${{FAKE_EXIT:-0}}"
 
 
 class PrePushFixture(HermeticTest):
-    """A copy of the hooks in a temporary repository, with a fake uv that logs the suites it is asked to run."""
+    """A copy of the hooks in a temporary repository, with a fake uv that logs the runs it is asked for."""
 
     real_programs = ("git", "bash")
 
@@ -62,12 +61,10 @@ class PrePushFixture(HermeticTest):
         return subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.org", *argv], cwd=self.repo, check=True,
                               capture_output=True, text=True, timeout=60).stdout
 
-    def record(self, *suites: str, commit: str | None = None, clean: bool = True, exit_code: int = 0) -> None:
-        for suite in suites:
-            review_evidence.ReceiptStore().add_test(commit or self.head, {
-                "kind": "test", "head": commit or self.head, "command": [*RUNNER, suite], "cwd": str(self.repo),
-                "exit_code": exit_code, "clean": clean})
-            time.sleep(0.01)  # receipts are named by the millisecond
+    def record(self, command: list[str] = RUNNER, clean: bool = True, exit_code: int = 0) -> None:
+        review_evidence.ReceiptStore().add_test(self.head, {
+            "kind": "test", "head": self.head, "command": command, "cwd": str(self.repo), "exit_code": exit_code, "clean": clean})
+        time.sleep(0.01)  # receipts are named by the millisecond
 
     DELETION = f"(delete) {'0' * 40} refs/heads/old {'1' * 40}\n"
 
@@ -80,57 +77,52 @@ class PrePushFixture(HermeticTest):
                                url], cwd=self.repo, input=refs, env=environment,
                               capture_output=True, text=True, timeout=120)
 
-    def suite_runs(self) -> list[str]:
+    def runs(self) -> list[str]:
         return self.log.read_text().splitlines() if self.log.exists() else []
 
 
 @unittest.skipIf(os.name == "nt", "the hook is a bash script; a fake uv without .exe is not found on Windows")
 class PublicationChecksTest(PrePushFixture):
 
-    def test_a_suite_with_a_passing_receipt_of_the_pushed_commit_is_not_run_again(self):
-        self.record(*SUITES)
+    def test_suites_with_a_passing_receipt_of_the_pushed_commit_are_not_run_again(self):
+        self.record()
         result = self.push()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.suite_runs(), [])
-        self.assertIn("reused test receipt", result.stderr)
+        self.assertEqual(self.runs(), [])
+        self.assertIn("reused the test receipt", result.stderr)
 
-    def test_a_suite_runs_without_a_matching_receipt(self):
-        self.record("tests")
-        self.record("layers/core/hooks", exit_code=1)
+    def test_without_a_receipt_both_suites_run_in_one_command(self):
         result = self.push()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len(self.suite_runs()), 1, "only the suite without a passing receipt runs")
-        self.assertIn("layers/core/hooks", self.suite_runs()[0])
+        self.assertEqual(self.runs(), [" ".join(RUNNER[1:])])
 
-    def test_a_dirty_copy_or_another_commit_runs_every_suite(self):
-        self.record(*SUITES)
+    def test_a_dirty_copy_or_another_commit_runs_the_suites(self):
+        self.record()
         (self.repo / "stray.txt").write_text("x\n")
         self.assertEqual(self.push().returncode, 0)
-        self.assertEqual(len(self.suite_runs()), 2, "a dirty copy")
+        self.assertEqual(len(self.runs()), 1, "a dirty copy")
         (self.repo / "stray.txt").unlink()
         self.log.unlink()
         self.assertEqual(self.push(pushed="1" * 40).returncode, 0)
-        self.assertEqual(len(self.suite_runs()), 2, "a pushed commit that is not HEAD")
+        self.assertEqual(len(self.runs()), 1, "a pushed commit that is not HEAD")
 
     def test_a_receipt_of_another_command_or_a_dirty_run_does_not_count(self):
-        review_evidence.ReceiptStore().add_test(self.head, {"kind": "test", "head": self.head, "cwd": str(self.repo),
-                                                            "command": ["python3", "-m", "unittest", "discover", "-s", "tests"],
-                                                            "exit_code": 0, "clean": True})
-        time.sleep(0.01)
-        self.record("layers/core/hooks", clean=False)
-        self.push()
-        self.assertEqual(len(self.suite_runs()), 2)
+        for receipt in ({"command": [*RUNNER, "-s", "tests"]}, {"clean": False}):
+            with self.subTest(receipt=receipt):
+                self.log.unlink(missing_ok=True)
+                self.record(**receipt)
+                self.push()
+                self.assertEqual(len(self.runs()), 1)
 
-    def test_a_later_failure_of_the_same_suite_wins_over_an_earlier_pass(self):
-        self.record(*SUITES)
-        self.record("tests", exit_code=1)
+    def test_a_later_failure_wins_over_an_earlier_pass(self):
+        self.record()
+        self.record(exit_code=1)
         self.push()
-        self.assertEqual(len(self.suite_runs()), 1)
-        self.assertIn("discover -s tests", self.suite_runs()[0])
+        self.assertEqual(len(self.runs()), 1)
 
     def test_a_push_that_only_deletes_branches_runs_nothing(self):
         result = self.push(refs=self.DELETION * 2, fail=True)
-        self.assertEqual((result.returncode, self.suite_runs()), (0, []), result.stderr)
+        self.assertEqual((result.returncode, self.runs()), (0, []), result.stderr)
         self.assertEqual(self.push(refs=self.DELETION, url="https://github.com/someone/else.git").returncode, 1)
 
     def test_a_deletion_beside_a_pushed_commit_runs_the_suites(self):
@@ -139,21 +131,21 @@ class PublicationChecksTest(PrePushFixture):
             with self.subTest(refs=refs.split()[0]):
                 self.log.unlink(missing_ok=True)
                 self.assertEqual(self.push(refs=refs).returncode, 0)
-                self.assertEqual(len(self.suite_runs()), 2)
+                self.assertEqual(len(self.runs()), 1)
 
     def test_a_source_with_spaces_is_no_deletion(self):
         """git gives the source as it was typed: `HEAD^{/Fix 0 bugs}`."""
         sent = f"HEAD^{{/Fix 0 bugs}} {self.head} refs/heads/feature {'0' * 40}\n"
         self.assertEqual(self.push(refs=sent, fail=True).returncode, 1)
-        self.assertEqual(len(self.suite_runs()), 1)
+        self.assertEqual(len(self.runs()), 1)
         tag = f"HEAD^{{/Fix 0 bugs}} {self.head} refs/tags/v9.9.9 {'0' * 40}\n"
         self.assertIn("no passing Windows run", self.push(refs=tag).stderr)
         self.assertEqual(self.push(refs=f"(delete) {'0' * 40}\n").returncode, 1, "a line it cannot read")
 
-    def test_a_failing_suite_refuses_the_push(self):
+    def test_failing_suites_refuse_the_push(self):
         result = self.push(fail=True)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("Refusing push: wizard tests fail.", result.stderr)
+        self.assertIn("Refusing push: the tests fail.", result.stderr)
         self.assertEqual(result.stderr.count("ERROR: test_one (a.B.test_one)"), 1, "the failed tests are named once")
         output = Path(result.stderr.rpartition("The whole output: ")[2].strip())
         self.addCleanup(output.unlink)
@@ -232,7 +224,7 @@ class WindowsFixture(PrePushFixture):
         self.git("add", "-A")
         self.git("commit", "-qm", "change")
         self.head = self.git("rev-parse", "HEAD").strip()
-        self.record("tests", "layers/core/hooks")
+        self.record()
 
     def push_change(self, refs: str | None = None, **environment) -> subprocess.CompletedProcess:
         refs = refs or f"refs/heads/feature {self.head} refs/heads/feature {self.base}\n"

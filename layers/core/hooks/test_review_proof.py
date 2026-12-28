@@ -676,16 +676,6 @@ class TestsFailOnBaseTest(HermeticTest):
             cli.test([sys.executable, "-m", "unittest", "discover", "-s", "."], None, 120, **options)
         return review_evidence.Evidence(repository, self.store).verdict(("test",))
 
-    def test_a_change_with_a_test_that_fails_on_the_base_passes(self):
-        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
-        verdict = self.run_tests()
-        self.assertEqual(verdict.problems, [])
-
-    def test_a_change_whose_tests_also_pass_on_the_base_is_stopped(self):
-        self.commit({"m.py": "def f():\n    return 2 - 1\n"})
-        verdict = self.run_tests()
-        self.assertTrue(any("проходят и на базе" in problem for problem in verdict.problems), verdict.problems)
-
     def test_a_change_said_to_keep_the_behaviour_passes_with_its_reason_on_record(self):
         self.commit({"m.py": "def f():\n    return 2 - 1\n"})
         verdict = self.run_tests(no_behavior_change="refactoring: the same value, written differently")

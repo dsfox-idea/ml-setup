@@ -402,7 +402,7 @@ class GithubReleaseTest(ResilienceBase):
         self.assertIn("контрольные суммы", report.text())
 
 
-class OwnRulesTest(ResilienceBase):
+class OwnRulesBase(ResilienceBase):
     def install_claude(self, runner=None):
         profile = self.profile(["claude"], workplace=False)
         stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")])
@@ -410,6 +410,8 @@ class OwnRulesTest(ResilienceBase):
         installer.install(profile, stack)
         return installer
 
+
+class OwnRulesTest(OwnRulesBase):
     def test_an_older_bak_is_kept_and_the_report_says_how_to_restore(self):
         self.fresh()
         (self.home / ".claude" / "CLAUDE.md.bak").write_text("an older backup", encoding="utf-8")
@@ -430,7 +432,7 @@ class OwnRulesTest(ResilienceBase):
         self.assertTrue(any("CLAUDE.md.bak" in warning for warning in installer.warnings))
 
 
-class OwnRulesMigrationTest(OwnRulesTest):
+class OwnRulesMigrationTest(OwnRulesBase):
     def test_an_older_install_with_the_block_on_top_moves_the_persons_text_to_bak(self):
         self.fresh()
         rules = self.home / ".claude" / "CLAUDE.md"

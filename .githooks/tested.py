@@ -1,10 +1,10 @@
-"""Exit 0 when review_evidence holds a passing run of a suite, exactly as the pre-push hook runs it, on a commit.
+"""Exit 0 when review_evidence holds a passing run of the suites, exactly as the pre-push hook runs them, on a commit.
 
-    python -I .githooks/tested.py <repository root> <commit> <suite folder>
+    python -I .githooks/tested.py <repository root> <commit>
 
-The receipt must be of `uv run --no-project --python 3.12 python -m unittest discover -s <suite>`, run in a clean
+The receipt must be of `uv run --no-project --python 3.12 python -m unittest discover`, run in a clean
 copy of this repository at that commit. Anything else (another command, a dirty copy, a failed run) exits 1, and
-the hook runs the suite itself.
+the hook runs the suites itself.
 """
 
 from __future__ import annotations
@@ -16,22 +16,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core
 
 from review_evidence import ReceiptStore  # noqa: E402
 
-RUNNER = ["uv", "run", "--no-project", "--python", "3.12", "python", "-m", "unittest", "discover", "-s"]
+RUNNER = ["uv", "run", "--no-project", "--python", "3.12", "python", "-m", "unittest", "discover"]
 
 
-def tested(root: Path, commit: str, suite: str) -> bool:
-    """The latest run of the suite in this copy decides: a pass followed by a failure is a failure."""
+def tested(root: Path, commit: str) -> bool:
+    """The latest run in this copy decides: a pass followed by a failure is a failure."""
     latest = None
     for receipt in ReceiptStore().tests(commit):  # oldest first
         try:
             same_copy = Path(receipt.get("cwd", "")).resolve() == root.resolve()
         except OSError:
             continue
-        if same_copy and receipt.get("command") == [*RUNNER, suite]:
+        if same_copy and receipt.get("command") == RUNNER:
             latest = receipt
     return latest is not None and latest.get("exit_code") == 0 and latest.get("clean") is True
 
 
 if __name__ == "__main__":
-    root, commit, suite = sys.argv[1:4]
-    sys.exit(0 if tested(Path(root), commit, suite) else 1)
+    root, commit = sys.argv[1:3]
+    sys.exit(0 if tested(Path(root), commit) else 1)
