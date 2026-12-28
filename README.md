@@ -283,8 +283,8 @@ model run `cd docs/tools && npm ci && node build_layout.mjs` (the build refuses 
 a step leaves its lane or labels overlap; the page test fails while the layout is stale).
 
 ```sh
-uv run --no-project --python 3.12 python -m unittest discover -s tests
-uv run --no-project --python 3.12 python -m unittest discover -s layers/core/hooks
+uv run --no-project --python 3.12 python -m unittest discover                    # both suites, in several processes
+uv run --no-project --python 3.12 python -m unittest discover -k test_name       # the tests of that name
 ```
 
 Changes are verified locally with the `verify-ml-setup` skill (`.claude/skills/verify-ml-setup`): both suites

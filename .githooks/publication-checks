@@ -17,8 +17,8 @@ repository=$(git rev-parse --show-toplevel)
 cd "$repository"
 # The same on every OS: on Windows a pipe is in the ANSI code page otherwise (the wizard runs with it, see setup.ps1).
 export PYTHONUTF8=1
-# A suite already run on the pushed commit, the same way, in this clean copy (review_evidence.py test -- <the command
-# below>) is not run again. Only when every pushed commit is HEAD and the copy is clean.
+# Suites already run on the pushed commit, the same way, in this clean copy (review_evidence.py test -- <the command
+# below>) are not run again. Only when every pushed commit is HEAD and the copy is clean.
 head=$(git rev-parse HEAD)
 reuse=true
 deletes=false
@@ -53,24 +53,18 @@ if [[ "$deletes" == true && "$sends" == false ]]; then
 fi
 [[ -z "$(git status --porcelain)" ]] || reuse=false
 
-suite() {  # suite <folder> <what fails>
-  if [[ "$reuse" == true ]] && uv run --no-project --python 3.12 python -I "$repository/.githooks/tested.py" "$repository" "$head" "$1" >/dev/null 2>&1; then
-    printf '%s\n' "suite $1: reused test receipt of ${head:0:10}" >&2
-    return 0
-  fi
-  local output
+if [[ "$reuse" == true ]] && uv run --no-project --python 3.12 python -I "$repository/.githooks/tested.py" "$repository" "$head" >/dev/null 2>&1; then
+  printf '%s\n' "The suites: reused the test receipt of ${head:0:10}" >&2
+else
   output=$(mktemp "${TMPDIR:-/tmp}/ml-setup-push.XXXXXX")
-  if uv run --no-project --python 3.12 python -m unittest discover -s "$1" >"$output" 2>&1; then
-    rm -f "$output"
-    return 0
+  if ! uv run --no-project --python 3.12 python -m unittest discover >"$output" 2>&1; then
+    printf '%s\n' 'Refusing push: the tests fail.' >&2
+    awk '/^(FAIL|ERROR): / && !seen[$0]++ && ++count <= 20' "$output" >&2
+    printf '%s\n' "The whole output: $output" >&2
+    exit 1
   fi
-  printf '%s\n' "Refusing push: $2 tests fail." >&2
-  awk '/^(FAIL|ERROR): / && !seen[$0]++ && ++count <= 20' "$output" >&2
-  printf '%s\n' "The whole output: $output" >&2
-  exit 1
-}
-suite tests wizard
-suite layers/core/hooks hook
+  rm -f "$output"
+fi
 if command -v gitleaks >/dev/null 2>&1; then
   gitleaks git --no-banner --redact . >/dev/null 2>&1 || { printf '%s\n' 'Refusing push: gitleaks found a secret.' >&2; exit 1; }
 fi

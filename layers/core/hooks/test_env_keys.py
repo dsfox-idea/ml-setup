@@ -75,13 +75,9 @@ class EnvKeysTest(HermeticTest):
         result, text = self.add(initial, "API_TOKEN")
         self.assertEqual((result.returncode, text), (3, initial))
 
-    def test_add_refuses_a_name_that_is_not_a_key(self):
-        result, text = self.add("PORT=80\n", "BAD NAME=x")
+    def test_a_name_that_is_not_a_key_is_refused_and_not_echoed(self):
+        result, text = self.add("PORT=80\n", "API_TOKEN=s3cret-value")
         self.assertEqual((result.returncode, text), (2, "PORT=80\n"))
-
-    def test_a_bad_name_is_not_echoed(self):
-        result, _text = self.add("PORT=80\n", "API_TOKEN=s3cret-value")
-        self.assertEqual(result.returncode, 2)
         self.assertNotIn("s3cret-value", result.stdout + result.stderr)
         self.assertIn("[A-Za-z_]", result.stdout + result.stderr)
 

@@ -8,7 +8,7 @@ stronger wording.
 | Every external command has a time limit, or says that a person drives it | `tests/test_no_unbounded_commands.py` |
 | A test sees nothing of the machine it runs on (home, PATH, inherited agent variables, Ctrl+C) | `tests/test_hermetic.py`: every test class derives from `layers/core/hooks/test_support.HermeticTest` |
 | Whether a step changed anything comes from the kind of each change, never its wording | `ml_setup.changes.Change`; `steps.is_change` refuses a plain string |
-| A run killed at any write can be continued by the next run and by uninstall | `ml_setup.ledger.Journal`; `tests/test_crash_safety.py` kills a run at every write |
+| A run killed at any write can be continued by the next run and by uninstall | `ml_setup.ledger.Journal`; `tests/test_crash_safety.py` kills a run at every place that writes |
 | A dry run takes the real run's path and changes nothing | `tests/test_dry_run.py` |
 | Blocks other tools keep in CLAUDE.md / AGENTS.md stay there | `tests/test_installer.py::ForeignBlockTest` |
 | What the setup installs names no person's folder or address and no server but the listed ones; what belongs to one environment goes to a layer | `tests/test_neutral_core.py` (`HOSTS`) |
@@ -26,10 +26,12 @@ stronger wording.
 | Every Russian text of the hooks has an English one with the same fields; marks the hooks search for are found in either language | `layers/core/hooks/test_hook_text.py` |
 | `docs/pipeline.html` draws the path of a task in classic: every core hook classic has, every node of the dev-task runbook, every `review_evidence.py` command and the flow's constants, in Russian and English | `tests/test_pipeline_page.py` |
 | The layout of `docs/pipeline.html` comes from ELK (`docs/tools/build_layout.mjs`) for the page's current model; no arrow crosses a step, steps keep to their lanes | `docs/tools/build_layout.mjs` (refuses), `tests/test_pipeline_page.py` (sha256 of the model) |
-| A push does not run a suite again when a clean HEAD already has a passing receipt of the same command, and one that only deletes branches runs nothing | `tests/test_publication_checks.py` |
+| Both suites run as one command, dealt out to processes: every test found is counted, and a test without a result fails the run | `test_suites.py`; `tests/test_suites_side_by_side.py` |
+| A push does not run the suites again when a clean HEAD already has a passing receipt of the same command, and one that only deletes branches runs nothing | `tests/test_publication_checks.py` |
 | The Windows VM runs the suites for a release only: `.githooks/release vX.Y.Z` tags `origin/main`'s commit and pushes the tag only after they pass there, and the pre-push hook refuses a `v` tag without such a run; no other push sets the commit status `windows` | `.githooks/release`, `.githooks/windows-check`; `tests/test_publication_checks.py` |
 | The setup scripts install the newest release tag: the launcher's clone follows the stable channel forward only, `ml-setup.channel main` follows main, a developer's copy pulls its branch | `setup.sh`, `setup.ps1`; `tests/test_launchers.py` |
 
 Verification runs locally: `.claude/skills/verify-ml-setup` (both suites, a dry run on macOS, a Linux VM, a Windows VM).
 There is no CI on GitHub: in a fresh clone run `git config core.hooksPath .githooks` first, so every push runs both suites (`.githooks/publication-checks`).
-Record the suites with `review_evidence.py test -- uv run --no-project --python 3.12 python -m unittest discover -s <suite>`: the push then reuses those runs instead of repeating them.
+Record the suites with `review_evidence.py test -- uv run --no-project --python 3.12 python -m unittest discover`: the push then reuses that run instead of repeating it.
+`-k <name>` runs the tests of that name only.

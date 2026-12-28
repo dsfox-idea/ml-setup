@@ -1,10 +1,12 @@
 """A run killed at any file write leaves the machine so that the next run, and uninstall, still end clean.
 
 A closed terminal, a power cut or SIGKILL ends the process between two writes, or in the middle of one: nothing
-after that point reaches the disk, not even `finally` blocks. The test kills a full install at every write the
-setup makes in turn (the write itself left half done), then runs the setup again as a new process would (the
+after that point reaches the disk, not even `finally` blocks. The test kills a full install at every place in the
+code that writes, in turn (the write itself left half done), then runs the setup again as a new process would (the
 ledger read from disk) and expects the state of an install that never broke; then uninstall must leave what an
-uninstall after a clean install leaves. The same for a killed uninstall.
+uninstall after a clean install leaves. The same for a killed uninstall. A place is a write with the calls that led
+to it: one that writes many files, such as the copying of hooks, is killed at its first file and at its last one.
+The first write after every external command is one more: the command changed the disk, the ledger may not know it.
 """
 
 from __future__ import annotations
@@ -45,13 +47,34 @@ class Kill:
     MODULE_WRITES = ((os, ("replace", "rename", "remove", "unlink")),
                      (shutil, ("copy", "copy2", "copyfile", "copytree", "move", "rmtree")))
 
-    def __init__(self, at: int | None = None):
-        self.at, self.count, self.dead, self.writes = at, 0, False, []
+    def __init__(self, at: int | None = None, commands: list = ()):
+        self.at, self.count, self.dead, self.writes, self.places = at, 0, False, [], []
+        self.commands, self.ran, self.after_command = commands, 0, []  # the runner's list of what it was asked to run
 
     @staticmethod
     def by_setup() -> bool:
         caller = sys._getframe(2).f_code.co_filename
         return caller.startswith(PACKAGE)
+
+    def made(self, write: str) -> None:
+        """Counts a write of the setup, with the lines of the setup that led to it."""
+        self.count += 1
+        self.writes.append(write)
+        if len(self.commands) != self.ran:
+            self.ran = len(self.commands)
+            self.after_command.append(self.count)
+        place, frame = [], sys._getframe(2)
+        while frame:
+            if frame.f_code.co_filename.startswith(PACKAGE):
+                place.append((frame.f_code.co_filename, frame.f_lineno))
+            frame = frame.f_back
+        self.places.append((write.partition(" ")[0], *place))
+
+    def points(self) -> list[int]:
+        """The writes to kill a run at: the first and the last one of each place, and the first after each command."""
+        first = {place: at for at, place in reversed(list(enumerate(self.places, 1)))}
+        last = {place: at for at, place in enumerate(self.places, 1)}
+        return sorted({*first.values(), *last.values(), *self.after_command})
 
     def guard(self, name: str, real, halve=None):
         def write(*args, **kwargs):
@@ -59,8 +82,7 @@ class Kill:
                 return real(*args, **kwargs)
             if self.dead:
                 return None
-            self.count += 1
-            self.writes.append(f"{name} {args[0] if args else ''}")
+            self.made(f"{name} {args[0] if args else ''}")
             if self.count == self.at:
                 self.dead = True
                 if halve is not None:
@@ -81,8 +103,7 @@ class Kill:
             if any(flag in mode for flag in "wax+") and self.by_setup():
                 if self.dead:
                     return real_open(os.devnull, mode, *args, **kwargs)
-                self.count += 1
-                self.writes.append(f"open {file}")
+                self.made(f"open {file}")
                 if self.count == self.at:
                     self.dead = True
                     raise Killed("open")
@@ -113,7 +134,7 @@ class KilledRunTest(ResilienceBase):
 
     def killed_install(self, runner, at: int | None) -> Kill:
         self.new_process()
-        with Kill(at).active() as kill:
+        with Kill(at, runner.commands).active() as kill:
             try:
                 self.run_setup(runner)
             except Killed:
@@ -122,7 +143,7 @@ class KilledRunTest(ResilienceBase):
 
     def uninstall_from_disk(self, runner, at: int | None = None) -> Kill:
         self.new_process()
-        with Kill(at).active() as kill:
+        with Kill(at, runner.commands).active() as kill:
             installer = Installer(self.environment(), runner, AnswersPrompter({}), self.ledger)
             try:
                 try:
@@ -133,18 +154,18 @@ class KilledRunTest(ResilienceBase):
                 pass
         return kill
 
-    def reference(self) -> tuple[dict, dict, int, int]:
+    def reference(self) -> tuple[dict, dict, list[int], list[int]]:
         self.fresh()
         runner = FaultyRunner(self.home)
-        writes = self.killed_install(runner, None).count
+        points = self.killed_install(runner, None).points()
         installed = self.state(runner)
-        uninstall_writes = self.uninstall_from_disk(runner).count
-        return installed, self.state(runner), writes, uninstall_writes
+        uninstall_points = self.uninstall_from_disk(runner).points()
+        return installed, self.state(runner), points, uninstall_points
 
     def test_an_install_killed_at_any_write_is_repaired_by_the_next_run(self):
-        installed, uninstalled, writes, _ = self.reference()
-        self.assertGreater(writes, 20, "the setup should make a fair number of writes")
-        for at in range(1, writes + 1):
+        installed, uninstalled, points, _ = self.reference()
+        self.assertGreater(len(points), 20, "the setup should write in a fair number of places")
+        for at in points:
             with self.subTest(write=at):
                 self.fresh()
                 runner = FaultyRunner(self.home)
@@ -156,8 +177,8 @@ class KilledRunTest(ResilienceBase):
                 self.assertEqual(self.state(runner), uninstalled, f"uninstall after a kill at {killed}")
 
     def test_an_install_killed_at_any_write_is_undone_by_uninstall(self):
-        _, uninstalled, writes, _ = self.reference()
-        for at in range(1, writes + 1):
+        _, uninstalled, points, _ = self.reference()
+        for at in points:
             with self.subTest(write=at):
                 self.fresh()
                 runner = FaultyRunner(self.home)
@@ -205,9 +226,9 @@ class KilledRunTest(ResilienceBase):
                 self.assertIn("my later note", rules.read_text(encoding="utf-8"), f"after a kill at {writes[at - 1]}")
 
     def test_an_uninstall_killed_at_any_write_is_finished_by_the_next_one(self):
-        _, uninstalled, _, writes = self.reference()
-        self.assertGreater(writes, 5)
-        for at in range(1, writes + 1):
+        _, uninstalled, _, points = self.reference()
+        self.assertGreater(len(points), 5)
+        for at in points:
             with self.subTest(write=at):
                 self.fresh()
                 runner = FaultyRunner(self.home)

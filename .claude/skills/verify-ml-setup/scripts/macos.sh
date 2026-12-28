@@ -17,8 +17,7 @@ echo "commit $(git -C "$REPO" rev-parse --short HEAD), answers $ANSWERS" > "$EVI
 status=0
 
 if [ "$SCENARIO" = unit ]; then
-  (cd "$REPO" && python3 -m unittest discover -s tests > "$EVIDENCE/unit.log" 2>&1) || status=1
-  (cd "$REPO" && python3 -m unittest discover -s layers/core/hooks > "$EVIDENCE/hooks.log" 2>&1) || status=1
+  (cd "$REPO" && uv run --no-project --python 3.12 python -m unittest discover > "$EVIDENCE/unit.log" 2>&1) || status=1
 fi
 
 if [ "$SCENARIO" = dry-run ]; then

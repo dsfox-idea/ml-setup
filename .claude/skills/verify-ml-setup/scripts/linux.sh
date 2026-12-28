@@ -46,8 +46,7 @@ in_vm() {  # runs a command as the user in its copy, logs to the evidence folder
 echo "commit $(git -C "$REPO" rev-parse --short HEAD), user $USER_NAME, answers $ANSWERS" > "$EVIDENCE/summary.txt"
 status=0
 if [ "$SCENARIO" = unit ] || [ "$SCENARIO" = all ]; then
-  in_vm unit "uv run --no-project --python 3.12 python -m unittest discover -s tests" || status=1
-  in_vm hooks "uv run --no-project --python 3.12 python -m unittest discover -s layers/core/hooks" || status=1
+  in_vm unit "uv run --no-project --python 3.12 python -m unittest discover" || status=1
 fi
 if [ "$SCENARIO" = offline ] || [ "$SCENARIO" = all ]; then
   in_vm offline "CI=true timeout 900 uv run --no-project --python 3.12 python tests/ci_e2e.py offline $ANSWERS" || status=1
@@ -56,7 +55,7 @@ if [ "$SCENARIO" = install ] || [ "$SCENARIO" = all ]; then
   in_vm install "CI=true timeout 2400 uv run --no-project --python 3.12 python tests/ci_e2e.py $ANSWERS" || status=1
 fi
 # Test totals from the test logs; the wizard's verdicts only from the install logs (the tests print simulated failures).
-for log in unit hooks; do [ -f "$EVIDENCE/$log.log" ] && grep -h -a -E "^(Ran|OK|FAILED)" "$EVIDENCE/$log.log" >> "$EVIDENCE/summary.txt"; done
+[ -f "$EVIDENCE/unit.log" ] && grep -h -a -E "^(Ran|OK|FAILED)" "$EVIDENCE/unit.log" >> "$EVIDENCE/summary.txt"
 for log in offline install; do
   [ -f "$EVIDENCE/$log.log" ] && grep -h -a -E "ci_e2e.*ok|ended with|^(✖|⚠|✔) Сетап" "$EVIDENCE/$log.log" >> "$EVIDENCE/summary.txt"
 done

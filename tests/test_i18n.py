@@ -22,7 +22,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
 
-from test_dry_run import DryRunTest  # noqa: E402
+import test_dry_run  # noqa: E402 - the class by its module: imported by name its tests would run here again
 from test_resilience import ResilienceBase  # noqa: E402
 from test_support import HermeticTest  # noqa: E402
 
@@ -117,9 +117,9 @@ class LanguageTest(HermeticTest):
 class EnglishRunTest(ResilienceBase):
     """A person who answers English: the whole run, its files and a later run speak English."""
 
-    ANSWERS = {**DryRunTest.ANSWERS, "language": "en"}
-    run_cli = DryRunTest.run_cli
-    snapshot = DryRunTest.snapshot
+    ANSWERS = {**test_dry_run.DryRunTest.ANSWERS, "language": "en"}
+    run_cli = test_dry_run.DryRunTest.run_cli
+    snapshot = test_dry_run.DryRunTest.snapshot
 
     def agent_texts(self) -> dict[str, str]:
         files = [self.home / ".claude" / "CLAUDE.md", self.home / ".codex" / "AGENTS.md",
