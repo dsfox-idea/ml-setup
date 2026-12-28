@@ -80,6 +80,10 @@ sh ml-setup/setup.sh check > check-classic.log 2>&1
 expect "check in classic leaves" "$(sed -n 's/^⚠ Left: //p' check-classic.log)" "$2"
 started=$(sed -n 's/.* in place, \([0-9]*\) started.*/\1/p' check-classic.log)
 expect "hooks started in classic" "$([ "${started:-0}" -gt 5 ] && echo many || echo "$started")" many
+# A command as the installed rules give it to the agent: a new machine may have no python3.
+rule=$(sed -n 's|.*`\([^`]*/\.claude/hooks/env_keys\.py\) <.*|\1|p' .claude/CLAUDE.md | head -n 1)
+echo 'KEY=1' > sample.env
+expect "a command of the rules (python3: $(command -v python3 || echo none)) says" "$(sh -c "$rule sample.env" 2>&1)" KEY
 sh ml-setup/setup.sh uninstall --yes > uninstall.log 2>&1
 expect "uninstall exits with" $? 0
 expect "profiles after it" "$(profiles)" "$before" " are what they were"

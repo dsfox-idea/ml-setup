@@ -29,6 +29,7 @@ if [[ "$*" == *tested.py* ]]; then
   exec "{python}" "$@"
 fi
 printf '%s\\n' "$*" >> "{log}"
+[[ -z "${{FAKE_EXIT:-}}" ]] || printf 'ERROR: test_one (a.B.test_one)\\na traceback\\nERROR: test_one (a.B.test_one)\\n' >&2
 exit "${{FAKE_EXIT:-0}}"
 """
 
@@ -153,6 +154,10 @@ class PublicationChecksTest(PrePushFixture):
         result = self.push(fail=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn("Refusing push: wizard tests fail.", result.stderr)
+        self.assertEqual(result.stderr.count("ERROR: test_one (a.B.test_one)"), 1, "the failed tests are named once")
+        output = Path(result.stderr.rpartition("The whole output: ")[2].strip())
+        self.addCleanup(output.unlink)
+        self.assertIn("a traceback", output.read_text())
 
 
 

@@ -49,8 +49,14 @@ const HEAD = {
 }
 const PR = {
   type: 'object',
-  properties: { url: { type: 'string' }, error: { type: 'string' } },
-  required: ['url'],
+  properties: {
+    url: { type: 'string', description: 'the PR, or the page where the person opens it; empty when there is none' },
+    host: { type: 'string', description: "the host of origin's address; for ssh the one `ssh -G <host>` names" },
+    manual: { type: 'boolean', description: 'true when the branch is pushed and the person has to open the request' },
+    body: { type: 'string', description: 'with manual: the path of the file with the PR body' },
+    error: { type: 'string' },
+  },
+  required: ['url', 'host'],
 }
 
 phase('Scope')
@@ -121,11 +127,20 @@ const pr = await agent(
   `refs/heads/${head.branch}\`; a failure there does not stop the PR). Write the PR body to a file outside ` +
   `the repository: the text of ${options.description}` +
   (followUps.length ? ` followed by a section "## Follow-ups" with these lines:\n${followUps.join('\n')}\n` : '. ') +
-  `If the branch you pushed already has an open PR into ${base} (\`gh pr list --head ${head.branch} --base ${base} ` +
+  'Find the host of origin (behind an alias of ~/.ssh/config it is the hostname line of `ssh -G <alias>`; ssh.github.com ' +
+  'is github.com). When it is neither github.com nor a server `gh auth status --hostname <host>` is signed in to, use no gh: ' +
+  `open the merge request into ${base} with that hosting's own program if it is installed and signed in (update an open ` +
+  'one), otherwise return manual=true, as url the link of the merge request page the server printed in its answer to the ' +
+  'push (empty when it printed none) and as body the path of the file, and leave the file there. On GitHub: ' +
+  `if the branch you pushed already has an open PR into ${base} (\`gh pr list --head ${head.branch} --base ${base} ` +
   `--state open --json number,url,headRepositoryOwner\`, with the owner of origin's push address as the head owner), ` +
   `replace its body with that file (\`gh pr edit <number> --body-file <file>\`) and return its URL; leave a PR into ` +
   `another branch as it is. Otherwise run \`gh pr create --base ${base} --head ${head.branch} --title ` +
   `${JSON.stringify(options.title)} --body-file <file>\`, with \`--head <owner>:${head.branch}\` when origin is a fork. Do not merge the PR.`,
   { phase: 'Publish', label: 'publish', schema: PR, effort: 'low' })
-return { published: Boolean(pr && pr.url && !pr.error), url: pr ? pr.url : '', error: pr ? pr.error || '' : 'no answer',
+// Only another hosting leaves the request to the person: on GitHub a branch without its PR is not published.
+const byHand = Boolean(pr && pr.manual)
+const sent = Boolean(pr && !pr.error && (byHand ? pr.host.trim() && !/(^|\.)github\.com$/i.test(pr.host.trim()) : pr.url))
+return { published: sent, url: pr ? pr.url : '', error: pr ? pr.error || (sent ? '' : 'no PR was opened') : 'no answer',
+  ...(sent && byHand ? { next: `the branch is pushed; open the merge request by hand, its text is in ${pr.body}` } : {}),
   findings }

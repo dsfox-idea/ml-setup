@@ -11,6 +11,7 @@ stronger wording.
 | A run killed at any write can be continued by the next run and by uninstall | `ml_setup.ledger.Journal`; `tests/test_crash_safety.py` kills a run at every write |
 | A dry run takes the real run's path and changes nothing | `tests/test_dry_run.py` |
 | Blocks other tools keep in CLAUDE.md / AGENTS.md stay there | `tests/test_installer.py::ForeignBlockTest` |
+| What the setup installs names no person's folder or address and no server but the listed ones; what belongs to one environment goes to a layer | `tests/test_neutral_core.py` (`HOSTS`) |
 | A hook finishes inside the timeout it is registered with | `tests/test_hook_budgets.py` |
 | Rule references resolve; rules that once drifted say the same to Claude and Codex | `tests/test_rule_references.py` |
 | The English rules carry the same rules and references as the Russian ones | `tests/test_rule_references.py` |
