@@ -46,12 +46,13 @@ from review_common import (  # noqa: E402
     BLOCKING, DESCRIPTION_CHARS, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, LimitReached, PatchSet, Publication, PullRequestSource, ShellCommand, forget_git_context,
     ReviewPrompt, ReviewSandbox, SandboxSupport, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
+from hook_config import claude_dir  # noqa: E402
 from hook_text import tr  # noqa: E402
 from task_run import ProjectState, TaskRun, only_documentation  # noqa: E402
 
 def gate_dir() -> Path:
     """Read at each use: a test (or a run) with another home keeps its receipts and log there."""
-    return Path.home() / ".claude" / "review-gate"
+    return claude_dir() / "review-gate"
 OUTPUT_TAIL = 4000
 CLEAN_CHECK_TIMEOUT = 600
 

@@ -167,6 +167,11 @@ back; `uninstall` puts it back, with those blocks as the tools keep them by then
 overwritten silently: you choose to replace it (the old one goes to a backup), keep yours, or see the difference
 first. `uninstall` puts back the files, hooks and settings values that were there before the setup.
 
+With `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set, the setup goes to that folder, and its rules and messages name it instead of `~/.claude` or
+`~/.codex` as this README does. One setup stands in one folder of each agent. When the variable later names another one, an install and
+`mode` stop before any change and say how to go on: run with the folder the setup is in, or `uninstall` and install again. `check`,
+`status` and `uninstall` work with the folder the setup is in.
+
 An install at the terminal that gets through ends under its report with a slowly blinking "press any key", under
 an animation when a layer gives one. Any key ends the wizard and starts the agent in your home folder: Claude Code
 (after the first install with `/doctor`: a one-time check-up of the installation and a cleanup of what the machine

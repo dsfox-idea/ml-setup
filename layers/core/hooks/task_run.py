@@ -22,6 +22,7 @@ from pathlib import Path, PurePath
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from hook_config import claude_dir  # noqa: E402
 from project_state import STATE_ROOT, ProjectState, statem_command  # noqa: E402
 
 PROSE = {".md", ".txt", ".rst"}
@@ -154,7 +155,7 @@ class TaskRun:
         """A new dev-task run of the project, for a change without a spec: it has no name of a task to go by.
         RuntimeError with the reason when StateM did not start it."""
         project, run_id = ProjectState(cwd), time.strftime("no-spec-%Y%m%d-%H%M%S")
-        command = [str(statem_command()), "start", str(Path.home() / ".claude" / "statem" / "dev-task.yaml"), "--run-id", run_id]
+        command = [str(statem_command()), "start", str(claude_dir() / "statem" / "dev-task.yaml"), "--run-id", run_id]
         try:
             result = subprocess.run(command, cwd=project.root(), env=project.environment(), capture_output=True, text=True,
                                     encoding="utf-8", errors="replace", timeout=60, check=False)

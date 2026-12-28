@@ -106,7 +106,7 @@ class McpInstaller:
     def registered(self) -> dict[str, McpServer] | None:
         """The servers as the agent has them; None when the list could not be read."""
         if self.agent == "claude":
-            path = self.environment.layout.home / ".claude.json"
+            path = self.environment.layout.claude_json
             try:
                 servers = json.loads(path.read_text(encoding="utf-8")).get("mcpServers", {})
             except FileNotFoundError:

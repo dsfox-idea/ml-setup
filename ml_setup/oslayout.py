@@ -13,7 +13,7 @@ from pathlib import Path
 
 # How the rules, skills and runbooks name a script of the hooks.
 HOOK_COMMAND = re.compile(r"python3? ~/\.(claude|codex)/hooks/(\w+\.py)")
-CODEX_PATH = re.compile(r"~/\.codex(/[\w./-]*\w)")
+AGENT_PATH = re.compile(r"~/\.(claude|codex)(/[\w./-]*\w)")
 BARE_PATH = re.compile(r"[\w./:~-]+")
 
 
@@ -56,7 +56,12 @@ class OsLayout:
 
     @property
     def claude_dir(self) -> Path:
-        return self.home / ".claude"
+        return Path(os.environ.get("CLAUDE_CONFIG_DIR") or self.home / ".claude")
+
+    @property
+    def claude_json(self) -> Path:
+        """Claude Code's own record, with the MCP servers: inside its folder only where the variable names one."""
+        return Path(os.environ.get("CLAUDE_CONFIG_DIR") or self.home) / ".claude.json"
 
     @property
     def codex_dir(self) -> Path:
@@ -95,8 +100,8 @@ class OsLayout:
         return venv / ("Scripts/python.exe" if self.is_windows else "bin/python")
 
     def runnable(self, text: str) -> str:
-        """`text` with its hook commands as this system runs them, and the paths of Codex's folder where CODEX_HOME has
-        it. On Windows `python3` is often only the Microsoft
+        """`text` with its hook commands as this system runs them, and the paths of the agents' folders where
+        CLAUDE_CONFIG_DIR and CODEX_HOME have them. On Windows `python3` is often only the Microsoft
         Store's stub, and PowerShell 5.1 leaves `~` to the program: the hooks' own Python and full paths work in both
         shells. Elsewhere the hooks' own Python stands in for a `python3` the machine does not have. The hooks do the
         same for their messages (hook_text.tr)."""
@@ -105,9 +110,13 @@ class OsLayout:
         elif HOOK_COMMAND.search(text) and not python3_runs():
             python = shlex.quote(self.venv_python(self.venv).as_posix())
             text = HOOK_COMMAND.sub(lambda match: f"{python} ~/.{match.group(1)}/hooks/{match.group(2)}", text)
-        if self.codex_dir == self.home / ".codex":
-            return text
-        return CODEX_PATH.sub(lambda match: shlex.quote(self.codex_dir.as_posix() + match.group(1)), text)
+        folders = {"claude": self.claude_dir, "codex": self.codex_dir}
+
+        def spelled(match: re.Match) -> str:
+            folder = folders[match.group(1)]
+            return match.group(0) if folder == self.home / f".{match.group(1)}" else shlex.quote(folder.as_posix() + match.group(2))
+
+        return AGENT_PATH.sub(spelled, text)
 
     def _windows_commands(self, text: str) -> str:
         def spelled(match: re.Match) -> str:

@@ -20,6 +20,27 @@ def config_dir() -> Path:
     return (Path(base) if base else Path.home() / ".config") / "ml-setup"
 
 
+def _read(name: str) -> dict:
+    try:
+        loaded = json.loads((config_dir() / name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def claude_config_dir() -> str:
+    """CLAUDE_CONFIG_DIR of the install, "" when Claude Code uses ~/.claude: from the setup's ledger, which no person
+    edits. The variable itself is not asked: a hook or a command that Codex starts may not have it."""
+    folders = _read("ledger.json").get("agent_folders")
+    value = folders.get("claude") if isinstance(folders, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def claude_dir() -> Path:
+    """Claude Code's folder, where the setup put the rules, the hooks and their records."""
+    return Path(claude_config_dir() or Path.home() / ".claude")
+
+
 class HookConfig:
     """Values a layer contributes to the hooks; empty when no layer wrote any."""
 
@@ -30,11 +51,7 @@ class HookConfig:
 
     @classmethod
     def _load(cls) -> dict:
-        try:
-            loaded = json.loads((config_dir() / cls.FILE).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        return loaded if isinstance(loaded, dict) else {}
+        return _read(cls.FILE)
 
     def _strings(self, key: str) -> list[str]:
         value = self.data.get(key)

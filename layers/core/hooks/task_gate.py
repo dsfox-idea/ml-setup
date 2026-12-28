@@ -30,6 +30,7 @@ from urllib.parse import unquote
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from hook_config import claude_dir  # noqa: E402
 from hook_text import both, tr  # noqa: E402
 from review_gate import deny, within  # noqa: E402
 from task_run import STATE_ROOT, ProjectState, TaskRun, once, only_documentation  # noqa: E402
@@ -50,6 +51,7 @@ PATCH_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+?)\s*$|^\*\*\* 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"}
 QUESTION_TOOLS = {"AskUserQuestion", "request_user_input"}
 AGENT_HOMES = (".claude", ".codex")  # under the home folder, read at each check
+AGENT_PARTS = ("agents", "commands", "plugins", "skills")  # of Claude Code's folder: may be repositories of their own
 
 
 def approval_header(header: str) -> bool:
@@ -249,7 +251,7 @@ RUN_RECORDS = ("approvals.json", "no-spec.json")
 def evidence_file(path: Path) -> bool:
     """A receipt of the tests or the review, or a run's record of the person's approval: only the tools write them."""
     resolved = path.resolve()
-    receipts = (Path.home() / ".claude" / "review-gate").resolve()
+    receipts = (claude_dir() / "review-gate").resolve()
     if (Path.home() / ".codex" / "pending-plans").resolve() in resolved.parents:
         return True
     return receipts == resolved or receipts in resolved.parents or (resolved.name in RUN_RECORDS and "runs" in resolved.parts)
@@ -267,8 +269,9 @@ def gated_folder(path: Path, known: dict) -> tuple[Path, Path] | None:
     if root is None:
         return None
     resolved = root.resolve()
-    homes = [(Path.home() / name).resolve() for name in AGENT_HOMES]
-    if any(resolved == home or home in resolved.parents for home in homes):
+    # Only these of a folder CLAUDE_CONFIG_DIR names: projects may lie in it as well.
+    homes = [home.resolve() for home in (*(Path.home() / name for name in AGENT_HOMES), *(claude_dir() / name for name in AGENT_PARTS))]
+    if resolved == claude_dir().resolve() or any(resolved == home or home in resolved.parents for home in homes):
         return None
     return folder, root
 

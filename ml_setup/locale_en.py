@@ -246,6 +246,17 @@ ENGLISH = {
     # statem
     "StateM нужен только режиму classic: проверь сеть и запусти setup снова или сними этот шаг":
         "Only the classic mode needs StateM: check the network and run setup again, or untick this step",
+    "в пути из {variable} есть знак, который меняет команды хуков ({signs}): «{value}»; выбери другую папку":
+        "the path in {variable} has a character that changes the hooks' commands ({signs}): \"{value}\"; choose another folder",
+    "Прежний сетап мог зарегистрировать {names} в {folder}: там ничего не удалено, проверь claude mcp list и claude plugin list":
+        "The setup before may have registered {names} in {folder}: nothing was removed there, look at claude mcp list and claude plugin list",
+    "{agent} сейчас берет настройки из {asked}, а сетап стоит в {installed}":
+        "{agent} now takes its settings from {asked}, and the setup is in {installed}",
+    "запусти с {variable}={value}": "run it with {variable}={value}",
+    "запусти без переменной {variable}": "run it without the variable {variable}",
+    "чтобы оставить сетап там, {first}; чтобы перенести его, выполни setup.sh uninstall и поставь заново":
+        "to keep the setup there, {first}; to move it, run setup.sh uninstall and install again",
+    "в {variable} нужен полный путь к папке, а там «{value}»": "{variable} needs the full path of a folder, and it says “{value}”",
     "в NVM_NODEJS_ORG_MIRROR имя и пароль не поддерживаются: убери их из адреса":
         "a name and password in NVM_NODEJS_ORG_MIRROR are not supported: take them out of the address",
     "режим не переключен: classic работает через StateM, а он не поставлен: {error}":

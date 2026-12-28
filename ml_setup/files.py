@@ -51,7 +51,8 @@ class Backups:
 
     def save(self, path: Path, home: Path) -> Path:
         """Where the copy of `path` goes; made there unless this is a dry run."""
-        relative = path.relative_to(home) if path.is_relative_to(home) else Path(path.name)
+        # A folder elsewhere (CLAUDE_CONFIG_DIR, CODEX_HOME) has many files of one name: the copy keeps the whole path.
+        relative = path.relative_to(home) if path.is_relative_to(home) else Path("outside-home", re.sub(r"\W+", "_", path.anchor), *path.parts[1:])
         if self.dry_run:
             return self.root / self.stamp / relative
         if path in self.saved:

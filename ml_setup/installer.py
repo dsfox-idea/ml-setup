@@ -11,6 +11,7 @@ import re
 import shlex
 from pathlib import Path
 
+from .agent_folders import holds
 from .i18n import tr
 from .detect import Environment
 from .files import Backups, FileWriter, ManagedBlock, ReplaceQuestion
@@ -321,7 +322,7 @@ class Installer:
     def _step_skills(self, profile: Profile, stack: LayerStack) -> StepResult:
         """Skills not called for SkillListing.DAYS days are listed by name only; called again, they get their
         description back. The person's own skillOverrides and the setup's own skills stay as they are."""
-        listing = SkillListing(self.layout.claude_dir, self.layout.home / ".claude.json")
+        listing = SkillListing(self.layout.claude_dir, self.layout.claude_json)
         if profile.compact_skills and not listing.available():
             return StepResult(Status.UNCHANGED, tr("счетчики вызовов Claude Code не читаются, скиллы не тронуты"))
         rare = listing.rare() if profile.compact_skills else []
@@ -984,6 +985,8 @@ class Installer:
             self.changes.append(Change(ChangeKind.REMOVED, tr("удалено созданное сетапом: {path}", path=path)))
             self.journal.remove(path)
         self.ledger.created_paths = []
+        # What could not be removed is looked for in the same folder by the next run.
+        self.ledger.agent_folders = {agent: folder for agent, folder in self.ledger.agent_folders.items() if holds(self.ledger, agent)}
 
     # ---- status --------------------------------------------------------------------------------------------------
 
