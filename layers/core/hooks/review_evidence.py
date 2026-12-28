@@ -891,8 +891,7 @@ class EvidenceCommands:
                                        reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
 
         reviewer, (answer, folder, left, known), switched = ReviewerChoice.run(reviewer, workdir, attempt)
-        kept_from_codex = not other_vendor_review() and CodexReviewer.available()
-        if (switched or ReviewerChoice.codex_wrote() or kept_from_codex) and isinstance(reviewer, ClaudeReviewer) and SandboxSupport.claude():
+        if (switched or ReviewerChoice.codex_wrote() or not other_vendor_review()) and isinstance(reviewer, ClaudeReviewer) and SandboxSupport.claude():
             # Codex would have run their proofs, had it reviewed: unproven here, they block until fixed or disputed.
             unproven = [item for item in answer["findings"] if item["priority"] in BLOCKING and not item.get("confirmed")]
             for item in unproven:

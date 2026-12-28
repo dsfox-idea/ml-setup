@@ -140,6 +140,12 @@ class QuestionTest(InstallerBase):
         profile.save(self.layout.config_dir)
         self.assertFalse(self.build(set(), ("claude", "codex"), Profile.load(self.layout.config_dir))[0])
 
+    def test_an_agent_added_to_a_setup_of_one_is_asked_about_whatever_the_profile_says(self):
+        before = Profile(agents=["claude"], other_vendor_review=True, **self.ANSWERS)
+        asked, profile = self.build({"agents"}, ("claude",), before, agents=["claude", "codex"], other_vendor_review="no")
+        self.assertEqual((asked, profile.other_vendor_review), (True, False))
+        self.assertFalse(self.build({"agents"}, ("claude", "codex"), profile, agents=["claude"])[0], "one agent fewer is no question")
+
     def test_the_summary_says_that_it_was_not_asked_only_where_there_is_something_to_ask(self):
         wizard = Wizard(self.environment(), AnswersPrompter({}), None)
         profile = Profile(agents=["claude"], **self.ANSWERS)

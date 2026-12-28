@@ -111,9 +111,11 @@ class Wizard:
                 [("auto", tr("auto (рекомендуется)")), ("default", tr("Спрашивать подтверждение как обычно"))],
                 profile.permission_mode or "auto",
             )
-        # Asked once, on the first run that finds both vendors: the second one may come later, also without the setup.
-        # An answers file that says it is always heard.
-        asks_review = "review" in sections or profile.other_vendor_review is None
+        # Asked on the first run that finds both vendors: the second one may come later, also without the setup. And when
+        # the person adds an agent: a setup of one agent may hold a yes that nobody gave (saved before "not asked" was
+        # a value). An answers file that says it is always heard.
+        added = self.previous is not None and not set(profile.agents) <= set(self.previous.agents)
+        asks_review = "review" in sections or profile.other_vendor_review is None or added
         chosen = "review" in sections and self.previous is not None  # the person came for this very question
         if (asks_review and self._both_vendors(profile)) or chosen or answer_for("other_vendor_review") is not None:
             profile.other_vendor_review = self.prompter.choose(

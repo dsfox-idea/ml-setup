@@ -275,6 +275,27 @@ class SwitchToClassicTest(ClosedBase):
         self.assertEqual(self.mode("native")[0], 0)
         self.assertTrue(all((self.home / name).is_file() for name in FOR_STATEM), "StateM stays too")
 
+    def test_the_switch_adds_the_part_of_a_shared_file_and_leaves_an_edited_one(self):
+        layer = self.home / "team"
+        layer.mkdir()
+        for name in ("own.md", "for-statem.md"):
+            (layer / name).write_text(f"{name}\n", encoding="utf-8")
+        (layer / "layer.json").write_text(json.dumps({"name": "team", "files": [
+            {"from": name, "to": f"claude:{target}.md", **extra} for target in ("shared", "edited")
+            for name, extra in (("own.md", {}), ("for-statem.md", {"requires_statem": True}))]}), encoding="utf-8")
+        profile = self.chosen(skipped_steps=["statem"], layers=[str(layer)])
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), Layer.load(layer)], profile.language)
+        installer = Installer(self.environment(), self.runner, AnswersPrompter({}), self.ledger)
+        installer.install(profile, stack)
+        profile.save(self.layout.config_dir)
+        self.ledger.save(self.layout.config_dir)
+        self.assertEqual(self.read(".claude/shared.md"), "own.md\n")
+        (self.home / ".claude/edited.md").write_text("mine", encoding="utf-8")
+        self.runner.closed = False
+        self.assertEqual(self.mode("classic")[0], 0)
+        self.assertEqual(self.read(".claude/shared.md"), "own.md\n\nfor-statem.md\n")
+        self.assertEqual(self.read(".claude/edited.md"), "mine")
+
     def test_a_statem_that_does_not_start_is_no_statem(self):
         wrapper = self.home / ".local/bin/statem"
         wrapper.parent.mkdir(parents=True, exist_ok=True)

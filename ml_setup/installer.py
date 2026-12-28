@@ -371,10 +371,11 @@ class Installer:
         return self.has_statem or (self.runner.dry_run and not profile.skips_statem)
 
     def _write_statem_files(self, profile: Profile, stack: LayerStack) -> None:
-        """The files for StateM only, which an install without it left out; those on record stay as they are."""
+        """The files for StateM only, and its parts of shared ones, which an install without it left out. What the person
+        edited stays: a mode switch changes the mode only."""
         everything, others = (stack.files(self.layout, self._renderer, profile.agents, statem) for statem in (True, False))
-        for path in sorted(everything.keys() - others.keys()):
-            if str(path) not in self.ledger.files:
+        for path in sorted(path for path, data in everything.items() if data != others.get(path)):
+            if str(path) not in self.ledger.files or self.ledger.owns_unchanged(path):
                 self.writer.write(path, everything[path])
 
     def _install_statem(self) -> None:
