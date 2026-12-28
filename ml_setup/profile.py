@@ -45,8 +45,9 @@ class Profile:
     skipped_steps: list[str] = field(default_factory=list)
     # MCP servers of the catalog the person does not want; one added to the catalog later is connected.
     skipped_mcp: list[str] = field(default_factory=list)
-    # Whether code written in Claude Code may go to Codex for a review, and code written in Codex to Claude.
-    other_vendor_review: bool = True
+    # Whether code written in Claude Code may go to Codex for a review, and code written in Codex to Claude. None: not
+    # asked yet, as in a profile from before the question; until the person answers, the code goes nowhere.
+    other_vendor_review: bool | None = None
     # A new install is native; a profile saved without the field was classic (load).
     mode: str = "native"
     codex_mode: str = "native"
@@ -69,8 +70,8 @@ class Profile:
             raise ValueError("work_email must be an address or empty")
         if self.mode not in MODES or self.codex_mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}")
-        if not isinstance(self.other_vendor_review, bool):
-            raise ValueError("other_vendor_review must be true or false")
+        if not isinstance(self.other_vendor_review, bool | None):
+            raise ValueError("other_vendor_review must be true, false or null")
         if not set(self.skipped_steps) <= set(SKIPPABLE_STEPS):
             raise ValueError(f"skipped_steps must be a subset of {SKIPPABLE_STEPS}")
 

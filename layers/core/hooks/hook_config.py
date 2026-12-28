@@ -53,6 +53,11 @@ def other_vendor_review() -> bool:
     return isinstance(profile, dict) and profile.get("other_vendor_review", True) is True
 
 
+def other_vendor_asked() -> bool:
+    """False while the setup has had no second vendor to ask about (null in its profile)."""
+    return _read("profile.json").get("other_vendor_review", True) is not None
+
+
 def setup_agents() -> list[str]:
     """The agents the person set up, Claude Code first; both when the profile does not say."""
     known, chosen = ["claude", "codex"], _read("profile.json").get("agents")
