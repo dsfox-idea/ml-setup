@@ -372,10 +372,10 @@ class Installer:
 
     def _write_statem_files(self, profile: Profile, stack: LayerStack) -> None:
         """The files for StateM only, and its parts of shared ones, which an install without it left out. What the person
-        edited stays: a mode switch changes the mode only."""
+        edited stays, also a file they kept, which is on no record: a mode switch changes the mode only."""
         everything, others = (stack.files(self.layout, self._renderer, profile.agents, statem) for statem in (True, False))
         for path in sorted(path for path, data in everything.items() if data != others.get(path)):
-            if str(path) not in self.ledger.files or self.ledger.owns_unchanged(path):
+            if not path.exists() or str(path) in self.ledger.pending or self.ledger.owns_unchanged(path):
                 self.writer.write(path, everything[path])
 
     def _install_statem(self) -> None:

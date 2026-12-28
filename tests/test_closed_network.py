@@ -291,10 +291,13 @@ class SwitchToClassicTest(ClosedBase):
         self.ledger.save(self.layout.config_dir)
         self.assertEqual(self.read(".claude/shared.md"), "own.md\n")
         (self.home / ".claude/edited.md").write_text("mine", encoding="utf-8")
+        kept = self.home / FOR_STATEM[0]  # the person's, or edited and kept in an earlier run: on no record
+        kept.parent.mkdir(parents=True)
+        kept.write_text("mine", encoding="utf-8")
         self.runner.closed = False
         self.assertEqual(self.mode("classic")[0], 0)
         self.assertEqual(self.read(".claude/shared.md"), "own.md\n\nfor-statem.md\n")
-        self.assertEqual(self.read(".claude/edited.md"), "mine")
+        self.assertEqual((self.read(".claude/edited.md"), self.read(FOR_STATEM[0])), ("mine", "mine"))
 
     def test_a_statem_that_does_not_start_is_no_statem(self):
         wrapper = self.home / ".local/bin/statem"

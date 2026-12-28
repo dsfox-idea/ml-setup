@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import inspect
 import io
 import json
@@ -2542,15 +2543,21 @@ class PublishTest(HermeticTest):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         found = ({"completed": True, "summary": "bad", "findings": [finding("P1", title="division by zero")]}, 0)
         # Also Claude Code's own code, where no other vendor may see it and Codex cannot run the proofs.
-        for env, allowed in (({"CODEX_THREAD_ID": "t"}, True), ({"CLAUDECODE": "1"}, False)):
-            with self.subTest(env=env), mock.patch.dict(os.environ, env), \
+        # Where it was never asked and Codex is not there, Claude alone reviews as it always did.
+        for name, env, allowed, asked, codex, blocks in (("codex wrote", {"CODEX_THREAD_ID": "t"}, True, True, True, True),
+                                                         ("no", {"CLAUDECODE": "1"}, False, True, False, True),
+                                                         ("not asked, codex", {"CLAUDECODE": "1"}, False, False, True, True),
+                                                         ("not asked, alone", {"CLAUDECODE": "1"}, False, False, False, False)):
+            with self.subTest(name), mock.patch.dict(os.environ, env), \
                     mock.patch.object(review_evidence, "other_vendor_review", return_value=allowed), \
+                    mock.patch.object(review_evidence, "other_vendor_asked", return_value=asked), \
+                    mock.patch.object(review_evidence.CodexReviewer, "available", return_value=codex), \
                     mock.patch.object(review_common.SandboxSupport, "claude", return_value="no sandbox"), \
-                    mock.patch.object(review_common.HeadlessClaude, "ask", lambda *args, **kwargs: found), \
+                    mock.patch.object(review_common.HeadlessClaude, "ask", lambda *args, **kwargs: copy.deepcopy(found)), \
                     mock.patch.object(review_evidence.ReviewerChoice, "make", lambda *args, **kwargs: review_common.ClaudeReviewer(self.work)):
-                self.store = review_evidence.ReceiptStore(self.work.parent / f"receipts-{allowed}")
-                self.assertNotEqual(self.publish(), 0, self.output)
-                self.assertEqual(self.published, [], "an unproven P1 of Claude without its sandbox is no reason to publish")
+                self.store = review_evidence.ReceiptStore(self.work.parent / f"receipts-{name}")
+                self.assertEqual(self.publish() != 0, blocks, self.output)
+                self.assertEqual(self.published == [], blocks, "an unproven P1 of Claude without its sandbox is no reason to publish")
 
     def without_a_run(self) -> None:
         (self.state / "active_run").unlink()

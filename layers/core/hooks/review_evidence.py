@@ -46,7 +46,7 @@ from review_common import (  # noqa: E402
     BLOCKING, DESCRIPTION_CHARS, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, LimitReached, PatchSet, Publication, PullRequestSource, ShellCommand, forget_git_context,
     ReviewPrompt, ReviewSandbox, SandboxSupport, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
-from hook_config import claude_dir, other_vendor_review, setup_agents  # noqa: E402
+from hook_config import claude_dir, other_vendor_asked, other_vendor_review, setup_agents  # noqa: E402
 from hook_text import tr  # noqa: E402
 from task_run import ProjectState, TaskRun, only_documentation  # noqa: E402
 
@@ -891,7 +891,9 @@ class EvidenceCommands:
                                        reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
 
         reviewer, (answer, folder, left, known), switched = ReviewerChoice.run(reviewer, workdir, attempt)
-        if (switched or ReviewerChoice.codex_wrote() or not other_vendor_review()) and isinstance(reviewer, ClaudeReviewer) and SandboxSupport.claude():
+        # Codex is kept out by the answer, or is here and nobody was asked; without it Claude alone is all there ever was.
+        kept_out = not other_vendor_review() and (other_vendor_asked() or CodexReviewer.available())
+        if (switched or ReviewerChoice.codex_wrote() or kept_out) and isinstance(reviewer, ClaudeReviewer) and SandboxSupport.claude():
             # Codex would have run their proofs, had it reviewed: unproven here, they block until fixed or disputed.
             unproven = [item for item in answer["findings"] if item["priority"] in BLOCKING and not item.get("confirmed")]
             for item in unproven:
