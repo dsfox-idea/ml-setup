@@ -87,9 +87,9 @@ class Wizard:
     def build(self, sections: set[str], extra_layers: list[Path]) -> Profile:
         profile = replace(self.previous) if self.previous else Profile()
         profile.language = Language.current
+        answer_for = getattr(self.prompter, "answer_for", lambda key: None)
         if self.previous is None:
             # The wizard asks no mode (native on a first run); an answers file may name one.
-            answer_for = getattr(self.prompter, "answer_for", lambda key: None)
             for key in ("mode", "codex_mode"):
                 if answer_for(key) is not None:
                     setattr(profile, key, answer_for(key))
@@ -106,9 +106,11 @@ class Wizard:
                 [("auto", tr("auto (рекомендуется)")), ("default", tr("Спрашивать подтверждение как обычно"))],
                 profile.permission_mode or "auto",
             )
-        # Also when the second agent joins later: until then there was nothing to ask about.
+        # Also when the second agent joins later: until then there was nothing to ask about. An answers file that says it
+        # is always heard: the other vendor may come to the machine without the setup.
         asks_review = "review" in sections or (self.previous is not None and profile.agents != self.previous.agents)
-        if asks_review and all(profile.uses(agent) or self.environment.has(agent) for agent in AGENTS):
+        both = all(profile.uses(agent) or self.environment.has(agent) for agent in AGENTS)
+        if (asks_review and both) or answer_for("other_vendor_review") is not None:
             profile.other_vendor_review = self.prompter.choose(
                 "other_vendor_review",
                 tr("Можно ли отдавать код на ревью другому вендору? Написанное в Claude Code тогда проверяет Codex (OpenAI), "

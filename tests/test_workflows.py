@@ -18,6 +18,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_installer import REPOSITORY, InstallerBase  # noqa: E402
 from test_support import HermeticTest  # noqa: E402
 
+from ml_setup.layers import Renderer  # noqa: E402
+
 WORKFLOWS = REPOSITORY / "layers" / "core" / "workflows"
 NAMES = ("ml-review", "ml-publish")
 # A workflow script is the meta literal and a body that runs inside an async function with these globals.
@@ -97,7 +99,7 @@ class WorkflowBehaviourTest(HermeticTest):
     def test_the_other_vendor_reviews_only_where_the_person_allowed_it(self):
         with tempfile.TemporaryDirectory() as folder:
             for value, expected in (("yes", 1), ("", 0)):
-                text = (WORKFLOWS / "ml-review.js").read_text(encoding="utf-8").replace("{{other_vendor_review}}", value)
+                text = Renderer({"other_vendor_review": value}, {}).render((WORKFLOWS / "ml-review.js").read_text(encoding="utf-8"), "ml-review")
                 Path(folder, "ml-review.js").write_text(text, encoding="utf-8")
                 with self.subTest(value=value), mock.patch.object(sys.modules[__name__], "WORKFLOWS", Path(folder)):
                     ran = self.run_script("ml-review", f"(p, o) => o.phase === 'Scope' ? {SCOPE} : {{findings: []}}")
@@ -289,7 +291,7 @@ class WorkflowInstallTest(InstallerBase):
         self.install(self.classic)
         for name in NAMES:
             self.assertEqual(self.read(f".claude/workflows/{name}.js"),
-                             (WORKFLOWS / f"{name}.js").read_text(encoding="utf-8").replace("{{other_vendor_review}}", "yes"))
+                             Renderer({"other_vendor_review": "yes"}, {}).render((WORKFLOWS / f"{name}.js").read_text(encoding="utf-8"), name))
         self.assertFalse([rule for rule in self.allowed() if rule.startswith("Workflow(")])
         self.install(self.native)
         for name in NAMES:

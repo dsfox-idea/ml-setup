@@ -20,6 +20,7 @@ from .profile import MODES
 
 TEMPLATE = re.compile(r"\{\{(\w+)\}\}")
 SECTION = re.compile(r"\{\{([#^])(\w+)\}\}(.*?)\{\{/\2\}\}", re.S)
+SECTION_MARK = re.compile(r"\{\{[#^/]\w+\}\}")
 TEMPLATED_SUFFIXES = {".md"}
 COMMAND_SUFFIXES = {".md", ".yaml"}  # texts that tell the agent which command to run
 ALWAYS_EXCLUDED = ("__pycache__", "*.pyc", "test_*", ".DS_Store", "._*")  # ._*: AppleDouble files of a Mac archive
@@ -49,6 +50,8 @@ class Renderer:
         if missing:
             raise LayerError(f"{source}: no value for {', '.join(missing)}")
         text = SECTION.sub(lambda match: match.group(3) if bool(self.values[match.group(2)]) == (match.group(1) == "#") else "", text)
+        if left := SECTION_MARK.search(text):
+            raise LayerError(f"{source}: {left.group(0)} has no pair")
         return TEMPLATE.sub(lambda match: self._text(match.group(1)), text)
 
     def _text(self, name: str) -> str:

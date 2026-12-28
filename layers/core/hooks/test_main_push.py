@@ -497,11 +497,14 @@ class ReviewTest(MainPushBase):
                 with self.subTest(env=env), mock.patch.dict(os.environ, env):
                     code, output = self.run_command("review")
                     self.assertEqual((code, self.commands), (2, []))
-                    self.assertIn("человек не разрешил", output)
+                    self.assertIn("не разрешено", output)
                     self.assertIn("/code-review high", output)
             with mock.patch.dict(os.environ, {"CODEX_THREAD_ID": "t"}):
                 self.assertEqual(self.run_command("review")[0], 0)
-        self.assertEqual(len(self.commands), 1)
+                with self.codex(available=False):
+                    code, output = self.run_command("review")
+                self.assertEqual(code, 2)
+                self.assertNotIn("/code-review", output, "a command of the other vendor")
 
     def test_codex_gets_the_scale_of_the_other_reviewers(self):
         self.commit("change", {"a.py": "x = 1\n"})

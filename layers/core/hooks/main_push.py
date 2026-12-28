@@ -398,8 +398,8 @@ def refusals(payload: dict, protected: ProtectedBranches, branches: NotOwned, hi
 
 def codex_review(outgoing: Outgoing) -> str:
     """Codex's report on the outgoing commits; RuntimeError when there is none."""
-    if not (other_vendor_review() or ReviewerChoice.codex_wrote()):
-        raise RuntimeError(tr("отдавать код другому вендору человек не разрешил"))
+    if not other_vendor_review() and ReviewerChoice.authors()[0] != "codex":
+        raise RuntimeError(tr("отдавать код другому вендору не разрешено (other_vendor_review в profile.json)"))
     if not CodexReviewer.available():
         raise RuntimeError(tr("Codex не установлен или в него не выполнен вход"))
     with tempfile.TemporaryDirectory() as folder:
@@ -442,6 +442,9 @@ def review(directory: Path, to: str | None = None) -> int:
         print(tr("Ревью Codex не состоялось: {error}", error=error), file=sys.stderr)
         if isinstance(error, LimitReached):
             print(tr("Лимит Codex исчерпан: сообщи об этом человеку."), file=sys.stderr)
+        if not other_vendor_review() and ReviewerChoice.codex_wrote():
+            print(tr("Повтори, когда Codex снова сможет: отдавать код другому вендору не разрешено (other_vendor_review в profile.json)"), file=sys.stderr)
+            return 2
         print(tr("Проведи /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}", to=option), file=sys.stderr)
         return 2
     print(report)

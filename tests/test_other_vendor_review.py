@@ -23,7 +23,7 @@ from ml_setup.profile import MODES, Profile  # noqa: E402
 from ml_setup.wizard import Wizard  # noqa: E402
 
 # What starts the other vendor or lets the agent do it.
-COMMANDS = re.compile(r"codex exec|codex login|claude -p|Codex ↔ Claude|в Codex я разрешаю|I allow")
+COMMANDS = re.compile(r"codex exec|codex login|claude -p|Codex ↔ Claude|Codex, Claude|Codex when signed in|в Codex я разрешаю|I allow")
 
 
 class Texts:
@@ -35,8 +35,8 @@ class Texts:
         renderer, layout = stack.renderer(profile.template_vars(), {}), OsLayout(home, "linux")
         self.by_name = {f"rules of {agent}, {mode}": stack.rules_text(renderer, agent, mode) for agent in profile.agents for mode in MODES}
         for path, data in stack.files(layout, renderer).items():
-            if path.suffix in (".md", ".js") and path.parent.name in ("phases", "workflows"):
-                self.by_name[path.name] = data.decode("utf-8")
+            if path.suffix in (".md", ".js") and ("skills" in path.parts or path.parent.name in ("phases", "workflows")):
+                self.by_name[path.relative_to(home).as_posix()] = data.decode("utf-8")
 
 
 class RulesTest(HermeticTest):
@@ -51,8 +51,6 @@ class RulesTest(HermeticTest):
                 with self.subTest(language=language, name=name):
                     self.assertRegex(allowed[name], COMMANDS)
             for name, text in refused.items():
-                if name == "ml-review.js":
-                    continue  # one script for both answers: WorkflowTest runs it
                 with self.subTest(language=language, name=name):
                     self.assertNotRegex(text, COMMANDS)
                     self.assertNotIn("{{", text)
@@ -71,6 +69,9 @@ class RulesTest(HermeticTest):
         self.assertEqual(Renderer({"x": "", "name": "Ann"}, {}).render(text, "t"), "a2b")
         with self.assertRaisesRegex(LayerError, "no value for x"):
             Renderer({"name": "Ann"}, {}).render(text, "t")
+        for broken in ("{{#x}}a", "a{{/x}}", "{{^x}}a{{/name}}"):
+            with self.subTest(broken=broken), self.assertRaisesRegex(LayerError, "has no pair"):
+                Renderer({"x": "yes", "name": "Ann"}, {}).render(broken, "t")
 
 
 class QuestionTest(InstallerBase):
@@ -94,6 +95,12 @@ class QuestionTest(InstallerBase):
                 asked, profile = self.build({"agents", "review"}, on_machine, Profile(agents=["claude", "codex"], **self.ANSWERS), agents=agents)
                 self.assertEqual(asked, expected)
                 self.assertTrue(profile.other_vendor_review, "yes unless the person says no")
+
+    def test_an_answers_file_that_says_no_is_always_heard(self):
+        both = Profile(agents=["claude", "codex"], **self.ANSWERS)
+        for sections, agents, previous in (({"agents", "review"}, ["claude"], both), (set(), ["claude"], both), ({"review"}, ["claude"], both)):
+            with self.subTest(sections=sections):
+                self.assertFalse(self.build(sections, ("claude",), previous, agents=agents, other_vendor_review="no")[1].other_vendor_review)
 
     def test_it_is_asked_when_the_second_agent_joins_and_not_on_every_later_run(self):
         before = Profile(agents=["claude"], **self.ANSWERS)

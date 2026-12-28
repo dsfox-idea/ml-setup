@@ -1,10 +1,10 @@
 export const meta = {
   name: 'ml-review',
-  description: 'Review the branch diff: reviewers by dimension in parallel (and Codex when signed in), each finding checked by three skeptics',
+  description: 'Review the branch diff: reviewers by dimension in parallel{{#other_vendor_review}} (and Codex when signed in){{/other_vendor_review}}, each finding checked by three skeptics',
   whenToUse: 'On request: review a branch against its main branch',
   phases: [
     { title: 'Scope', detail: 'the diff of the branch from its main branch' },
-    { title: 'Review', detail: 'one reviewer per dimension, Codex when signed in' },
+    { title: 'Review', detail: 'one reviewer per dimension{{#other_vendor_review}}, Codex when signed in{{/other_vendor_review}}' },
     { title: 'Merge', detail: 'the same defect from several reviewers becomes one finding' },
     { title: 'Verify', detail: 'three skeptics check each finding and refute it only with evidence' },
   ],
@@ -17,8 +17,6 @@ export const meta = {
 // reported has the others' lines and titles in also.
 const base = (args && args.base) || 'main'
 const spec = (args && args.spec) || ''
-// Empty where the person let no other vendor review their code; the setup fills it in.
-const otherVendor = '{{other_vendor_review}}'
 
 const SCOPE = {
   type: 'object',
@@ -104,13 +102,15 @@ phase('Review')
 const reviewers = DIMENSIONS.map(d => () => agent(
   `Review a code change for ${d.focus}. ${context} ${RULES} Read only; change nothing.`,
   { phase: 'Review', label: `review:${d.key}`, schema: FINDINGS }))
-if (otherVendor) reviewers.push(() => agent(
+// {{#other_vendor_review}}The setup leaves this out where the person let no other vendor review their code.
+reviewers.push(() => agent(
   'Another model reviews the same change, when Codex is there. Run `codex login status`; if it fails, return no ' +
   'findings. Otherwise run, with a 30 minute limit: `codex exec review --base ' + scope.base + ' -c ' +
   'model_reasoning_effort=medium -c sandbox_mode=read-only -c developer_instructions="Review the diff yourself: ' +
   'start no other reviewer and no review skill" -o <a file outside the repository>`, read that file and return ' +
   'its findings in the schema (priority as it says, P2 when it says none). Change nothing in the repository.',
   { phase: 'Review', label: 'review:codex', schema: FINDINGS, effort: 'low' }))
+// {{/other_vendor_review}}
 const answers = await parallel(reviewers)
 // Every reviewer must answer; the Codex one answers with no findings when Codex is not there.
 const missing = answers.filter(answer => !answer).length

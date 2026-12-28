@@ -69,6 +69,8 @@ class Profile:
             raise ValueError("work_email must be an address or empty")
         if self.mode not in MODES or self.codex_mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}")
+        if not isinstance(self.other_vendor_review, bool):
+            raise ValueError("other_vendor_review must be true or false")
         if not set(self.skipped_steps) <= set(SKIPPABLE_STEPS):
             raise ValueError(f"skipped_steps must be a subset of {SKIPPABLE_STEPS}")
 

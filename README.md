@@ -277,7 +277,8 @@ The other way round, in Codex with Claude Code installed a headless Claude revie
 the files it opens go to Anthropic through your Claude account. The wizard asks about both with one question, "May your code go to
 another vendor for a review?" (section "Code review", yes by default). After a "no" the rules hold neither the command nor
 the permission, and the setup's review commands and `/ml-review` start only the reviewer of the vendor the code was
-written with: Claude for Claude Code and for a command you run yourself (Codex when there is no Claude), Codex for Codex.
+written with: Claude for Claude Code, Codex for Codex. For a command you run yourself that is the agent you set up; with both,
+Claude, or Codex when there is no Claude.
 Where that one is missing or out of its limit, the review stops and says so.
 
 A reviewer whose usage limit, quota or credits are used up hands the review to the other one without a question: Codex
