@@ -36,4 +36,4 @@ export const TEXTS: Record<'ru' | 'en', Texts> = {
   },
 }
 
-export const textsFor = (language: unknown): Texts => (language === 'ru' ? TEXTS.ru : TEXTS.en)
+export const textsFor = (language: unknown): Texts => TEXTS[language === 'ru' ? 'ru' : 'en']

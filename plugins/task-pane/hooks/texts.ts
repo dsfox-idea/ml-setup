@@ -7,4 +7,4 @@ export const TEXTS: Record<'ru' | 'en', Texts> = {
   en: { opened: 'Task pane opened.', empty: 'No steps yet.', minutes: 'm', hours: 'h' },
 }
 
-export const textsFor = (language: unknown): Texts => (language === 'ru' ? TEXTS.ru : TEXTS.en)
+export const textsFor = (language: unknown): Texts => TEXTS[language === 'ru' ? 'ru' : 'en']
