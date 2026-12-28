@@ -14,15 +14,15 @@
     {"from": "hooks", "to": "codex:hooks", "requires_agents": ["codex"]},
     {"from": "statem/dev-task.yaml", "to": "claude:statem/dev-task.yaml"},
     {"from": "statem/statem_cli.py", "to": "claude:statem/statem_cli.py"},
-    {"from": "skills/use-statem", "to": "claude:skills/use-statem"},
-    {"from": "skills/use-statem", "to": "codex:skills/use-statem", "requires_agents": ["codex"]},
+    {"from": "skills/use-statem", "to": "claude:skills/use-statem", "requires_statem": true},
+    {"from": "skills/use-statem", "to": "codex:skills/use-statem", "requires_agents": ["codex"], "requires_statem": true},
     {"from": "skills/review-pr", "to": "claude:skills/review-pr"},
     {"from": "skills/review-pr", "to": "codex:skills/review-pr", "requires_agents": ["codex"]},
     {"from": "skills/browser", "to": "claude:skills/browser"},
     {"from": "skills/browser", "to": "codex:skills/browser", "requires_agents": ["codex"]},
     {"from": "skills/codex-mode", "to": "codex:skills/mode", "requires_agents": ["codex"]},
     {"from": "skills/mode", "to": "claude:skills/mode", "requires_agents": ["claude"]},
-    {"from": "agents", "to": "claude:agents"}
+    {"from": "agents", "to": "claude:agents", "requires_statem": true}
   ],
   "hooks": [
     {"agent": "claude", "event": "UserPromptSubmit", "matcher": "", "script": "phase_context.py", "timeout": 10},

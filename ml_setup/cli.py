@@ -332,7 +332,8 @@ class SetupCommand:
 
     def rules(self) -> int:
         """Print the selected agent's rules without installing them."""
-        profile = replace(self.previous) if self.previous else Profile(agents=["claude"], name="", personal_email="")
+        profile = replace(self.previous) if self.previous else Profile(agents=["claude"], name="", personal_email="",
+                                                                               other_vendor_review=True)
         agent = self.options.agent or ("claude" if profile.uses("claude") else "codex")
         profile.language = self.options.language or profile.language
         values = profile.template_vars()

@@ -31,6 +31,7 @@ class Texts:
     """Everything the setup writes for the agents to read, for one profile."""
 
     def __init__(self, home: Path, **answers):
+        answers = {"other_vendor_review": True, **answers}
         profile = Profile(agents=["claude", "codex"], name="Ann", personal_email="a@example.org", **answers)
         stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core")], profile.language)
         renderer, layout = stack.renderer(profile.template_vars(), {}), OsLayout(home, "linux")
@@ -55,6 +56,9 @@ class RulesTest(HermeticTest):
                 with self.subTest(language=language, name=name):
                     self.assertNotRegex(text, COMMANDS)
                     self.assertNotIn("{{", text)
+
+    def test_until_the_question_is_asked_the_texts_are_those_after_a_no(self):
+        self.assertEqual(self.texts(other_vendor_review=None), self.texts(other_vendor_review=False))
 
     @unittest.skipIf(sys.platform == "win32", "a link needs a right there")
     def test_the_workflow_follows_the_answer_in_a_linked_folder_too(self):
@@ -103,13 +107,50 @@ class QuestionTest(InstallerBase):
             with self.subTest(on_machine=on_machine, agents=agents):
                 asked, profile = self.build({"agents", "review", "personal"}, on_machine, agents=agents, **self.ANSWERS)
                 self.assertEqual(asked, expected)
-                self.assertTrue(profile.other_vendor_review, "yes unless the person says no")
+                self.assertIs(profile.other_vendor_review, True if expected else None, "yes unless the person says no; nothing unasked")
 
     def test_an_answers_file_that_says_no_is_always_heard(self):
         both = Profile(agents=["claude", "codex"], **self.ANSWERS)
         for sections, agents, previous in (({"agents", "review"}, ["claude"], both), (set(), ["claude"], both), ({"review"}, ["claude"], both)):
             with self.subTest(sections=sections):
                 self.assertFalse(self.build(sections, ("claude",), previous, agents=agents, other_vendor_review="no")[1].other_vendor_review)
+
+    def test_a_second_agent_installed_by_hand_is_asked_about_once_on_the_next_run(self):
+        for alone, joined in (("claude", "codex"), ("codex", "claude")):
+            with self.subTest(joined=joined):
+                asked, first = self.build({"agents", "review", "personal"}, (alone,), agents=[alone], **self.ANSWERS)
+                self.assertFalse(asked)
+                self.assertIsNone(self.build(set(), (alone,), first)[1].other_vendor_review, "still nobody to ask about")
+                asked, second = self.build(set(), (alone, joined), first, other_vendor_review="no")
+                self.assertTrue(asked, "without a section chosen")
+                self.assertEqual((second.agents, second.other_vendor_review), ([alone], False))
+                self.assertFalse(self.build(set(), (alone, joined), second)[0])
+
+    def test_a_profile_from_before_the_question_is_asked_on_the_next_run(self):
+        both = Profile(agents=["claude", "codex"], other_vendor_review=True, **self.ANSWERS)
+        both.save(self.layout.config_dir)
+        path = self.layout.config_dir / Profile.FILE
+        path.write_text(json.dumps({key: value for key, value in json.loads(path.read_text(encoding="utf-8")).items()
+                                    if key != "other_vendor_review"}), encoding="utf-8")
+        older = Profile.load(self.layout.config_dir)
+        self.assertIsNone(older.other_vendor_review)
+        asked, profile = self.build(set(), ("claude", "codex"), older)
+        self.assertTrue(asked)
+        self.assertIs(profile.other_vendor_review, True, "an answers file without the answer means yes")
+        profile.save(self.layout.config_dir)
+        self.assertFalse(self.build(set(), ("claude", "codex"), Profile.load(self.layout.config_dir))[0])
+
+    def test_the_summary_says_that_it_was_not_asked_only_where_there_is_something_to_ask(self):
+        wizard = Wizard(self.environment(), AnswersPrompter({}), None)
+        profile = Profile(agents=["claude"], **self.ANSWERS)
+        self.assertIn("ревью у другого вендора: еще не спрашивали", wizard.summary(profile))
+        del wizard.environment.tools["codex"]
+        self.assertNotIn("ревью", wizard.summary(profile))
+
+    def test_only_an_answer_or_none_is_a_valid_value(self):
+        for value in ("no", 0, 1, ""):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "other_vendor_review"):
+                Profile(agents=["claude"], other_vendor_review=value, **self.ANSWERS).validate()
 
     def test_it_is_asked_when_the_second_agent_joins_and_not_on_every_later_run(self):
         before = Profile(agents=["claude"], **self.ANSWERS)
@@ -121,18 +162,14 @@ class QuestionTest(InstallerBase):
         self.assertTrue(self.build({"review"}, ("claude",), before)[0], "the person chose this very section")
         self.assertFalse(again.other_vendor_review)
 
-    def test_the_answer_is_in_the_profile_and_the_summary_and_an_older_profile_means_yes(self):
+    def test_the_answer_is_in_the_profile_and_the_summary(self):
         profile = Profile(agents=["claude", "codex"], other_vendor_review=False, **self.ANSWERS)
         profile.save(self.layout.config_dir)
         self.assertFalse(Profile.load(self.layout.config_dir).other_vendor_review)
         wizard = Wizard(self.environment(), AnswersPrompter({}), None)
         self.assertIn("ревью: только свой вендор", wizard.summary(profile))
-        path = self.layout.config_dir / Profile.FILE
-        path.write_text(json.dumps({key: value for key, value in json.loads(path.read_text(encoding="utf-8")).items()
-                                    if key != "other_vendor_review"}), encoding="utf-8")
-        older = Profile.load(self.layout.config_dir)
-        self.assertTrue(older.other_vendor_review)
-        self.assertNotIn("ревью:", wizard.summary(older))
+        profile.other_vendor_review = True
+        self.assertNotIn("ревью", wizard.summary(profile))
 
 
 if __name__ == "__main__":

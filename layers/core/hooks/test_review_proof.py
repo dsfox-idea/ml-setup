@@ -2545,6 +2545,7 @@ class PublishTest(HermeticTest):
         for env, allowed in (({"CODEX_THREAD_ID": "t"}, True), ({"CLAUDECODE": "1"}, False)):
             with self.subTest(env=env), mock.patch.dict(os.environ, env), \
                     mock.patch.object(review_evidence, "other_vendor_review", return_value=allowed), \
+                    mock.patch.object(review_evidence.CodexReviewer, "available", return_value=True), \
                     mock.patch.object(review_common.SandboxSupport, "claude", return_value="no sandbox"), \
                     mock.patch.object(review_common.HeadlessClaude, "ask", lambda *args, **kwargs: found), \
                     mock.patch.object(review_evidence.ReviewerChoice, "make", lambda *args, **kwargs: review_common.ClaudeReviewer(self.work)):

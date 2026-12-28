@@ -13,7 +13,7 @@ anything. The launcher installs the newest release, tested on Windows before it 
 | --- | --- | --- |
 | Rules (`CLAUDE.md` / `AGENTS.md`, a managed block; your own text stays) | yes | yes |
 | Phase rules (`~/.claude/phases`) brought into context by a hook at the start of planning, editing, review and publishing | yes | inline in `AGENTS.md` |
-| StateM (`statem`) with the `dev-task` runbook, the `use-statem` skill, a runbook reviewer agent and a Stop hook | yes | `statem` and the `use-statem` skill |
+| StateM (`statem`) with the `dev-task` runbook and, where StateM is installed, the `use-statem` skill, a runbook reviewer agent and a Stop hook | yes | `statem` and the `use-statem` skill |
 | Review evidence (`review_evidence.py`): recorded test runs and an independent review of the diff by the other harness than the one that wrote the code, when it is there. Run from Claude Code (or from a terminal), one Codex reviews at high reasoning effort with the setup's checklist when it is signed in; run from Codex, a headless Claude reviews with the same checklist when `claude` is installed; without its command sandbox (Windows, Linux without bubblewrap and socat) it cannot run the proofs of its findings, so its P0–P1 block until fixed or disputed. That Claude has only the tools the review gives it, whatever the person's settings allow, and no MCP tools. Neither reviewer takes settings, hooks or MCP servers from the reviewed project: its rules (`CLAUDE.md`, `AGENTS.md`) are read as text to check the change against. Access to the model that a project keeps in its own `.claude/settings.json` does not reach the reviewer either: keep it in `~/.claude/settings.json`. A copy git cannot put back to its commit, or a HEAD that moved, ends the review with an error. Without the other one, or when its usage limit is used up, the remaining one reviews. The receipt names the findings, a change of the reviewer and the skill files the reviewer opened | yes | yes |
 | Review gate (`review_gate.py`), the same in Claude Code and Codex, deciding from the command line alone: a `git push` to main, master or the remote's default branch is refused (code goes there only through a PR); `gh pr create`, `gh pr ready` and `gh pr merge` (or a merge through `gh api`) are refused with a pointer to `review_evidence.py publish` and `merge`; writing code or refs through `gh api` is refused. `publish` asks for `gh` and its sign-in before the tests and the review; when origin is on another hosting (GitLab, Bitbucket, Gitea) it sends the branch and gives you the link and the text for the merge request, and the merge is yours. A GitHub Enterprise server counts as GitHub once `gh` is signed in to it. Repositories listed as `owner/name` in `direct_push_repos` of a layer's `hook_config`, or carrying the GitHub topic `agent-direct-push` (only a person adds it), keep pushing to their default branch | yes | yes |
 | Claude reviewer model: `review_model` and `review_effort` (`low`…`max`) in a layer's `hook_config`, which the setup writes to `hooks.json` in the configuration folder (default `claude-opus-5-5`, `high`); set a model other than the one that writes the code | yes | when Claude Code is installed |
@@ -78,7 +78,8 @@ The wizard:
    connect the GitHub one, unless you are already signed in to GitHub CLI.
 5. Asks the permission mode: `auto` (recommended) or the usual confirmations.
 6. With both agents chosen, or the other one already on the machine: asks whether your code may go to the other vendor for
-   a review (yes by default; see "In Claude Code with Codex signed in" below).
+   a review (yes by default; see "In Claude Code with Codex signed in" below). An agent that comes to the machine later is asked
+   about on the next run; until then your code goes nowhere.
 7. Asks which optional steps to run: Claude Code plugins, StateM (only where no agent is in the classic mode, which needs it),
    the sign-ins, the GitHub CLI install. All are on by default; an unticked one is skipped on this and later runs until you
    tick it again. A list of your own in an answers file (`optional_steps`) names every step to run.
@@ -302,7 +303,8 @@ the core's phase rules), and the hooks read the layer's settings from `hooks.jso
 A layer's Codex rules must contain its phase rules inline, since Codex has no phase hook. A layer can ask its
 own questions (`questions` in `layer.json`). A question with `"list": true` takes comma-separated values: a list
 item in `hook_config` that is exactly its placeholder (`"{{roots}}"`) becomes one item per value, and in
-text the first value stands for it. `finale` names a `.brl` braille animation inside the layer (BRL2, or BRL3 with
+text the first value stands for it. An entry of `files` with `"requires_agents": ["codex"]` is installed only when those
+agents are set up, one with `"requires_statem": true` only where StateM is. `finale` names a `.brl` braille animation inside the layer (BRL2, or BRL3 with
 several sizes: the format is described in `ml_setup/brl.py`) that plays under the report
 at the end of an install; the last layer that gives one wins.
 `commands` lists programs the layer runs at the end of an install, after the plugins:
