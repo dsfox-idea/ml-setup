@@ -372,11 +372,10 @@ class Installer:
             self.changes += statem.changes
 
     def prepare_classic(self, profile: Profile) -> None:
-        """What a switch to classic cannot do without, before anything of the old mode changes: a StateM that starts, and
-        that a new terminal finds."""
-        if StatemInstaller.works(self.layout, self.runner):
-            return
-        self.prompter.show(tr("Ставлю {tool}…", tool="StateM"))
+        """What a switch to classic cannot do without, before anything of the old mode changes: the StateM of this
+        version, and a new terminal that finds it. Where both are there, nothing is downloaded or changed."""
+        if not StatemInstaller.works(self.layout, self.runner):
+            self.prompter.show(tr("Ставлю {tool}…", tool="StateM"))
         try:
             self._install_statem()
         except (CommandError, OSError) as error:

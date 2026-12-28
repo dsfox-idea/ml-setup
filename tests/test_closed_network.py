@@ -34,6 +34,7 @@ from ml_setup.prompter import AnswersPrompter  # noqa: E402
 from ml_setup.readiness import ReadinessCheck  # noqa: E402
 from ml_setup.report import EXIT_DONE, EXIT_PARTIAL, Report  # noqa: E402
 from ml_setup.runner import CommandError, CommandRunner  # noqa: E402
+from ml_setup.statem import PINNED_COMMIT  # noqa: E402
 from ml_setup.steps import SetupStopped, Status  # noqa: E402
 from ml_setup.toolchain import NodeFromOfficial, Toolchain, ToolchainError  # noqa: E402
 from ml_setup.wizard import Wizard  # noqa: E402
@@ -243,6 +244,30 @@ class SwitchToClassicTest(ClosedBase):
         self.assertIn("режим не переключен", said)
         self.assertEqual(Profile.load(self.layout.config_dir).mode, "native")
 
+    def test_a_statem_of_an_earlier_version_is_brought_to_this_one_or_refused(self):
+        self.runner.closed = False
+        self.assertEqual(self.mode("classic")[0], 0)
+        self.assertEqual(self.mode("native")[0], 0)
+        self.runner.commands.clear()
+        probe = self.runner.probe
+        old = mock.Mock(returncode=0, stdout="0" * 40 + "\n", stderr="")
+        with mock.patch.object(self.runner, "probe", lambda argv, **options: old if "rev-parse" in argv else probe(argv, **options)):
+            self.runner.closed = True
+            self.assertIn("режим не переключен", self.mode("classic")[1])
+            self.runner.closed = False
+            self.assertEqual(self.mode("classic")[0], 0)
+        self.assertTrue(self.runner.ran("checkout", PINNED_COMMIT))
+
+    def test_a_switch_that_was_killed_after_statem_is_finished_by_the_next_one(self):
+        self.runner.closed = False
+        with mock.patch.dict(os.environ, {"SHELL": "/bin/sh"}):
+            with mock.patch("ml_setup.installer.ShellPath.apply", side_effect=KeyboardInterrupt):
+                self.mode("classic")
+            self.assertTrue((self.home / ".local/bin/statem").is_file())
+            self.assertEqual(Profile.load(self.layout.config_dir).mode, "native")
+            self.assertEqual(self.mode("classic")[0], 0)
+        self.assertIn(".local/bin", self.read(".profile"))
+
     def test_a_new_terminal_finds_the_statem_the_switch_installed(self):
         self.runner.closed = False
         with mock.patch.dict(os.environ, {"SHELL": "/bin/sh"}):
@@ -279,11 +304,17 @@ class NpmRunner(CommandRunner):
 class ClaudeFromNpmTest(HermeticTest):
     """downloads.claude.ai answers 403 in some networks: the binary then comes from its npm platform package."""
 
+    npm: str | None = "/usr/bin/npm"
+
     def install(self, content: dict[str, bytes] | None) -> NpmRunner:
         environment = Environment(OsLayout(self.test_home, "linux"), tools={"curl": "/usr/bin/curl", "bash": "/bin/bash"})
         runner = NpmRunner(content)
         self.binary = self.test_home / ".local" / "bin" / "claude"
-        Toolchain(environment, runner, AnswersPrompter({}))._install("claude")
+        self.packages = mock.Mock()
+        toolchain = Toolchain(environment, runner, AnswersPrompter({}))
+        toolchain.packages = self.packages
+        with mock.patch("ml_setup.toolchain.shutil.which", lambda name, path=None: self.npm if name == "npm" else None):
+            toolchain._install("claude")
         return runner
 
     def test_npm_downloads_the_package_so_the_persons_registry_and_proxy_are_used(self):
@@ -298,10 +329,17 @@ class ClaudeFromNpmTest(HermeticTest):
 
     def test_an_npmrc_above_the_download_folder_does_not_name_the_registry(self):
         runner = self.install({"package/claude": b"claude binary"})
-        command = runner.commands[-1]
-        self.assertIn("--prefix", command, "without it npm looks for a project in the folders above")
-        self.assertEqual(command[command.index("--prefix") + 1], str(runner.folders[0]))
-        self.assertNotEqual(runner.folders[0].resolve(), Path.cwd(), "an .npmrc of the current folder is not the person's")
+        folder = runner.folders[0]
+        self.assertTrue(folder.is_relative_to(self.test_home), "npm looks for a project in the folders above: all are the person's")
+        self.assertFalse(folder.exists())
+        self.assertNotIn("--prefix", runner.commands[-1], "it would hide npm's machine-wide settings")
+
+    def test_a_node_packaged_without_npm_gets_it(self):
+        self.install({"package/claude": b"claude binary"})
+        self.packages.install.assert_not_called()
+        self.npm = None
+        self.install({"package/claude": b"claude binary"})
+        self.packages.install.assert_called_once_with("node")
 
     def test_when_npm_fails_or_gives_another_package_the_error_names_both_ways(self):
         for content, said in ((None, "EINTEGRITY"), ({"package/package.json": b"{}"}, "package/claude"), ({}, "package/claude")):

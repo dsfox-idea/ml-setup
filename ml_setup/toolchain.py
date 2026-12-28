@@ -80,11 +80,12 @@ class ClaudeFromNpm:
     def install(self) -> Path:
         name = "claude.exe" if self.layout.is_windows else "claude"
         target = self.layout.bin_dir / name
-        with tempfile.TemporaryDirectory() as temporary:
-            # Without --prefix npm takes the .npmrc, and so the registry, of the nearest folder above that has a
-            # package.json: in /tmp anybody on the machine can put one there.
-            self.runner.run([shutil.which("npm") or "npm", "pack", "--loglevel=error", "--prefix", temporary,
-                             self.PACKAGE.format(platform=self.platform())], cwd=Path(temporary))
+        self.layout.data_dir.mkdir(parents=True, exist_ok=True)
+        # Under the home folder: npm takes the .npmrc, and so the registry, of the nearest folder above that has a
+        # package.json, and in /tmp anybody can put one. (--prefix would also hide npm's machine-wide settings.)
+        with tempfile.TemporaryDirectory(dir=self.layout.data_dir, prefix="claude.") as temporary:
+            self.runner.run([shutil.which("npm") or "npm", "pack", "--loglevel=error", self.PACKAGE.format(platform=self.platform())],
+                            cwd=Path(temporary))
             with tarfile.open(next(Path(temporary).glob("*.tgz"), Path(temporary) / "claude.tgz")) as archive:
                 member = archive.extractfile(f"package/{name}")
                 if member is None:
@@ -305,6 +306,8 @@ class Toolchain:
                     self.runner.planned.append("download Claude Code from the npm registry")
                     return
                 try:
+                    if self.layout.is_linux and not shutil.which("npm"):
+                        self.packages.install("node")  # Debian and others package npm apart from Node.js
                     self.claude_npm.install()
                 except (OSError, KeyError, tarfile.TarError, CommandError, ToolchainError) as error:
                     raise ToolchainError(tr("Claude не установлен: официальный установщик ({official}) и npm-реестр ({error}) недоступны",
