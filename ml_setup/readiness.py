@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
@@ -240,15 +241,11 @@ class ReadinessCheck:
         area.detail = tr("на месте {count}, запущено {tried}", count=count, tried=len(trials))
 
     def _hook_settings(self, home: Path) -> None:
-        """The person's settings of the hooks for the empty home, without the folder their records go to."""
-        try:
-            settings = json.loads((self.layout.config_dir / "hooks.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return
-        settings.pop("claude_config_dir", None)
+        """The person's settings of the hooks for the empty home; the ledger, which names the real folder, stays out."""
         copy = home / ".config" / "ml-setup"
         copy.mkdir(parents=True)
-        (copy / "hooks.json").write_text(json.dumps(settings, ensure_ascii=False), encoding="utf-8")
+        if (self.layout.config_dir / "hooks.json").is_file():
+            shutil.copy(self.layout.config_dir / "hooks.json", copy)
 
     def _try_hook(self, script: Path, entry: HookEntry, home: Path) -> str:
         """The hook gets the person's configuration and an empty home, so its records stay out of the real one; -B: no bytecode either."""

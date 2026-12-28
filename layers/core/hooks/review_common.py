@@ -26,7 +26,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-from hook_config import HookConfig
+from hook_config import HookConfig, claude_config_dir
 from hook_text import both, tr
 
 HOOKS = Path(__file__).resolve().parent
@@ -2032,8 +2032,8 @@ class HeadlessClaude:
             ["--settings", json.dumps(self.settings, separators=(",", ":"))] if self.settings else []) + (
             ["--add-dir", str(self.writable)] if self.writable else [])
         config = HookConfig()
-        folder = {"CLAUDE_CONFIG_DIR": config.claude_config_dir()} if config.claude_config_dir() else {}  # the sign-in is there
-        environment = {**folder, **os.environ, **config.review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+        folder = "" if os.environ.get("CLAUDE_CONFIG_DIR") else claude_config_dir()  # the sign-in is there
+        environment = {**os.environ, **({"CLAUDE_CONFIG_DIR": folder} if folder else {}), **config.review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
         result = run_tree(command, prompt, self.timeout, environment, self.cwd)
         message = self._failure(result.stdout)
         if message:

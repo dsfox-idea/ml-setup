@@ -246,6 +246,8 @@ ENGLISH = {
     # statem
     "StateM нужен только режиму classic: проверь сеть и запусти setup снова или сними этот шаг":
         "Only the classic mode needs StateM: check the network and run setup again, or untick this step",
+    "в пути из {variable} есть знак, который меняет команды хуков ({signs}): «{value}»; выбери другую папку":
+        "the path in {variable} has a character that changes the hooks' commands ({signs}): \"{value}\"; choose another folder",
     "{agent} сейчас берет настройки из {asked}, а сетап стоит в {installed}":
         "{agent} now takes its settings from {asked}, and the setup is in {installed}",
     "запусти с {variable}={value}": "run it with {variable}={value}",

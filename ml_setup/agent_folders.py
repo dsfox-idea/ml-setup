@@ -6,6 +6,7 @@ works with the folder the setup is in."""
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from .oslayout import OsLayout
 TITLES = {"claude": "Claude Code", "codex": "Codex"}
 VARIABLES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
 DEFAULTS = {"claude": ".claude", "codex": ".codex"}
+UNQUOTABLE = set("$`\"*{}\r\n")  # a shell, a permission rule or a text with {fields} reads more than a path in them
 
 
 class AgentFolders:
@@ -23,22 +25,45 @@ class AgentFolders:
         """`agents`: whose files the setup keeps besides the ones all share, which stand in Claude Code's folder."""
         self.layout, self.ledger = layout, ledger
         self.asked = {agent: os.environ.get(variable) or "" for agent, variable in VARIABLES.items()}
-        # Before the folders were on record Claude Code's was always ~/.claude, and Codex's what CODEX_HOME said.
         self.recorded = bool(ledger.agent_folders)
-        installed = {**self.asked, "claude": "", **ledger.agent_folders} if ledger.files or ledger.pending else self.asked
-        self.moved = {agent: installed[agent] for agent in VARIABLES if agent in ("claude", *agents)
-                      and self._real(agent, installed[agent]) != self._real(agent, self.asked[agent])}
+        there = ledger.files or ledger.pending or ledger.mcp or ledger.plugins or ledger.marketplaces
+        known = (ledger.agent_folders or self._older()) if there else {}
+        # Spelled as at the install, also when the variable now names the same folder in another way (a link to it):
+        # the ledger knows the files by their names.
+        self.installed = {agent: known.get(agent, value) if agent in ("claude", *agents) else value for agent, value in self.asked.items()}
+        self.moved = {agent: value for agent, value in self.installed.items() if self._places(agent, value) != self._places(agent, self.asked[agent])}
+
+    def _older(self) -> dict[str, str]:
+        """The folders of a setup from before they were on record: Claude Code's was always ~/.claude, and Codex's is
+        where its rules are."""
+        usual = self._folder("claude", "")
+        same = self.asked["claude"] and Path(self.asked["claude"]).resolve() == usual.resolve()
+        folders = {"claude": str(usual) if same else ""}
+        rules = {Path(name).parent for name in self.ledger.blocks if Path(name).name == "AGENTS.md"}
+        if len(rules) == 1:
+            folder = rules.pop()
+            folders["codex"] = "" if folder == self._folder("codex", "") else str(folder)
+        return folders
 
     def _folder(self, agent: str, value: str) -> Path:
         return Path(value) if value else self.layout.home / DEFAULTS[agent]
 
-    def _real(self, agent: str, value: str) -> Path:
-        return self._folder(agent, value).resolve()
+    def _record_file(self, value: str) -> Path:
+        """Claude Code's .claude.json: next to ~/.claude, and inside a folder the variable names, be it ~/.claude."""
+        return Path(value or self.layout.home) / ".claude.json"
+
+    def _places(self, agent: str, value: str) -> list[Path]:
+        return [path.resolve() for path in (self._folder(agent, value), *([self._record_file(value)] if agent == "claude" else []))]
 
     def differences(self) -> list[str]:
-        return [tr("{agent} сейчас берет настройки из {asked}, а сетап стоит в {installed}", agent=TITLES[agent],
-                   asked=self._folder(agent, self.asked[agent]), installed=self._folder(agent, value))
-                for agent, value in self.moved.items()]
+        said = []
+        for agent, value in self.moved.items():
+            asked, installed = self._folder(agent, self.asked[agent]), self._folder(agent, value)
+            if asked.resolve() == installed.resolve():
+                asked, installed = self._record_file(self.asked[agent]), self._record_file(value)
+            said.append(tr("{agent} сейчас берет настройки из {asked}, а сетап стоит в {installed}", agent=TITLES[agent],
+                           asked=asked, installed=installed))
+        return said
 
     def ways_out(self) -> str:
         """What to do about `differences`."""
@@ -51,16 +76,34 @@ class AgentFolders:
         for agent, value in self.asked.items():
             if value and not Path(value).is_absolute():
                 raise ValueError(tr("в {variable} нужен полный путь к папке, а там «{value}»", variable=VARIABLES[agent], value=value))
+            if set(value) & UNQUOTABLE:
+                raise ValueError(tr("в пути из {variable} есть знак, который меняет команды хуков ({signs}): «{value}»; выбери другую папку",
+                                    variable=VARIABLES[agent], signs=" ".join(sorted(set(value) & UNQUOTABLE)), value=value))
         if self.moved:
             raise ValueError("; ".join([*self.differences(), self.ways_out()]))
+        self.use_installed()
+
+    def registered_elsewhere(self) -> bool:
+        """An older setup wrote its files to ~/.claude whatever the variable said, but `claude`, which it ran for the
+        servers and plugins, followed the variable. True only when all its servers are there and none in the usual place:
+        servers of the same names in another folder may be the person's own."""
+        names = set(self.ledger.mcp.get("claude", [])) - set(self.ledger.mcp_adopted.get("claude", []))
+        if self.recorded or "claude" not in self.moved or not names:
+            return False
+        try:
+            usual, asked = (set(json.loads(path.read_text(encoding="utf-8")).get("mcpServers", {})) if path.exists() else set()
+                            for path in (self._record_file(""), self._record_file(self.asked["claude"])))
+        except (OSError, ValueError, AttributeError, TypeError):
+            return False
+        return names <= asked and not names & usual
 
     def use_installed(self) -> None:
         """The setup's own folders from here on, also for the commands of the agents that are started."""
-        for agent, value in self.moved.items():
+        for agent, value in self.installed.items():
             if value:
                 os.environ[VARIABLES[agent]] = value
             else:
                 os.environ.pop(VARIABLES[agent], None)
 
     def record(self) -> None:
-        self.ledger.agent_folders = dict(self.asked)
+        self.ledger.agent_folders = dict(self.installed)

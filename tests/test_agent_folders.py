@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -68,14 +69,14 @@ class OwnFolderTest(FoldersBase):
         for name in ("CLAUDE.md", "settings.json", "hooks/review_gate.py", "phases/build.md", "skills/mode/SKILL.md", "statem/dev-task.yaml"):
             self.assertTrue((self.other / name).is_file(), name)
         for command in self.hook_commands(json.loads((self.other / "settings.json").read_text(encoding="utf-8"))):
-            self.assertIn(str(self.other / "hooks"), command)
+            self.assertIn((self.other / "hooks").as_posix(), command)
 
     def test_no_text_for_the_agents_names_the_usual_folder(self):
         self.setup_run(CLAUDE_CONFIG_DIR=str(self.other))
         texts = [path for folder in (self.other, self.home / ".codex") for path in folder.rglob("*") if path.suffix in (".md", ".yaml")]
         self.assertGreater(len(texts), 15)
         self.assertEqual([str(path) for path in texts if re.search(r"~/\.claude/", path.read_text(encoding="utf-8"))], [])
-        self.assertIn(f"statem start '{self.other}/statem/dev-task.yaml'", (self.home / ".codex" / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertIn(f"statem start '{self.other.as_posix()}/statem/dev-task.yaml'", (self.home / ".codex" / "AGENTS.md").read_text(encoding="utf-8"))
 
     def test_the_servers_of_that_folder_are_read_so_a_second_run_changes_nothing(self):
         (self.other).mkdir()
@@ -89,9 +90,17 @@ class OwnFolderTest(FoldersBase):
             self.assertEqual((self.layout.claude_dir, self.layout.claude_json), (self.home / ".claude", self.home / ".claude.json"))
 
     def test_the_variable_may_name_the_usual_folder(self):
-        self.setup_run()
-        code, said = self.setup_run(CLAUDE_CONFIG_DIR=str(self.home / ".claude"))
-        self.assertEqual(code, 0, said)
+        usual = str(self.home / ".claude")
+        for _run in range(2):
+            code, said = self.setup_run(CLAUDE_CONFIG_DIR=usual)
+            self.assertEqual(code, 0, said)
+        self.assertTrue((self.home / ".claude" / ".claude.json").is_file())
+        self.assertFalse((self.home / ".claude.json").exists())
+        code, said = self.setup_run()
+        self.assertEqual(code, EXIT_STOPPED, "the same files, but the servers are in another .claude.json")
+        self.assertIn(str(self.home / ".claude" / ".claude.json"), said)
+        self.assertEqual(self.setup_run("uninstall")[0], 0)
+        self.assertEqual(json.loads((self.home / ".claude" / ".claude.json").read_text(encoding="utf-8"))["mcpServers"], {})
         with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.home / ".claude")}):
             self.assertEqual(self.layout.claude_json, self.home / ".claude" / ".claude.json")
 
@@ -103,6 +112,28 @@ class OwnFolderTest(FoldersBase):
                 self.assertEqual(code, EXIT_STOPPED)
                 self.assertIn(f"в {variable} нужен полный путь", said)
         self.assertEqual(self.files(), before)
+
+
+    def test_a_path_that_changes_the_commands_of_the_hooks_is_refused(self):
+        before = self.files()
+        for name in ("a $(touch x)", "a {work}", "a`b", 'a"b', "a*"):
+            with self.subTest(name=name):
+                code, said = self.setup_run(CLAUDE_CONFIG_DIR=str(self.home / name))
+                self.assertEqual(code, EXIT_STOPPED)
+                self.assertIn("меняет команды хуков", said)
+        self.assertEqual(self.files(), before)
+
+    def test_the_persons_files_of_one_name_come_back_from_a_folder_outside_the_home(self):
+        with tempfile.TemporaryDirectory() as outside:
+            own = {name: Path(outside, "skills", name, "SKILL.md") for name in ("mode", "browser", "review-pr")}
+            for name, path in own.items():
+                path.parent.mkdir(parents=True)
+                path.write_text(f"mine: {name}\n", encoding="utf-8")
+            self.assertEqual(self.setup_run(CLAUDE_CONFIG_DIR=outside)[0], 0)
+            self.assertNotIn("mine", own["mode"].read_text(encoding="utf-8"))
+            self.assertEqual(self.setup_run("uninstall", CLAUDE_CONFIG_DIR=outside)[0], 0)
+            for name, path in own.items():
+                self.assertEqual(path.read_text(encoding="utf-8"), f"mine: {name}\n")
 
 
 class MovedFolderTest(FoldersBase):
@@ -167,6 +198,63 @@ class MovedFolderTest(FoldersBase):
         self.assertTrue(self.runner.ran("mcp", "remove", "context7"))
         self.assertFalse((self.home / ".claude" / "hooks" / "review_gate.py").exists())
 
+    def older(self) -> None:
+        """The record of a setup from before the folders were on it."""
+        ledger = Ledger.load(self.layout.config_dir)
+        ledger.agent_folders = {}
+        ledger.save(self.layout.config_dir)
+
+    def servers(self, folder: Path) -> dict:
+        return json.loads((folder / ".claude.json").read_text(encoding="utf-8"))["mcpServers"]
+
+    def test_the_persons_server_of_the_same_name_in_the_other_folder_stays(self):
+        self.setup_run()
+        self.older()
+        self.other.mkdir()
+        mine = {name: {"type": "stdio", "command": "/my/own"} for name in self.servers(self.home)}
+        (self.other / ".claude.json").write_text(json.dumps({"mcpServers": mine}), encoding="utf-8")
+        self.assertEqual(self.setup_run("uninstall", CLAUDE_CONFIG_DIR=str(self.other))[0], 0)
+        self.assertEqual(self.servers(self.other), mine)
+        self.assertEqual(self.servers(self.home), {})
+
+    def test_an_older_setup_is_found_where_its_codex_rules_are(self):
+        was, now = self.home / "codex was", self.home / "codex now"
+        self.assertEqual(self.setup_run(CODEX_HOME=str(was))[0], 0)
+        self.older()
+        code, said = self.setup_run(CODEX_HOME=str(now))
+        self.assertEqual(code, EXIT_STOPPED)
+        self.assertIn(str(was), said)
+        self.assertEqual(self.setup_run("uninstall", CODEX_HOME=str(now))[0], 0)
+        self.assertEqual([path for path in was.rglob("*.py")], [])
+
+    @unittest.skipIf(sys.platform == "win32", "a link needs a right there")
+    def test_a_link_to_the_same_folder_is_the_same_folder(self):
+        self.other.mkdir()
+        link = self.home / "link"
+        link.symlink_to(self.other)
+        self.assertEqual(self.setup_run(CLAUDE_CONFIG_DIR=str(self.other))[0], 0)
+        before = self.files()
+        code, said = self.setup_run(CLAUDE_CONFIG_DIR=str(link))
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.files().keys(), before.keys())
+        self.assertEqual(Ledger.load(self.layout.config_dir).agent_folders["claude"], str(self.other))
+
+    def test_a_server_that_could_not_be_removed_is_looked_for_in_the_same_folder_again(self):
+        self.setup_run(CLAUDE_CONFIG_DIR=str(self.other))
+        self.runner.fail_on = ("mcp", "remove", "context7")
+        self.setup_run("uninstall", CLAUDE_CONFIG_DIR=str(self.other))
+        self.assertIn("context7", self.servers(self.other))
+        self.setup_run("uninstall")
+        self.assertEqual(self.servers(self.other), {})
+        self.assertEqual(Ledger.load(self.layout.config_dir).agent_folders, {})
+
+    def test_uninstall_starts_no_agent_in_a_folder_that_is_not_the_setups(self):
+        self.setup_run()
+        seen = []
+        with mock.patch.object(cli.Environment, "detect", side_effect=lambda *_: seen.append(os.environ.get("CLAUDE_CONFIG_DIR")) or self.environment()):
+            self.setup_run("uninstall", CLAUDE_CONFIG_DIR=str(self.other))
+        self.assertEqual(seen, [None])
+
     def test_an_agent_that_is_not_set_up_may_have_any_folder(self):
         self.setup_run()
         profile = Profile.load(self.layout.config_dir)
@@ -201,15 +289,21 @@ class HooksFolderTest(FoldersBase):
     @unittest.skipIf(sys.platform == "win32", "the environment of the child names a POSIX home")
     def test_a_claude_started_to_review_is_the_one_that_is_signed_in(self):
         self.setup_run(CLAUDE_CONFIG_DIR=str(self.other))
-        code = ("import review_common as r, types\nfrom pathlib import Path\nseen = {}\n"
+        code = ("import os, review_common as r, types\nos.environ['CLAUDE_CONFIG_DIR'] = ''\nfrom pathlib import Path\nseen = {}\n"
                 "def run_tree(command, text, seconds, environment, cwd):\n    seen.update(environment)\n"
                 "    return types.SimpleNamespace(stdout='{\"structured_output\": {}}', stderr='', returncode=0)\n"
                 "r.run_tree = run_tree\nr.HeadlessClaude('m', 'low', '', Path('.')).ask('p', '{}')\nprint(seen.get('CLAUDE_CONFIG_DIR'))")
         self.assertEqual(self.ask(code), str(self.other))
 
-    def test_without_the_variable_the_settings_of_the_hooks_say_nothing_of_it(self):
-        self.setup_run()
-        self.assertNotIn("claude_config_dir", self.read(".config/ml-setup/hooks.json"))
+    @unittest.skipIf(sys.platform == "win32", "the environment of the child names a POSIX home")
+    def test_a_project_inside_the_folder_is_still_gated(self):
+        self.setup_run(CLAUDE_CONFIG_DIR=str(self.other))
+        for name in ("", "skills/own", "project"):
+            (self.other / name).mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "init", "-q", str(self.other / name)], check=True, timeout=30)
+        said = self.ask("import task_gate; from pathlib import Path; from hook_config import claude_dir\n"
+                        "print([task_gate.gated_folder(claude_dir() / name / 'a.py', {}) is not None for name in ('', 'skills/own', 'project')])")
+        self.assertEqual(said, "[False, False, True]")
 
 
 if __name__ == "__main__":

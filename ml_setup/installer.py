@@ -7,7 +7,6 @@ import dataclasses
 import hashlib
 import json
 import logging
-import os
 import re
 import shlex
 from pathlib import Path
@@ -287,8 +286,6 @@ class Installer:
             contents[wrapper] = (MCP_REPOSITORY / "mcp" / "github_mcp.py").read_bytes()
             # The hooks answer in the setup's language: they read it here, as they cannot import the wizard.
             hook_config = {**stack.hook_config(self._renderer), "language": profile.language}
-            if os.environ.get("CLAUDE_CONFIG_DIR"):  # a hook that Codex starts does not have the variable
-                hook_config["claude_config_dir"] = os.environ["CLAUDE_CONFIG_DIR"]
             if hook_config:
                 contents[self.layout.config_dir / "hooks.json"] = (json.dumps(hook_config, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
             for path, data in sorted(contents.items()):
@@ -979,7 +976,8 @@ class Installer:
             self.changes.append(Change(ChangeKind.REMOVED, tr("удалено созданное сетапом: {path}", path=path)))
             self.journal.remove(path)
         self.ledger.created_paths = []
-        self.ledger.agent_folders = {}
+        if not (self.ledger.mcp or self.ledger.plugins or self.ledger.marketplaces):  # else the next run removes them there
+            self.ledger.agent_folders = {}
 
     def remove_registrations(self) -> None:
         """What the agents' own commands put in place: MCP servers and plugins."""

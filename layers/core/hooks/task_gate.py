@@ -51,6 +51,7 @@ PATCH_FILE = re.compile(r"^\*\*\* (?:Update|Add|Delete) File: (.+?)\s*$|^\*\*\* 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"}
 QUESTION_TOOLS = {"AskUserQuestion", "request_user_input"}
 AGENT_HOMES = (".claude", ".codex")  # under the home folder, read at each check
+AGENT_PARTS = ("agents", "commands", "plugins", "skills")  # of Claude Code's folder: may be repositories of their own
 
 
 def approval_header(header: str) -> bool:
@@ -268,8 +269,9 @@ def gated_folder(path: Path, known: dict) -> tuple[Path, Path] | None:
     if root is None:
         return None
     resolved = root.resolve()
-    homes = [home.resolve() for home in (claude_dir(), *(Path.home() / name for name in AGENT_HOMES))]
-    if any(resolved == home or home in resolved.parents for home in homes):
+    # Only these of a folder CLAUDE_CONFIG_DIR names: projects may lie in it as well.
+    homes = [home.resolve() for home in (*(Path.home() / name for name in AGENT_HOMES), *(claude_dir() / name for name in AGENT_PARTS))]
+    if resolved == claude_dir().resolve() or any(resolved == home or home in resolved.parents for home in homes):
         return None
     return folder, root
 
