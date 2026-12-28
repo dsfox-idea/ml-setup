@@ -77,10 +77,12 @@ The wizard:
 4. Asks which MCP servers to connect: context7 (queries go to mcp.context7.com) and playwright, both ticked; then whether to
    connect the GitHub one, unless you are already signed in to GitHub CLI.
 5. Asks the permission mode: `auto` (recommended) or the usual confirmations.
-6. Asks which optional steps to run: Claude Code plugins, StateM (only where no agent is in the classic mode, which needs it),
+6. With both agents chosen, or the other one already on the machine: asks whether your code may go to the other vendor for
+   a review (yes by default; see "In Claude Code with Codex signed in" below).
+7. Asks which optional steps to run: Claude Code plugins, StateM (only where no agent is in the classic mode, which needs it),
    the sign-ins, the GitHub CLI install. All are on by default; an unticked one is skipped on this and later runs until you
    tick it again. A list of your own in an answers file (`optional_steps`) names every step to run.
-7. Shows the summary and applies it after your confirmation, step by step, with a line before each step.
+8. Shows the summary and applies it after your confirmation, step by step, with a line before each step.
 
 When a new terminal would not find a program the setup installed, the wizard adds its folder to the end of PATH in
 your shell profile (`.zshrc`, `.bashrc`, `.bash_profile`, `.profile`, or a file of its own for fish), between
@@ -270,10 +272,13 @@ command spelling. Enforcement depends on the client's sandbox and approval polic
 those settings alone. The mode switch preserves other layers and the other agent's settings.
 
 In Claude Code with Codex signed in, every mode has it review your changes: the diff and any file of the repository it opens go to OpenAI
-through your Codex account. In native and fast the rules (NAT-4, FAST-3) give the agent this permission for every repository. To keep your code
-from OpenAI there, write `Do not send code to Codex: review with /code-review only.` in your own part of `~/.claude/CLAUDE.md`,
-outside the setup's block. The other way round, in Codex with Claude Code installed a headless Claude reviews: the diff and
-the files it opens go to Anthropic through your Claude account.
+through your Codex account. In native and fast the rules (NAT-4, FAST-3) give the agent this permission for every repository.
+The other way round, in Codex with Claude Code installed a headless Claude reviews: the diff and
+the files it opens go to Anthropic through your Claude account. The wizard asks about both with one question, "May your code go to
+another vendor for a review?" (section "Code review", yes by default). After a "no" the rules hold neither the command nor
+the permission, and the setup's review commands and `/ml-review` start only the reviewer of the vendor the code was
+written with: Claude for Claude Code and for a command you run yourself (Codex when there is no Claude), Codex for Codex.
+Where that one is missing or out of its limit, the review stops and says so.
 
 A reviewer whose usage limit, quota or credits are used up hands the review to the other one without a question: Codex
 to Claude, and Claude to Codex when Codex is signed in. The agent tells you in chat and with a desktop notification

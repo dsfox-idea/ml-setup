@@ -19,6 +19,7 @@ from .oslayout import OsLayout
 from .profile import MODES
 
 TEMPLATE = re.compile(r"\{\{(\w+)\}\}")
+SECTION = re.compile(r"\{\{([#^])(\w+)\}\}(.*?)\{\{/\2\}\}", re.S)
 TEMPLATED_SUFFIXES = {".md"}
 COMMAND_SUFFIXES = {".md", ".yaml"}  # texts that tell the agent which command to run
 ALWAYS_EXCLUDED = ("__pycache__", "*.pyc", "test_*", ".DS_Store", "._*")  # ._*: AppleDouble files of a Mac archive
@@ -33,6 +34,7 @@ MODE_SLOT = "{{mode_rules}}"
 
 class Renderer:
     """Replaces {{name}} with values; an unknown name is an error, so a typo cannot ship as literal braces.
+    {{#name}}...{{/name}} stays only where the value is not empty, {{^name}}...{{/name}} only where it is.
 
     The answer to a list question (`"list": true`) holds comma-separated items. A JSON list item that is exactly
     its placeholder becomes one item per value (none for an empty answer); in text the first value stands for it.
@@ -42,9 +44,11 @@ class Renderer:
         self.values, self.lists = values, lists
 
     def render(self, text: str, source: str) -> str:
-        missing = sorted({name for name in TEMPLATE.findall(text) if name not in self.values})
+        missing = sorted({name for name in [*TEMPLATE.findall(text), *(name for _kind, name, _text in SECTION.findall(text))]
+                          if name not in self.values})
         if missing:
             raise LayerError(f"{source}: no value for {', '.join(missing)}")
+        text = SECTION.sub(lambda match: match.group(3) if bool(self.values[match.group(2)]) == (match.group(1) == "#") else "", text)
         return TEMPLATE.sub(lambda match: self._text(match.group(1)), text)
 
     def _text(self, name: str) -> str:
@@ -294,7 +298,7 @@ class LayerStack:
         for layer in self.layers:
             for source, destination in layer.expand_files(layout, agents, self.language):
                 data = source.read_bytes()
-                if source.suffix in TEMPLATED_SUFFIXES:
+                if source.suffix in TEMPLATED_SUFFIXES or destination.parent == layout.claude_dir / "workflows":
                     data = renderer.render(data.decode("utf-8"), f"{layer.name}/{source.relative_to(layer.root)}").encode("utf-8")
                 if source.suffix in COMMAND_SUFFIXES:
                     data = layout.runnable(data.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")

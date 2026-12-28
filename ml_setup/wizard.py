@@ -29,6 +29,7 @@ SECTIONS = [
     ("personal", "Имя, почты, обращение"),
     ("mcp", "MCP-серверы"),
     ("permissions", "Режим подтверждений"),
+    ("review", "Ревью кода"),
     ("skills", "Редкие скиллы"),
     ("steps", "Необязательные шаги (плагины, StateM, входы, GitHub CLI)"),
     ("layers", "Дополнительные слои"),
@@ -69,6 +70,7 @@ class Wizard:
                github=tr("подключается") if profile.github_mcp else tr("не подключается")),
             *([tr("  без MCP-серверов: {servers}", servers=", ".join(profile.skipped_mcp))] if profile.skipped_mcp else []),
             tr("  режим подтверждений: {mode}", mode=profile.permission_mode),
+            *([] if profile.other_vendor_review else [tr("  ревью: только свой вендор")]),
             *([tr("  режим Codex: {mode}", mode=profile.codex_mode)] if profile.uses("codex") else []),
             *([tr("  режим Claude Code: {mode}", mode=profile.mode)] if profile.uses("claude") else []),
             *([tr("  скиллы без вызовов 30 дней: {state}",
@@ -104,6 +106,16 @@ class Wizard:
                 [("auto", tr("auto (рекомендуется)")), ("default", tr("Спрашивать подтверждение как обычно"))],
                 profile.permission_mode or "auto",
             )
+        # Also when the second agent joins later: until then there was nothing to ask about.
+        asks_review = "review" in sections or (self.previous is not None and profile.agents != self.previous.agents)
+        if asks_review and all(profile.uses(agent) or self.environment.has(agent) for agent in AGENTS):
+            profile.other_vendor_review = self.prompter.choose(
+                "other_vendor_review",
+                tr("Можно ли отдавать код на ревью другому вендору? Написанное в Claude Code тогда проверяет Codex (OpenAI), "
+                   "написанное в Codex — Claude (Anthropic): так находится больше ошибок, но дифф и файлы вокруг него уходят к нему."),
+                [("yes", tr("Да (рекомендуется)")), ("no", tr("Нет, код проверяет только тот вендор, у которого он написан"))],
+                "yes" if profile.other_vendor_review else "no",
+            ) == "yes"
         if "skills" in sections and profile.uses("claude"):
             profile.compact_skills = self.prompter.choose(
                 "compact_skills",

@@ -41,6 +41,12 @@ def claude_dir() -> Path:
     return Path(claude_config_dir() or Path.home() / ".claude")
 
 
+def other_vendor_review() -> bool:
+    """Whether code may go for a review to another vendor than the one it was written with; the person's answer in the
+    setup, from its own profile: hooks.json may be a version the person edited and kept."""
+    return _read("profile.json").get("other_vendor_review") is not False
+
+
 class HookConfig:
     """Values a layer contributes to the hooks; empty when no layer wrote any."""
 

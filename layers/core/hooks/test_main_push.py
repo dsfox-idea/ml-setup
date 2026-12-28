@@ -490,6 +490,19 @@ class ReviewTest(MainPushBase):
         self.assertEqual(Path(cwd).resolve(), self.repo.resolve())
         self.assertEqual(self.refusal(), "")
 
+    def test_codex_reviews_only_its_own_code_where_no_other_vendor_may_see_it(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        with mock.patch.object(main_push, "other_vendor_review", return_value=False), self.codex():
+            for env in ({"CLAUDECODE": "1"}, {}):
+                with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                    code, output = self.run_command("review")
+                    self.assertEqual((code, self.commands), (2, []))
+                    self.assertIn("человек не разрешил", output)
+                    self.assertIn("/code-review high", output)
+            with mock.patch.dict(os.environ, {"CODEX_THREAD_ID": "t"}):
+                self.assertEqual(self.run_command("review")[0], 0)
+        self.assertEqual(len(self.commands), 1)
+
     def test_codex_gets_the_scale_of_the_other_reviewers(self):
         self.commit("change", {"a.py": "x = 1\n"})
         for language in ("ru", "en"):

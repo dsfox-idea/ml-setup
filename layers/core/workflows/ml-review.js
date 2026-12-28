@@ -17,6 +17,8 @@ export const meta = {
 // reported has the others' lines and titles in also.
 const base = (args && args.base) || 'main'
 const spec = (args && args.spec) || ''
+// Empty where the person let no other vendor review their code; the setup fills it in.
+const otherVendor = '{{other_vendor_review}}'
 
 const SCOPE = {
   type: 'object',
@@ -102,7 +104,7 @@ phase('Review')
 const reviewers = DIMENSIONS.map(d => () => agent(
   `Review a code change for ${d.focus}. ${context} ${RULES} Read only; change nothing.`,
   { phase: 'Review', label: `review:${d.key}`, schema: FINDINGS }))
-reviewers.push(() => agent(
+if (otherVendor) reviewers.push(() => agent(
   'Another model reviews the same change, when Codex is there. Run `codex login status`; if it fails, return no ' +
   'findings. Otherwise run, with a 30 minute limit: `codex exec review --base ' + scope.base + ' -c ' +
   'model_reasoning_effort=medium -c sandbox_mode=read-only -c developer_instructions="Review the diff yourself: ' +

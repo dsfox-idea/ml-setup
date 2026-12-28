@@ -18,6 +18,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_support import HermeticTest  # noqa: E402
 
+import hook_config  # noqa: E402
 import review_common  # noqa: E402
 import review_evidence  # noqa: E402
 from review_common import GitAdapter, Publication, ShellCommand, VcsAdapter, VcsRegistry  # noqa: E402
@@ -681,6 +682,51 @@ class ReviewerTest(HermeticTest):
             sandbox.return_value, which["claude"] = "no sandbox", "/usr/bin/claude"
             with mock.patch.dict(os.environ, {"CODEX_THREAD_ID": "t"}):
                 self.assertIsInstance(review_evidence.ReviewerChoice.make(Path("/tmp")), review_common.ClaudeReviewer)
+
+    def test_code_the_other_vendor_may_not_see_is_reviewed_by_its_own_or_by_nobody(self):
+        """`expected` per place: Claude Code, Codex, a person's terminal; None is a refusal with the reason."""
+        claude, codex = review_common.ClaudeReviewer, review_common.CodexReviewer
+        cases = ((True, True, (claude, codex, claude)), (True, False, (claude, None, claude)),
+                 (False, True, (None, codex, codex)), (False, False, (None, None, None)))
+        places = ({"CLAUDECODE": "1"}, {"CODEX_THREAD_ID": "t"}, {})
+        with mock.patch.object(review_evidence, "other_vendor_review", return_value=False), \
+                mock.patch.object(review_common.CodexReviewer, "available") as signed_in, \
+                mock.patch.object(review_evidence.shutil, "which") as which:
+            for has_claude, has_codex, expected in cases:
+                signed_in.return_value, which.return_value = has_codex, "/usr/bin/claude" if has_claude else None
+                for env, kind in zip(places, expected):
+                    with self.subTest(claude=has_claude, codex=has_codex, env=env), mock.patch.dict(os.environ, env):
+                        if kind is None:
+                            with self.assertRaisesRegex(review_evidence.EvidenceError, "человек не разрешил"):
+                                review_evidence.ReviewerChoice.make(Path("/tmp"))
+                        else:
+                            self.assertIsInstance(review_evidence.ReviewerChoice.make(Path("/tmp")), kind)
+
+    def test_a_used_up_limit_hands_nothing_to_a_vendor_the_person_did_not_allow(self):
+        asked = []
+
+        def attempt(reviewer):
+            asked.append(reviewer.label)
+            raise review_common.LimitReached("resets at 5")
+
+        with mock.patch.object(review_evidence, "other_vendor_review", return_value=False), \
+                mock.patch.object(review_common.CodexReviewer, "available", return_value=True), \
+                mock.patch.object(review_evidence.shutil, "which", return_value="/usr/bin/claude"):
+            for reviewer in (review_common.CodexReviewer(Path("/tmp")), review_common.ClaudeReviewer(Path("/tmp"))):
+                asked.clear()
+                with self.subTest(reviewer=reviewer.label), self.assertRaisesRegex(review_evidence.EvidenceError, "resets at 5.*не разрешил"):
+                    review_evidence.ReviewerChoice.run(reviewer, Path("/tmp"), attempt)
+                self.assertEqual(asked, [reviewer.label])
+
+    def test_the_answer_is_read_from_the_profile_and_is_yes_without_one(self):
+        folder = hook_config.config_dir()
+        folder.mkdir(parents=True, exist_ok=True)
+        for text, expected in ((None, True), ("{}", True), ("[]", True), ("{", True), ('{"other_vendor_review": true}', True),
+                               ('{"other_vendor_review": false}', False)):
+            if text is not None:
+                (folder / "profile.json").write_text(text, encoding="utf-8")
+            with self.subTest(text=text):
+                self.assertEqual(hook_config.other_vendor_review(), expected)
 
     def test_after_a_limit_the_other_reviewer_takes_over(self):
         which = {"claude": "/usr/bin/claude"}
