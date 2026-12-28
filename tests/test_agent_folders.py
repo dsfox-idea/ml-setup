@@ -185,19 +185,6 @@ class MovedFolderTest(FoldersBase):
         code, said = self.setup_run(CLAUDE_CONFIG_DIR=str(self.other))
         self.assertEqual(code, 0, said)
 
-    def test_servers_an_older_setup_registered_in_the_persons_folder_are_removed_too(self):
-        self.setup_run()
-        ledger = Ledger.load(self.layout.config_dir)
-        ledger.agent_folders = {}  # as before the folders were on record
-        ledger.save(self.layout.config_dir)
-        self.other.mkdir()
-        (self.home / ".claude.json").rename(self.other / ".claude.json")
-        self.assertEqual(self.setup_run(CLAUDE_CONFIG_DIR=str(self.other))[0], EXIT_STOPPED)
-        self.runner.commands.clear()
-        self.assertEqual(self.setup_run("uninstall", CLAUDE_CONFIG_DIR=str(self.other))[0], 0)
-        self.assertTrue(self.runner.ran("mcp", "remove", "context7"))
-        self.assertFalse((self.home / ".claude" / "hooks" / "review_gate.py").exists())
-
     def older(self) -> None:
         """The record of a setup from before the folders were on it."""
         ledger = Ledger.load(self.layout.config_dir)
@@ -213,7 +200,9 @@ class MovedFolderTest(FoldersBase):
         self.other.mkdir()
         mine = {name: {"type": "stdio", "command": "/my/own"} for name in self.servers(self.home)}
         (self.other / ".claude.json").write_text(json.dumps({"mcpServers": mine}), encoding="utf-8")
-        self.assertEqual(self.setup_run("uninstall", CLAUDE_CONFIG_DIR=str(self.other))[0], 0)
+        code, said = self.setup_run("uninstall", CLAUDE_CONFIG_DIR=str(self.other))
+        self.assertEqual(code, 0)
+        self.assertIn(f"Прежний сетап мог зарегистрировать {', '.join(mine)}", said)
         self.assertEqual(self.servers(self.other), mine)
         self.assertEqual(self.servers(self.home), {})
 
@@ -257,10 +246,51 @@ class MovedFolderTest(FoldersBase):
 
     def test_an_agent_that_is_not_set_up_may_have_any_folder(self):
         self.setup_run()
-        profile = Profile.load(self.layout.config_dir)
+        answers = {**json.loads(self.answers.read_text(encoding="utf-8")), "change": ["agents"], "agents": ["claude"]}
+        self.answers.write_text(json.dumps(answers), encoding="utf-8")
+        self.assertEqual(self.setup_run()[0], 0)
+        self.assertEqual(self.setup_run(CODEX_HOME=str(self.other))[0], 0)
+
+    def test_an_agent_dropped_in_a_run_that_stopped_is_cleaned_where_it_was(self):
+        self.setup_run(CODEX_HOME=str(self.other))
+        self.assertIn("task_gate.py", (self.other / "hooks.json").read_text(encoding="utf-8"))
+        profile = Profile.load(self.layout.config_dir)  # the stopped run has kept the answers and changed nothing yet
         profile.agents = ["claude"]
         profile.save(self.layout.config_dir)
-        self.assertEqual(self.setup_run(CODEX_HOME=str(self.other))[0], 0)
+        self.assertEqual(self.setup_run("uninstall")[0], 0)
+        self.assertNotIn("task_gate.py", (self.other / "hooks.json").read_text(encoding="utf-8"))
+
+    def test_after_an_uninstall_that_had_no_servers_any_folder_will_do(self):
+        answers = {**json.loads(self.answers.read_text(encoding="utf-8")), "mcp": []}
+        self.answers.write_text(json.dumps(answers), encoding="utf-8")
+        self.setup_run()
+        ledger = Ledger.load(self.layout.config_dir)
+        ledger.mcp = {"claude": [], "codex": []}
+        ledger.save(self.layout.config_dir)
+        self.setup_run("uninstall")
+        self.assertEqual(self.setup_run(CLAUDE_CONFIG_DIR=str(self.other))[0], 0)
+
+    def test_servers_left_in_one_agent_do_not_hold_the_folder_of_the_other(self):
+        self.setup_run()
+        whole = self.environment
+
+        def without_codex():
+            environment = whole()
+            environment.tools.pop("codex")
+            return environment
+        with mock.patch.object(self, "environment", without_codex):
+            self.setup_run("uninstall")
+        self.assertEqual(list(Ledger.load(self.layout.config_dir).agent_folders), ["codex"])
+        code, said = self.setup_run(CLAUDE_CONFIG_DIR=str(self.other))
+        self.assertEqual(code, 0, said)
+
+    def test_a_codex_session_without_the_variable_of_claude_code_says_nothing_of_its_folder(self):
+        self.setup_run(CLAUDE_CONFIG_DIR=str(self.other))
+        self.assertEqual(self.setup_run("mode", "native", "--agent", "codex")[0], EXIT_STOPPED, "a person's terminal without the variable")
+        code, said = self.setup_run("mode", "native", "--agent", "codex", CODEX_THREAD_ID="t")
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("сейчас берет настройки", self.setup_run("status", CODEX_THREAD_ID="t")[1])
+        self.assertEqual({path.name for path in (self.home / ".claude").iterdir()}, {"CLAUDE.md", "settings.json"})
 
 
 class HooksFolderTest(FoldersBase):

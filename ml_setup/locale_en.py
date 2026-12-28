@@ -248,6 +248,8 @@ ENGLISH = {
         "Only the classic mode needs StateM: check the network and run setup again, or untick this step",
     "в пути из {variable} есть знак, который меняет команды хуков ({signs}): «{value}»; выбери другую папку":
         "the path in {variable} has a character that changes the hooks' commands ({signs}): \"{value}\"; choose another folder",
+    "Прежний сетап мог зарегистрировать {names} в {folder}: там ничего не удалено, проверь claude mcp list и claude plugin list":
+        "The setup before may have registered {names} in {folder}: nothing was removed there, look at claude mcp list and claude plugin list",
     "{agent} сейчас берет настройки из {asked}, а сетап стоит в {installed}":
         "{agent} now takes its settings from {asked}, and the setup is in {installed}",
     "запусти с {variable}={value}": "run it with {variable}={value}",
