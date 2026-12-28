@@ -651,14 +651,11 @@ class ReviewerTest(HermeticTest):
         which = {"claude": "/usr/bin/claude"}
         with mock.patch.object(review_evidence.shutil, "which", lambda name: which.get(name)), \
                 mock.patch.object(review_common.CodexReviewer, "available", return_value=True) as codex:
-            repository = mock.Mock(root=Path("/tmp/repo"), adapter=mock.Mock())
-            for args in ((), (repository, "abc")):  # one Codex with the setup's checklist, with or without a repository
-                with self.subTest(args=args):
-                    reviewer = review_evidence.ReviewerChoice.make(Path("/tmp"), *args)
-                    self.assertIsInstance(reviewer, review_common.CodexReviewer)
-                    self.assertEqual(reviewer.prompt.checklist, review_common.ReviewPrompt.from_checklist().checklist)
+            reviewer = review_evidence.ReviewerChoice.make(Path("/tmp"))
+            self.assertIsInstance(reviewer, review_common.CodexReviewer)
+            self.assertEqual(reviewer.prompt.checklist, review_common.ReviewPrompt.from_checklist().checklist)
             codex.return_value = False
-            claude = review_evidence.ReviewerChoice.make(Path("/tmp"), repository, "abc")
+            claude = review_evidence.ReviewerChoice.make(Path("/tmp"))
             self.assertIsInstance(claude, review_common.ClaudeReviewer)
             which["claude"] = None
             with self.assertRaises(review_evidence.EvidenceError):

@@ -354,7 +354,7 @@ class ReviewerChoice:
         return bool(os.environ.get("CODEX_THREAD_ID")) and not os.environ.get("CLAUDECODE")
 
     @classmethod
-    def make(cls, workdir: Path, repository: "Repository | None" = None, diff_base: str | None = None):
+    def make(cls, workdir: Path):
         claude = shutil.which("claude")
         if claude and cls.codex_wrote():
             return ClaudeReviewer(workdir)
@@ -807,7 +807,7 @@ class EvidenceCommands:
         if reread and not moved and earlier_open and "cwd" in earlier_open[0]:
             # The documents' folder is not where the proofs ran, and a proof runs again only there.
             workdir = self.repository.root / earlier_open[0]["cwd"]
-        reviewer = ReviewerChoice.make(workdir, self.repository, previous["head"] if number > 1 else base)
+        reviewer = ReviewerChoice.make(workdir)
         convergence = convergence if number > 1 else None
         started = time.time()
         fixed: list[dict] = []  # earlier findings a reviewer proved fixed: they stay so when another one takes over
@@ -1001,7 +1001,7 @@ class EvidenceCommands:
             return
         # Where the review ran: a later round's may be a folder of what the whole diff covers.
         workdir = self.repository.root / unchecked[0]["cwd"] if "cwd" in unchecked[0] else patches.workdir(self.repository.root)
-        reviewer = ReviewerChoice.make(workdir, self.repository, base)
+        reviewer = ReviewerChoice.make(workdir)
         sandbox = ReviewSandbox(self.repository.root, workdir, self.repository.adapter, revision=head, status=ReviewSandbox.STATUS)
         try:
             with sandbox as cwd:
