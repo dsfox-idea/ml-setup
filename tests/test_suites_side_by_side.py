@@ -76,6 +76,32 @@ class SideBySideTest(HermeticTest):
                      "OSError: no disk", "FAIL: test_parts (test_bad.T.test_parts)", "(part=1)", "unexpected success"):
             self.assertIn(text, self.output)
 
+    def test_every_kind_of_result_is_told_as_it_was(self):
+        result = self.run_suites(self.suite("kinds", """
+            class T(unittest.TestCase):
+                @unittest.expectedFailure
+                def test_expected(self):
+                    self.fail("known")
+
+                def test_skips_a_part(self):
+                    with self.subTest(part=1):
+                        self.skipTest("not this part")
+
+                def test_silent(self):
+                    pass
+
+                def run(self, result=None):
+                    if self._testMethodName != "test_silent":
+                        return super().run(result)
+                    result.startTest(self)
+                    result.stopTest(self)
+        """))
+        self.assertEqual((result.testsRun, len(result.expectedFailures), [reason for _, reason in result.skipped]),
+                         (3, 1, ["not this part"]), self.output)
+        self.assertEqual(len(result.errors), 1, self.output)
+        self.assertIn("ERROR: test_silent (test_kinds.T.test_silent)", self.output)
+        self.assertIn("the test ended without a result", self.output)
+
     def test_a_process_that_ends_names_the_test_and_the_ones_it_did_not_run(self):
         result = self.run_suites(self.suite("dead", """
             class T(unittest.TestCase):
@@ -181,9 +207,9 @@ class SideBySideTest(HermeticTest):
         def discover(*arguments):
             return subprocess.run([sys.executable, "-m", "unittest", "discover", *arguments], cwd=REPOSITORY, capture_output=True,
                                   text=True, encoding="utf-8", timeout=100)
-        few = discover("-k", "*test_one_shell_parser.*", "-k", "*test_no_unbounded_commands.*")
+        few = discover("-k", "test_safe_quoting_passes", "-k", "test_every_external_command_has_a_time_limit")
         self.assertEqual(few.returncode, 0, few.stderr)
-        self.assertIn("Ran 3 tests", few.stderr)
+        self.assertIn("Ran 2 tests", few.stderr)
         self.assertIn("NO TESTS RAN", discover("-k", "*test_nothing_of_the_kind.*").stderr)
 
     def test_it_finds_what_the_two_suites_have(self):

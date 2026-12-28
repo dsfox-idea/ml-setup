@@ -33,7 +33,7 @@ __unittest = True  # unittest leaves the frames of this module out of a tracebac
 
 
 class Recorder(unittest.TestResult):
-    """In the process of a part: writes each start, problem and end at once, so an end of the process loses nothing."""
+    """In the process of a part: writes each start, result and end at once, so an end of the process loses nothing."""
 
     def __init__(self, report):
         super().__init__()
@@ -51,9 +51,17 @@ class Recorder(unittest.TestResult):
         super().stopTest(test)
         self.record("end", test)
 
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.record("pass", test)
+
+    def addExpectedFailure(self, test, err):
+        super().addExpectedFailure(test, err)
+        self.record("expected", test, self.expectedFailures[-1][1])
+
     def addSkip(self, test, reason):
         super().addSkip(test, reason)
-        self.record("skip", test, reason)
+        self.record("skip", getattr(test, "test_case", test), reason)  # a skipped subtest: its test has no other result
 
     def addFailure(self, test, err):
         super().addFailure(test, err)
@@ -95,6 +103,14 @@ class Outcome(unittest.TestCase):
         if self.kind == "error":
             raise RuntimeError(self.text)
 
+    def run(self, result=None):
+        if self.kind != "expected":
+            return super().run(result)
+        result.startTest(self)
+        result.addExpectedFailure(self, (AssertionError, AssertionError(self.text), None))
+        result.stopTest(self)
+        return result
+
 
 def outcomes(names: list[str], events: list[list[str]], ending: str, output: str) -> list[Outcome]:
     """One outcome for every test of the part, and one more for each problem outside them. `ending` says how the
@@ -108,9 +124,11 @@ def outcomes(names: list[str], events: list[list[str]], ending: str, output: str
         lines = said.get(name, [])
         kinds = [event for event, _ in lines]
         text = "\n".join(text for _, text in lines if text)
-        if "end" in kinds:
-            kind = next((kind for kind in ("error", "failure", "skip") if kind in kinds), "pass")
+        kind = next((kind for kind in ("error", "failure", "skip", "expected", "pass") if kind in kinds), None)
+        if kind and "end" in kinds:
             found.append(Outcome(name, kind, text))
+        elif "end" in kinds:
+            found.append(Outcome(name, "error", "the test ended without a result"))
         elif "start" in kinds:
             found.append(Outcome(name, "error", f"{text}\nduring this test {ending or 'its process stopped'}\n{output}".strip()))
         else:
@@ -120,7 +138,7 @@ def outcomes(names: list[str], events: list[list[str]], ending: str, output: str
             else:
                 found.append(Outcome(name, "error", f"did not run: {place or ending or 'its process gave no result'}"))
     found += [Outcome(name, event, text) for name, lines in outside.items() for event, text in lines if event != "skip"]
-    if ending and all(outcome.kind in ("pass", "skip") for outcome in found):
+    if ending and not any(outcome.kind in ("error", "failure") for outcome in found):
         found.append(Outcome(f"the process of {names[0]} and {len(names) - 1} more", "error", f"{ending} after its last test\n{output}"))
     return found
 
