@@ -9,6 +9,7 @@ from pathlib import Path
 from .detect import AgentLogin, Environment
 from .i18n import CHOICES, QUESTION, Language, tr
 from .layers import TEMPLATE, Layer, LayerStack, Renderer
+from .mcp import McpCatalog
 from .profile import AGENTS, SKIPPABLE_STEPS, Profile
 from .prompter import Prompter
 
@@ -17,16 +18,19 @@ log = logging.getLogger("ml_setup")
 AGENT_TITLES = {"claude": "Claude Code", "codex": "Codex"}
 AGENT_NEEDS = {"claude": "подписка Claude Pro/Max/Team или API-ключ", "codex": "подписка ChatGPT или API-ключ"}
 STEP_LABELS = {"plugins": "Плагины Claude Code (bg-watch, task-pane, LSP)",
+               "statem": "StateM (нужен режиму classic; без него переключение на classic его поставит)",
                "logins": "Входы в аккаунты (в конце сетапа, через браузер)",
                "gh": "Установка GitHub CLI (без нее GitHub MCP не подключится)",
                "layer_commands": "Команды слоев (программы, которые слой ставит в конце)"}
+MCP_LABELS = {"context7": "context7: свежая документация библиотек; запросы уходят на mcp.context7.com",
+              "playwright": "playwright: управление браузером; скачивается из npm при первом запуске"}
 SECTIONS = [
     ("agents", "Агенты (Claude Code / Codex)"),
     ("personal", "Имя, почты, обращение"),
-    ("mcp", "Подключение GitHub MCP"),
+    ("mcp", "MCP-серверы"),
     ("permissions", "Режим подтверждений"),
     ("skills", "Редкие скиллы"),
-    ("steps", "Необязательные шаги (плагины, входы, GitHub CLI)"),
+    ("steps", "Необязательные шаги (плагины, StateM, входы, GitHub CLI)"),
     ("layers", "Дополнительные слои"),
 ]
 
@@ -63,6 +67,7 @@ class Wizard:
             + (tr(", рабочая: {email}", email=profile.work_email) if profile.work_email else ""),
             tr("  GitHub MCP: {github}",
                github=tr("подключается") if profile.github_mcp else tr("не подключается")),
+            *([tr("  без MCP-серверов: {servers}", servers=", ".join(profile.skipped_mcp))] if profile.skipped_mcp else []),
             tr("  режим подтверждений: {mode}", mode=profile.permission_mode),
             *([tr("  режим Codex: {mode}", mode=profile.codex_mode)] if profile.uses("codex") else []),
             *([tr("  режим Claude Code: {mode}", mode=profile.mode)] if profile.uses("claude") else []),
@@ -126,7 +131,7 @@ class Wizard:
         commands = LayerStack([Layer.load(Path(path)) for path in profile.layers], profile.language).commands(profile.agents)
         offered = [key for key in SKIPPABLE_STEPS
                    if (key != "plugins" or profile.uses("claude")) and (key != "gh" or profile.github_mcp)
-                   and (key != "layer_commands" or commands)]
+                   and (key != "layer_commands" or commands) and (key != "statem" or not profile.needs_statem)]
         chosen = self.prompter.choose_many(
             "optional_steps",
             tr("Какие необязательные шаги выполнить? Снятые будут пропущены, поменять можно при следующем запуске."),
@@ -167,6 +172,11 @@ class Wizard:
         )
 
     def mcp(self, profile: Profile) -> None:
+        offered = McpCatalog().offered()
+        chosen = self.prompter.choose_many(
+            "mcp_servers", tr("Какие MCP-серверы подключить агентам?"),
+            [(name, tr(MCP_LABELS.get(name, name))) for name in offered], [name for name in offered if name not in profile.skipped_mcp])
+        profile.skipped_mcp = [name for name in offered if name not in chosen]
         if self.environment.gh_logged_in:
             profile.github_mcp = True
             return

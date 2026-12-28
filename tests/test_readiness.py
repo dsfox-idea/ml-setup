@@ -277,7 +277,7 @@ class ReadinessTest(InstallerBase):
         own = mock.patch.object(ReadinessCheck, "_as_installed", return_value=True)
         own.start()
         self.addCleanup(own.stop)
-        advice = "проверь сеть и повтори проверку; не поможет — запусти setup"
+        advice = "проверь сеть и повтори проверку; не поможет — запусти setup или сними playwright в разделе «MCP-серверы»"
         broken = self.home / "broken.py"
         with mock.patch.object(readiness, "FIRST_START", 2):
             broken.write_text(SILENT, encoding="utf-8")

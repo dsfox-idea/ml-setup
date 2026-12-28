@@ -27,7 +27,6 @@ HOSTS = {
     "chatgpt.com": "the Codex installer",
     "nodejs.org": "Node.js",
     "deb.nodesource.com": "Node.js packages",
-    "registry.npmjs.org": "Claude Code when its installer is out of reach",
     "mcp.context7.com": "the context7 MCP server",
     "127.0.0.1": "this machine",
 }

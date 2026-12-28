@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .ledger import Journal, Ledger
 from .oslayout import OsLayout
-from .runner import DOWNLOAD, CommandRunner
+from .runner import DOWNLOAD, CommandError, CommandRunner
 
 log = logging.getLogger("ml_setup")
 CATALOG = Path(__file__).resolve().parent.parent / "skills" / "catalog.json"
@@ -27,6 +27,7 @@ class ExternalSkills:
         self.journal = journal or Journal(ledger, None, runner.dry_run)
         self.entries: list[dict] = json.loads(catalog.read_text(encoding="utf-8"))
         self.checked: dict[str, Path] = {}  # clones already at their commit in this run: one plan for a shared clone
+        self.unreachable: dict[str, CommandError] = {}  # skill -> why its clone could not be brought to the commit
         clones: dict[str, tuple[str, str]] = {}
         for entry in self.entries:
             known = clones.setdefault(self.clone_name(entry), (entry["repo"], entry["commit"]))
@@ -39,13 +40,18 @@ class ExternalSkills:
         return re.split(r"[\\/:]", entry["repo"].rstrip("/\\"))[-1].removesuffix(".git")
 
     def contents(self, agents: list[str]) -> dict[Path, bytes]:
-        """Destination -> content for every skill one of `agents` gets."""
+        """Destination -> content for every skill one of `agents` gets. A skill whose repository is out of reach is left
+        out and named in `unreachable`: the setup works without it, and its installed copy stays (`installed`)."""
         contents: dict[Path, bytes] = {}
         for entry in self.entries:
             targets = [AGENT_ROOTS[agent] for agent in entry["agents"] if agent in agents]
             if not targets:
                 continue
-            clone = self._checkout(entry)
+            try:
+                clone = self._checkout(entry)
+            except CommandError as error:
+                self.unreachable[entry["name"]] = error
+                continue
             if not clone.is_dir():  # --dry-run: the clone is only planned
                 continue
             source = self._inside(clone, entry.get("path", ""), entry)
@@ -63,6 +69,11 @@ class ExternalSkills:
                 for relative, data in files.items():
                     contents[base / relative] = data
         return contents
+
+    def installed(self) -> set[Path]:
+        """The files on record of the skills in `unreachable`."""
+        folders = [self.layout.resolve(f"{root}/{name}") for root in AGENT_ROOTS.values() for name in self.unreachable]
+        return {path for path in map(Path, [*self.ledger.files, *self.ledger.pending]) if any(path.is_relative_to(folder) for folder in folders)}
 
     @staticmethod
     def _inside(clone: Path, relative, entry: dict) -> Path:

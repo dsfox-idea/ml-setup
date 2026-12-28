@@ -24,6 +24,7 @@ from .profile import Profile
 from .runner import CommandError
 from .settings import HookEntry, HookTable, JsonDocument
 from .shell_path import ShellPath
+from .statem import StatemInstaller
 from .steps import cut, describe
 from .toolchain import NODE_MINIMUM
 
@@ -168,12 +169,12 @@ class ReadinessCheck:
                                              tr("обнови Node.js до {shown} или новее (nvm install 22) и запусти setup", shown=shown)))
             else:
                 said.append(f"{tool} {version[0]}" if version else tool)
-        statem = self.layout.bin_dir / ("statem.cmd" if self.layout.is_windows else "statem")
-        result = self.runner.probe([str(statem), "--help"])
-        if result is None or result.returncode != 0:
-            area.problems.append(Problem(tr("{tool} не запускается", tool="statem"), tr(SETUP)))
-        else:
-            said.append("statem")
+        if not self.profile.skips_statem:
+            result = self.runner.probe([str(StatemInstaller.wrapper(self.layout)), "--help"])
+            if result is None or result.returncode != 0:
+                area.problems.append(Problem(tr("{tool} не запускается", tool="statem"), tr(SETUP)))
+            else:
+                said.append("statem")
         area.detail = ", ".join(said)
 
     def _terminal(self, area: Area) -> None:
@@ -181,7 +182,8 @@ class ReadinessCheck:
         ledger = copy.deepcopy(self.ledger)
         shell = ShellPath(self.environment, self.runner, ledger, Journal(ledger, None, dry_run=True))
         present = [tool for tool in self._wanted_programs() if self.environment.has(tool)]
-        area.detail = shell.apply([*present, *(["npx"] if "node" in present else []), "statem"])
+        area.detail = shell.apply([*present, *(["npx"] if "node" in present else []),
+                                   *(["statem"] if self.installer.has_statem else [])])
         if not shell.lost and area.detail != tr("новый терминал находит все"):
             self.notes.append(area.detail)
         lost: dict[str, list[str]] = {}  # bash is asked twice and may miss the same programs both times
@@ -252,7 +254,8 @@ class ReadinessCheck:
     def _servers(self, area: Area) -> None:
         servers: dict[tuple[str, str, str], tuple[McpServer, bool]] = {}  # two agents may give one command other variables
         github = self.profile.github_mcp and self.environment.has("gh") and self.environment.gh_logged_in
-        always = [entry["name"] for entry in McpCatalog().entries if entry["choice"] != "auto" and (github or entry["choice"] != "github")]
+        always = [entry["name"] for entry in McpCatalog().entries if entry["choice"] != "auto" and (github or entry["choice"] != "github")
+                  and entry["name"] not in self.profile.skipped_mcp]
         for agent in self.profile.agents:
             if not self.environment.has(agent):
                 continue  # named among the programs already; its servers and plugins come with it
@@ -272,11 +275,13 @@ class ReadinessCheck:
                     servers.setdefault((name, server.signature(), json.dumps(server.env, sort_keys=True)),
                                        (server, self._as_installed(registered[name], agent)))
         trials = {key: self._pool.submit(self._greet, *server) for key, server in servers.items()}
+        offered = McpCatalog().offered()
         for key, trial in trials.items():
             reason = trial.result()
             if reason:
                 area.problems.append(Problem(f"MCP {key[0]}: {reason}",
-                                             tr("проверь сеть и повтори проверку; не поможет — запусти setup")))
+                                             tr("проверь сеть и повтори проверку; не поможет — запусти setup")
+                                             + (tr(" или сними {name} в разделе «MCP-серверы»", name=key[0]) if key[0] in offered else "")))
         area.detail = ", ".join(sorted({key[0] for key in servers})) or tr("нет")
 
     def _as_installed(self, server: McpServer, agent: str) -> bool:

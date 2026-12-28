@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 AGENTS = ("claude", "codex")
-SKIPPABLE_STEPS = ("plugins", "logins", "gh", "layer_commands")
+SKIPPABLE_STEPS = ("plugins", "statem", "logins", "gh", "layer_commands")
 RETIRED_STEPS = ("codex_security",)  # steps the setup no longer has: a saved choice of them is dropped
 ADDRESS_FORMS = ("male", "female", "neutral")
 LANGUAGES = ("ru", "en")
@@ -43,6 +43,8 @@ class Profile:
     layer_answers: dict[str, dict[str, str]] = field(default_factory=dict)
     # Optional steps the person chose to skip: plugins, logins, gh.
     skipped_steps: list[str] = field(default_factory=list)
+    # MCP servers of the catalog the person does not want; one added to the catalog later is connected.
+    skipped_mcp: list[str] = field(default_factory=list)
     # A new install is native; a profile saved without the field was classic (load).
     mode: str = "native"
     codex_mode: str = "native"
@@ -73,6 +75,15 @@ class Profile:
 
     def mode_of(self, agent: str) -> str:
         return self.codex_mode if agent == "codex" else self.mode
+
+    @property
+    def needs_statem(self) -> bool:
+        """The rules, hooks and gates of classic work through StateM; native and fast do without it."""
+        return any(self.mode_of(agent) == "classic" for agent in self.agents)
+
+    @property
+    def skips_statem(self) -> bool:
+        return "statem" in self.skipped_steps and not self.needs_statem
 
     @classmethod
     def load(cls, directory: Path) -> "Profile | None":

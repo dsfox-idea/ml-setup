@@ -174,6 +174,11 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
         powershell -NoProfile -ExecutionPolicy ByPass -Command "irm https://astral.sh/uv/install.ps1 | iex"
     }
     $env:Path = "$localBin;$env:Path"
+    if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
+        Write-Host "Could not install uv from https://astral.sh. Check the network, or install uv yourself (winget install astral-sh.uv,"
+        Write-Host "or pipx install uv) and run this command again. More: `"Closed networks`" in README.md."
+        exit 1
+    }
 }
 
 Join-MlSetupArchive $repo

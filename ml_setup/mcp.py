@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import tomllib
+from collections.abc import Collection
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -48,13 +49,19 @@ class McpCatalog:
     def __init__(self, path: Path = CATALOG):
         self.entries: list[dict] = json.loads(path.read_text(encoding="utf-8"))
 
+    def offered(self) -> list[str]:
+        """The servers the person can leave out."""
+        return [entry["name"] for entry in self.entries if entry["choice"] == "offered"]
+
     def desired(self, environment: Environment, github: bool, hook_python: Path,
-                github_binary: Path | None, wrapper_dir: Path) -> list[McpServer]:
+                github_binary: Path | None, wrapper_dir: Path, skipped: Collection[str] = ()) -> list[McpServer]:
         windows = environment.layout.is_windows
         servers = []
         for entry in self.entries:
             choice = entry["choice"]
             if choice == "github" and not github:
+                continue
+            if choice == "offered" and entry["name"] in skipped:
                 continue
             if choice == "auto" and not all(environment.has(tool) for tool in entry.get("needs", [])):
                 continue

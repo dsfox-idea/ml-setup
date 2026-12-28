@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from .i18n import tr
 from .changes import Change, ChangeKind
@@ -23,6 +24,11 @@ class StatemInstaller:
         self.layout, self.runner, self.ledger, self.uv, self.git = layout, runner, ledger, uv, git
         self.journal = journal or Journal(ledger, None, runner.dry_run)
         self.changes: list[str] = []
+
+    @staticmethod
+    def wrapper(layout: OsLayout) -> Path:
+        """The command itself, written last: with it there, StateM is installed."""
+        return layout.bin_dir / ("statem.cmd" if layout.is_windows else "statem")
 
     def apply(self, writer: FileWriter) -> None:
         source = self.layout.statem_source

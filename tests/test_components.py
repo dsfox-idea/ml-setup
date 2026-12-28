@@ -693,12 +693,12 @@ class WizardTest(HermeticTest):
         environment = self.environment(AgentLogin(True, False), AgentLogin(True, True), gh=False)
         wizard = self.wizard(environment, {"agents": ["codex"], "github": "skip", "optional_steps": []})
         profile = wizard.build(wizard.sections(), [])
-        self.assertEqual(profile.skipped_steps, ["logins"], "plugins need Claude, gh GitHub MCP, layer commands a layer")
+        self.assertEqual(profile.skipped_steps, ["statem", "logins"], "plugins need Claude, gh GitHub MCP, layer commands a layer")
         later = self.wizard(environment, {"change": []}, previous=profile)
-        self.assertEqual(later.build(later.sections(), []).skipped_steps, ["logins"])
+        self.assertEqual(later.build(later.sections(), []).skipped_steps, ["statem", "logins"])
         full = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", github_mcp=True)
         chosen = self.wizard(environment, {"optional_steps": ["plugins"]}).optional_steps(full)
-        self.assertEqual(chosen, ["logins", "gh"])
+        self.assertEqual(chosen, ["statem", "logins", "gh"])
 
     def test_layer_commands_are_offered_only_for_a_layer_with_a_command_for_the_chosen_agents(self):
         environment = self.environment(AgentLogin(True, True), AgentLogin(True, False), gh=False)
@@ -718,7 +718,7 @@ class WizardTest(HermeticTest):
     def test_a_skip_of_a_step_hidden_for_now_is_kept(self):
         environment = self.environment(AgentLogin(True, True), AgentLogin(True, True), gh=False)
         previous = Profile(agents=["claude"], name="Ann", personal_email="a@example.org", skipped_steps=["layer_commands"])
-        wizard = self.wizard(environment, {"change": ["steps"], "optional_steps": ["logins", "plugins", "gh"]}, previous)
+        wizard = self.wizard(environment, {"change": ["steps"], "optional_steps": ["logins", "plugins", "statem", "gh"]}, previous)
         self.assertEqual(wizard.build(wizard.sections(), []).skipped_steps, ["layer_commands"])
 
     def test_changing_agents_on_a_later_run_asks_even_when_both_are_signed_in(self):
@@ -791,92 +791,6 @@ class GithubMcpPathTest(TempDirTest):
         target.parent.mkdir(parents=True)
         target.write_bytes(b"MZ")
         self.assertEqual(str(toolchain.github_mcp_server(None)), str(target))
-
-
-class ClaudeFromNpmTest(TempDirTest):
-    """downloads.claude.ai answers 403 in some networks: the binary then comes from its npm platform package."""
-
-    BINARY = b"claude binary"
-
-    def package(self, integrity: str | None = None):
-        import base64
-        import hashlib
-        import io
-        import tarfile
-
-        buffer = io.BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-            info = tarfile.TarInfo("package/claude")
-            info.size = len(self.BINARY)
-            archive.addfile(info, io.BytesIO(self.BINARY))
-        tarball = buffer.getvalue()
-        digest = integrity or "sha512-" + base64.b64encode(hashlib.sha512(tarball).digest()).decode()
-        meta = json.dumps({"dist": {"tarball": "https://registry.example/claude.tgz", "integrity": digest}}).encode()
-        self.urls = []
-
-        def opener(url, timeout):
-            self.urls.append(url)
-            return io.BytesIO(tarball if url.endswith(".tgz") else meta)
-        return opener
-
-    def toolchain(self, official_fails: bool, opener):
-        from ml_setup.toolchain import ClaudeFromNpm, Toolchain
-
-        environment = Environment(OsLayout(self.root, "linux"), tools={"curl": "/usr/bin/curl", "bash": "/bin/bash"})
-        environment.refresh = lambda runner: None
-        runner = CommandRunner()
-
-        def run(argv, **kwargs):
-            if official_fails:
-                raise CommandError("curl: (22) The requested URL returned error: 403", " ".join(argv), "403")
-            return ""
-        runner.run = run
-        toolchain = Toolchain(environment, runner, AnswersPrompter({}))
-        toolchain.claude_npm = ClaudeFromNpm(environment.layout, opener)
-        return toolchain
-
-    def test_the_official_installer_is_tried_first(self):
-        self.toolchain(False, self.package())._install("claude")
-        self.assertEqual(self.urls, [])
-        self.assertFalse((self.root / ".local" / "bin" / "claude").exists())
-
-    def test_a_blocked_official_installer_falls_back_to_the_npm_registry(self):
-        self.toolchain(True, self.package())._install("claude")
-        binary = self.root / ".local" / "bin" / "claude"
-        self.assertEqual(binary.read_bytes(), self.BINARY)
-        self.assertTrue(os.access(binary, os.X_OK))
-        self.assertIn("/@anthropic-ai/claude-code-linux-", self.urls[0])
-        self.assertTrue(self.urls[0].endswith("/stable"))
-
-    def test_a_package_that_does_not_match_its_checksum_is_not_installed(self):
-        from ml_setup.toolchain import ToolchainError
-
-        with self.assertRaises(ToolchainError) as caught:
-            self.toolchain(True, self.package(integrity="sha512-AAAA"))._install("claude")
-        self.assertIn("контрольная сумма", str(caught.exception))
-        self.assertIn("403", str(caught.exception), "the official installer's failure is named too")
-        self.assertFalse((self.root / ".local" / "bin" / "claude").exists())
-
-    def test_a_registry_answer_cut_short_names_both_sources(self):
-        import http.client
-
-        from ml_setup.toolchain import ToolchainError
-
-        def cut(url, timeout):
-            raise http.client.IncompleteRead(b"partial")
-        with self.assertRaises(ToolchainError) as caught:
-            self.toolchain(True, cut)._install("claude")
-        self.assertIn("403", str(caught.exception))
-
-    def test_when_both_sources_fail_the_error_names_both(self):
-        from ml_setup.toolchain import ToolchainError
-
-        def offline(url, timeout):
-            raise OSError("Name or service not known")
-        with self.assertRaises(ToolchainError) as caught:
-            self.toolchain(True, offline)._install("claude")
-        self.assertIn("403", str(caught.exception))
-        self.assertIn("Name or service not known", str(caught.exception))
 
 
 class NodeTest(HermeticTest):
