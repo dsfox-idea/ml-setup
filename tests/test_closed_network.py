@@ -245,8 +245,9 @@ class SwitchToClassicTest(ClosedBase):
 
     def test_a_new_terminal_finds_the_statem_the_switch_installed(self):
         self.runner.closed = False
-        (self.home / ".profile").unlink()  # as where all the other programs are in the system's folders
-        self.assertEqual(self.mode("classic")[0], 0)
+        with mock.patch.dict(os.environ, {"SHELL": "/bin/sh"}):
+            self.assertFalse((self.home / ".profile").exists(), "nothing of the setup's was in its own folder so far")
+            self.assertEqual(self.mode("classic")[0], 0)
         self.assertIn(".local/bin", self.read(".profile"))
 
     def test_a_switch_between_the_other_modes_needs_no_network(self):
