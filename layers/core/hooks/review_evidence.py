@@ -361,7 +361,7 @@ class ReviewerChoice:
     def make(cls, workdir: Path):
         claude = shutil.which("claude")
         if not other_vendor_review():
-            return cls._own(workdir, claude)
+            return cls._own(workdir)
         if claude and cls.codex_wrote():
             return ClaudeReviewer(workdir)
         if CodexReviewer.available():
@@ -378,12 +378,21 @@ class ReviewerChoice:
         return ["codex"] if ReviewerChoice.codex_wrote() else setup_agents()
 
     @classmethod
-    def _own(cls, workdir: Path, claude: str | None):
-        for author in cls.authors():
-            if author == "claude" and claude:
-                return ClaudeReviewer(workdir)
-            if author == "codex" and CodexReviewer.available():
-                return CodexReviewer(workdir, ReviewPrompt.from_checklist())
+    def own(cls) -> str | None:
+        """The reviewer of the author's own vendor on this machine."""
+        there = {"claude": lambda: shutil.which("claude"), "codex": CodexReviewer.available}
+        return next((author for author in cls.authors() if there[author]()), None)
+
+    @classmethod
+    def codex_alone(cls) -> bool:
+        """No other vendor may see the code, and Codex is the one that may."""
+        return not other_vendor_review() and "codex" in cls.authors() and cls.own() != "claude"
+
+    @classmethod
+    def _own(cls, workdir: Path):
+        own = cls.own()
+        if own:
+            return ClaudeReviewer(workdir) if own == "claude" else CodexReviewer(workdir, ReviewPrompt.from_checklist())
         raise EvidenceError(tr("ревью не выполнено: отдавать код другому вендору не разрешено (other_vendor_review в profile.json), а {reviewer} "
                                "не найден или в него не выполнен вход", reviewer=" / ".join(name.capitalize() for name in cls.authors())))
 
@@ -882,13 +891,13 @@ class EvidenceCommands:
                                        reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
 
         reviewer, (answer, folder, left, known), switched = ReviewerChoice.run(reviewer, workdir, attempt)
-        if (switched or ReviewerChoice.codex_wrote()) and isinstance(reviewer, ClaudeReviewer) and SandboxSupport.claude():
-            # Codex would have run their proofs: unproven here, they block until fixed or disputed.
+        if (switched or ReviewerChoice.codex_wrote() or not other_vendor_review()) and isinstance(reviewer, ClaudeReviewer) and SandboxSupport.claude():
+            # Codex would have run their proofs, had it reviewed: unproven here, they block until fixed or disputed.
             unproven = [item for item in answer["findings"] if item["priority"] in BLOCKING and not item.get("confirmed")]
             for item in unproven:
                 item["proof_unchecked"] = True
             if unproven:
-                reviewer.warnings.append(tr("после перехода P0–P1 блокируют и без запуска: исправь или оспорь с причиной, "
+                reviewer.warnings.append(tr("Claude здесь не запускает доказательства, P0–P1 блокируют и без них: исправь или оспорь с причиной, "
                                             "review_evidence.py dispute <номер> --reason"))
         for item in answer["findings"]:
             item.setdefault("cwd", folder)  # where its proof ran: a later round reruns it only from there

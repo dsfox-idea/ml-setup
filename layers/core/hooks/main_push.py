@@ -398,7 +398,7 @@ def refusals(payload: dict, protected: ProtectedBranches, branches: NotOwned, hi
 
 def codex_review(outgoing: Outgoing) -> str:
     """Codex's report on the outgoing commits; RuntimeError when there is none."""
-    if not other_vendor_review() and ReviewerChoice.authors()[0] != "codex":
+    if not other_vendor_review() and not ReviewerChoice.codex_alone():
         raise RuntimeError(tr("отдавать код другому вендору не разрешено (other_vendor_review в profile.json)"))
     if not CodexReviewer.available():
         raise RuntimeError(tr("Codex не установлен или в него не выполнен вход"))
@@ -442,7 +442,7 @@ def review(directory: Path, to: str | None = None) -> int:
         print(tr("Ревью Codex не состоялось: {error}", error=error), file=sys.stderr)
         if isinstance(error, LimitReached):
             print(tr("Лимит Codex исчерпан: сообщи об этом человеку."), file=sys.stderr)
-        if not other_vendor_review() and ReviewerChoice.codex_wrote():
+        if ReviewerChoice.codex_alone():
             print(tr("Повтори, когда Codex снова сможет: отдавать код другому вендору не разрешено (other_vendor_review в profile.json)"), file=sys.stderr)
             return 2
         print(tr("Проведи /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}", to=option), file=sys.stderr)
@@ -450,7 +450,8 @@ def review(directory: Path, to: str | None = None) -> int:
     print(report)
     if BLOCKER.search(report):
         ReviewRecord(digest).path.unlink(missing_ok=True)  # an earlier review of the same diff saw less
-        print(tr("\nЕсть P0–P1: отметки о ревью нет. Сверь их с кодом, подтвержденные исправь, проведи второй круг /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}", to=option))
+        print(tr("\nЕсть P0–P1: отметки о ревью нет. Сверь их с кодом, подтвержденные исправь, проведи второй круг {review} и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}",
+                 review="/review" if ReviewerChoice.codex_alone() else "/code-review high", to=option))
         return 1
     now, digest_now = ready(directory, to)
     if (now.repository.head(), digest_now) != (head, digest):

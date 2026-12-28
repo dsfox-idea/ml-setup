@@ -301,7 +301,7 @@ class LayerStack:
         for layer in self.layers:
             for source, destination in layer.expand_files(layout, agents, self.language):
                 data = source.read_bytes()
-                if source.suffix in TEMPLATED_SUFFIXES or destination.parent == layout.claude_dir / "workflows":
+                if source.suffix in TEMPLATED_SUFFIXES or source.parent.name == "workflows":
                     data = renderer.render(data.decode("utf-8"), f"{layer.name}/{source.relative_to(layer.root)}").encode("utf-8")
                 if source.suffix in COMMAND_SUFFIXES:
                     data = layout.runnable(data.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")

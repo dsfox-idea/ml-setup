@@ -110,7 +110,8 @@ class Wizard:
         # is always heard: the other vendor may come to the machine without the setup.
         asks_review = "review" in sections or (self.previous is not None and profile.agents != self.previous.agents)
         both = all(profile.uses(agent) or self.environment.has(agent) for agent in AGENTS)
-        if (asks_review and both) or answer_for("other_vendor_review") is not None:
+        chosen = "review" in sections and self.previous is not None  # the person came for this very question
+        if (asks_review and both) or chosen or answer_for("other_vendor_review") is not None:
             profile.other_vendor_review = self.prompter.choose(
                 "other_vendor_review",
                 tr("Можно ли отдавать код на ревью другому вендору? Написанное в Claude Code тогда проверяет Codex (OpenAI), "

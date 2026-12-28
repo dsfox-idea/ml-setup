@@ -225,9 +225,8 @@ ENGLISH = {
         "the {reviewer} review did not run ({kind}: {error}); run review again",
     "у {reviewer} исчерпан лимит ({reason}); ревью делает {other}":
         "{reviewer} ran out of its limit ({reason}); {other} does the review",
-    "после перехода P0–P1 блокируют и без запуска: исправь или оспорь с причиной, review_evidence.py dispute <номер> --reason":
-        "after the change of the reviewer P0–P1 block without a run too: fix them or dispute them with a reason, "
-        "review_evidence.py dispute <number> --reason",
+    "Claude здесь не запускает доказательства, P0–P1 блокируют и без них: исправь или оспорь с причиной, review_evidence.py dispute <номер> --reason":
+        "Claude runs no proofs here, so P0-P1 block without them: fix them or dispute with a reason, review_evidence.py dispute <number> --reason",
     "у {reviewer} исчерпан лимит; ревью сделал {other}": "{reviewer} ran out of its limit; {other} did the review",
     "ревью не выполнено: у {reviewer} исчерпан лимит ({reason}), другого ревьюера нет. Скажи человеку и повтори после сброса":
         "the review did not run: {reviewer} ran out of its limit ({reason}) and there is no other reviewer. Tell the person "
@@ -421,8 +420,8 @@ ENGLISH = {
     "Лимит Codex исчерпан: сообщи об этом человеку.": "The limit of Codex is used up: tell the person.",
     "Проведи /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}":
         "Run /code-review high and record it: python3 ~/.claude/hooks/main_push.py reviewed \"<who reviewed, how the P0-P1 were settled>\"{to}",
-    "\nЕсть P0–P1: отметки о ревью нет. Сверь их с кодом, подтвержденные исправь, проведи второй круг /code-review high и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}":
-        "\nThere are P0-P1: the review is not recorded. Check them against the code, fix the confirmed ones, run a second round with /code-review high and record it: python3 ~/.claude/hooks/main_push.py reviewed \"<who reviewed, how the P0-P1 were settled>\"{to}",
+    "\nЕсть P0–P1: отметки о ревью нет. Сверь их с кодом, подтвержденные исправь, проведи второй круг {review} и запиши его: python3 ~/.claude/hooks/main_push.py reviewed \"<кто проверил, что решено по P0–P1>\"{to}":
+        "\nThere are P0-P1: the review is not recorded. Check them against the code, fix the confirmed ones, run a second round with {review} and record it: python3 ~/.claude/hooks/main_push.py reviewed \"<who reviewed, how the P0-P1 were settled>\"{to}",
     "\nP0–P1 нет: ревью записано для {head}.": "\nNo P0-P1: the review is recorded for {head}.",
     "напиши, кто проверил и что решено по P0–P1": "say who reviewed and how the P0-P1 were settled",
     "Ревью записано для {head}.": "The review is recorded for {head}.",

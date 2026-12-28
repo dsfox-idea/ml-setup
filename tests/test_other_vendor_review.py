@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core
 from test_installer import REPOSITORY, InstallerBase  # noqa: E402
 from test_support import HermeticTest  # noqa: E402
 
+from ml_setup.detect import AgentLogin  # noqa: E402
 from ml_setup.layers import Layer, LayerError, LayerStack, Renderer  # noqa: E402
 from ml_setup.oslayout import OsLayout  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
@@ -55,6 +56,13 @@ class RulesTest(HermeticTest):
                     self.assertNotRegex(text, COMMANDS)
                     self.assertNotIn("{{", text)
 
+    @unittest.skipIf(sys.platform == "win32", "a link needs a right there")
+    def test_the_workflow_follows_the_answer_in_a_linked_folder_too(self):
+        real = self.test_home / "dotfiles"
+        real.mkdir()
+        (self.test_home / ".claude").symlink_to(real)
+        self.assertNotIn("codex", self.texts(other_vendor_review=False)["dotfiles/workflows/ml-review.js"])
+
     def test_after_a_no_both_rounds_are_code_review(self):
         for language in ("ru", "en"):
             texts = self.texts(language=language, other_vendor_review=False)
@@ -81,6 +89,7 @@ class QuestionTest(InstallerBase):
         """(was the question asked, the profile) for a wizard that finds `on_machine` there."""
         environment = self.environment()
         environment.tools = {name: f"/usr/bin/{name}" for name in on_machine}
+        environment.claude = environment.codex = AgentLogin(False, False)  # signed in to both, both are set up without a question
         prompter, asked = AnswersPrompter({"agents": ["claude"], **answers}), []
         choose = prompter.choose
         with mock.patch.object(prompter, "choose", side_effect=lambda key, *rest: asked.append(key) or choose(key, *rest)):
@@ -92,7 +101,7 @@ class QuestionTest(InstallerBase):
         for on_machine, agents, expected in ((("claude",), ["claude"], False), (("codex",), ["codex"], False), ((), both, True),
                                              (("claude", "codex"), ["claude"], True), (("claude", "codex"), ["codex"], True)):
             with self.subTest(on_machine=on_machine, agents=agents):
-                asked, profile = self.build({"agents", "review"}, on_machine, Profile(agents=["claude", "codex"], **self.ANSWERS), agents=agents)
+                asked, profile = self.build({"agents", "review", "personal"}, on_machine, agents=agents, **self.ANSWERS)
                 self.assertEqual(asked, expected)
                 self.assertTrue(profile.other_vendor_review, "yes unless the person says no")
 
@@ -109,6 +118,7 @@ class QuestionTest(InstallerBase):
         self.assertFalse(profile.other_vendor_review)
         asked, again = self.build(set(), ("claude", "codex"), profile)
         self.assertFalse(asked)
+        self.assertTrue(self.build({"review"}, ("claude",), before)[0], "the person chose this very section")
         self.assertFalse(again.other_vendor_review)
 
     def test_the_answer_is_in_the_profile_and_the_summary_and_an_older_profile_means_yes(self):

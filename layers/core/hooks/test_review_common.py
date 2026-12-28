@@ -16,7 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_support import HermeticTest  # noqa: E402
+from test_support import HermeticTest, allow_other_vendor  # noqa: E402
 
 import hook_config  # noqa: E402
 import review_common  # noqa: E402
@@ -190,6 +190,9 @@ class WorkplaceAdapterTest(HermeticTest):
 
 
 class ReviewerTest(HermeticTest):
+    def setUp(self):
+        allow_other_vendor()
+
     def test_codex_review_model_comes_from_the_codex_config(self):
         import tempfile
 
@@ -723,7 +726,8 @@ class ReviewerTest(HermeticTest):
     def test_only_a_profile_that_can_be_read_and_says_nothing_else_means_yes(self):
         folder = hook_config.config_dir()
         folder.mkdir(parents=True, exist_ok=True)
-        for text, expected in ((None, True), ("{}", True), ("[]", False), ("{", False), ('\ufeff{"other_vendor_review": false}', False), ('{"other_vendor_review": "no"}', False), ('{"other_vendor_review": true}', True),
+        (folder / "profile.json").unlink()
+        for text, expected in ((None, False), ("{}", True), ("[]", False), ("{", False), ('\ufeff{"other_vendor_review": false}', False), ('{"other_vendor_review": "no"}', False), ('{"other_vendor_review": true}', True),
                                ('{"other_vendor_review": false}', False)):
             if text is not None:
                 (folder / "profile.json").write_text(text, encoding="utf-8")
