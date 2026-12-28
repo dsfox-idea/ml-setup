@@ -237,6 +237,11 @@ class PluginLanguageTest(ResilienceBase):
     def languages(self) -> dict[str, str]:
         return {name: value["options"]["language"] for name, value in self.settings().get("pluginConfigs", {}).items()}
 
+    def pick(self, plugin: str, language: str) -> None:
+        data = self.settings()
+        data.setdefault("pluginConfigs", {})[plugin] = {"options": {"language": language}}
+        (self.home / ".claude/settings.json").write_text(json.dumps(data), encoding="utf-8")
+
     def test_the_plugins_of_the_mode_get_the_language_and_uninstall_takes_it_back(self):
         before = self.read(".claude/settings.json")
         for mode, language, expected in (("native", "en", {"task-pane@ml-setup": "en"}),
@@ -255,11 +260,16 @@ class PluginLanguageTest(ResilienceBase):
     def test_the_language_picked_by_hand_stays(self):
         profile = self.profile(["claude"], workplace=False)
         self.install(profile)
-        path = self.home / ".claude/settings.json"
-        data = self.settings()
-        data["pluginConfigs"]["task-pane@ml-setup"]["options"]["language"] = "en"
-        data["pluginConfigs"]["other@place"] = {"options": {"language": "de"}}
-        path.write_text(json.dumps(data), encoding="utf-8")
-        for _run in range(2):
-            self.install(profile)
-            self.assertEqual(self.languages(), {"bg-watch@ml-setup": "ru", "task-pane@ml-setup": "en", "other@place": "de"})
+        self.pick("task-pane@ml-setup", "en")
+        self.pick("other@place", "de")
+        # Also after the setup spoke that language for a while: it does not take the key back.
+        for language in ("ru", "ru", "en", "ru"):
+            self.install(dataclasses.replace(profile, language=language))
+            self.assertEqual(self.languages(), {"bg-watch@ml-setup": language, "task-pane@ml-setup": "en", "other@place": "de"})
+        self.uninstall()
+        self.assertEqual(self.languages(), {"task-pane@ml-setup": "en", "other@place": "de"})
+
+    def test_a_language_picked_before_the_setup_came_stays(self):
+        self.pick("task-pane@ml-setup", "en")
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertEqual(self.languages(), {"bg-watch@ml-setup": "ru", "task-pane@ml-setup": "en"})
