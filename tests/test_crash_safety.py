@@ -7,6 +7,7 @@ ledger read from disk) and expects the state of an install that never broke; the
 uninstall after a clean install leaves. The same for a killed uninstall. A place is a write with the calls that led
 to it: one that writes many files, such as the copying of hooks, is killed at its first file and at its last one.
 The first write after every external command is one more: the command changed the disk, the ledger may not know it.
+What holds for each of the many files, its record in the ledger before it is written, is checked in one whole run.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import builtins
 import contextlib
 import dataclasses
+import json
 import os
 import shutil
 import sys
@@ -175,6 +177,21 @@ class KilledRunTest(ResilienceBase):
                 self.assertEqual(self.state(runner), installed, f"rerun after a kill at {killed}")
                 self.uninstall_from_disk(runner)
                 self.assertEqual(self.state(runner), uninstalled, f"uninstall after a kill at {killed}")
+
+    def test_every_file_is_on_record_on_disk_before_it_is_written(self):
+        self.fresh()
+        ledger, real, unrecorded = self.layout.config_dir / "ledger.json", os.replace, []
+
+        def replace(source, target):
+            if str(target) not in (json.loads(ledger.read_text(encoding="utf-8")).get("pending", []) if ledger.exists() else []):
+                unrecorded.append(str(target))
+            return real(source, target)
+
+        with mock.patch.object(os, "replace", replace):
+            self.run_setup(FaultyRunner(self.home))
+        files = Ledger.load(self.layout.config_dir).files
+        self.assertGreater(len(files), 40)
+        self.assertEqual([name for name in unrecorded if name in files], [])
 
     def test_an_install_killed_at_any_write_is_undone_by_uninstall(self):
         _, uninstalled, points, _ = self.reference()
