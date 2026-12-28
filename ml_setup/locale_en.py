@@ -250,6 +250,7 @@ ENGLISH = {
         "the path in {variable} has a character that changes the hooks' commands ({signs}): \"{value}\"; choose another folder",
     "Ревью кода": "Code review",
     "  ревью: только свой вендор": "  review: the same vendor only",
+    "  ревью у другого вендора: еще не спрашивали, спросит setup": "  review by the other vendor: not asked yet, setup will ask",
     "Можно ли отдавать код на ревью другому вендору? Написанное в Claude Code тогда проверяет Codex (OpenAI), "
     "написанное в Codex — Claude (Anthropic): так находится больше ошибок, но дифф и файлы вокруг него уходят к нему.":
         "May your code go to another vendor for a review? What is written in Claude Code is then reviewed by Codex (OpenAI), "

@@ -178,13 +178,14 @@ class Installer:
                               hint=tr("поставь GitHub CLI (https://cli.github.com) и запусти setup снова")))
         steps += [
             self._step("hook_python", self._step_hook_python, kind="programs"),
+            # Before the files: some of them are for StateM only.
+            self._step("statem", self._step_statem, optional=not profile.needs_statem, kind="programs", **({} if profile.needs_statem else
+                       {"hint": tr("StateM нужен только режиму classic: проверь сеть и запусти setup снова или сними этот шаг")})),
             self._step("files", lambda: self._step_files(profile, stack)),
             self._step("rules", lambda: self._step_rules(profile, stack)),
             self._step("settings", lambda: self._step_settings(profile, stack),
                  hint=tr("исправь или убери файл из сообщения и запусти setup снова")),
             *([self._step("skills", lambda: self._step_skills(profile, stack))] if profile.uses("claude") else []),
-            self._step("statem", self._step_statem, optional=not profile.needs_statem, kind="programs", **({} if profile.needs_statem else
-                       {"hint": tr("StateM нужен только режиму classic: проверь сеть и запусти setup снова или сними этот шаг")})),
             self._step("mcp", lambda: self._step_mcp(profile), kind="mcp"),
             self._step("plugins", lambda: self._step_plugins(profile), optional=profile.uses("claude"),
                        kind="plugins"),
@@ -274,7 +275,7 @@ class Installer:
 
     def _step_files(self, profile: Profile, stack: LayerStack) -> StepResult:
         def write() -> None:
-            contents = stack.files(self.layout, self._renderer, profile.agents)
+            contents = stack.files(self.layout, self._renderer, profile.agents, self._statem_there(profile))
             if profile.uses("codex") and profile.codex_mode != "classic":
                 contents[self._policy_path()] = self._policy(profile.codex_mode)
             external = ExternalSkills(self.layout, self.runner, self.ledger, self._tool("git"), journal=self.journal)
@@ -328,7 +329,7 @@ class Installer:
         rare = listing.rare() if profile.compact_skills else []
         skills = self.layout.claude_dir / "skills"
         kept = frozenset(destination.parent.name for layer in stack.layers
-                         for _source, destination in layer.expand_files(self.layout, profile.agents, stack.language)
+                         for _source, destination in layer.expand_files(self.layout, profile.agents, stack.language, self._statem_there(profile))
                          if destination.name == "SKILL.md" and destination.parent.parent == skills)
         # A layer's own skillOverrides come with the settings step, also in a dry run that does not write them.
         kept |= frozenset((stack.settings("claude").get("skillOverrides") or {}))
@@ -364,6 +365,18 @@ class Installer:
     @property
     def has_statem(self) -> bool:
         return StatemInstaller.wrapper(self.layout).is_file()
+
+    def _statem_there(self, profile: Profile) -> bool:
+        """Whether StateM is on the machine after its step; a dry run counts on the step it only plans."""
+        return self.has_statem or (self.runner.dry_run and not profile.skips_statem)
+
+    def _write_statem_files(self, profile: Profile, stack: LayerStack) -> None:
+        """The files for StateM only, and its parts of shared ones, which an install without it left out. What the person
+        edited stays, also a file they kept, which is on no record: a mode switch changes the mode only."""
+        everything, others = (stack.files(self.layout, self._renderer, profile.agents, statem) for statem in (True, False))
+        for path in sorted(path for path, data in everything.items() if data != others.get(path)):
+            if not path.exists() or str(path) in self.ledger.pending or self.ledger.owns_unchanged(path):
+                self.writer.write(path, everything[path])
 
     def _install_statem(self) -> None:
         statem = StatemInstaller(self.layout, self.runner, self.ledger, self._tool("uv"), self._tool("git"), self.journal)
@@ -425,8 +438,7 @@ class Installer:
     def _step_shell_path(self, profile: Profile) -> StepResult:
         shell = ShellPath(self.environment, self.runner, self.ledger, self.journal)
         try:
-            statem = self.has_statem or (self.runner.dry_run and not profile.skips_statem)
-            unchanged = shell.apply(["git", "node", "npx", "uv", *(["statem"] if statem else []), *profile.agents,
+            unchanged = shell.apply(["git", "node", "npx", "uv", *(["statem"] if self._statem_there(profile) else []), *profile.agents,
                                      *(["gh"] if profile.github_mcp else [])])
         finally:
             self.changes += shell.changes
@@ -835,6 +847,8 @@ class Installer:
         self._renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
 
         def apply() -> None:
+            if profile.mode_of(agent) == "classic":
+                self._write_statem_files(profile, stack)
             if agent == "codex":
                 rules = stack.rules_text(self._renderer, agent, profile.codex_mode)
                 if profile.codex_mode != "classic":

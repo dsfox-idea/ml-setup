@@ -75,6 +75,9 @@ class ClosedBase(InstallerBase):
         return Report(results, self.home / "setup.log", stopped, warnings=self.installer.warnings)
 
 
+FOR_STATEM = (".claude/skills/use-statem/SKILL.md", ".codex/skills/use-statem/SKILL.md", ".claude/agents/statem-runbook-reviewer.md")
+
+
 class OptionalStepTest(ClosedBase):
     @staticmethod
     def about_statem(found) -> list[str]:
@@ -112,6 +115,38 @@ class OptionalStepTest(ClosedBase):
         self.run_setup(profile)
         found = ReadinessCheck(self.installer, profile, LayerStack([Layer.load(REPOSITORY / "layers" / "core")])).run()
         self.assertEqual(self.about_statem(found), ["statem не запускается"])
+
+    def there(self) -> list[bool]:
+        return [(self.home / name).is_file() for name in FOR_STATEM]
+
+    def test_what_is_for_statem_only_comes_and_stays_with_it(self):
+        self.run_setup(self.chosen())
+        self.assertEqual(self.there(), [False] * 3, "its download failed")
+        self.runner.closed = False
+        self.run_setup(self.chosen(skipped_steps=["statem"]))
+        self.assertEqual(self.there(), [False] * 3, "unticked")
+        self.run_setup(self.chosen())
+        self.assertEqual(self.there(), [True] * 3)
+        self.run_setup(self.chosen(skipped_steps=["statem"]))
+        self.assertEqual(self.there(), [True] * 3, "unticked later: StateM itself stays, and so do they")
+
+    def test_an_install_from_before_loses_them_and_the_persons_edit_stays(self):
+        self.runner.closed = False
+        profile = self.chosen()
+        self.run_setup(profile)
+        (self.home / ".local/bin/statem").unlink()
+        (self.home / FOR_STATEM[1]).write_text("mine", encoding="utf-8")
+        self.runner.closed = True
+        self.run_setup(profile)
+        self.assertEqual(self.there(), [False, True, False])
+        self.assertEqual(self.read(FOR_STATEM[1]), "mine")
+
+    def test_the_plan_of_a_dry_run_names_them_by_the_step(self):
+        for skipped, expected in ((["statem"], False), ([], True)):
+            with self.subTest(skipped=skipped):
+                self.runner.closed, self.runner.dry_run = False, True
+                self.run_setup(self.chosen(skipped_steps=skipped))
+                self.assertEqual("use-statem" in "\n".join(self.results["files"].changes), expected)
 
     def test_the_next_run_brings_what_the_closed_network_kept_back(self):
         profile = self.chosen()
@@ -232,6 +267,37 @@ class SwitchToClassicTest(ClosedBase):
         self.assertEqual(self.mode("classic")[0], 0)
         self.assertTrue((self.home / ".local/bin/statem").is_file())
         self.assertEqual(Profile.load(self.layout.config_dir).mode, "classic")
+        for name in FOR_STATEM:
+            self.assertIn(b"statem", (self.home / name).read_bytes(), name)
+            self.assertIn(str(self.home / name), Ledger.load(self.layout.config_dir).files)
+        before = self.files()
+        self.assertEqual((self.mode("classic")[0], self.files()), (0, before))
+        self.assertEqual(self.mode("native")[0], 0)
+        self.assertTrue(all((self.home / name).is_file() for name in FOR_STATEM), "StateM stays too")
+
+    def test_the_switch_adds_the_part_of_a_shared_file_and_leaves_an_edited_one(self):
+        layer = self.home / "team"
+        layer.mkdir()
+        for name in ("own.md", "for-statem.md"):
+            (layer / name).write_text(f"{name}\n", encoding="utf-8")
+        (layer / "layer.json").write_text(json.dumps({"name": "team", "files": [
+            {"from": name, "to": f"claude:{target}.md", **extra} for target in ("shared", "edited")
+            for name, extra in (("own.md", {}), ("for-statem.md", {"requires_statem": True}))]}), encoding="utf-8")
+        profile = self.chosen(skipped_steps=["statem"], layers=[str(layer)])
+        stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), Layer.load(layer)], profile.language)
+        installer = Installer(self.environment(), self.runner, AnswersPrompter({}), self.ledger)
+        installer.install(profile, stack)
+        profile.save(self.layout.config_dir)
+        self.ledger.save(self.layout.config_dir)
+        self.assertEqual(self.read(".claude/shared.md"), "own.md\n")
+        (self.home / ".claude/edited.md").write_text("mine", encoding="utf-8")
+        kept = self.home / FOR_STATEM[0]  # the person's, or edited and kept in an earlier run: on no record
+        kept.parent.mkdir(parents=True)
+        kept.write_text("mine", encoding="utf-8")
+        self.runner.closed = False
+        self.assertEqual(self.mode("classic")[0], 0)
+        self.assertEqual(self.read(".claude/shared.md"), "own.md\n\nfor-statem.md\n")
+        self.assertEqual((self.read(".claude/edited.md"), self.read(FOR_STATEM[0])), ("mine", "mine"))
 
     def test_a_statem_that_does_not_start_is_no_statem(self):
         wrapper = self.home / ".local/bin/statem"

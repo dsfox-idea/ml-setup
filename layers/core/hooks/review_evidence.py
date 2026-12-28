@@ -46,7 +46,7 @@ from review_common import (  # noqa: E402
     BLOCKING, DESCRIPTION_CHARS, DOC_SUFFIXES, MAX_PATCH_CHARS, ClaudeReviewer, CodexReviewer, GitAdapter, LimitReached, PatchSet, Publication, PullRequestSource, ShellCommand, forget_git_context,
     ReviewPrompt, ReviewSandbox, SandboxSupport, VcsRegistry, WorkingCopyChanged, blocks, proof_label, run, settled,
 )
-from hook_config import claude_dir, other_vendor_review, setup_agents  # noqa: E402
+from hook_config import claude_dir, other_vendor_asked, other_vendor_review, setup_agents  # noqa: E402
 from hook_text import tr  # noqa: E402
 from task_run import ProjectState, TaskRun, only_documentation  # noqa: E402
 
@@ -393,7 +393,7 @@ class ReviewerChoice:
         own = cls.own()
         if own:
             return ClaudeReviewer(workdir) if own == "claude" else CodexReviewer(workdir, ReviewPrompt.from_checklist())
-        raise EvidenceError(tr("ревью не выполнено: отдавать код другому вендору не разрешено (other_vendor_review в profile.json), а {reviewer} "
+        raise EvidenceError(tr("ревью не выполнено: отдавать код другому вендору не разрешено (ответ меняется в setup, раздел «Ревью кода»), а {reviewer} "
                                "не найден или в него не выполнен вход", reviewer=" / ".join(name.capitalize() for name in cls.authors())))
 
     @staticmethod
@@ -418,7 +418,7 @@ class ReviewerChoice:
         other = cls.instead_of(reviewer, workdir)
         if other is None and not other_vendor_review():
             raise EvidenceError(tr("ревью не выполнено: у {reviewer} исчерпан лимит ({reason}), а отдавать код другому вендору не "
-                                   "разрешено (other_vendor_review в profile.json). Скажи человеку и повтори после сброса", reviewer=first, reason=reason))
+                                   "разрешено (ответ меняется в setup, раздел «Ревью кода»). Скажи человеку и повтори после сброса", reviewer=first, reason=reason))
         if other is None:
             raise EvidenceError(tr("ревью не выполнено: у {reviewer} исчерпан лимит ({reason}), другого ревьюера нет. Скажи "
                                    "человеку и повтори после сброса", reviewer=first, reason=reason))
@@ -891,7 +891,9 @@ class EvidenceCommands:
                                        reviewer=reviewer.label, kind=type(error).__name__, error=str(error)[:300])) from error
 
         reviewer, (answer, folder, left, known), switched = ReviewerChoice.run(reviewer, workdir, attempt)
-        if (switched or ReviewerChoice.codex_wrote() or not other_vendor_review()) and isinstance(reviewer, ClaudeReviewer) and SandboxSupport.claude():
+        # Codex is kept out by the answer, or is here and nobody was asked; without it Claude alone is all there ever was.
+        kept_out = not other_vendor_review() and (other_vendor_asked() or CodexReviewer.available())
+        if (switched or ReviewerChoice.codex_wrote() or kept_out) and isinstance(reviewer, ClaudeReviewer) and SandboxSupport.claude():
             # Codex would have run their proofs, had it reviewed: unproven here, they block until fixed or disputed.
             unproven = [item for item in answer["findings"] if item["priority"] in BLOCKING and not item.get("confirmed")]
             for item in unproven:

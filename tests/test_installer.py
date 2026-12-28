@@ -223,7 +223,7 @@ class InstallerBase(HermeticTest):
 
     def profile(self, agents: list[str], workplace: bool) -> Profile:
         return Profile(agents=agents, name="Ann", personal_email="a@example.org", address_form="female",
-                       github_mcp=False, permission_mode="auto",
+                       github_mcp=False, permission_mode="auto", other_vendor_review=True,
                        layers=[str(WORKPLACE)] if workplace else [],
                        layer_answers={"sample-workplace": {"login": "ann"}} if workplace else {},
                        mode="classic", codex_mode="classic")  # the classic hooks are what these tests check

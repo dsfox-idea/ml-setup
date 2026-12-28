@@ -403,14 +403,14 @@ ENGLISH = {
         "run a push to the main branch as a command of its own, without other programs or extra options: git push or git push origin HEAD:<branch>",
     "проверка не удалась: {error}": "the check failed: {error}",
     "Push в основную ветку остановлен:": "Push to the main branch stopped:",
-    "ревью не выполнено: у {reviewer} исчерпан лимит ({reason}), а отдавать код другому вендору не разрешено (other_vendor_review в profile.json). Скажи человеку и повтори после сброса":
-        "the review did not run: {reviewer} is out of its limit ({reason}), and no other vendor may see the code (other_vendor_review in profile.json). Tell the person and repeat after the reset",
-    "ревью не выполнено: отдавать код другому вендору не разрешено (other_vendor_review в profile.json), а {reviewer} не найден или в него не выполнен вход":
-        "the review did not run: no other vendor may see the code (other_vendor_review in profile.json), and {reviewer} is not found or not signed in",
-    "отдавать код другому вендору не разрешено (other_vendor_review в profile.json)":
-        "no other vendor may see the code (other_vendor_review in profile.json)",
-    "Повтори, когда Codex снова сможет: отдавать код другому вендору не разрешено (other_vendor_review в profile.json)":
-        "Repeat it when Codex can again: no other vendor may see the code (other_vendor_review in profile.json)",
+    "ревью не выполнено: у {reviewer} исчерпан лимит ({reason}), а отдавать код другому вендору не разрешено (ответ меняется в setup, раздел «Ревью кода»). Скажи человеку и повтори после сброса":
+        "the review did not run: {reviewer} is out of its limit ({reason}), and no other vendor may see the code (setup changes the answer, section \"Code review\"). Tell the person and repeat after the reset",
+    "ревью не выполнено: отдавать код другому вендору не разрешено (ответ меняется в setup, раздел «Ревью кода»), а {reviewer} не найден или в него не выполнен вход":
+        "the review did not run: no other vendor may see the code (setup changes the answer, section \"Code review\"), and {reviewer} is not found or not signed in",
+    "отдавать код другому вендору не разрешено (ответ меняется в setup, раздел «Ревью кода»)":
+        "no other vendor may see the code (setup changes the answer, section \"Code review\")",
+    "Повтори, когда Codex снова сможет: отдавать код другому вендору не разрешено (ответ меняется в setup, раздел «Ревью кода»)":
+        "Repeat it when Codex can again: no other vendor may see the code (setup changes the answer, section \"Code review\")",
     "Codex не установлен или в него не выполнен вход": "Codex is not installed or not signed in",
     "Codex не закончил ревью за {minutes} мин": "Codex did not finish the review in {minutes} min",
     "есть незакоммиченные правки: ревью относится к коммитам, сначала закоммить их":

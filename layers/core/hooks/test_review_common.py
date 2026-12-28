@@ -733,6 +733,10 @@ class ReviewerTest(HermeticTest):
                 (folder / "profile.json").write_text(text, encoding="utf-8")
             with self.subTest(text=text):
                 self.assertEqual(hook_config.other_vendor_review(), expected)
+        for text, asked in (('{"other_vendor_review": null}', False), ('{"other_vendor_review": false}', True), ("{}", True)):
+            (folder / "profile.json").write_text(text, encoding="utf-8")
+            with self.subTest(text=text):
+                self.assertEqual((hook_config.other_vendor_asked(), hook_config.other_vendor_review()), (asked, text == "{}"))
         for text, expected in (("{}", ["claude", "codex"]), ('{"agents": ["codex"]}', ["codex"]), ('{"agents": "codex"}', ["claude", "codex"])):
             (folder / "profile.json").write_text(text, encoding="utf-8")
             with self.subTest(text=text):
