@@ -36,6 +36,14 @@ DEADLINE = 50  # seconds, inside the hook timeout of layer.json (tests/test_hook
 
 
 PUSH_OPTIONS_WITH_VALUE = {"-o", "--push-option", "--repo", "--receive-pack", "--exec", "--recurse-submodules"}
+# What may accompany a push to the main branch; --no-verify, --force, --all and the like may not.
+PUSH_OPTIONS = {"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--progress", "--porcelain"}
+# The others an agent may use. The value of an option that is not known here would be taken for the remote or a branch;
+# --repo names another remote, and --receive-pack a program to run there.
+OTHER_OPTIONS = (PUSH_OPTIONS_WITH_VALUE - {"--repo", "--receive-pack", "--exec"}) | {
+    "--all", "--branches", "--mirror", "--tags", "--follow-tags", "--no-follow-tags", "--delete", "-d", "--prune", "--dry-run", "-n",
+    "--force", "-f", "--force-with-lease", "--force-if-includes", "--atomic", "--no-atomic", "--thin", "--no-thin", "--signed", "--no-signed",
+    "--verify", "--no-verify", "--no-recurse-submodules", "--no-progress", "-4", "--ipv4", "-6", "--ipv6"}
 FETCH_OPTIONS_WITH_VALUE = {"--depth", "--deepen", "--shallow-since", "--shallow-exclude", "--upload-pack", "-o", "--server-option",
                             "--negotiation-tip", "--refmap", "--filter", "--cleanup", "-j", "--jobs", "-s", "--strategy", "-X", "--strategy-option"}
 
@@ -682,6 +690,11 @@ class ProtectedBranches:
             raise SettingUnreadable(key)
         return result.stdout.strip().splitlines()
 
+    def sends_elsewhere(self, directory: Path, remote: str) -> bool:
+        """Settings with which `git push origin feature` goes to the branch they name, not to feature."""
+        return bool(self._config(directory, f"remote.{remote}.push", "--get-all")
+                    or self._config(directory, "push.default")[:1] in (["upstream"], ["tracking"]))
+
     def names(self, directory: Path, remote: str) -> set[str]:
         default = self._git(directory, ["symbolic-ref", "--short", f"refs/remotes/{remote}/HEAD"])
         return self.NAMES | ({default.split("/", 1)[-1]} if default else set())
@@ -804,6 +817,39 @@ def push_positional(arguments: list[str]) -> list[str]:
     return [word for word in without_option_values(arguments) if not word.startswith("-")]
 
 
+def braces(word: str) -> bool:
+    """`{topic,main}`: Bash makes several words of it."""
+    return bool(re.search(r"\{[^}]*(?:,|\.\.)[^}]*\}", word))
+
+
+def unclear_force(command: str, cwd: Path, protected) -> bool:
+    """Whether a forced push of the line may reach the main branch by a way protected_push does not follow: settings that
+    send a branch elsewhere, a shortened option, a deletion. The question to the person could not name main."""
+    changed = False
+    for words, directory in ShellCommand(command).launched(cwd, {"git"}):
+        subcommand, arguments, directory = git_arguments(words, directory)
+        if subcommand != "push":
+            changed = changed or subcommand in ("config", "remote", "branch")
+            continue
+        positional = push_positional(arguments)
+        refs = [ref.lstrip("+") for ref in positional[1:]]
+        if not forced(arguments) and refs == positional[1:]:
+            continue
+        switches = push_switches(arguments)
+        if changed or overrides_destination(words[:len(words) - len(arguments) - 1]) or any(braces(word) for word in positional):
+            return True
+        if any(word.startswith("--") and not word.startswith("--forc") and word.partition("=")[0] not in PUSH_OPTIONS | OTHER_OPTIONS
+               for word in switches):
+            return True
+        remote = positional[0] if positional else protected.push_remote(directory, protected.current(directory)) or ""
+        if "--delete" in switches or any(re.fullmatch(r"-[a-z0-9]*d[a-z0-9]*", word) for word in switches):
+            if any(unresolved(ref) or matches_branch(ref, main) for ref in refs for main in protected.names(directory, remote)):
+                return True
+        if any(":" not in ref and not ref.startswith("refs/tags/") for ref in refs) and protected.sends_elsewhere(directory, remote):
+            return True
+    return False
+
+
 def push_targets(arguments: list[str]) -> list:
     """Destinations a `git push` writes to, as refspec patterns; None is the checked-out branch."""
     words = set(push_switches(arguments))
@@ -817,7 +863,7 @@ def push_targets(arguments: list[str]) -> list:
         return [] if "--tags" in words else [CONFIGURED]
     targets: list[str | None] = []
     for refspec in refspecs:
-        if unresolved(refspec):
+        if unresolved(refspec) or braces(refspec):
             targets.append(UNKNOWN)
             continue
         spec = refspec.lstrip("+")
@@ -1125,7 +1171,8 @@ class GhApiCall:
         # asked about every one, whatever the command spells out.
         if self.method != "GET" and re.search(r"(?:^|/)(?:repos/[^/\s]+/[^/\s]+|repositories/[^/\s]+)/topics/?(?:\?|$)",
                                               self.path):
-            return "topic"
+            return ("write" if self.WRITE_PATHS.search(self.path) or self.MERGE_PATHS.search(self.path)
+                    else "unresolved" if unresolved(self.path) else "topic")
         if self.is_graphql():
             body = " ".join(self.words)
             if self.MERGE_MUTATIONS.search(body):
@@ -1170,7 +1217,7 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
         if topic_edit(words):
             # Values can arrive as globs, CSV quoting or through xargs: every topic is a question. A word the shell
             # assembles may turn the command into another one, so no question fits it.
-            hidden = any(unresolved(word) for word in words[1:])
+            hidden = "edit" not in words[2:] or any(unresolved(word) for word in words[1:])
             found.append(("hidden topic" if hidden else "topic", None, default_host, directory))
         elif (plain := GitAdapter.gh_words(words)[0])[1:2] == ["pr"]:  # -R may stand before the command group too
             rest, index = plain[2:], 0
@@ -1298,6 +1345,8 @@ def decide_reading(payload: dict, protected) -> dict | None:
         return deny(tr("Мерж PR — только через review_evidence.py merge <номер>: он проверяет тесты и ревью head этого PR. В рабочих проектах — только по просьбе человека."))
     # The questions come last: a yes to one must not let through what the line is refused for.
     rewrite = history_rewrite(command, cwd, protected)
+    if rewrite == "push --force" and unclear_force(command, cwd, protected):
+        return deny(tr("Принудительный push заблокирован: по команде не видно, что он не попадет в основную ветку. Запусти его отдельно и назови ветку полностью: git push --force <remote> <ветка>:<ветка>."))
     if rewrite:
         return ask(payload, tr("PUB-2: git {operation} переписывает историю или выбрасывает правки — только с согласия человека. Обратимый путь: git revert.", operation=rewrite))
     if any(action == "topic" for action, _slug, _host, _directory in actions):

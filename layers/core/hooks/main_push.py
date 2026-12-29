@@ -44,18 +44,10 @@ from hook_config import HookConfig, other_vendor_review  # noqa: E402
 from hook_text import tr  # noqa: E402
 from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ReviewPrompt, ShellCommand, hidden_commands, posix_spelling, program_name, reads_powershell, run, run_tree  # noqa: E402
 from review_evidence import EvidenceError, Repository, ReviewerChoice, gate_dir  # noqa: E402
-from review_gate import DEADLINE, PUSH_OPTIONS_WITH_VALUE, UNREADABLE, UNRESOLVED_PUSH, GhApiCall, ProtectedBranches, ask, command_of, deny, gh_actions, git_arguments, hidden_topic, matches_branch, protected_push, push_positional, push_switches, repository_slug, topic_question, unreadable, unresolved, within  # noqa: E402
+from review_gate import DEADLINE, OTHER_OPTIONS, PUSH_OPTIONS, UNREADABLE, UNRESOLVED_PUSH, GhApiCall, ProtectedBranches, ask, command_of, deny, gh_actions, git_arguments, hidden_topic, matches_branch, protected_push, push_positional, push_switches, repository_slug, topic_question, unreadable, unresolved, within  # noqa: E402
 
 MAX_LINES = 500  # added and removed in one commit, all files together
 REASON = re.compile(r"^Large-Commit:[ \t]*\S", re.MULTILINE)
-# What may accompany a push to the main branch; --no-verify, --force, --all and the like may not.
-PUSH_OPTIONS = {"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--progress", "--porcelain"}
-# The others an agent may use. The value of an option that is not known here would be taken for the remote or a branch;
-# --repo names another remote, and --receive-pack a program to run there.
-OTHER_OPTIONS = (PUSH_OPTIONS_WITH_VALUE - {"--repo", "--receive-pack", "--exec"}) | {
-    "--all", "--branches", "--mirror", "--tags", "--follow-tags", "--no-follow-tags", "--delete", "-d", "--prune", "--dry-run", "-n",
-    "--force", "-f", "--force-with-lease", "--force-if-includes", "--atomic", "--no-atomic", "--thin", "--no-thin", "--signed", "--no-signed",
-    "--verify", "--no-verify", "--no-recurse-submodules", "--no-progress", "-4", "--ipv4", "-6", "--ipv6"}
 # Programs that may read what the push prints: none of them makes a commit.
 READERS = {"tail", "head", "cat", "grep", "rg", "wc", "tee", "echo", "printf", "true"}
 REVIEW_SECONDS = 1800

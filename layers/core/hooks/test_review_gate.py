@@ -86,6 +86,9 @@ class Branches:
     def names(self, directory: Path, remote: str) -> set[str]:
         return self.NAMES | {self.default}
 
+    def sends_elsewhere(self, directory: Path, remote: str) -> bool:
+        return False
+
     def remote_has_branches(self, directory: Path, remote: str) -> bool:
         return not self.remote_empty
 
@@ -288,10 +291,24 @@ class ReviewGateTest(HermeticTest):
         for command in ("gh api graphql -f query='mutation { updateTopics(input: {}) { x } mergePullRequest(input: {}) { x } }'",
                         "gh api graphql -f query='mutation { updateTopics(input: {}) { x } deleteRef(input: {}) { x } }'",
                         "gh api graphql -f query='mutation { updateTopics(input: {}) { x } }' -F query=@more.graphql",
-                        'gh repo "$ACTION" o/r', 'gh repo edit o/r --add-topic docs "$MORE"'):
+                        "gh api -X PUT repos/o/r/contents/repos/a/b/topics -f message=x -f content=eA==",
+                        "gh api -X PATCH repos/o/r/git/refs/heads/repos/a/b/topics -f sha=1", "A=pr; B=merge; gh $A $B 5",
+                        "gh repo sync o/r --add-topic x", 'gh repo "$ACTION" o/r', 'gh repo edit o/r --add-topic docs "$MORE"'):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(self.decide(command)))
         self.assertFalse(self.denied(self.decide("gh api graphql -f query='mutation { updateTopics(input: {}) { x } }'")))
+
+    def test_a_forced_push_that_may_reach_main_is_no_question(self):
+        for command in ("git push --mirr -f origin", "git push --delete --force origin main", "git push -fd origin main",
+                        "git push -f origin {feature,main}", "git push -f origin HEAD:{main,x}", "git push -f {origin,main}",
+                        "git push origin {feature,main}", "git -c push.default=upstream push -f origin feature",
+                        "git config push.default upstream; git push -f origin feature"):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.decide(command)))
+        elsewhere = Branches()
+        elsewhere.sends_elsewhere = lambda *_: True
+        self.assertTrue(self.denied(self.decide("git push -f origin feature", branches=elsewhere)))
+        self.assertFalse(self.denied(self.decide("git push -f origin feature:feature", branches=elsewhere)))
 
     def test_history_rewrites_are_left_to_the_person(self):
         for command in ("git commit --amend --no-edit", "git -C sub reset --hard HEAD~1", "git checkout -- a.py",
@@ -917,6 +934,18 @@ class ProtectedBranchesTest(HermeticTest):
         self.assertIsNone(self.decide("git push port main", topics=topics), "GitHub over the HTTPS port")
         # The local list answers for any host.
         self.assertIsNone(self.decide("git push lab main", {"direct_push_repos": ["o/r"]}, topics))
+
+    def test_a_forced_push_the_settings_send_to_main_is_refused(self):
+        self.git("-C", str(self.work), "remote", "add", "hub", "https://github.com/o/r.git")
+        def answer(command: str) -> str:
+            return self.decide(command)["hookSpecificOutput"]["permissionDecision"]
+        self.assertEqual(answer("git push -f hub feature"), "ask")
+        for key, value in (("push.default", "upstream"), ("remote.hub.push", "+refs/heads/feature:refs/heads/main")):
+            with self.subTest(key=key):
+                self.git("-C", str(self.work), "config", key, value)
+                self.assertEqual(answer("git push -f hub feature"), "deny")
+                self.assertEqual(answer("git push -f hub feature:feature"), "ask")
+                self.git("-C", str(self.work), "config", "--unset", key)
 
     def test_a_failure_to_tell_an_exemption_is_no_exemption(self):
         class Broken(Topics):

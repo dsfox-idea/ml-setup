@@ -345,6 +345,10 @@ ENGLISH = {
     "нельзя отличить по тексту команды.":
         "Only the person allows a repository topic: the topic {direct_push_topic} lets agents push straight to main, and "
         "the command text cannot tell it apart.",
+    "Принудительный push заблокирован: по команде не видно, что он не попадет в основную ветку. Запусти его отдельно и назови "
+    "ветку полностью: git push --force <remote> <ветка>:<ветка>.":
+        "Forced push blocked: the command does not show that it stays off the main branch. Run it alone and name the branch in "
+        "full: git push --force <remote> <branch>:<branch>.",
     "Напиши команду без переменных и подстановок, иначе не видно, что она делает.":
         "Write the command without variables and substitutions, otherwise nobody sees what it does.",
     "`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь "

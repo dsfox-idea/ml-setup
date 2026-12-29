@@ -182,8 +182,9 @@ class PushTest(MainPushBase):
                                          ("git push --force origin HEAD:main", {}, "deny"), ("git push origin +HEAD:main", {}, "deny"),
                                          ("git push --force origin feature; git push origin HEAD:main", {}, "deny"),
                                          ("git push --force origin feature; git push origin --delete main", {}, "deny"),
-                                         ("git push --mirror origin", {}, "deny")):
-            for tool in ("Bash", "PowerShell"):
+                                         ("git push --mirror origin", {}, "deny"),
+                                         ("git push -f origin {feature,main}", {}, "deny"), ("git push -f origin HEAD:{main,x}", {}, "deny")):
+            for tool in ("Bash",) if "{" in command else ("Bash", "PowerShell"):  # PowerShell expands no braces
                 with self.subTest(command=command, extra=extra, tool=tool):
                     decision = main_push.decide({"tool_name": tool, "tool_input": {"command": command}, "cwd": str(self.repo), **extra})
                     self.assertEqual(decision["hookSpecificOutput"]["permissionDecision"], expected)
