@@ -1244,6 +1244,22 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
     return found
 
 
+def opens(words: list[str], start: tuple[str, ...]) -> bool:
+    """Whether a program's arguments begin with the words `start`, whatever options stand before and between them: which
+    ones take a value the gate does not know, so an option counts both with the next word and without it."""
+    at = {0}
+    for wanted in start:
+        after = set()
+        for index, word in enumerate(words):
+            if index in at:
+                if word == wanted:
+                    after.add(index + 1)
+                if word.startswith("-"):
+                    at |= {index + 1, index + 2}
+        at = after
+    return bool(at)
+
+
 def hosting_request(command: str, cwd: Path) -> str | None:
     """The program of a layer's git hosting this line opens a request with. A layer whose adapters do not load is its own
     problem: the rest of the gate goes on."""
@@ -1253,9 +1269,8 @@ def hosting_request(command: str, cwd: Path) -> str | None:
     except Exception:  # noqa: BLE001
         return None
     for words, _directory in ShellCommand(command).launched(cwd, {start[0] for start in opening}) if opening else ():
-        called = (program_name(words[0]), *words[1:])
-        if any(called[:len(start)] == start for start in opening):
-            return called[0]
+        if any(program_name(words[0]) == name and opens(words[1:], tuple(start)) for name, *start in opening):
+            return program_name(words[0])
     return None
 
 

@@ -251,10 +251,12 @@ class ReviewGateTest(HermeticTest):
         module = types.ModuleType("vcs_workplace")
         module.adapters = lambda: [Forge()]
         with mock.patch.dict(sys.modules, {"vcs_workplace": module}):
-            for command in ("forge request create --title x", "url=$(/opt/forge open)", "git push -u origin feature && forge request create"):
+            for command in ("forge request create --title x", "url=$(/opt/forge open)", "git push -u origin feature && forge request create",
+                            "forge request -R o/r create", "forge --verbose request create", "forge -C /tmp --json request --web create", "forge --state open"):
                 self.assertEqual(asked(command), "deny", command)
-            for command in ("forge request list", "forge", "echo forge open", "git push -u origin feature"):
+            for command in ("forge request list", "forge", "forge list --state open", "forge request list create", "echo forge open", "git push -u origin feature"):
                 self.assertIsNone(asked(command), command)
+            self.assertEqual(asked("forge " + "-v " * 2000 + "request create"), "deny", "many options hold nothing up")
             module.adapters = lambda: 1 / 0
             self.assertIsNone(asked("forge open"))
             self.assertEqual(asked("gh pr create"), "deny", "a layer that does not load takes nothing else away")

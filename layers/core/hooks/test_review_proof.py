@@ -3375,6 +3375,16 @@ class PublishTest(HermeticTest):
         self.reviewer.review_and_prove.assert_not_called()
         self.assertEqual(self.published, [])
 
+    def test_a_program_of_a_hosting_that_is_missing_or_too_slow_is_a_refusal_with_its_reason(self):
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
+        cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
+        for step, act in (("ready_to_publish", self.publish), ("publish", self.publish), ("merge", lambda: cli.merge("7"))):
+            for failure in (FileNotFoundError("no forge here"), subprocess.TimeoutExpired("forge", 30)):
+                with self.subTest(step=step, failure=failure), \
+                        mock.patch.object(review_common.GitAdapter, step, side_effect=failure), \
+                        self.assertRaisesRegex(review_evidence.EvidenceError, "forge"):
+                    act()
+
     @unittest.skipIf(os.name == "nt", "the fake gh is a shell script")
     def test_the_sign_in_is_asked_of_gh_without_its_token(self):
         for code, signed_in in ((0, True), (1, False)):
@@ -3646,6 +3656,8 @@ class HostingTest(HermeticTest):
                 ("remote: https://git.example.test:8443/o/r/pulls/3", "https://git.example.test:8443/o/r/pulls/3", "ssh://git@ssh.git.example.test:2222/o/r.git"),
                 ("remote: https://git.example.test/a/b/r/pulls/3", "https://git.example.test/a/b/r/pulls/3", "git@git:a/b/r.git"),
                 ("remote: https://git.example.test/o/r/pulls/3", "https://git.example.test/o/r/pulls/3", "/srv/r.git"),
+                ("remote: https://git.example.test/o/r/pulls/3", "https://git.example.test/o/r/pulls/3", "file:///srv/r.git"),
+                ("remote: https://git.example.test/o/r/pulls/3", "", "https://git.example.test\\@evil.example/o/r.git"),
                 ("remote: https://other.example.org/o/r/pulls/3", "", "https://git.example.test/a/b/r.git"),
                 ("remote: https://other.co.uk/o/r/pulls/3", "", "https://git.acme.co.uk/o/r.git"),
                 ("remote: https://git.example.test/pull/new?x=`id`", ""), ("remote: https://git.example.test/pull/" + "x" * 500, ""),

@@ -1273,6 +1273,8 @@ class GitAdapter(VcsAdapter):
         origin counts: its host, the site above an ssh name (ssh.git.example, git.example), or the full name of a short
         one (git, git.example)."""
         homes = cls._hosts(remote)
+        if not homes and "://" in remote and not remote.lower().startswith("file:"):
+            return ""  # programs disagree on the host of this address
 
         def at_home(host: str) -> bool:
             return not homes or any(host == home or ("." in host and home.endswith(f".{host}"))

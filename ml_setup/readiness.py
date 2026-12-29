@@ -287,7 +287,7 @@ class ReadinessCheck:
                     if server.token_env and not os.environ.get(server.token_env):
                         missing[(name, server.token_env)] = None
                         continue
-                    servers.setdefault((name, server.signature(), json.dumps(server.env, sort_keys=True)),
+                    servers.setdefault((name, server.signature(), server.token_env, json.dumps(server.env, sort_keys=True)),
                                        (server, self._as_installed(registered[name], agent)))
         trials = {key: self._pool.submit(self._greet, *server) for key, server in servers.items()}
         area.problems += [Problem(tr("MCP {name}: не задана переменная {variable} с токеном", name=name, variable=variable),

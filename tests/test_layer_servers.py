@@ -16,6 +16,7 @@ from test_installer import REPOSITORY, InstallerBase  # noqa: E402
 
 from ml_setup import cli  # noqa: E402
 from ml_setup.layers import Layer, LayerError, LayerServer, LayerStack  # noqa: E402
+from ml_setup.mcp import McpCatalog, McpServer  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
 from ml_setup.readiness import ReadinessCheck  # noqa: E402
@@ -72,12 +73,15 @@ class ParseTest(LayerServersBase):
                 Layer.load(self.layer(bad))
             self.assertNotIn(SECRET, str(refused.exception))
 
-    def servers(self, *servers: dict, domain: str = "git.example") -> list[dict]:
+    def servers(self, *servers: dict, domain: str = "git.example", skipped=()) -> list[McpServer]:
+        """The servers of the layer the setup would connect."""
         stack = LayerStack([Layer.load(self.layer(*servers))])
-        return stack.mcp_servers(stack.renderer({}, {"work": {"domain": domain}}))
+        found = McpCatalog(stack.mcp_servers(stack.renderer({}, {"work": {"domain": domain}}))).desired(
+            self.environment(), False, Path("python3"), None, self.home, skipped)
+        return [server for server in found if server.name not in ("context7", "playwright")]
 
     def test_an_address_is_checked_with_the_answers_in_it(self):
-        self.assertEqual(self.servers(WIKI)[0]["url"], "https://mcp.git.example/wiki")
+        self.assertEqual(self.servers(WIKI)[0].url, "https://mcp.git.example/wiki")
         for server, domain in ((WIKI, "git example"), ({"name": "a", "url": "file:///etc/{{domain}}"}, "x"), ({"name": "a", "url": "https://[{{domain}}"}, "x"),
                                ({**WIKI, "url": "http://{{domain}}/mcp"}, "git.example"), ({**WIKI, "url": "{{missing}}"}, "x"),
                                ({"name": "a", "url": "https://git.example:{{domain}}/"}, "port"),
@@ -86,8 +90,15 @@ class ParseTest(LayerServersBase):
             with self.subTest(server=server, domain=domain), self.assertRaisesRegex(LayerError, r"work.layer\.json.*(wiki|server a)"):
                 self.servers(server, domain=domain)
         for url in ("http://localhost:8080/mcp", "http://127.0.0.1/mcp", "http://[::1]:1/mcp"):
-            self.assertEqual(self.servers({**WIKI, "url": url})[0]["url"], url, "a token does not leave this machine")
+            self.assertEqual(self.servers({**WIKI, "url": url})[0].url, url, "a token does not leave this machine")
         self.assertTrue(self.servers({"name": "a", "url": "http://git.example/mcp"}), "nothing to give away")
+
+    def test_a_wrong_address_of_a_server_that_is_not_connected_stops_nothing(self):
+        broken = {"name": "a", "url": "https://{{domain}}/"}
+        self.assertEqual(self.servers(broken, domain="", skipped=["a"]), [])
+        self.assertEqual(self.servers({**broken, "choice": "auto", "needs": ["no-such-tool"]}, domain=""), [])
+        with self.assertRaisesRegex(LayerError, "server a"):
+            self.servers(broken, domain="")
 
 
 class InstallTest(LayerServersBase):
@@ -109,10 +120,11 @@ class InstallTest(LayerServersBase):
         self.uninstall()
         self.assertEqual(self.names(), ({"mine"}, set()))
 
-    def test_an_empty_answer_leaves_its_word_out_and_a_rerun_changes_nothing(self):
-        profile = self.chosen({**DEPLOY, "command": ["python", "deploy.py", "{{domain}}", "--now"]}, layer_answers={"work": {"domain": ""}})
+    def test_an_empty_answer_stays_a_word_of_its_own_and_a_rerun_changes_nothing(self):
+        """Without it --for would take --now for its value."""
+        profile = self.chosen({**DEPLOY, "command": ["python", "deploy.py", "--for", "{{domain}}", "--now"]}, layer_answers={"work": {"domain": ""}})
         self.install(profile)
-        self.assertEqual(self.claude()["deploy"]["args"], ["deploy.py", "--now"])
+        self.assertEqual(self.claude()["deploy"]["args"], ["deploy.py", "--for", "", "--now"])
         self.assertEqual([change for change in self.install(profile).changes if "MCP" in change], [])
 
     def test_a_server_left_out_or_without_its_layer_is_removed(self):
@@ -128,6 +140,20 @@ class InstallTest(LayerServersBase):
         self.install(self.chosen({**WIKI, "token_env": "OTHER"}))
         self.assertEqual((self.claude()["wiki"]["headers"]["Authorization"], self.codex()["wiki"]["bearer_token_env_var"]),
                          ("Bearer ${OTHER}", "OTHER"))
+
+    def test_a_token_the_person_gave_a_server_of_the_setup_stays(self):
+        self.install(self.chosen())
+        path, config = self.home / ".claude.json", self.home / ".codex" / "config.toml"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["mcpServers"]["context7"]["headers"] = {"Authorization": "Bearer ${MY_KEY}"}
+        path.write_text(json.dumps(data), encoding="utf-8")
+        address = 'url = "https://mcp.context7.com/mcp"\n'
+        text = config.read_text(encoding="utf-8")
+        self.assertIn(address, text)
+        config.write_text(text.replace(address, address + 'bearer_token_env_var = "MY_KEY"\n'), encoding="utf-8")
+        self.assertEqual([change for change in self.install(self.chosen()).changes if "MCP" in change], [])
+        self.assertEqual((self.claude()["context7"]["headers"], self.codex()["context7"]["bearer_token_env_var"]),
+                         ({"Authorization": "Bearer ${MY_KEY}"}, "MY_KEY"))
 
     def test_a_layer_replaces_a_server_of_the_catalogue(self):
         mirror = "https://mirror.example/context7"
@@ -248,6 +274,11 @@ class CheckTest(LayerServersBase):
         self.changed = lambda: self.runner._mcp_remove("claude", "wiki")
         with mock.patch.dict(os.environ, {"WORK_TOKEN": SECRET}):
             self.assertEqual(self.check(self.chosen(WIKI)), [("MCP wiki не подключен к Claude Code", "запусти setup")])
+
+    def test_an_address_that_became_none_does_not_stop_the_check(self):
+        self.changed = lambda: self.layer({**WIKI, "url": "http://{{domain}}/wiki"})
+        with mock.patch.dict(os.environ, {"WORK_TOKEN": SECRET}):
+            self.assertEqual(self.check(self.chosen(WIKI)), [])
 
     def test_what_a_server_of_a_layer_prints_is_not_shown(self):
         def trial(argv, text, **_options):

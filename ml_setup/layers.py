@@ -156,15 +156,14 @@ class LayerServer:
         """As an entry of mcp/catalog.json; `render` fills in the layer's values."""
         entry = {"name": self.name, "choice": self.choice, "needs": list(self.needs), "label": self.label or self.name}
         if self.command:
-            # An agent's list of servers does not tell an empty word from none.
-            return {**entry, "command": [word for word in map(render, self.command) if word]}
+            return {**entry, "command": list(map(render, self.command))}
         return {**entry, "url": render(self.url), "token_env": self.token_env}
 
     def check(self, entry: dict) -> None:
         """LayerError when the values made no server of the entry."""
         if self.command:
-            if not entry["command"]:
-                raise LayerError(f"the MCP server {self.name}: its command is empty")
+            if not entry["command"][0]:
+                raise LayerError(f"the MCP server {self.name}: its program is empty")
             return
         url = entry["url"]
         try:
@@ -321,7 +320,7 @@ class LayerStack:
 
     def mcp_servers(self, renderer: "Renderer | None" = None) -> list[dict]:
         """The servers of every layer as entries of the catalogue. Without `renderer`: for the question which ones to
-        connect, before the layers' own questions are answered."""
+        connect, before the layers' own questions are answered. `problem` of an entry: the answers made no server of it."""
         entries = []
         for layer in self.layers:
             if renderer is None:
@@ -333,7 +332,7 @@ class LayerStack:
                     entry = server.entry(lambda text, name=server.name: values.render(text, f"the MCP server {name}"))
                     server.check(entry)
                 except LayerError as error:
-                    raise LayerError(f"{layer.root / Layer.MANIFEST}: {error}") from error
+                    entry = {**server.entry(), "problem": f"{layer.root / Layer.MANIFEST}: {error}"}
                 entries.append(entry)
         return entries
 

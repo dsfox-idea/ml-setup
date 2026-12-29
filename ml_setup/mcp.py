@@ -16,6 +16,7 @@ from pathlib import Path
 from .i18n import tr
 from .detect import Environment
 from .changes import Change, ChangeKind
+from .layers import LayerError
 from .ledger import Journal, Ledger
 from .prompter import Prompter
 from .runner import QUICK, CommandError, CommandRunner
@@ -45,7 +46,11 @@ class McpServer:
                        env={name: fill(value) for name, value in self.env.items()})
 
     def signature(self) -> str:
-        return f"{self.url} ${self.token_env}" if self.url and self.token_env else self.url or " ".join(self.command)
+        return self.url or " ".join(self.command)
+
+    def serves(self, wanted: "McpServer") -> bool:
+        """Whether this registered server is the wanted one. A token the person gave it by themselves is theirs to keep."""
+        return self.signature() == wanted.signature() and wanted.token_env in ("", self.token_env)
 
 
 class McpCatalog:
@@ -71,6 +76,8 @@ class McpCatalog:
                 continue
             if choice == "auto" and not all(environment.has(tool) or shutil.which(tool) for tool in entry.get("needs", [])):
                 continue
+            if "problem" in entry:  # of a layer; one that is not connected stops nothing
+                raise LayerError(entry["problem"])
             if "url" in entry:
                 servers.append(McpServer(entry["name"], url=entry["url"], token_env=entry.get("token_env", "")))
             elif "wrapper" in entry:
@@ -100,16 +107,11 @@ class McpInstaller:
     def _cli(self) -> str:
         return self.environment.tools.get(self.agent, self.agent)
 
-    def existing(self) -> dict[str, str] | None:
-        """Server name -> signature (URL or command line); None when the list could not be read."""
-        registered = self.registered()
-        return None if registered is None else {name: server.signature() for name, server in registered.items()}
-
     @staticmethod
     def _server(name: str, data: dict, enabled: bool = True) -> McpServer:
         env, headers = data.get("env"), data.get("headers")
         token = BEARER.fullmatch(str(headers.get("Authorization"))) if isinstance(headers, dict) else None  # Claude Code
-        return McpServer(name, data.get("url") or None, tuple(filter(None, [data.get("command"), *(data.get("args") or [])])),
+        return McpServer(name, data.get("url") or None, (data["command"], *(data.get("args") or [])) if data.get("command") else (),
                          env if isinstance(env, dict) else {}, enabled,
                          token[1] if token else str(data.get("bearer_token_env_var") or ""))
 
@@ -143,7 +145,7 @@ class McpInstaller:
         """`keep`: servers of the setup another step looks after; they are not removed here."""
         owned = set(self.ledger.mcp.get(self.agent, []))
         adopted = self.ledger.mcp_adopted.setdefault(self.agent, [])
-        listed = self.existing()
+        listed = self.registered()
         existing = listed or {}
         wanted = {server.name for server in desired}
         dropped = owned - wanted - set(keep)
@@ -153,7 +155,7 @@ class McpInstaller:
         kept = self.ledger.mcp[self.agent] = [name for name in owned if name in wanted or name in keep or name in postponed]
         for server in desired:
             current = existing.get(server.name)
-            if current == server.signature():
+            if current is not None and current.serves(server):
                 if server.name not in owned and server.name not in adopted:
                     adopted.append(server.name)
                 if server.name not in kept:
@@ -161,7 +163,7 @@ class McpInstaller:
                 continue
             if current is not None:
                 # Only the program or URL is shown: the arguments of someone's own server may hold a secret.
-                shown = (current.split() or ["?"])[0]
+                shown = (current.signature().split() or ["?"])[0]
                 if (server.name not in owned or server.name in adopted) and not self.prompter.confirm(
                         f"mcp_conflict:{server.name}",
                         tr("У {agent} уже есть свой MCP-сервер {name} ({shown}). Заменить версией сетапа? При удалении сетапа твой вариант не вернется.", agent=self.agent, name=server.name, shown=shown), False):
@@ -198,13 +200,13 @@ class McpInstaller:
 
     def remove_all(self) -> None:
         owned = set(self.ledger.mcp.get(self.agent, [])) - set(self.ledger.mcp_adopted.get(self.agent, []))
-        postponed = self._drop(owned, self.existing())
+        postponed = self._drop(owned, self.registered())
         self.ledger.mcp.pop(self.agent, None)
         self.ledger.mcp_adopted.pop(self.agent, None)
         if postponed:
             self.ledger.mcp[self.agent] = sorted(postponed)
 
-    def _drop(self, names: set[str], listed: dict[str, str] | None) -> set[str]:
+    def _drop(self, names: set[str], listed: Collection[str] | None) -> set[str]:
         """Removes the setup's servers `names`. A server left behind does no harm, so a failure stops nothing: the
         ones not removed are returned to stay on record for the next run, and a warning says why."""
         if listed is None:  # nobody knows whether they are still there
@@ -257,7 +259,7 @@ class McpInstaller:
         except tomllib.TOMLDecodeError as error:
             raise ValueError(tr("{path} не разбирается как TOML ({error}): исправь его или убери и запусти setup снова", path=path, error=error)) from error
         there = tables.get(server.name) if isinstance(tables, dict) else None
-        if isinstance(there, dict) and self._server(server.name, there).signature() == server.signature():
+        if isinstance(there, dict) and self._server(server.name, there).serves(server):
             log.info("codex: [mcp_servers.%s] is already in %s", server.name, path)
             return False
         if there is not None:  # `codex mcp list` did not name it; a second table would break the file
