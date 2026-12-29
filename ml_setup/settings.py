@@ -265,6 +265,11 @@ class SettingKeys:
         before = entry.get("previous") if entry.get("had") else MISSING
         return current not in (*SettingKeys._ours(entry), desired, before)
 
+    def is_persons(self, path: str) -> bool:
+        """The key holds a value the setup did not write."""
+        current = self._get(path)
+        return current is not MISSING and (path not in self.record["set"] or current not in self._ours(self.record["set"][path]))
+
     @staticmethod
     def _ours(entry: dict) -> tuple:
         """The values of a key the setup wrote: one, or two while a run that changes it writes the file."""

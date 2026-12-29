@@ -1,4 +1,5 @@
 import type { Clock, StatemRun, Step, StepStatus, Tracker } from '../types'
+import type { Texts } from './texts'
 
 export const STATUSES: readonly StepStatus[] = ['pending', 'in_progress', 'done', 'blocked', 'skipped']
 // Tool calls without a change of the list before Claude is reminded of it, once a file was edited or a commit made.
@@ -9,12 +10,12 @@ const MAX_TITLE = 120
 
 type Loose = Record<string, unknown>
 
-/** How long a step has run, in whole minutes: <1м, 12м, or 1ч 05м from an hour on. */
-export const elapsed = (ms: number): string => {
+/** How long a step has run, in whole minutes: <1m, 12m, or 1h 05m from an hour on. */
+export const elapsed = (ms: number, texts: Texts): string => {
   const minutes = Math.max(0, Math.floor(ms / 60_000))
-  if (minutes < 1) return '<1м'
+  if (minutes < 1) return `<1${texts.minutes}`
   const hours = Math.floor(minutes / 60)
-  return hours ? `${hours}ч ${String(minutes % 60).padStart(2, '0')}м` : `${minutes}м`
+  return hours ? `${hours}${texts.hours} ${String(minutes % 60).padStart(2, '0')}${texts.minutes}` : `${minutes}${texts.minutes}`
 }
 
 /** The timer's colour by how long the step runs: green, then yellow from 2 minutes, orange from 5, red from 15. */

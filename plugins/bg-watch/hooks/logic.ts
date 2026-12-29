@@ -1,4 +1,5 @@
 import type { BgTask, TaskStatus } from '../types'
+import type { Texts } from './texts'
 
 export const KEEP_FINISHED_MS = 30 * 60_000
 export const MAX_TASKS = 30
@@ -122,12 +123,12 @@ export class TaskLaunch {
 export class TaskList {
   constructor(readonly tasks: readonly BgTask[]) {}
 
-  static formatDuration(ms: number): string {
+  static formatDuration(ms: number, texts: Texts): string {
     const seconds = Math.max(0, Math.floor(ms / 1000))
-    if (seconds < 60) return `${seconds}с`
+    if (seconds < 60) return `${seconds}${texts.seconds}`
     const minutes = Math.floor(seconds / 60)
-    if (minutes < 60) return `${minutes}м`
-    return `${Math.floor(minutes / 60)}ч ${minutes % 60}м`
+    if (minutes < 60) return `${minutes}${texts.minutes}`
+    return `${Math.floor(minutes / 60)}${texts.hours} ${minutes % 60}${texts.minutes}`
   }
 
   hasRunning(): boolean {
@@ -162,10 +163,10 @@ export class TaskList {
   }
 
   /** The status bar: tasks under way and failed ones; nothing when there are none. */
-  statusLine(): string | undefined {
+  statusLine(texts: Texts): string | undefined {
     const running = this.tasks.filter(task => task.status === 'running').length
     const failed = this.tasks.filter(task => task.status === 'failed').length
     const parts = [running ? `▶${running}` : '', failed ? `✗${failed}` : ''].filter(part => part !== '')
-    return parts.length === 0 ? undefined : `фон ${parts.join(' ')}`
+    return parts.length === 0 ? undefined : `${texts.status} ${parts.join(' ')}`
   }
 }

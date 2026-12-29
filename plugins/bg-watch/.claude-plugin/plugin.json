@@ -1,6 +1,14 @@
 {
   "name": "bg-watch",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Side pane with every background task of the session: started, finished or failed, kept current by its events",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "language": {
+      "type": "string",
+      "title": "Language",
+      "description": "Language of what the plugin shows you: en or ru",
+      "default": "en"
+    }
+  }
 }
