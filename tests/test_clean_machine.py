@@ -363,6 +363,7 @@ class MacGitTest(HermeticTest):
         return environment.tools
 
     def test_the_stub_of_a_mac_without_the_command_line_tools_is_not_git(self):
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": "/usr/bin"}))  # /bin has a git where it links to /usr/bin
         self.assertNotIn("git", self.tools("/usr/bin/git", selected=2))
         self.assertFalse([argv for argv in self.probed if argv[0].endswith("git")], "it would open a system window")
         self.assertIn("git", self.tools("/usr/bin/git", selected=0))
@@ -373,7 +374,7 @@ class MacGitTest(HermeticTest):
         brew.mkdir()
         (brew / "git").write_text("#!/bin/sh\n")
         (brew / "git").chmod(0o755)
-        with mock.patch.dict(os.environ, {"PATH": f"/usr/bin:/bin:{brew}"}):
+        with mock.patch.dict(os.environ, {"PATH": f"/usr/bin:{brew}"}):
             self.assertEqual(self.tools("/usr/bin/git", selected=2)["git"], str(brew / "git"))
             self.assertTrue(os.environ["PATH"].startswith(f"{brew}{os.pathsep}"))
 
