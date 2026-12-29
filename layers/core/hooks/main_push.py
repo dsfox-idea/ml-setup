@@ -9,7 +9,8 @@ default branch passes only when:
 - every commit that goes out changes at most MAX_LINES lines or says why not in a `Large-Commit: <reason>` line;
 - none of them is a merge;
 - the diff that goes out has a review on record.
-Refused too: a push that deletes the main branch or forces any branch, and a write to code or refs through `gh api`.
+Refused too: a push that deletes or forces the main branch, and a write to code or refs through `gh api`. A forced push of
+another branch and a repository topic are asked of the person (Codex, whose hooks cannot ask, refuses them).
 Every other command passes. A failure to check stops the push: nothing else stands between it and the main branch.
 
     main_push.py review [--to REMOTE/BRANCH] [--repo DIR]
@@ -43,18 +44,10 @@ from hook_config import HookConfig, other_vendor_review  # noqa: E402
 from hook_text import tr  # noqa: E402
 from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ReviewPrompt, ShellCommand, hidden_commands, posix_spelling, program_name, reads_powershell, run, run_tree  # noqa: E402
 from review_evidence import EvidenceError, Repository, ReviewerChoice, gate_dir  # noqa: E402
-from review_gate import DEADLINE, DIRECT_PUSH_TOPIC, PUSH_OPTIONS_WITH_VALUE, UNREADABLE, UNRESOLVED_PUSH, GhApiCall, ProtectedBranches, command_of, deny, gh_actions, git_arguments, matches_branch, protected_push, push_positional, push_switches, repository_slug, unreadable, unresolved, within  # noqa: E402
+from review_gate import DEADLINE, OTHER_OPTIONS, PUSH_OPTIONS, UNREADABLE, UNRESOLVED_PUSH, GhApiCall, ProtectedBranches, ask, command_of, deny, gh_actions, git_arguments, hidden_topic, matches_branch, protected_push, push_positional, push_switches, repository_slug, topic_question, unreadable, unresolved, within  # noqa: E402
 
 MAX_LINES = 500  # added and removed in one commit, all files together
 REASON = re.compile(r"^Large-Commit:[ \t]*\S", re.MULTILINE)
-# What may accompany a push to the main branch; --no-verify, --force, --all and the like may not.
-PUSH_OPTIONS = {"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose", "--progress", "--porcelain"}
-# The others an agent may use. The value of an option that is not known here would be taken for the remote or a branch;
-# --repo names another remote, and --receive-pack a program to run there.
-OTHER_OPTIONS = (PUSH_OPTIONS_WITH_VALUE - {"--repo", "--receive-pack", "--exec"}) | {
-    "--all", "--branches", "--mirror", "--tags", "--follow-tags", "--no-follow-tags", "--delete", "-d", "--prune", "--dry-run", "-n",
-    "--force", "-f", "--force-with-lease", "--force-if-includes", "--atomic", "--no-atomic", "--thin", "--no-thin", "--signed", "--no-signed",
-    "--verify", "--no-verify", "--no-recurse-submodules", "--no-progress", "-4", "--ipv4", "-6", "--ipv6"}
 # Programs that may read what the push prints: none of them makes a commit.
 READERS = {"tail", "head", "cat", "grep", "rg", "wc", "tee", "echo", "printf", "true"}
 REVIEW_SECONDS = 1800
@@ -274,12 +267,19 @@ class Push:
         return None if own_refspec or len(configured) != 1 or configured[0] == "*" else cls(directory, remote, "HEAD")
 
 
+class Question(str):
+    """What the person may allow: asked in Claude Code, refused in Codex."""
+
+
 def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | None:
     """What no review makes acceptable, and a push of any form but the plain one: where it goes is told by git's rules,
-    and this check follows only the simple ones."""
+    and this check follows only the simple ones. A Question only when nothing on the line is refused."""
+    questions = []
     actions = {action for action, _slug, _host, _directory in gh_actions(command, cwd)}
     if "topic" in actions:
-        return tr("Темы репозитория добавляет только человек: тема {direct_push_topic} разрешает агентам пушить прямо в main, и ее нельзя отличить по тексту команды. Попроси человека добавить тему самому.", direct_push_topic=DIRECT_PUSH_TOPIC)
+        questions.append(topic_question())
+    if "hidden topic" in actions:
+        return hidden_topic()
     if "unresolved" in actions:
         return tr("`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`).")
     if "write" in actions or any(words[1:2] == ["api"] and GhApiCall(words).action() == "merge"
@@ -310,7 +310,7 @@ def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | No
         configured = protected._config(directory, f"remote.{remote}.push", "--get-all")
         refs = named or configured
         if "f" in flags or any(word.startswith("--forc") for word in switches) or any(ref.startswith("+") for ref in refs):
-            return tr("Push остановлен: принудительная отправка переписывает историю, ее делает только человек.")
+            questions.append(tr("Принудительная отправка переписывает историю ветки: только с согласия человека."))
         if "d" in flags or any(word.startswith("--de") for word in switches):
             # Nothing is written, so protected_push does not see it.
             if any(unresolved(ref) or any(matches_branch(ref, main) for main in protected.names(directory, remote)) for ref in refs):
@@ -320,7 +320,7 @@ def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | No
         short = [ref for ref in named if ":" not in ref and not ref.startswith("refs/tags/")]
         if short and (configured or protected._config(directory, "push.default")[:1] in (["upstream"], ["tracking"])):
             return tr("Push остановлен: настройки git могут отправить {ref} в другую ветку. Назови ее в команде: {ref}:<ветка>", ref=short[0])
-    return None
+    return Question("\n".join(dict.fromkeys(questions))) if questions else None
 
 
 def main_branch(command: str, cwd: Path, protected: ProtectedBranches) -> str | None:
@@ -369,11 +369,14 @@ def decide(payload: dict, protected: ProtectedBranches | None = None) -> dict | 
     try:
         branches = NotOwned()  # one for both readings: it remembers what the remotes answered
         found = refusals(payload, protected or ProtectedBranches(), branches)
-        if found is None and reads_powershell(payload["tool_name"], command):  # no push to main in the line as it is
+        # No push to main in the line as it is.
+        if (found is None or isinstance(found, Question)) and reads_powershell(payload["tool_name"], command):
             with hidden_commands():
-                found = refusals(payload, protected or ProtectedBranches(), branches, hidden=True)
+                found = refusals(payload, protected or ProtectedBranches(), branches, hidden=True) or found
     except Exception as error:  # noqa: BLE001 - nothing else checks this push
         found = [tr("проверка не удалась: {error}", error=f"{type(error).__name__}: {error}")]
+    if isinstance(found, Question):
+        return ask(payload, found)
     if isinstance(found, str):
         return deny(found)
     return deny(tr("Push в основную ветку остановлен:") + "".join(f"\n- {problem}" for problem in found)) if found else None
@@ -385,11 +388,11 @@ def refusals(payload: dict, protected: ProtectedBranches, branches: NotOwned, hi
     command = posix_spelling(payload["tool_name"], command_of(tool_input))
     cwd = Path(str(tool_input.get("workdir") or payload.get("cwd") or os.getcwd()))
     refused = forbidden(command, cwd, branches)
-    if refused:
+    if refused and not isinstance(refused, Question):
         return refused
     branch = main_branch(command, cwd, branches)
-    if not branch:
-        return None
+    if not branch or refused:
+        return refused and (tr("Push остановлен: в основную ветку агент не отправляет принудительно, а обычный push в нее запускай отдельной командой.") if branch else refused)
     push = None if hidden else Push.alone(command, cwd, protected)
     if push is None or branch == UNRESOLVED_PUSH:
         return [tr("push в основную ветку запускай отдельной командой без других программ и лишних параметров: git push или git push origin HEAD:<ветка>")]

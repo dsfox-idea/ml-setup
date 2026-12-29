@@ -14,5 +14,5 @@ allowed-tools: Bash({{setup_command}} *)
 3. Retell the report in a few lines. A step that failed is named there with a hint; running the same command
    again finishes the rest.
 4. Say that the new mode takes effect in a new Claude Code session: this one keeps the rules it started with.
-5. Command not found: the setup was moved or removed. Ask the person to run `setup.sh mode <mode>` from where it is
-   now.
+5. Command not found: the setup was moved or removed. Find its folder (ask the person where it is when
+   you cannot) and run `setup.sh mode <mode>` from there yourself.

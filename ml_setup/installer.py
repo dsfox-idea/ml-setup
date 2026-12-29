@@ -41,7 +41,7 @@ LOGIN_TITLES = {**AGENT_TITLES, "gh": "GitHub CLI"}
 # Run after the report of the main part: the sign-ins, and the GitHub MCP server that needs the GitHub one.
 LATE_STEPS = ("logins", "github_mcp")
 NATIVE = MCP_REPOSITORY / "native"
-MAIN_PUSH = re.compile(r"\b(?:main|master)\b")  # the deny patterns of a push to the main branch
+MAIN_PUSH = re.compile(r"\b(?:main|master)\b")  # the ask patterns of a push to the main branch
 PACKAGE_PARTS = ("layers", "native", "plugins", "mcp", "ml_setup")
 NOT_PACKAGE = {"__pycache__", ".git", ".DS_Store"}  # change without a change of the layer (.git: a layer that is a repository)
 
@@ -751,15 +751,15 @@ class Installer:
             repos = self._direct_push_repos()
             if profile.mode == "fast":
                 # Commits go to the main branch: the hook main_push.py says which of them may.
-                extra["permissions"]["deny"] = [line for line in extra["permissions"]["deny"] if not MAIN_PUSH.search(line)]
-                extra["autoMode"]["hard_deny"] = [extra["directPush"]["fast"] if line == extra["directPush"]["rule"] else line
-                                                  for line in extra["autoMode"]["hard_deny"]]
+                extra["permissions"]["ask"] = [line for line in extra["permissions"]["ask"] if not MAIN_PUSH.search(line)]
+                extra["autoMode"]["soft_deny"].remove(extra["directPush"]["rule"])
+                extra["autoMode"]["hard_deny"] = ["$defaults", extra["directPush"]["fast"]]
             elif repos:
-                # The deny patterns cannot name a repository; the auto mode rule can, so only it gets the exception.
+                # The ask patterns cannot name a repository; the auto mode rule can, so only it gets the exception.
                 push = extra["directPush"]
-                extra["autoMode"]["hard_deny"] = [
+                extra["autoMode"]["soft_deny"] = [
                     f"{line}. {push['exception'].format(repos=', '.join(repos))}" if line == push["rule"] else line
-                    for line in extra["autoMode"]["hard_deny"]]
+                    for line in extra["autoMode"]["soft_deny"]]
             auto_mode = document.data.get("autoMode") if isinstance(document.data.get("autoMode"), dict) else {}
             for key, lines in extra["autoMode"].items():
                 own = auto_mode.get(key)
