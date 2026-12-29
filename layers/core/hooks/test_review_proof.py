@@ -3419,8 +3419,9 @@ class HostingTest(HermeticTest):
         git("init", "--bare", "-q", "-b", main, str(origin), cwd=self.top)
         git("init", "-q", "-b", "feature", str(work), cwd=self.top)
         git("-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "one", cwd=work)
-        git("remote", "add", "origin", str(origin), cwd=work)
+        # Pushed before origin is added: a newer git (2.56) records the branch as fetched when the address is a remote's.
         git("push", "-q", str(origin), f"HEAD:{main}", cwd=work)
+        git("remote", "add", "origin", str(origin), cwd=work)
         for branch in known:
             git("update-ref", f"refs/remotes/origin/{branch}", "HEAD", cwd=work)
         return work
