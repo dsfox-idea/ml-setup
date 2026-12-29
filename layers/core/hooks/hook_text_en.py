@@ -63,8 +63,10 @@ ENGLISH = {
         '\n\nThe tests did not run on the old code ({why}). Check yourself that the new or changed tests fail without this change: a behaviour change without such a test is a finding.',
     '{operation} (не видно, что коммиты ветки {name} есть где-то еще)':
         '{operation} (nothing shows that the commits of branch {name} are kept elsewhere)',
-    'PUB-2: git {operation} переписывает историю или выбрасывает правки — только по явной просьбе человека, и выполняет ее он сам. Откатывай через git revert.':
-        'PUB-2: git {operation} rewrites history or drops work: only at the person\'s explicit request, and the person runs it. Undo with git revert.',
+    'PUB-2: git {operation} переписывает историю или выбрасывает правки — только с согласия человека. Обратимый путь: git revert.':
+        'PUB-2: git {operation} rewrites history or drops work: only with the consent of the person. The way back that keeps everything: git revert.',
+    "В Codex хук не может спросить человека, поэтому команда отклонена: выбери обратимый путь (git revert, новая ветка) и не проси человека ввести команду.":
+        "A hook cannot ask the person in Codex, so the command is refused: take a way that can be undone (git revert, a new branch) and do not ask the person to type a command.",
     'утверждение не записано: незавершенный запуск {run} не найден или их несколько':
         'the approval was not recorded: no single unfinished run {run} was found',
     'тесты `{command}` уже прошли на этом HEAD: квитанция переиспользована':
@@ -339,10 +341,10 @@ ENGLISH = {
     "и открой PR (`gh pr create`).":
         "Push to {branch} blocked: code reaches the main branch only through a PR. Commit to a working branch, push "
         "it and open a PR (`gh pr create`).",
-    "Темы репозитория добавляет только человек: тема {direct_push_topic} разрешает агентам пушить прямо в main, и ее "
-    "нельзя отличить по тексту команды. Попроси человека добавить тему самому.":
-        "Only a person adds repository topics: the topic {direct_push_topic} lets agents push straight to main, and "
-        "the command text cannot tell it apart. Ask the person to add the topic themselves.",
+    "Тему репозитория разрешает только человек: тема {direct_push_topic} разрешает агентам пушить прямо в main, и ее "
+    "нельзя отличить по тексту команды.":
+        "Only the person allows a repository topic: the topic {direct_push_topic} lets agents push straight to main, and "
+        "the command text cannot tell it apart.",
     "`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь "
     "путь и текст запроса прямо в команду (`-f query='...'`).":
         "`gh api` with a path or query from a variable, a file or stdin is blocked: the gate cannot see what it "
@@ -388,8 +390,14 @@ ENGLISH = {
         "git ls-remote did not say where {branch} is now",
     "Запись кода или веток через `gh api` остановлена: код попадает в репозиторий через git push.":
         "Writing code or branches through `gh api` stopped: code reaches the repository through git push.",
-    "Push остановлен: принудительная отправка переписывает историю, ее делает только человек.":
-        "Push stopped: a forced push rewrites history, only the person does that.",
+    "Принудительная отправка переписывает историю ветки: только с согласия человека.":
+        "A forced push rewrites the history of the branch: only with the consent of the person.",
+    "Push остановлен: в основную ветку агент не отправляет принудительно, а обычный push в нее запускай отдельной командой.":
+        "Push stopped: the agent does not force the main branch, and a plain push to it is a command of its own.",
+    "Не проси человека ввести команду: спроси его кнопкой (AskUserQuestion) или текстом и после согласия выполни сама. "
+    "Команда, которой нужно разрешение, покажет свою кнопку, просто запусти ее. Если ты только цитировала команду, закончи ход.":
+        "Do not ask the person to type a command: ask with a button (AskUserQuestion) or in text and run it yourself once "
+        "they agree. A command that needs permission shows its own prompt, just run it. If you only quoted the command, end the turn.",
     "Push остановлен: агент не удаляет основную ветку.": "Push stopped: the agent does not delete the main branch.",
     "среди коммитов есть слияние ({commits}): сделай git pull --rebase":
         "there is a merge among the commits ({commits}): run git pull --rebase",

@@ -5,7 +5,9 @@ Refused, the same in both harnesses:
   in `direct_push_repos` or with the GitHub topic `agent-direct-push` are exempt);
 - `gh pr create` and `gh pr ready`: review_evidence.py publish runs the tests and the review and creates the PR;
 - `gh pr merge` and a merge through `gh api`: review_evidence.py merge checks the PR head's evidence first;
-- writing code or refs through `gh api`, and adding repository topics.
+- writing code or refs through `gh api`.
+Asked of the person with Claude Code's own prompt, refused in Codex, whose hooks cannot ask: rewriting history or dropping
+work, and adding repository topics. What is refused on the same line stays refused.
 Everything else passes. The line alone decides, except a push to a default branch, which may ask git and GitHub
 whether the repository is exempt or the remote is empty. A crash lets the command through with a warning: the gate
 must not stop ordinary work because of its own bug.
@@ -42,7 +44,7 @@ def history_rewrite(command: str, cwd: Path, protected=None) -> str | None:
     """The PUB-2 command a line runs (rewriting history or dropping work): git commit --amend, reset --hard,
     push --force, every form of checkout, switch, restore, clean and stash the gate cannot show to be harmless, the
     forced forms of commands that overwrite files (forced_loss), and a branch deleted or moved off commits that are
-    nowhere else (forced_move lists the commands). Only the person runs them, after asking for them. `merge --abort` and
+    nowhere else (forced_move lists the commands). Only the person allows them. `merge --abort` and
     its kin pass: they keep the changes made before the merge, and without them an agent stays in the middle of it."""
     protected = protected or ProtectedBranches()
     switched = False  # an earlier command of the line may have moved HEAD: the current branch is no longer known
@@ -58,8 +60,7 @@ def history_rewrite(command: str, cwd: Path, protected=None) -> str | None:
                 if has_option(rest, mode):
                     return f"reset {mode}"
         if subcommand == "push":
-            if (has_option(push_switches(rest), "--force", "f", valued="o") or any(word.startswith("--force-w") for word in rest)
-                    or any(word.startswith("+") for word in rest)):
+            if forced(rest) or any(word.startswith("+") for word in rest):
                 return "push --force"
         dropped = dropped_work(subcommand, rest, directory, protected, switched) or forced_loss(subcommand, rest, directory, protected)
         if dropped:
@@ -67,6 +68,12 @@ def history_rewrite(command: str, cwd: Path, protected=None) -> str | None:
         commands.append((words, subcommand, rest, directory))
         switched = switched or subcommand in ("checkout", "switch")
     return lost_branch(commands, protected)
+
+
+def forced(arguments: list[str]) -> bool:
+    """Whether the options of a push force every ref of it."""
+    return (has_option(push_switches(arguments), "--force", "f", valued="o")
+            or any(word.startswith("--force-w") for word in arguments))
 
 
 def has_option(words: list[str], name: str, letter: str = "", valued: str = "") -> bool:
@@ -375,16 +382,22 @@ def touches_evidence(command: str, cwd: Path) -> bool:
 
 def published_branch_push(command: str, cwd: Path) -> str | None:
     """A branch with a PR that publish opened (its git config mark), which a plain `git push` of the line sends: its
-    next commits go through publish, with tests and a review. Read from the local git config, no network."""
+    next commits go through publish, with tests and a review. A forced push is history_rewrite's: the person is asked.
+    Read from the local git config, no network."""
     for words, directory in ShellCommand(command).launched(cwd, {"git"}):
         subcommand, arguments, push_directory = git_arguments(words, directory)
         if subcommand != "push":
             continue
         if any(word in ("--dry-run", "-n", "--delete", "-d") for word in arguments):
             continue
-        refspecs = [word for word in arguments if not word.startswith("-")][1:]
+        if forced(arguments):
+            continue
+        named = [word for word in arguments if not word.startswith("-")][1:]
+        refspecs = [spec for spec in named if not spec.startswith("+")]
+        if named and not refspecs:
+            continue
         # Both sides of src:dst: a fix prepared on another local branch still lands on the PR's branch.
-        sides = [side for spec in refspecs for side in spec.lstrip("+").split(":", 1)] or ["HEAD"]
+        sides = [side for spec in refspecs for side in spec.split(":", 1)] or ["HEAD"]
         for source in sides:
             try:
                 if source in ("HEAD", "@", ""):
@@ -1180,6 +1193,20 @@ def deny(reason: str) -> dict:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}
 
 
+def ask(payload: dict, question: str) -> dict:
+    """The person decides in Claude Code's own prompt. Codex, whose calls carry `turn_id`, runs a command its hook answers
+    "ask" about: there it is refused."""
+    if "turn_id" in payload or payload.get("tool_name") == "exec_command":
+        return deny(question + " " + tr("В Codex хук не может спросить человека, поэтому команда отклонена: выбери обратимый путь (git revert, новая ветка) и не проси человека ввести команду."))
+    decision = deny(question)
+    decision["hookSpecificOutput"]["permissionDecision"] = "ask"
+    return decision
+
+
+def denies(decision: dict | None) -> bool:
+    return bool(decision) and decision["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
 def command_of(tool_input: dict) -> str:
     command = tool_input.get("command") or tool_input.get("cmd") or ""
     return shlex.join(command) if isinstance(command, list) else str(command)
@@ -1222,11 +1249,12 @@ def decide(payload: dict, protected=None) -> dict | None:
     if unreadable(command_of(payload.get("tool_input") or {})):
         return deny(tr(UNREADABLE))
     protected = protected or ProtectedBranches()
-    refused = decide_reading(payload, protected)
-    if refused or not reads_powershell(payload["tool_name"], command_of(payload.get("tool_input") or {})):
-        return refused
+    decision = decide_reading(payload, protected)
+    if denies(decision) or not reads_powershell(payload["tool_name"], command_of(payload.get("tool_input") or {})):
+        return decision
     with hidden_commands():
-        return decide_reading(payload, protected)
+        hidden = decide_reading(payload, protected)
+    return hidden if denies(hidden) else decision or hidden
 
 
 def decide_reading(payload: dict, protected) -> dict | None:
@@ -1240,15 +1268,10 @@ def decide_reading(payload: dict, protected) -> dict | None:
         return deny(tr("Push в {branch} заблокирован: код попадает в основную ветку только через PR. Закоммить в рабочую ветку, запушь ее и открой PR (`gh pr create`).", branch=branch))
     if touches_evidence(command, cwd):
         return deny(tr("Квитанции тестов и ревью и утверждения человека пишут только review_evidence.py и хуки: команда их не трогает. Читать можно cat, jq, ls; состояние — review_evidence.py status."))
-    rewrite = history_rewrite(command, cwd, protected)
-    if rewrite:
-        return deny(tr("PUB-2: git {operation} переписывает историю или выбрасывает правки — только по явной просьбе человека, и выполняет ее он сам. Откатывай через git revert.", operation=rewrite))
     published = published_branch_push(command, cwd)
     if published:
         return deny(tr("У ветки {branch} уже есть PR: ее следующие коммиты отправляет только review_evidence.py publish, с тестами и ревью.", branch=published))
     actions = gh_actions(command, cwd)
-    if any(action == "topic" for action, _slug, _host, _directory in actions):
-        return deny(tr("Темы репозитория добавляет только человек: тема {direct_push_topic} разрешает агентам пушить прямо в main, и ее нельзя отличить по тексту команды. Попроси человека добавить тему самому.", direct_push_topic=DIRECT_PUSH_TOPIC))
     if any(action == "unresolved" for action, _slug, _host, _directory in actions):
         return deny(tr("`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`)."))
 
@@ -1267,7 +1290,17 @@ def decide_reading(payload: dict, protected) -> dict | None:
         return deny(tr("PR публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и создает готовый PR (открытый обновляет). Прямые gh pr create и gh pr ready не используются."))
     if any(action == "merge" for action, _slug, _host, _directory in actions):
         return deny(tr("Мерж PR — только через review_evidence.py merge <номер>: он проверяет тесты и ревью head этого PR. В рабочих проектах — только по просьбе человека."))
+    # The questions come last: a yes to one must not let through what the line is refused for.
+    rewrite = history_rewrite(command, cwd, protected)
+    if rewrite:
+        return ask(payload, tr("PUB-2: git {operation} переписывает историю или выбрасывает правки — только с согласия человека. Обратимый путь: git revert.", operation=rewrite))
+    if any(action == "topic" for action, _slug, _host, _directory in actions):
+        return ask(payload, topic_question())
     return None
+
+
+def topic_question() -> str:
+    return tr("Тему репозитория разрешает только человек: тема {direct_push_topic} разрешает агентам пушить прямо в main, и ее нельзя отличить по тексту команды.", direct_push_topic=DIRECT_PUSH_TOPIC)
 
 
 def decide_in_time(payload: dict, deadline: float = DEADLINE, judge=None) -> dict | None:

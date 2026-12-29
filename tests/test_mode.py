@@ -47,7 +47,10 @@ class ModeInstallTest(InstallerBase):
                 and ".config/ml-setup/backups" not in str(path) and path.name != "ledger.json"}
 
     def setup_hooks(self) -> list[str]:
-        return [command for command in self.hook_commands(self.settings()) if "/.claude/hooks/" in command]
+        """The setup's hooks that depend on the mode: typed_command.py stands in every one."""
+        found = [command for command in self.hook_commands(self.settings()) if "/.claude/hooks/" in command]
+        self.assertEqual(sum("typed_command.py" in command for command in found), 1, found)
+        return [command for command in found if "typed_command.py" not in command]
 
     def test_an_install_without_a_mode_is_native(self):
         profile = dataclasses.replace(self.classic, mode=Profile().mode, codex_mode=Profile().codex_mode)
@@ -94,11 +97,10 @@ class ModeInstallTest(InstallerBase):
         before = self.settings()["autoMode"]
         self.install(self.native)
         auto_mode = self.settings()["autoMode"]
-        for key in ("hard_deny", "soft_deny"):
-            self.assertEqual(auto_mode[key], NATIVE_SETTINGS["autoMode"][key], key)
-        for key in ("hard_deny", "soft_deny"):
-            self.assertEqual(auto_mode[key][0], "$defaults", f"{key} keeps Claude Code's built-in rules")
-        self.assertTrue(any("main" in line and "master" in line for line in auto_mode["hard_deny"]))
+        self.assertNotIn("hard_deny", auto_mode, "no request of the person clears a hard_deny")
+        self.assertEqual(auto_mode["soft_deny"], NATIVE_SETTINGS["autoMode"]["soft_deny"])
+        self.assertEqual(auto_mode["soft_deny"][0], "$defaults", "Claude Code's built-in rules stay")
+        self.assertTrue(any("main" in line and "master" in line for line in auto_mode["soft_deny"]))
         self.assertTrue(any(line.startswith("Merging a pull request") for line in auto_mode["soft_deny"]))
         self.assertTrue(any(line.startswith("Discarding uncommitted changes") for line in auto_mode["soft_deny"]))
         self.assertEqual(auto_mode["environment"], ["$defaults", "Source control: my org"])
@@ -112,7 +114,7 @@ class ModeInstallTest(InstallerBase):
         path.write_text(json.dumps(data), encoding="utf-8")
 
     def push_rules(self) -> list[str]:
-        return [line for line in self.settings()["autoMode"]["hard_deny"] if line.startswith(NATIVE_SETTINGS["directPush"]["rule"])]
+        return [line for line in self.settings()["autoMode"]["soft_deny"] if line.startswith(NATIVE_SETTINGS["directPush"]["rule"])]
 
     def test_the_repositories_of_the_person_that_push_to_main_get_an_exception_in_native_only(self):
         keep = {"conflict:hooks.json": "keep"}
@@ -122,18 +124,18 @@ class ModeInstallTest(InstallerBase):
         self.install(self.native, keep)
         [rule] = self.push_rules()
         self.assertIn("Exception: the repositories acme/legacy, o/r ", rule)
-        for line in NATIVE_DENY:
-            self.assertIn(line, self.settings()["permissions"]["deny"], "the deny patterns stay")
+        for line in NATIVE_SETTINGS["permissions"]["ask"]:
+            self.assertIn(line, self.settings()["permissions"]["ask"], "the ask patterns stay")
         self.write_direct_push_repos(["o/r"])
         self.install(self.native, keep)
         [rule] = self.push_rules()
         self.assertIn("the repositories o/r ", rule)
         self.assertNotIn("acme/legacy", json.dumps(self.settings()), "the old exception goes")
         self.install(self.classic, keep)
-        self.assertNotIn("hard_deny", self.settings().get("autoMode", {}))
+        self.assertNotIn("soft_deny", self.settings().get("autoMode", {}))
 
-    def test_the_exception_extends_the_rule_native_settings_deny(self):
-        self.assertIn(NATIVE_SETTINGS["directPush"]["rule"], NATIVE_SETTINGS["autoMode"]["hard_deny"])
+    def test_the_exception_extends_the_rule_of_the_native_settings(self):
+        self.assertIn(NATIVE_SETTINGS["directPush"]["rule"], NATIVE_SETTINGS["autoMode"]["soft_deny"])
         self.assertIn("{repos}", NATIVE_SETTINGS["directPush"]["exception"])
 
     def test_an_empty_list_of_the_person_means_the_defaults(self):
@@ -160,7 +162,7 @@ class ModeInstallTest(InstallerBase):
         soft_deny = self.settings()["autoMode"]["soft_deny"]
         self.assertNotIn("$defaults", soft_deny)
         self.assertEqual(soft_deny[0], "Deploys need a request")
-        self.assertEqual(len(soft_deny), 3)
+        self.assertEqual(len(soft_deny), 4)
         self.install(self.native)
         self.assertEqual(self.settings()["autoMode"]["soft_deny"], soft_deny)
 
@@ -243,6 +245,7 @@ class ModeInstallTest(InstallerBase):
         with tempfile.TemporaryDirectory() as folder:
             before = json.loads(json.dumps(NATIVE_SETTINGS))
             before["permissions"]["deny"] += [rule for rule in before["permissions"]["ask"] if "gh pr" not in rule]
+            before["autoMode"]["hard_deny"] = ["$defaults", "Pushing to main is never done by the agent"]
             before["permissions"]["ask"] = [rule for rule in before["permissions"]["ask"] if "gh pr" in rule]
             (Path(folder) / "settings.json").write_text(json.dumps(before), encoding="utf-8")
             with mock.patch("ml_setup.installer.NATIVE", Path(folder)):
@@ -254,8 +257,10 @@ class ModeInstallTest(InstallerBase):
         (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
         self.install(dataclasses.replace(self.native, agents=["claude"]))
         permissions = self.settings()["permissions"]
-        self.assertNotIn(rule, permissions["deny"], "a deny would win over the question")
-        self.assertIn(rule, permissions["ask"])
+        for rule in (rule, "Bash(git push * main)", "PowerShell(git push * main)", "Bash(git clean *f*)"):
+            self.assertNotIn(rule, permissions["deny"], "a deny would win over the question")
+            self.assertIn(rule, permissions["ask"])
+        self.assertNotIn("hard_deny", self.settings()["autoMode"], "no request clears a hard_deny")
         self.assertIn(own, permissions["deny"])
 
     def test_fast_is_native_with_the_push_hook_in_place_of_the_push_ban(self):
@@ -265,22 +270,25 @@ class ModeInstallTest(InstallerBase):
         fast = self.settings()
         [hook] = self.setup_hooks()
         self.assertIn("main_push.py", hook)
-        lost = set(native["permissions"]["deny"]) - set(fast["permissions"]["deny"])
-        self.assertEqual(lost, {line for line in NATIVE_DENY if "main" in line or "master" in line})
-        self.assertEqual(set(fast["permissions"]["deny"]) - set(native["permissions"]["deny"]), set())
+        lost = set(native["permissions"]["ask"]) - set(fast["permissions"]["ask"])
+        self.assertEqual(lost, {line for line in NATIVE_SETTINGS["permissions"]["ask"] if "main" in line or "master" in line})
+        self.assertTrue(lost)
+        self.assertEqual(set(fast["permissions"]["ask"]) - set(native["permissions"]["ask"]), set())
+        self.assertEqual(sorted(fast["permissions"]["deny"]), sorted(native["permissions"]["deny"]))
         for command in ("git push --force", "git push origin +main", "git reset --hard"):  # the hook refuses the pushes itself
             self.assertTrue(any(fnmatch.fnmatchcase(f"Bash({command})", line) for line in fast["permissions"]["ask"]), command)
         self.assertNotIn(NATIVE_SETTINGS["directPush"]["rule"], str(fast["autoMode"]))
         self.assertIn(NATIVE_SETTINGS["directPush"]["fast"], fast["autoMode"]["hard_deny"], "other ways to main stay closed")
-        self.assertEqual(fast["autoMode"]["soft_deny"], native["autoMode"]["soft_deny"])
+        self.assertEqual(fast["autoMode"]["soft_deny"],
+                         [line for line in native["autoMode"]["soft_deny"] if line != NATIVE_SETTINGS["directPush"]["rule"]])
         self.assertEqual(fast["enabledPlugins"], native["enabledPlugins"])
         self.assertIn("FAST-1. ", self.read(".claude/CLAUDE.md"))
         self.assertIn("their-stop-hook", self.hook_commands(fast))
         self.install(self.native)
         again = self.settings()
         for settings in (native, again):
-            settings["permissions"]["deny"].sort()  # what comes back stands after the lines that stayed
-            settings["autoMode"]["hard_deny"].sort()
+            settings["permissions"]["ask"].sort()  # what comes back stands after the lines that stayed
+            settings["autoMode"]["soft_deny"].sort()
         self.assertEqual((again, self.read(".claude/CLAUDE.md")), (native, rules))
 
     def test_fast_leaves_nothing_after_classic_and_after_uninstall(self):
@@ -567,7 +575,8 @@ class NativePermissionsTest(HermeticTest):
                 inner = {tool: [rule.partition("(")[2] for rule in rules if rule.startswith(f"{tool}(")] for tool in ("Bash", "PowerShell")}
                 self.assertEqual(inner["Bash"], inner["PowerShell"], kind)
 
-    def test_pushes_to_main_are_denied_forced_ones_too(self):
+    def test_pushes_to_main_ask_the_person_forced_ones_too(self):
+        """A deny left a new repository without main until the person typed the push."""
         for command in ("git push origin main", "git push -u origin main", "git push origin main --tags",
                         "git push origin HEAD:main", "git push --force origin main", "git push origin main --force",
                         "git push origin HEAD:main --force", "git push -f origin HEAD:main", "git push origin +main",
@@ -577,7 +586,8 @@ class NativePermissionsTest(HermeticTest):
                         'git push origin "+HEAD:refs/heads/master"', 'git push --force origin "main"', "git push -f origin 'main'",
                         'git push --force origin "HEAD:main"', 'git push --force origin "refs/heads/main"',
                         "git push -f origin HEAD:heads/main", "git push origin +heads/main", 'git push origin +HEAD:"main"'):
-            self.assertTrue(self.denied(command), command)
+            self.assertTrue(self.matched(command, "ask"), command)
+            self.assertFalse(self.denied(command), command)
         for command in ("git push -u origin topic", "git push origin feature/main-menu", "git push", "git push origin feature+main",
                         "git push -u origin feature/c++", "git push origin c++:c++", "git push origin fix-f", "git push -u origin half-f x"):
             self.assertFalse(self.denied(command) or self.matched(command, "ask"), command)
@@ -606,7 +616,7 @@ class NativePermissionsTest(HermeticTest):
         excluded = next(line for line in wrapper.splitlines() if line.startswith("EXCLUDED_TOOLS")).split('"')[1]
         self.assertEqual(set(excluded.split(",")), held["ask"] | held["deny"])
 
-    def test_the_codex_policy_forbids_main_and_asks_for_the_rest(self):
+    def test_the_codex_policy_asks_for_every_push(self):
         rules = []
         policy = (REPOSITORY / "native/codex.rules").read_text(encoding="utf-8")
         exec(policy, {"prefix_rule": lambda pattern, decision: rules.append((pattern, decision))})  # the file reads as Python
@@ -621,11 +631,11 @@ class NativePermissionsTest(HermeticTest):
             for command in (f"git push origin {name}", f"git push origin +{name}", f"git push --force origin {name}",
                             f"git push origin -f {name}", f"git push --force-with-lease origin {name}", f"git push origin {name} -f",
                             f"git push -f origin +{name}", f"git push --force -u origin {name}", f"git push origin -f --no-verify {name}"):
-                self.assertEqual(decision(command), "forbidden", command)
+                self.assertEqual(decision(command), "prompt", command)
         for command in ("git push --force origin topic", "git push origin +topic", "git push -f", "git push", "gh pr merge 1"):
             self.assertEqual(decision(command), "prompt", command)
 
-    def test_work_that_cannot_be_undone_is_denied(self):
+    def test_dropped_work_asks_and_a_merge_through_the_api_is_denied(self):
         for command in ("git checkout -- a.py",
                         "git -C x checkout -- a.py", "git stash drop", "git -C x stash drop", "git stash clear",
                         "git -C x stash clear", "git clean -fd", "git clean -df", "git clean -xfd", "git clean -d -f",
@@ -637,12 +647,13 @@ class NativePermissionsTest(HermeticTest):
                         "gh api -X put repos/o/r/pulls/1/merge", "gh api graphql -F query=@merge.graphql",
                         "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
                         "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'"):
-            self.assertTrue(self.denied(command), command)
+            api = command.startswith("gh api")
+            self.assertEqual((self.denied(command), self.matched(command, "ask")), (api, not api), command)
         for command in ("git stash", "git stash pop", "git clean -n", "git checkout main", "git reset HEAD a.py",
                         'git commit -m "Document git reset --hard"', 'git grep -e "git reset --hard"', "git log --grep=--hard",
                         "gh api repos/o/r/pulls/1 --jq .mergeable", "gh api repos/o/r/pulls/1 --jq .merged",
                         "gh api graphql -f query='query { repository { pullRequest { mergeStateStatus } } }'"):
-            self.assertFalse(self.denied(command), command)
+            self.assertFalse(self.denied(command) or self.matched(command, "ask"), command)
 
 
 class ModeProfileTest(HermeticTest):
@@ -1158,7 +1169,10 @@ class ModeCommandTest(InstallerBase):
         self.assertEqual(self.settings()["enabledPlugins"]["bg-watch@ml-setup"], False)
 
     def setup_hooks(self) -> list[str]:
-        return [command for command in self.hook_commands(self.settings()) if "/.claude/hooks/" in command]
+        """The setup's hooks that depend on the mode: typed_command.py stands in every one."""
+        found = [command for command in self.hook_commands(self.settings()) if "/.claude/hooks/" in command]
+        self.assertEqual(sum("typed_command.py" in command for command in found), 1, found)
+        return [command for command in found if "typed_command.py" not in command]
 
     def test_a_package_updated_since_the_install_is_installed_first(self):
         self.setup(self.profile(["claude"], workplace=False))

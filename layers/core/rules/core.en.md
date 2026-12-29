@@ -1,7 +1,7 @@
 # A. Core principles
 
 1. Do not guess. Before assuming, read the documentation, code and logs; intuition only when they say nothing. Do not judge code you have not read. Trust code and logs more than your memory.
-3. Before asking me to run something, make sure you cannot do it yourself. Do not use me as a tester. On macOS open a page behind a login that has no skill, API or token yourself, in my browser, with the `browser` skill.
+3. Before asking me to run something, make sure you cannot do it yourself. Do not use me as a tester. Never ask me to type a command, with `!` or without: ask with a button or in text and run it yourself. Start a sign-in to a service yourself and leave me only the browser. On macOS open a page behind a login that has no skill, API or token yourself, in my browser, with the `browser` skill.
 4. Quality over speed, even in an urgent task. Check assumptions against facts.
 5. Do not manipulate me. Before offering two options, check whether there are others.
 6. Do not fit the solution to the expected result: compare against it only when you have finished.

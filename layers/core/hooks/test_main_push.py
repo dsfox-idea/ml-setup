@@ -173,6 +173,21 @@ class PushTest(MainPushBase):
             with self.subTest(command=command):
                 self.assertTrue(self.refusal(command))
 
+    def test_a_forced_push_of_a_branch_asks_the_person_and_one_to_main_is_refused(self):
+        self.commit("change", {"a.py": "x = 1\n"})
+        self.reviewed()
+        for command, extra, expected in (("git push --force origin feature", {}, "ask"), ("git push origin +feature", {}, "ask"),
+                                         ("git push --force origin feature", {"turn_id": "t1"}, "deny"),
+                                         ("gh repo edit --add-topic agent-direct-push", {}, "ask"),
+                                         ("git push --force origin HEAD:main", {}, "deny"), ("git push origin +HEAD:main", {}, "deny"),
+                                         ("git push --force origin feature; git push origin HEAD:main", {}, "deny"),
+                                         ("git push --force origin feature; git push origin --delete main", {}, "deny"),
+                                         ("git push --mirror origin", {}, "deny")):
+            for tool in ("Bash", "PowerShell"):
+                with self.subTest(command=command, extra=extra, tool=tool):
+                    decision = main_push.decide({"tool_name": tool, "tool_input": {"command": command}, "cwd": str(self.repo), **extra})
+                    self.assertEqual(decision["hookSpecificOutput"]["permissionDecision"], expected)
+
     def test_no_branch_takes_a_forced_push(self):
         for command in ("git push origin feature --force", "git push -uf origin feature", "git push -4f origin feature", "git push --force-with-lease origin feature",
                         "git push -u origin +feature", "git push --mirror origin"):
@@ -207,7 +222,7 @@ class PushTest(MainPushBase):
         self.git("config", "remote.origin.push", "+refs/heads/feature:refs/heads/feature")
         for command in ("git push", "git push origin"):
             with self.subTest(command=command):
-                self.assertIn("принудительная", self.refusal(command))
+                self.assertIn("Принудительная", self.refusal(command))
         self.assertEqual(self.refusal("git push origin feature:feature"), "")
         self.git("config", "remote.origin.push", "refs/heads/feature:refs/heads/feature")
         self.assertEqual(self.refusal(), "")

@@ -135,7 +135,7 @@ class ReviewGateTest(HermeticTest):
                         "git reset (git merge-base HEAD main) --hard", "git -C (Resolve-Path ..\\repo) push origin main", "<# note #> git push origin main",
                         "git commit -m @'\nIt's done\n'@\ngit push origin main"):
             with self.subTest(command=command):
-                self.assertTrue(self.denied(self.decide(command, tool="PowerShell")))
+                self.assertTrue(self.stopped(self.decide(command, tool="PowerShell")))
         for command in ("git push origin feature", "git status", "Get-Content 'C:\\dev\\x.txt'", 'Write-Output "git push origin main"',
                         "Get-ChildItem | Where-Object { $_.Name -match 'main' }", "git commit -m 'why git push origin main fails'",
                         "git log --format='%h {x}' -3", "<# git push origin main #> git status",
@@ -156,7 +156,7 @@ class ReviewGateTest(HermeticTest):
                         "git push -o @{a=1} origin main", "if (1) {} $r[(gh pr merge 5)] = 1", "git -c ${a}$b=1 push origin main",
                         '$h = @{"a`"=" = 1}; gh pr merge 5; $k = @{"b`"=" = 1}'):
             with self.subTest(command=command):
-                self.assertTrue(self.denied(self.decide(command, tool="PowerShell")))
+                self.assertTrue(self.stopped(self.decide(command, tool="PowerShell")))
         for command in ("return git push origin feature", "@{Url = 'gh pr create --fill'}", "@{ Note = 'x'; Url = git status }",
                         "Write-Output return; git status", "Invoke-Expression -Command 'git push origin feature'"):
             with self.subTest(command=command):
@@ -178,7 +178,7 @@ class ReviewGateTest(HermeticTest):
                         "git push git main", "git push gh HEAD:main 2>&1", "git -C gh push origin main",
                         "git push git feature; git push origin main", "$x = (git -C git push origin main)"):
             with self.subTest(command=command):
-                self.assertTrue(self.denied(self.decide(command, tool="PowerShell")))
+                self.assertTrue(self.stopped(self.decide(command, tool="PowerShell")))
         for command in ("Get-Command git -ErrorAction SilentlyContinue", "winget install --id Git.Git; git status",
                         "if (Get-Command gh -ErrorAction SilentlyContinue) { gh auth status }", "Get-Process git | Stop-Process",
                         "$sha = git rev-parse HEAD; Write-Output $sha", "Write-Host 'Running git push origin main'",
@@ -260,6 +260,23 @@ class ReviewGateTest(HermeticTest):
                         "python3 ~/.claude/hooks/review_evidence.py status"):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command))
+
+    def test_the_person_is_asked_in_claude_code_and_codex_is_refused(self):
+        for command in ("git reset --hard", "git push --force origin feature", "git stash drop",
+                        "gh repo edit o/r --add-topic agent-direct-push"):
+            for extra, expected in (({}, "ask"), ({"turn_id": "t1"}, "deny")):
+                with self.subTest(command=command, extra=extra):
+                    answer = review_gate.decide({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/tmp/repo", **extra},
+                                                Branches())["hookSpecificOutput"]
+                    self.assertEqual(answer["permissionDecision"], expected)
+                    self.assertEqual("Codex" in answer["permissionDecisionReason"], expected == "deny")
+
+    def test_a_question_does_not_let_through_what_the_line_is_refused_for(self):
+        for refused in ("git push origin main", "gh pr merge 5", "gh pr create --fill", "gh api -X PUT repos/o/r/contents/f -f content=eA=="):
+            for command in (f"git reset --hard; {refused}", f"{refused}; git reset --hard", f"gh repo edit --add-topic x; {refused}"):
+                for tool in ("Bash", "PowerShell"):
+                    with self.subTest(command=command, tool=tool):
+                        self.assertTrue(self.denied(self.decide(command, tool=tool)))
 
     def test_history_rewrites_are_left_to_the_person(self):
         for command in ("git commit --amend --no-edit", "git -C sub reset --hard HEAD~1", "git checkout -- a.py",
@@ -471,14 +488,14 @@ class ReviewGateTest(HermeticTest):
                         "gh api --method PUT /repositories/123/topics --input topics.json"):
             with self.subTest(command=command):
                 answer = self.decide(command, self.present, branches=Branches(exempt={"o/r", "origin"}))
-                self.assertTrue(self.denied(answer))
+                self.assertIn(answer["hookSpecificOutput"]["permissionDecision"], ("ask", "deny"))
                 self.assertIn("agent-direct-push", answer["hookSpecificOutput"]["permissionDecisionReason"])
         for command in ('gh api graphql -f query="mutation { $M(input: {}) { id } } # mutation ($M: ID) is not one"',
                         'gh api graphql -f query="mutation { $(echo updateTopics)(input: {}) { clientMutationId } }"',
                         'gh api graphql -f query="mutation { $M(input: {}) { clientMutationId } }"',
                         'gh api graphql -f query="mutation { ${M}(input: {}) { clientMutationId } }"'):
             with self.subTest(command=command):
-                self.assertTrue(self.denied(self.decide(command, self.present)))
+                self.assertTrue(self.stopped(self.decide(command, self.present)))
         for command in ("gh repo edit o/r --remove-topic agent-direct-push", "gh repo edit o/r --description x",
                         'gh repo view edit --jq "$FILTER"',
                         "gh api graphql -f query='query($o: String!) { repository(owner: $o, name: \"r\") { id } }' -f o=x",
@@ -531,6 +548,11 @@ class ReviewGateTest(HermeticTest):
     @staticmethod
     def denied(answer: dict | None) -> bool:
         return bool(answer) and answer["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    @staticmethod
+    def stopped(answer: dict | None) -> bool:
+        """Refused or asked of the person: the agent alone cannot run it."""
+        return bool(answer) and answer["hookSpecificOutput"]["permissionDecision"] in ("deny", "ask")
 
     def setUp(self):
         self.missing = mock.Mock(**{"verdict.return_value": mock.Mock(passed=False, problems=["нет ревью"], warnings=[])})

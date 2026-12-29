@@ -242,6 +242,12 @@ class OutdatedPromptingTest(HermeticTest):
 
     FILES = ("core.md", "core.en.md", "codex.md", "codex.en.md")
 
+    def test_no_rule_leaves_a_command_to_the_person(self):
+        for path in sorted((REPOSITORY / "layers/core").rglob("*.md")):
+            text = path.read_text(encoding="utf-8")
+            for phrase in ("выполняю его я сам", "I run it myself", "Попроси человека добавить"):
+                self.assertNotIn(phrase, text, path)
+
     def test_the_rules_carry_no_outdated_prompting(self):
         for name in self.FILES:
             text = (REPOSITORY / "layers" / "core" / "rules" / name).read_text(encoding="utf-8")

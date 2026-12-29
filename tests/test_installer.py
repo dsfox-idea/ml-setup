@@ -796,7 +796,8 @@ class NativeReplacedHookTest(InstallerBase):
     def test_native_keeps_them_out_and_uninstall_brings_them_back(self):
         self.switch("native")
         self.assert_replaced_out()
-        self.assertFalse(any("ml-setup" in command for command in self.hook_commands(self.settings())))
+        ours = [command for command in self.hook_commands(self.settings()) if "ml-setup" in command]
+        self.assertEqual(["typed_command.py" in command for command in ours], [True], "the one core hook of every mode")
         self.switch("classic")
         self.assert_replaced_out()
         self.switch("native")
