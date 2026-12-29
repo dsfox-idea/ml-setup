@@ -55,6 +55,9 @@ class PrePushFixture(HermeticTest):
         uv = bin_dir / "uv"
         uv.write_text(FAKE_UV.format(python=sys.executable, log=self.log))
         uv.chmod(0o755)
+        gitleaks = bin_dir / "gitleaks"  # the machine's own may be too old to know `gitleaks git`
+        gitleaks.write_text("#!/bin/sh\nexit 0\n")
+        gitleaks.chmod(0o755)
         self.path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
 
     def git(self, *argv: str) -> str:
