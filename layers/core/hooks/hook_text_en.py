@@ -345,6 +345,8 @@ ENGLISH = {
     "нельзя отличить по тексту команды.":
         "Only the person allows a repository topic: the topic {direct_push_topic} lets agents push straight to main, and "
         "the command text cannot tell it apart.",
+    "Напиши команду без переменных и подстановок, иначе не видно, что она делает.":
+        "Write the command without variables and substitutions, otherwise nobody sees what it does.",
     "`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь "
     "путь и текст запроса прямо в команду (`-f query='...'`).":
         "`gh api` with a path or query from a variable, a file or stdin is blocked: the gate cannot see what it "

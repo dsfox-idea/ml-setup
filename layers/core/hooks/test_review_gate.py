@@ -247,6 +247,12 @@ class ReviewGateTest(HermeticTest):
             for command in ("git push", "git push origin feature", "git push -u origin HEAD", "git push origin fix:feature"):
                 with self.subTest(command=command):
                     self.assertIn("publish", self.decide(command)["hookSpecificOutput"]["permissionDecisionReason"])
+            for command in ("git push --force-with-lease=refs/heads/topic origin topic feature", "git push origin +topic feature"):
+                with self.subTest(command=command):
+                    self.assertTrue(self.denied(self.decide(command)), "feature goes out as usual, whatever is forced beside it")
+            for command in ("git push --force origin feature", "git push origin +feature", "git push --force-with-lease"):
+                with self.subTest(command=command):
+                    self.assertEqual(self.decide(command)["hookSpecificOutput"]["permissionDecision"], "ask")
             self.assertIsNone(self.decide("git push origin other"))
             self.assertIsNone(self.decide("git push --dry-run"))
 
@@ -277,6 +283,15 @@ class ReviewGateTest(HermeticTest):
                 for tool in ("Bash", "PowerShell"):
                     with self.subTest(command=command, tool=tool):
                         self.assertTrue(self.denied(self.decide(command, tool=tool)))
+
+    def test_a_topic_question_covers_nothing_else(self):
+        for command in ("gh api graphql -f query='mutation { updateTopics(input: {}) { x } mergePullRequest(input: {}) { x } }'",
+                        "gh api graphql -f query='mutation { updateTopics(input: {}) { x } deleteRef(input: {}) { x } }'",
+                        "gh api graphql -f query='mutation { updateTopics(input: {}) { x } }' -F query=@more.graphql",
+                        'gh repo "$ACTION" o/r', 'gh repo edit o/r --add-topic docs "$MORE"'):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.decide(command)))
+        self.assertFalse(self.denied(self.decide("gh api graphql -f query='mutation { updateTopics(input: {}) { x } }'")))
 
     def test_history_rewrites_are_left_to_the_person(self):
         for command in ("git commit --amend --no-edit", "git -C sub reset --hard HEAD~1", "git checkout -- a.py",

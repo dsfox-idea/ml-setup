@@ -390,7 +390,8 @@ def published_branch_push(command: str, cwd: Path) -> str | None:
             continue
         if any(word in ("--dry-run", "-n", "--delete", "-d") for word in arguments):
             continue
-        if forced(arguments):
+        # A lease with a value forces the branch it names only: the others go out as usual.
+        if forced([word for word in arguments if not (word.startswith("--force-w") and "=" in word)]):
             continue
         named = [word for word in arguments if not word.startswith("-")][1:]
         refspecs = [spec for spec in named if not spec.startswith("+")]
@@ -1120,12 +1121,10 @@ class GhApiCall:
 
     def action(self) -> str | None:
         """"topic", "merge", "write", "unresolved" or None."""
-        # A topic write replaces the whole list, and its value can come from a file, stdin or a variable: an agent
-        # does not write topics through the API at all, whatever the command spells out.
+        # A topic write replaces the whole list, and its value can come from a file, stdin or a variable: the person is
+        # asked about every one, whatever the command spells out.
         if self.method != "GET" and re.search(r"(?:^|/)(?:repos/[^/\s]+/[^/\s]+|repositories/[^/\s]+)/topics/?(?:\?|$)",
                                               self.path):
-            return "topic"
-        if self.is_graphql() and re.search(r"\bupdateTopics\b", " ".join(self.words)):
             return "topic"
         if self.is_graphql():
             body = " ".join(self.words)
@@ -1133,7 +1132,10 @@ class GhApiCall:
                 return "merge"
             if self.WRITE_MUTATIONS.search(body):
                 return "write"
-            return "unresolved" if any(self._hidden_query(field) for field in self.fields) else None
+            if any(self._hidden_query(field) for field in self.fields):
+                return "unresolved"
+            # Last: the person is asked about a topic, and one request may hold a refused mutation too.
+            return "topic" if re.search(r"\bupdateTopics\b", body) else None
         if self.method == "GET":
             return None
         if self.MERGE_PATHS.search(self.path):
@@ -1166,8 +1168,10 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
     default_host = UNKNOWN if re.search(r"\bGH_HOST=", command) else os.environ.get("GH_HOST") or "github.com"
     for words, directory in ShellCommand(command).launched(cwd, {"gh"}):
         if topic_edit(words):
-            # Values can arrive as globs, CSV quoting or through xargs: an agent adds no topics at all.
-            found.append(("topic", None, default_host, directory))
+            # Values can arrive as globs, CSV quoting or through xargs: every topic is a question. A word the shell
+            # assembles may turn the command into another one, so no question fits it.
+            hidden = any(unresolved(word) for word in words[1:])
+            found.append(("hidden topic" if hidden else "topic", None, default_host, directory))
         elif (plain := GitAdapter.gh_words(words)[0])[1:2] == ["pr"]:  # -R may stand before the command group too
             rest, index = plain[2:], 0
             while index < len(rest) and rest[index].startswith("-"):
@@ -1272,6 +1276,8 @@ def decide_reading(payload: dict, protected) -> dict | None:
     if published:
         return deny(tr("У ветки {branch} уже есть PR: ее следующие коммиты отправляет только review_evidence.py publish, с тестами и ревью.", branch=published))
     actions = gh_actions(command, cwd)
+    if any(action == "hidden topic" for action, _slug, _host, _directory in actions):
+        return deny(hidden_topic())
     if any(action == "unresolved" for action, _slug, _host, _directory in actions):
         return deny(tr("`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`)."))
 
@@ -1297,6 +1303,10 @@ def decide_reading(payload: dict, protected) -> dict | None:
     if any(action == "topic" for action, _slug, _host, _directory in actions):
         return ask(payload, topic_question())
     return None
+
+
+def hidden_topic() -> str:
+    return topic_question() + " " + tr("Напиши команду без переменных и подстановок, иначе не видно, что она делает.")
 
 
 def topic_question() -> str:

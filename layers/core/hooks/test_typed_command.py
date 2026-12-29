@@ -31,7 +31,8 @@ class TypedCommandTest(HermeticTest):
     def test_a_request_to_type_a_command_goes_back(self):
         for message in ("**От вас нужна команда** `! git push -u origin main`. Без нее PR не открыть.",
                         "Вставьте ее прямо сюда:\n```\n! git push -u origin main\n```", "Run `!gcloud auth login` first.",
-                        "Type `! ./deploy.sh`" + " now", "Please run:\n\n! gh auth login"):
+                        "Type `! ./deploy.sh`" + " now", "Please run:\n\n! gh auth login",
+                        "Please run:\n! Get-Location", "`! .\\deploy.ps1`", "`! C:\\tools\\deploy.exe --all`", "`! Remove-Item x`"):
             with self.subTest(message=message):
                 self.assertTrue(self.asked(message))
 
@@ -39,7 +40,7 @@ class TypedCommandTest(HermeticTest):
         self.assertFalse(self.asked("`! git push -u origin main`", stop_hook_active=True))
 
     def test_other_messages_end_the_turn(self):
-        for message in ("Done! git push went through.", "`!important` wins", "`! <command>` runs a command", "![shot](a.png)",
+        for message in ("Done! git push went through.", "`!important` wins", "`! <command>` runs a command", "![shot](a.png)", "! Note that main moved",
                         "`git push -u origin main` is refused", "```sh\nif ! grep -q x file; then\n  exit 1\nfi\n```", "", "Готово!"):
             with self.subTest(message=message):
                 self.assertFalse(self.asked(message))

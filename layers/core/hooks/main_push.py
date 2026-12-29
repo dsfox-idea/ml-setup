@@ -44,7 +44,7 @@ from hook_config import HookConfig, other_vendor_review  # noqa: E402
 from hook_text import tr  # noqa: E402
 from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ReviewPrompt, ShellCommand, hidden_commands, posix_spelling, program_name, reads_powershell, run, run_tree  # noqa: E402
 from review_evidence import EvidenceError, Repository, ReviewerChoice, gate_dir  # noqa: E402
-from review_gate import DEADLINE, PUSH_OPTIONS_WITH_VALUE, UNREADABLE, UNRESOLVED_PUSH, GhApiCall, ProtectedBranches, ask, command_of, deny, gh_actions, git_arguments, matches_branch, protected_push, push_positional, push_switches, repository_slug, topic_question, unreadable, unresolved, within  # noqa: E402
+from review_gate import DEADLINE, PUSH_OPTIONS_WITH_VALUE, UNREADABLE, UNRESOLVED_PUSH, GhApiCall, ProtectedBranches, ask, command_of, deny, gh_actions, git_arguments, hidden_topic, matches_branch, protected_push, push_positional, push_switches, repository_slug, topic_question, unreadable, unresolved, within  # noqa: E402
 
 MAX_LINES = 500  # added and removed in one commit, all files together
 REASON = re.compile(r"^Large-Commit:[ \t]*\S", re.MULTILINE)
@@ -286,6 +286,8 @@ def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | No
     actions = {action for action, _slug, _host, _directory in gh_actions(command, cwd)}
     if "topic" in actions:
         question = Question(topic_question())
+    if "hidden topic" in actions:
+        return hidden_topic()
     if "unresolved" in actions:
         return tr("`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`).")
     if "write" in actions or any(words[1:2] == ["api"] and GhApiCall(words).action() == "merge"

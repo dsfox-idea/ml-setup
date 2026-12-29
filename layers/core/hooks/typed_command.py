@@ -17,7 +17,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hook_text import tr  # noqa: E402
 
 # `! git push` in backticks, or alone on its line. Not `!important`, `!x` or a negation inside a longer script line.
-COMMAND = r"![ \t]*[a-z.~/][\w./~-]*[ \t]+[^`\n]+|![ \t]+[a-z.~/][\w./~-]*[ \t]*"
+# A program, a path or a PowerShell cmdlet (Get-Location).
+PROGRAM = r"(?:[a-z.~/][\w./\\~-]*|[A-Za-z]:[\\/][\w./\\~-]*|[A-Z][A-Za-z]*-[A-Z]\w*)"
+COMMAND = rf"![ \t]*{PROGRAM}[ \t]+[^`\n]+|![ \t]+{PROGRAM}[ \t]*"
 TYPED = re.compile(rf"`(?:{COMMAND})`|^[ \t>]*(?:{COMMAND})$", re.MULTILINE)
 
 
