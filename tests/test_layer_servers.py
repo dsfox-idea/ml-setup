@@ -276,9 +276,10 @@ class CheckTest(LayerServersBase):
             self.assertEqual(self.check(self.chosen(WIKI)), [("MCP wiki не подключен к Claude Code", "запусти setup")])
 
     def test_an_address_that_became_none_does_not_stop_the_check(self):
-        self.changed = lambda: self.layer({**WIKI, "url": "http://{{domain}}/wiki"})
+        profile = self.chosen(WIKI)
+        self.changed = lambda: profile.layer_answers["work"].update(domain="git example")
         with mock.patch.dict(os.environ, {"WORK_TOKEN": SECRET}):
-            self.assertEqual(self.check(self.chosen(WIKI)), [])
+            self.assertEqual(self.check(profile), [])
 
     def test_what_a_server_of_a_layer_prints_is_not_shown(self):
         def trial(argv, text, **_options):
