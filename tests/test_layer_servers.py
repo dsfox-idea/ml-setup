@@ -19,6 +19,7 @@ from ml_setup.layers import Layer, LayerError, LayerServer, LayerStack  # noqa: 
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
 from ml_setup.readiness import ReadinessCheck  # noqa: E402
+from ml_setup.steps import SetupStopped  # noqa: E402
 from ml_setup.wizard import Wizard  # noqa: E402
 
 WIKI = {"name": "wiki", "url": "https://mcp.{{domain}}/wiki", "token_env": "WORK_TOKEN", "label": "wiki: the knowledge base"}
@@ -63,7 +64,7 @@ class ParseTest(LayerServersBase):
     def test_a_malformed_server_is_refused_and_the_file_is_named(self):
         url = "https://git.example/mcp"
         for bad in ("a", {"url": url}, {"name": "a"}, {"name": "a", "url": url, "command": ["x"]}, {"name": "a b", "url": url},
-                    {"name": "a]\n[x", "url": url}, {"name": "a\n", "url": url}, {"name": "a", "command": "x"}, {"name": "a", "command": [""]},
+                    {"name": "a]\n[x", "url": url}, {"name": "--help", "url": url}, {"name": "a\n", "url": url}, {"name": "a", "command": "x"}, {"name": "a", "command": [""]},
                     {"name": "a", "command": ["x"], "token_env": "T"}, {"name": "a", "url": url, "token_env": "A B"},
                     {"name": "a", "url": url, "token_env": "T}"}, {"name": "a", "url": url, "choice": "github"},
                     {"name": "a", "url": url, "needs": "node"}, {"name": "a", "url": url, "token": SECRET}, {"name": "GitHub", "url": url}):
@@ -79,7 +80,9 @@ class ParseTest(LayerServersBase):
         self.assertEqual(self.servers(WIKI)[0]["url"], "https://mcp.git.example/wiki")
         for server, domain in ((WIKI, "git example"), ({"name": "a", "url": "file:///etc/{{domain}}"}, "x"), ({"name": "a", "url": "https://[{{domain}}"}, "x"),
                                ({**WIKI, "url": "http://{{domain}}/mcp"}, "git.example"), ({**WIKI, "url": "{{missing}}"}, "x"),
-                               ({"name": "a", "url": "https://git.example:{{domain}}/"}, "port"), ({"name": "a", "command": ["{{domain}}"]}, "")):
+                               ({"name": "a", "url": "https://git.example:{{domain}}/"}, "port"),
+                               ({**WIKI, "url": "http://{{domain}}\\@localhost/mcp"}, "evil.example"), ({"name": "a", "url": "https://{{domain}}@git.example/"}, "user:key"),
+                               ({"name": "a", "url": "https://git.example/{{domain}}"}, "\U0001f600"), ({"name": "a", "command": ["{{domain}}"]}, "")):
             with self.subTest(server=server, domain=domain), self.assertRaisesRegex(LayerError, r"work.layer\.json.*(wiki|server a)"):
                 self.servers(server, domain=domain)
         for url in ("http://localhost:8080/mcp", "http://127.0.0.1/mcp", "http://[::1]:1/mcp"):
@@ -131,6 +134,31 @@ class InstallTest(LayerServersBase):
         self.install(self.chosen())
         self.install(self.chosen({"name": "context7", "url": mirror}))
         self.assertEqual((self.claude()["context7"]["url"], self.codex()["context7"]["url"]), (mirror, mirror))
+
+    def test_the_persons_own_server_is_replaced_only_with_a_yes(self):
+        """Their context7 at the usual address was found by the first run; a layer's mirror comes later."""
+        self.runner._mcp_add("claude", ["claude", "mcp", "add", "--scope", "user", "--transport", "http", "context7", "https://mcp.context7.com/mcp"])
+        profile = self.chosen(agents=("claude",))
+        self.install(profile)
+        profile = self.chosen({"name": "context7", "url": "https://mirror.example/mcp"}, agents=("claude",))
+        self.assertIn("claude: MCP context7 оставлен твой", self.install(profile).changes)
+        self.assertEqual(self.claude()["context7"]["url"], "https://mcp.context7.com/mcp")
+        self.assertNotIn("context7", self.ledger.mcp["claude"] + self.ledger.mcp_adopted["claude"])
+        self.install(profile, {"mcp_conflict:context7": "yes"})
+        self.assertEqual(self.claude()["context7"]["url"], "https://mirror.example/mcp")
+
+    def test_a_table_codex_did_not_list_is_not_written_twice(self):
+        config = self.home / ".codex" / "config.toml"
+        config.parent.mkdir(exist_ok=True)
+        config.write_text('[mcp_servers.wiki]\nurl = "https://mcp.git.example/wiki"\n', encoding="utf-8")
+        probe = self.runner.probe
+        self.runner.probe = lambda argv, *arguments, **options: None if argv[1:3] == ["mcp", "list"] else probe(argv, *arguments, **options)
+        with self.assertRaises(SetupStopped) as stopped, self.assertLogs("ml_setup", "INFO") as logged:
+            self.install(self.chosen(WIKI))
+        self.assertEqual(stopped.exception.step.key, "mcp")
+        self.assertIn("[mcp_servers.wiki]", "\n".join(logged.output))
+        self.assertEqual(self.codex()["wiki"], {"url": "https://mcp.git.example/wiki"})
+        self.assertNotIn("wiki", self.ledger.mcp["codex"])
 
     def test_a_server_that_needs_a_program_waits_for_it(self):
         needing = {**DEPLOY, "needs": ["work-tool"]}
@@ -184,6 +212,14 @@ class QuestionTest(LayerServersBase):
         self.assertEqual(added.skipped_mcp, ["wiki"])
         self.assertNotIn("mcp_servers", self.build({"change": []}, added)[1])
         self.assertNotIn("mcp_servers", self.build({"change": []}, first, (self.layer(DEPLOY, name="other"),))[1], "nothing to choose")
+
+    def test_a_server_an_update_of_the_layer_brings_is_asked_about(self):
+        profile, _asked = self.build({}, layers=(self.layer(WIKI),))
+        self.layer(WIKI, {"name": "tickets", "url": "https://git.example/tickets"})
+        updated, asked = self.build({"change": [], "mcp_servers": ["context7", "playwright", "wiki"]}, profile)
+        self.assertIn("tickets", dict(asked["mcp_servers"]))
+        self.assertEqual(updated.skipped_mcp, ["tickets"])
+        self.assertNotIn("mcp_servers", self.build({"change": []}, updated)[1])
 
 
 class CheckTest(LayerServersBase):

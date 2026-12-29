@@ -162,10 +162,13 @@ class McpInstaller:
             if current is not None:
                 # Only the program or URL is shown: the arguments of someone's own server may hold a secret.
                 shown = (current.split() or ["?"])[0]
-                if server.name not in owned and not self.prompter.confirm(
+                if (server.name not in owned or server.name in adopted) and not self.prompter.confirm(
                         f"mcp_conflict:{server.name}",
                         tr("У {agent} уже есть свой MCP-сервер {name} ({shown}). Заменить версией сетапа? При удалении сетапа твой вариант не вернется.", agent=self.agent, name=server.name, shown=shown), False):
                     self.changes.append(Change(ChangeKind.KEPT, tr("{agent}: MCP {name} оставлен твой", agent=self.agent, name=server.name)))
+                    for names in (kept, adopted):
+                        if server.name in names:
+                            names.remove(server.name)
                     continue
                 self._remove(server.name)
                 if server.name in adopted:
@@ -257,6 +260,8 @@ class McpInstaller:
         if isinstance(there, dict) and self._server(server.name, there).signature() == server.signature():
             log.info("codex: [mcp_servers.%s] is already in %s", server.name, path)
             return False
+        if there is not None:  # `codex mcp list` did not name it; a second table would break the file
+            raise ValueError(tr("в {path} уже есть [mcp_servers.{name}] с другими настройками, а codex mcp list его не показал: проверь codex mcp list и запусти setup снова", path=path, name=server.name))
         if text and not text.endswith("\n"):
             text += "\n"
         text += f"\n[mcp_servers.{server.name}]\nurl = {json.dumps(server.url)}\n"

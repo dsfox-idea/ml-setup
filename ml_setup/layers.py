@@ -142,7 +142,7 @@ class LayerServer:
         command, needs, choice = item.get("command", []), item.get("needs", []), item.get("choice", "offered")
         if not (set(item) <= set(cls.KEYS) and all(isinstance(text, str) for text in texts)
                 and all(isinstance(words, list) and all(isinstance(word, str) and word for word in words) for words in (command, needs))
-                and isinstance(item.get("name"), str) and re.fullmatch(r"[A-Za-z0-9_-]+", item["name"])
+                and isinstance(item.get("name"), str) and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", item["name"])
                 and bool(texts[0]) != bool(command) and choice in ("offered", "auto")
                 and (not texts[1] or texts[0] and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", texts[1]))):
             raise LayerError(f"{manifest}: an MCP server needs a name of letters, digits, - and _, either url or command (a list of "
@@ -169,11 +169,13 @@ class LayerServer:
         url = entry["url"]
         try:
             parts = urlsplit(url)
-            known = parts.scheme in ("http", "https") and bool(parts.hostname) and parts.port != 0 and not re.search(r"\s", url)
+            known = parts.scheme in ("http", "https") and bool(parts.hostname) and parts.port != 0
+            # Codex reads no other characters, and programs disagree on the host of an address with a backslash or a user.
+            known = known and url.isascii() and not re.search(r"[\s\\]", url) and "@" not in parts.netloc
         except ValueError:
             known = False
         if not known:
-            raise LayerError(f"the MCP server {self.name}: {url!r} is no http(s) address")
+            raise LayerError(f"the MCP server {self.name}: {url!r} is no plain http(s) address")
         if self.token_env and parts.scheme == "http" and parts.hostname not in self.HERE:
             raise LayerError(f"the MCP server {self.name}: a token goes to an https address only, not to {url}")
 

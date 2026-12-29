@@ -3594,6 +3594,9 @@ class HostingTest(HermeticTest):
         work = self.copy("main", "main")
         for url, vcs in (("https://git.example.test/o/r.git", "forge"), ("ssh://git@GIT.example.test:2222/a/b/r.git", "forge"),
                          ("git@work:o/r.git", "forge"), ("https://github.com/o/r.git", "git"), ("https://git.example.test.evil.example/o/r.git", "git"),
+                         ("https://a@git.example.test@evil.example/o/r.git", "git"), ("https://evil.example?@git.example.test/o/r.git", "git"),
+                         ("https://evil.example#@git.example.test/o/r.git", "git"), ("https://evil.example\\@git.example.test/o/r.git", "git"),
+                         ("ssh://a@git.example.test@evil.example/o/r.git", "git"), ("https://me@git.example.test:8443/o/r.git", "forge"),
                          ("https://evil.example/git.example.test/r.git", "git"), ("/srv/git.example.test/r.git", "git")):
             with self.subTest(url=url):
                 git("remote", "set-url", "origin", url, cwd=work)

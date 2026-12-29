@@ -1158,7 +1158,8 @@ class GitAdapter(VcsAdapter):
         """The host of a remote's address, and the one ssh connects to when that is a name of ~/.ssh/config; none for a
         local path."""
         found = cls.REMOTE_HOST.match(remote)
-        if not found:
+        # Programs disagree on where the host is after a second @, a backslash, or an @ behind the path.
+        if not found or "://" in remote and not re.match(r"[^:]+://(?:[^@/?#\\]*@)?[^@/?#\\]+(?:/|$)", remote):
             return []
         named = (found.group("url") or found.group("scp")).lower()
         real = None if re.match(r"https?://", remote, re.IGNORECASE) else ssh_hostname(named)
@@ -1448,11 +1449,13 @@ class GitAdapter(VcsAdapter):
 
 class HostingAdapter(GitAdapter):
     """A git hosting of a workplace layer, for the repositories whose origin is on one of `hosts`. The layer's
-    vcs_workplace.py subclasses it with `names` (the hosting's own program), `hosts` and `request`; `ready` checks that
-    program before the tests and the review are paid for. The rest is git's, and what gh does on GitHub is refused
+    vcs_workplace.py subclasses it with `names` (the hosting's own program), `hosts`, `request` and `publishing`, the words
+    after that program which open a request: review_gate.py refuses them, publish calls `request` after the tests and the
+    review. `ready` checks the program before those are paid for. The rest is git's, and what gh does on GitHub is refused
     until the subclass brings it."""
 
     hosts: tuple[str, ...] = ()
+    publishing: tuple[tuple[str, ...], ...] = ()
 
     def takes(self, root: Path) -> bool:
         return not {host.lower() for host in self.hosts}.isdisjoint(self._hosts(self._remote(root)))

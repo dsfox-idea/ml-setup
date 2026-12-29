@@ -4,6 +4,7 @@ Refused, the same in both harnesses:
 - a `git push` to main, master or the remote's default branch (an empty remote may take its first branch; repositories
   in `direct_push_repos` or with the GitHub topic `agent-direct-push` are exempt);
 - `gh pr create` and `gh pr ready`: review_evidence.py publish runs the tests and the review and creates the PR;
+- the commands a layer's git hosting names as opening its requests (HostingAdapter.publishing): publish does that too;
 - `gh pr merge` and a merge through `gh api`: review_evidence.py merge checks the PR head's evidence first;
 - writing code or refs through `gh api`.
 Asked of the person with Claude Code's own prompt, refused in Codex, whose hooks cannot ask: rewriting history or dropping
@@ -30,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import GIT_OPTIONS_WITH_VALUE, GITHUB, SCRIPT_BLOCK, SHELL_TOOLS, GitAdapter, ShellCommand, hidden_commands, on_github, posix_spelling, program_name, reads_powershell, run, ssh_hostname, windows_drive_path  # noqa: E402
+from review_common import GIT_OPTIONS_WITH_VALUE, GITHUB, SCRIPT_BLOCK, SHELL_TOOLS, GitAdapter, HostingAdapter, ShellCommand, VcsRegistry, hidden_commands, on_github, posix_spelling, program_name, reads_powershell, run, ssh_hostname, windows_drive_path  # noqa: E402
 
 DEADLINE = 50  # seconds, inside the hook timeout of layer.json (tests/test_hook_budgets.py); decide_in_time's default
 
@@ -1243,6 +1244,21 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
     return found
 
 
+def hosting_request(command: str, cwd: Path) -> str | None:
+    """The program of a layer's git hosting this line opens a request with. A layer whose adapters do not load is its own
+    problem: the rest of the gate goes on."""
+    try:
+        hostings = [adapter for adapter in VcsRegistry.adapters() if isinstance(adapter, HostingAdapter)]
+        opening = {(name, *words) for adapter in hostings for name in adapter.names for words in adapter.publishing}
+    except Exception:  # noqa: BLE001
+        return None
+    for words, _directory in ShellCommand(command).launched(cwd, {start[0] for start in opening}) if opening else ():
+        called = (program_name(words[0]), *words[1:])
+        if any(called[:len(start)] == start for start in opening):
+            return called[0]
+    return None
+
+
 def deny(reason: str) -> dict:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}
 
@@ -1346,6 +1362,8 @@ def decide_reading(payload: dict, protected) -> dict | None:
         return deny(tr("PR публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и создает готовый PR (открытый обновляет). Прямые gh pr create и gh pr ready не используются."))
     if any(action == "merge" for action, _slug, _host, _directory in actions):
         return deny(tr("Мерж PR — только через review_evidence.py merge <номер>: он проверяет тесты и ревью head этого PR. В рабочих проектах — только по просьбе человека."))
+    if program := hosting_request(command, cwd):
+        return deny(tr("Запрос на слияние публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и сам открывает запрос. Прямой вызов {program} для этого не используется.", program=program))
     # The questions come last: a yes to one must not let through what the line is refused for.
     rewrite = history_rewrite(command, cwd, protected)
     if rewrite == "push --force" and unclear_force(command, cwd, protected):

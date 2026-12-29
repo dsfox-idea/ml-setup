@@ -469,6 +469,8 @@ ENGLISH = {
         "check the network and repeat the check; if that does not help, run setup",
     " или сними {name} в разделе «MCP-серверы»": " or untick {name} in the section \"MCP servers\"",
     "MCP {name} выключен в {agent}": "MCP {name} is turned off in {agent}",
+    "в {path} уже есть [mcp_servers.{name}] с другими настройками, а codex mcp list его не показал: проверь codex mcp list и запусти setup снова":
+        "{path} already has [mcp_servers.{name}] with other settings, and codex mcp list did not name it: look at codex mcp list and run setup again",
     "MCP {name}: не задана переменная {variable} с токеном": "MCP {name}: the variable {variable} with its token is not set",
     "задай {variable} там, откуда запускаешь агента, и повтори проверку":
         "set {variable} where you start the agent from and repeat the check",

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -238,6 +239,25 @@ class ReviewGateTest(HermeticTest):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(self.decide(command)))
         self.assertIsNone(self.decide("git.exe push origin feature"))
+
+    def test_a_request_of_a_layers_hosting_goes_through_publish(self):
+        class Forge(review_common.HostingAdapter):
+            names, hosts, publishing = ("forge",), ("git.example.test",), (("request", "create"), ("open",))
+
+        def asked(command):
+            decision = review_gate.decide({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/tmp/repo"}, Branches())
+            return (decision or {}).get("hookSpecificOutput", {}).get("permissionDecision")
+
+        module = types.ModuleType("vcs_workplace")
+        module.adapters = lambda: [Forge()]
+        with mock.patch.dict(sys.modules, {"vcs_workplace": module}):
+            for command in ("forge request create --title x", "url=$(/opt/forge open)", "git push -u origin feature && forge request create"):
+                self.assertEqual(asked(command), "deny", command)
+            for command in ("forge request list", "forge", "echo forge open", "git push -u origin feature"):
+                self.assertIsNone(asked(command), command)
+            module.adapters = lambda: 1 / 0
+            self.assertIsNone(asked("forge open"))
+            self.assertEqual(asked("gh pr create"), "deny", "a layer that does not load takes nothing else away")
 
     def test_a_published_branch_takes_its_commits_through_publish(self):
         def config(args, cwd, timeout=300, env=None):

@@ -327,10 +327,10 @@ and are not undone by uninstall, so they must be safe to rerun.
 ]
 ```
 
-A server has either `url` or `command` (written as `run` above). The setup asks about it together with its own servers,
+A server has either `url` or `command` (a list as `run` above, without `{{agents}}`). The setup asks about it together with its own servers,
 or with `"choice": "auto"` connects it unasked where the programs of `needs` are; `check` tries it, and it goes away with
 the layer or with uninstall. One with the name of a server of the setup replaces it (a mirror of `context7`); `github` is taken.
-`token_env` is the name of the environment variable with the token of an https address. Only the name is written: Claude Code
+`token_env` is the name of the environment variable with the token of an https address (or one of this machine). Only the name is written: Claude Code
 and Codex read the value where they start, and `check` says when the variable is not set. Claude Code gives no server
 the variables of its own and of cloud credentials (`ANTHROPIC_API_KEY`, `NPM_TOKEN`): use a name of your own.
 
@@ -343,6 +343,7 @@ from review_common import HostingAdapter, run
 
 class Forge(HostingAdapter):
     names, hosts = ("forge",), ("git.example.com",)
+    publishing = (("request",),)  # `forge request` typed by an agent is refused in classic: publish calls it
 
     def ready(self, root):  # optional; asked before the tests and the review
         if run(["forge", "auth", "status"], root).returncode != 0:
@@ -358,8 +359,9 @@ def adapters():
     return [Forge()]
 ```
 
-`review_evidence.py publish` then pushes the branch and opens the request; `merge`, `backlog`, `pr_number` and `pr_source`
-are refused until the adapter has them (`VcsAdapter` in `review_common.py` says what each does). Without an adapter the
+`review_evidence.py publish` then pushes the branch and opens the request. Until the adapter has `merge`, `pr_number` and
+`pr_source`, a merge and a review by number are refused, and without `backlog` the follow-ups stay lines of the description
+(`VcsAdapter` in `review_common.py` says what each does). Without an adapter the
 branch is sent and the person gets the link.
 
 `layers/pstack` is an optional layer in this repository: four engineering skills for Claude Code adapted from

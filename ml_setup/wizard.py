@@ -91,7 +91,6 @@ class Wizard:
 
     def build(self, sections: set[str], extra_layers: list[Path]) -> Profile:
         profile = replace(self.previous) if self.previous else Profile()
-        known = set(profile.layers)
         profile.language = Language.current
         answer_for = getattr(self.prompter, "answer_for", lambda key: None)
         if self.previous is None:
@@ -140,9 +139,9 @@ class Wizard:
         for path in extra_layers:
             resolved = str(path.expanduser().resolve())
             if resolved not in profile.layers:
-                profile.layers.append(resolved)
-        # After the layers: a layer brings servers of its own, and one added on a later run asks about them.
-        if "mcp" in sections or self._offers_servers([path for path in profile.layers if path not in known]):
+                profile.layers = [*profile.layers, resolved]  # the list of the previous profile stays as it was
+        # After the layers: a layer brings servers of its own, and so may an update of one.
+        if "mcp" in sections or not self._layer_servers(profile) <= set(profile.asked_mcp):
             self.mcp_servers(profile)
         if "mcp" in sections:
             self.github_mcp(profile)
@@ -197,8 +196,8 @@ class Wizard:
         )
 
     @staticmethod
-    def _offers_servers(layers: list[str]) -> bool:
-        return any(server.choice == "offered" for path in layers for server in Layer.load(Path(path)).mcp_servers)
+    def _layer_servers(profile: Profile) -> set[str]:
+        return {server.name for path in profile.layers for server in Layer.load(Path(path)).mcp_servers if server.choice == "offered"}
 
     def mcp_servers(self, profile: Profile) -> None:
         added = LayerStack([Layer.load(Path(path)) for path in profile.layers], profile.language).mcp_servers()
@@ -207,6 +206,7 @@ class Wizard:
             "mcp_servers", tr("Какие MCP-серверы подключить агентам?"),
             [(name, label or tr(MCP_LABELS.get(name, name))) for name, label in offered.items()], [name for name in offered if name not in profile.skipped_mcp])
         profile.skipped_mcp = [name for name in offered if name not in chosen]
+        profile.asked_mcp = sorted(self._layer_servers(profile))
 
     def github_mcp(self, profile: Profile) -> None:
         if self.environment.gh_logged_in:
