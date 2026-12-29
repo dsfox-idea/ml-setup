@@ -798,6 +798,7 @@ class TestsFailOnBaseTest(HermeticTest):
         for code, output, empty in ((5, "Ran 0 tests in 0.1s\n\nNO TESTS RAN\n", True), (0, "Ran 0 tests in 0.1s\n\nOK\n", True),
                                     (1, "Ran 0 tests in 0.1s\n\nFAILED (errors=1)\n", False),  # setUpClass, before 3.12
                                     (5, "Ran 0 tests in 0.1s\n\nFAILED (errors=1)\n", False),
+                                    (0, "Ran 0 tests in 0.1s\n\nOK (skipped=1)\n", False),  # setUpClass, in every version
                                     (0, "Ran 0 tests in 0.1s\n\nOK\nRan 3 tests in 0.1s\n\nOK\n", False), (0, "", False)):
             with self.subTest(code=code, output=output):
                 self.assertEqual(review_evidence.UnittestDiscovery.found_none(code, output), empty)

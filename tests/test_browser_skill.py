@@ -7,6 +7,7 @@ import fnmatch
 import io
 import json
 import plistlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -280,7 +281,7 @@ class BrowserSkillTest(HermeticTest):
     def test_a_new_site_is_opened_only_after_the_person_agreed_to_it(self):
         status, said = self.call("open", "https://New.example:8443/x?q=1")
         self.assertEqual((status, self.mac.scripts), (1, []))
-        self.assertIn("`browser.py allow new.example`", said)
+        self.assertIn(f"`python3 {shlex.quote(browser.__file__)} allow new.example`", said, "the command the rules of both agents ask about")
         self.assertEqual(self.call("allow", "New.example"), (0, "`open` opens new.example from now on"))
         self.assertEqual(self.call("allow", "new.example")[0], 0)
         self.assertEqual((browser.config_dir() / "browser-hosts").read_text(encoding="utf-8"), "a.example\nnew.example\n")

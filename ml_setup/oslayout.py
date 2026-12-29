@@ -120,10 +120,16 @@ class OsLayout:
         return AGENT_PATH.sub(spelled, text)
 
     def full_paths(self, text: str) -> str:
-        """`text`, a file of Codex command rules, with the agents' folders in place of "<claude_dir>/..." and "<codex_dir>/..."."""
+        """`text`, a file of Codex command rules, with the agents' folders in place of "<claude_dir>/..." and "<codex_dir>/...".
+        A folder that is a link gives both its names: Codex calls it by the real one."""
         folders = {"claude": self.claude_dir, "codex": self.codex_dir}
-        return re.sub(r'"<(claude|codex)_dir>(/[^"]+)"', lambda match: json.dumps(
-            folders[match.group(1)].as_posix() + match.group(2), ensure_ascii=False), text)
+
+        def spelled(match: re.Match) -> str:
+            folder = folders[match.group(1)]
+            names = dict.fromkeys(path.as_posix() + match.group(2) for path in (folder, folder.resolve()))
+            return ", ".join(json.dumps(name, ensure_ascii=False) for name in names)
+
+        return re.sub(r'"<(claude|codex)_dir>(/[^"]+)"', spelled, text)
 
     def _windows_commands(self, text: str) -> str:
         def spelled(match: re.Match) -> str:

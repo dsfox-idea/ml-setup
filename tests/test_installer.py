@@ -955,6 +955,18 @@ class CodexHomeTest(InstallerBase):
             self.uninstall()
         self.assertFalse((self.home / path).exists())
 
+    def test_a_command_rule_names_a_linked_folder_by_both_its_names(self):
+        real, link = self.home / "real", self.home / "link"
+        real.mkdir()
+        try:
+            link.symlink_to(real, target_is_directory=True)
+        except OSError:  # Windows without the right to make one
+            self.skipTest("no links here")
+        marked = '"<codex_dir>/a.py"'
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(link)}):
+            said = json.loads(f"[{self.layout.full_paths(marked)}]")
+        self.assertEqual(said, [(link / "a.py").as_posix(), (real.resolve() / "a.py").as_posix()])
+
     def test_the_command_rules_of_another_layer_stay_as_written(self):
         rule = 'prefix_rule(pattern = ["python3", "~/.claude/hooks/tool.py"], decision = "forbidden")\n'
         self.assertEqual(self.layout.full_paths(rule), rule)
