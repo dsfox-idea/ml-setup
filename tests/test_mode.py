@@ -696,21 +696,13 @@ class ModeRulesTest(HermeticTest):
         for path in ("layers/core/rules/mode-native.md", "layers/core/rules/mode-native.en.md"):
             rule = next(line for line in (REPOSITORY / path).read_text(encoding="utf-8").splitlines() if line.startswith("NAT-4. "))
             with self.subTest(path=path):
-                self.assertIn("`codex login status`", rule)
                 self.assertIn("`/code-review high`", rule, "the first round without Codex, and the second one")
-                self.assertRegex(rule, r"30 (минут|minutes)", "a Codex that hangs must not hold the publication")
-                command = re.search(r"`(codex exec review [^`]+)`", rule)
+                self.assertRegex(rule, r"30 (минут|minutes)", "why there may be no review")
+                self.assertNotIn("codex exec", rule, "in the repository itself it obeys the reviewed code (#712)")
+                command = re.search(r"`python3 ~/\.claude/hooks/(codex_review\.py [^`]+)`", rule)
                 self.assertIsNotNone(command, "the rule names the command")
-                for option in ("-c model_reasoning_effort=medium", "-c sandbox_mode=read-only"):
-                    self.assertIn(option, command.group(1))
                 commands.append(re.sub(r"<[^>]+>", "<>", command.group(1)))
-                # Codex refuses a prompt next to --base: only options with a value may follow.
-                arguments = shlex.split(re.sub(r"<[^>]+>", "<>", command.group(1)))[3:]
-                self.assertEqual([item for item in arguments[::2] if not item.startswith("-")], [])
-                self.assertEqual(len(arguments) % 2, 0, "an argument without its option")
-                self.assertTrue(any(item.startswith("developer_instructions=") for item in arguments),
-                                "without it Codex opens its review skill and starts a second reviewer")
-        self.assertEqual(len(set(commands)), 1, "both languages run the same command")
+        self.assertEqual(set(commands), {"codex_review.py --base <> -o <>"}, "both languages run the same command")
 
     def test_a_used_up_limit_changes_the_reviewer_and_tells_the_person(self):
         for path, limit, both in (("layers/core/rules/mode-native.md", "лимит", "у обоих"),

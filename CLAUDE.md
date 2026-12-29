@@ -21,6 +21,7 @@ stronger wording.
 | A Bash permission rule has its PowerShell twin: without one Claude Code on Windows turns the PowerShell tool off | `tests/test_mode.py::NativePermissionsTest` |
 | In the fast mode a push to main goes out only from a personal repository, in commits of at most 500 lines (or with `Large-Commit: <reason>`), without merges and with a review on record | `layers/core/hooks/main_push.py`; `test_main_push.py` |
 | The person never types a command for the agent: what needs consent asks with a prompt, and a turn that ends with `! command` goes back once | `layers/core/hooks/typed_command.py`, `test_typed_command.py`; `test_review_gate.py`, `test_main_push.py`, `tests/test_mode.py::NativePermissionsTest` |
+| A Codex review starts through `codex_review.py` or `CodexReviewer`, never as a bare `codex exec`: the settings and MCP servers of the reviewed code stay off | `layers/core/hooks/test_codex_review.py`; `tests/test_mode.py`, `tests/test_workflows.py` |
 | Shell commands are read with `review_common.ShellCommand` only | `layers/core/hooks/test_one_shell_parser.py` |
 | The task-pane list stays current: Claude is reminded after 15 tool calls without a change once a file was edited or a commit made, after a StateM step or a PR publication, and once after an approved plan; a subagent's calls neither count nor remind (BUILD-8) | `plugins/task-pane/hooks/logic.ts` (`Nudge`); `claude plugin test plugins/task-pane` |
 | No backtick inside a double-quoted interpreter script | `layers/core/hooks/shell_quoting.py` |

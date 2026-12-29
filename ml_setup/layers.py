@@ -22,7 +22,7 @@ TEMPLATE = re.compile(r"\{\{(\w+)\}\}")
 SECTION = re.compile(r"\{\{([#^])(\w+)\}\}(.*?)\{\{/\2\}\}", re.S)
 SECTION_MARK = re.compile(r"\{\{[#^/]\w+\}\}")
 TEMPLATED_SUFFIXES = {".md"}
-COMMAND_SUFFIXES = {".md", ".yaml"}  # texts that tell the agent which command to run
+COMMAND_SUFFIXES = {".md", ".yaml", ".js"}  # texts that tell the agent which command to run
 ALWAYS_EXCLUDED = ("__pycache__", "*.pyc", "test_*", ".DS_Store", "._*")  # ._*: AppleDouble files of a Mac archive
 
 
