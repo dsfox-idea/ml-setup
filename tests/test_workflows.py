@@ -62,7 +62,7 @@ class WorkflowScriptTest(HermeticTest):
         spaced = str(self.test_home / "Ann's folder")
         for system, home, environment, expected in (
                 ("win32", Path("C:/Users/O'Brien"), {}, '"C:/Users/O\'Brien/.claude/hooks/codex_review.py"'),
-                ("linux", self.test_home, {"CLAUDE_CONFIG_DIR": spaced}, shlex.quote(f"{spaced}/hooks/codex_review.py"))):
+                ("linux", self.test_home, {"CLAUDE_CONFIG_DIR": spaced}, shlex.quote(f"{Path(spaced).as_posix()}/hooks/codex_review.py"))):
             with self.subTest(system=system), mock.patch.dict(os.environ, environment):
                 files = stack.files(OsLayout(home, system), renderer)
                 text = next(data for path, data in files.items() if path.name == "ml-review.js").decode("utf-8")
@@ -137,12 +137,19 @@ class WorkflowBehaviourTest(HermeticTest):
         self.assertTrue(self.run_script("ml-review", complete)["result"]["complete"])
 
     def test_a_codex_that_made_no_whole_review_leaves_it_incomplete_and_keeps_its_findings(self):
-        answer = (f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.label === 'review:codex' ? {{failed: 'out of its limit', findings: "
+        answer = (f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.label === 'review:codex' ? {{failed: 'out of time', findings: "
                   "[{priority: 'P1', file: 'a.py', line: 1, title: 'lost data', body: 'x'}]} : o.phase === 'Review' ? {findings: []} : "
                   "{refuted: false, reason: 'read'}")
         result = self.run_script("ml-review", answer)["result"]
         self.assertFalse(result["complete"])
         self.assertEqual([finding["title"] for finding in result["findings"]], ["lost data"])
+        self.assertIn("out of time", result["note"])
+
+    def test_a_codex_that_cannot_review_now_is_done_without_and_named(self):
+        answer = (f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.label === 'review:codex' ? {{absent: 'out of its limit', findings: []}} : "
+                  "{findings: []}")
+        result = self.run_script("ml-review", answer)["result"]
+        self.assertEqual((result["complete"], result["note"]), (True, "no whole review by Codex: out of its limit"))
 
     def test_findings_on_neighbouring_lines_are_checked_apart(self):
         answer = (f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.phase === 'Review' ? (o.label === 'review:correctness' ? "

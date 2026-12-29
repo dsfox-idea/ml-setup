@@ -2434,8 +2434,9 @@ class ReviewSandbox:
         for leftover in [*temp.glob("review-worktree-*.discarded"), *temp.glob("review-scratch-*.discarded")]:
             shutil.rmtree(leftover, ignore_errors=True)
         for leftover in temp.glob("review-temp-*"):  # CodexReviewer.own_temp of a run that was killed
-            if time.time() - leftover.stat().st_mtime > self.STALE:
-                shutil.rmtree(leftover, ignore_errors=True)
+            with contextlib.suppress(FileNotFoundError):  # a review that ends now removes its own
+                if time.time() - leftover.stat().st_mtime > self.STALE:
+                    shutil.rmtree(leftover, ignore_errors=True)
         gone = False
         for line in run(["git", "worktree", "list", "--porcelain"], self.root, 60).stdout.splitlines():
             folder = Path(line[len("worktree "):]) if line.startswith("worktree ") else None

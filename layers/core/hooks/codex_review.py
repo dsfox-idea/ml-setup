@@ -30,6 +30,7 @@ from review_common import CodexReviewer, LimitReached, ReviewPrompt, forget_git_
 from review_evidence import ReviewerChoice  # noqa: E402
 
 REVIEW_SECONDS = 1800
+os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")  # Windows: a codex.cmd of the reviewed code is not Codex
 # A finding starts its line with the priority; the text of a finding may quote another one.
 BLOCKER = re.compile(r'^[\s>*-]*(?:\d+[.)]\s*)?[*_]*\[P[01]\]|"priority"\s*:\s*[01]\b', re.MULTILINE)
 # Codex may stop short and still exit 0: it is asked to end a review of the whole diff with these words,
@@ -38,9 +39,8 @@ COMPLETE = re.compile(r"(?:^|[.!?:]\s+)\W*REVIEW COMPLETE\W*$", re.MULTILINE)
 
 
 def codex_review(root: Path, base: str) -> str:
-    """Codex's report on the commits of `root` since `base`; RuntimeError when there is none. A report with P0-P1 may be of a
-    part of the diff (COMPLETE says which)."""
-    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")  # Windows: no codex.cmd of the reviewed code
+    """Codex's report on the commits of `root` since `base`; RuntimeError when there is none. The report of a review that
+    stopped short lacks COMPLETE."""
     if not other_vendor_review() and not ReviewerChoice.codex_alone():
         raise RuntimeError(tr("отдавать код другому вендору не разрешено (ответ меняется в setup, раздел «Ревью кода»)"))
     if not CodexReviewer.available():
@@ -60,18 +60,19 @@ def codex_review(root: Path, base: str) -> str:
         except subprocess.TimeoutExpired:
             raise RuntimeError(tr("Codex не закончил ревью за {minutes} мин", minutes=REVIEW_SECONDS // 60)) from None
         text = report.read_text(encoding="utf-8").strip() if report.is_file() else ""
-        if result.returncode != 0 or not (COMPLETE.search(text) or BLOCKER.search(text)):
+        if result.returncode != 0 or not text:
             raise LimitReached.error("codex", result.returncode, (result.stderr or result.stdout or text).strip())
         return text
 
 
 def start_of(repo: Path, base: str) -> str:
-    """The commit the change starts from. The branch comes before a tag of the same name, which could hide the commits."""
+    """The commit the change starts from. origin's branch comes first: a PR is compared with it, and a local main that was not
+    pulled lacks what is merged already. A tag of the same name comes last: it could hide the commits."""
     def git(*arguments: str) -> str:
         return run(["git", *arguments], repo, 30).stdout.strip()
 
     found = next(filter(None, (git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{commit}}")
-                               for name in (f"refs/heads/{base}", f"refs/remotes/{base}", base))), "")
+                               for name in (f"refs/remotes/origin/{base}", f"refs/heads/{base}", f"refs/remotes/{base}", base))), "")
     if not found:
         raise RuntimeError(tr("в {repo} нет ветки или коммита {base}", repo=repo, base=base))
     start = git("merge-base", found, "HEAD")
@@ -90,15 +91,19 @@ def main(arguments: list[str]) -> int:
     options = parser.parse_args(arguments)
     forget_git_context()
     try:
-        report = codex_review(options.repo.resolve(), start_of(options.repo, options.base))
-        if options.output:
-            options.output.write_text(report + "\n", encoding="utf-8")
+        repo, output = options.repo.resolve(), options.output and options.output.expanduser().absolute()
+        if output and not output.parent.is_dir():
+            raise RuntimeError(tr("нет папки {folder} для отчета", folder=output.parent))
+        os.chdir(Path(__file__).resolve().parent)  # Windows starts a git.exe of the current folder before the real one
+        report = codex_review(repo, start_of(repo, options.base))
+        print(report)
+        if output:
+            output.write_text(report + "\n", encoding="utf-8")
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         print(tr("Ревью Codex не состоялось: {error}", error=error), file=sys.stderr)
         if isinstance(error, LimitReached):
             print(tr("Лимит Codex исчерпан: сообщи об этом человеку."), file=sys.stderr)
         return 2
-    print(report)
     if not COMPLETE.search(report):
         print(tr("Codex прочитал не весь дифф: находки выше верны только для его части, ревью не засчитано."), file=sys.stderr)
         return 2

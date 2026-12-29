@@ -38,7 +38,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from codex_review import BLOCKER, codex_review  # noqa: E402
+from codex_review import BLOCKER, COMPLETE, codex_review  # noqa: E402
 from hook_text import tr  # noqa: E402
 from review_common import SHELL_TOOLS, LimitReached, ShellCommand, hidden_commands, posix_spelling, program_name, reads_powershell, run  # noqa: E402
 from review_evidence import EvidenceError, Repository, ReviewerChoice, gate_dir  # noqa: E402
@@ -408,6 +408,8 @@ def review(directory: Path, to: str | None = None) -> int:
     option = f" --to {to}" if to else ""
     try:
         report = codex_review(outgoing.root, outgoing.fetched)
+        if not (COMPLETE.search(report) or BLOCKER.search(report)):
+            raise LimitReached.error("codex", 0, report)
     except (RuntimeError, OSError) as error:
         print(tr("Ревью Codex не состоялось: {error}", error=error), file=sys.stderr)
         if isinstance(error, LimitReached):

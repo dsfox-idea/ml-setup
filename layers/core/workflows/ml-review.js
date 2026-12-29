@@ -51,7 +51,11 @@ const FINDINGS = {
 // {{#other_vendor_review}}Codex can fail where the agent that runs it does not: an empty list would pass for a clean review.
 const CODEX_FINDINGS = {
   ...FINDINGS,
-  properties: { ...FINDINGS.properties, failed: { type: 'string', description: 'why there was no whole review; empty after one' } },
+  properties: {
+    ...FINDINGS.properties,
+    absent: { type: 'string', description: 'why Codex cannot review now: not installed, not signed in, out of its limit' },
+    failed: { type: 'string', description: 'any other reason why there is no whole review' },
+  },
 }
 // {{/other_vendor_review}}
 const GROUPS = {
@@ -114,14 +118,17 @@ reviewers.push(() => agent(
   // The setup writes the paths of this machine into the line, with quotes when they need them.
   `python3 ~/.claude/hooks/codex_review.py --base ${scope.base} -o <a file outside the repository>` +
   ' . When it ends with 0, read the file and return its findings in the schema (priority as it says, P2 when it says ' +
-  'none). When it says that Codex is not installed or not signed in, return no findings. After any other end return the ' +
-  'findings it printed and its reason in failed. Change nothing in the repository.',
+  'none). When it says that Codex is not installed, not signed in or out of its limit, return no findings and that in ' +
+  'absent: the other reviewers do without it. After any other end return the findings it printed and its reason in ' +
+  'failed. After a whole review leave both out. Change nothing in the repository.',
   { phase: 'Review', label: 'review:codex', schema: CODEX_FINDINGS, effort: 'low' }))
 // {{/other_vendor_review}}
 const answers = await parallel(reviewers)
 // Every reviewer must answer; the Codex one answers with no findings when Codex is not there.
 const missing = answers.filter(answer => !answer || answer.failed).length
-for (const answer of answers) if (answer && answer.failed) log(`Codex made no whole review: ${answer.failed}`)
+const note = answers.filter(Boolean).map(({ absent, failed }) => failed || absent).filter(Boolean)
+  .map(reason => `no whole review by Codex: ${reason}`).join('; ')
+if (note) log(note)
 // One name for a file however the reviewer wrote it: ./a.py and /home/x/repo/a.py are a.py of the scope.
 const named = file => {
   const plain = file.replace(/\\/g, '/').replace(/^\.\//, '')
@@ -194,4 +201,4 @@ log(`${findings.length} of ${merged.length} findings upheld`)
 // A skeptic that did not answer leaves its finding undecided: the review is not complete.
 const complete = missing === 0 && verified.filter(Boolean).length === merged.length
   && verified.filter(Boolean).every(finding => !finding.votesMissing)
-return { complete, base: scope.base, findings, refuted: dropped.length, dropped }
+return { complete, base: scope.base, findings, refuted: dropped.length, dropped, ...(note ? { note } : {}) }

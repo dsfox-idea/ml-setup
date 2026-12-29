@@ -33,6 +33,7 @@ class CodexReviewTest(HermeticTest):
         self.git("commit", "-q", "--allow-empty", "-m", "change")
         self.report = self.test_home / "report.md"
         self.commands: list[list[str]] = []
+        self.addCleanup(os.chdir, os.getcwd())  # the command leaves the reviewed repository
         allow_other_vendor()
 
     def git(self, *arguments: str) -> str:
@@ -82,10 +83,27 @@ class CodexReviewTest(HermeticTest):
         self.assertIn(str(self.repo), tomllib.loads(said)["projects"])
 
     def test_a_review_that_stopped_short_counts_as_none_and_shows_its_findings(self):
-        code, said, reason = self.review(text="- [P1] It loses data — a.py:1")
-        self.assertEqual(code, 2)
-        self.assertIn("It loses data", said)
-        self.assertIn("не весь", reason)
+        for priority in ("P1", "P2"):
+            with self.subTest(priority):
+                code, said, reason = self.review(text=f"- [{priority}] It loses data — a.py:1")
+                self.assertEqual(code, 2)
+                self.assertIn("It loses data", said)
+                self.assertIn("не весь", reason)
+
+    def test_a_report_with_nowhere_to_go_is_told_before_the_review(self):
+        code, _, reason = self.review("-o", str(self.test_home / "gone" / "r.md"))
+        self.assertEqual((code, self.commands), (2, []))
+        self.assertIn("gone", reason)
+
+    def test_the_change_is_compared_with_the_branch_of_origin(self):
+        """A local main that was not pulled lacks what is merged: the review would cover it again."""
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        merged = self.git("rev-parse", "HEAD")
+        self.git("commit", "-q", "--allow-empty", "-m", "own")
+        self.review()
+        self.git("branch", "-D", "main")
+        self.review()
+        self.assertEqual([command[command.index("--base") + 1] for command in self.commands], [merged, merged])
 
     def test_a_tag_named_like_the_base_does_not_hide_the_commits(self):
         self.git("tag", "main")
@@ -106,8 +124,8 @@ class CodexReviewTest(HermeticTest):
 
     def test_no_review_says_why_and_writes_no_report(self):
         cases = {"не выполнен вход": dict(available=False), "30 мин": dict(fails=subprocess.TimeoutExpired("codex", 1800)),
-                 "Лимит Codex": dict(code=1, stderr="You've hit your usage limit."), "boom": dict(code=1, stderr="boom"),
-                 "did not read": dict(text="I did not read the diff.")}
+                 "exit 0": dict(text="", stderr="no answer"),
+                 "Лимит Codex": dict(code=1, stderr="You've hit your usage limit."), "boom": dict(code=1, stderr="boom")}
         for expected, case in cases.items():
             with self.subTest(expected):
                 code, said, reason = self.review(**case)

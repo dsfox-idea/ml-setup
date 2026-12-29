@@ -429,6 +429,7 @@ ENGLISH = {
     "Codex не установлен или в него не выполнен вход": "Codex is not installed or not signed in",
     "Codex прочитал не весь дифф: находки выше верны только для его части, ревью не засчитано.":
         "Codex did not read the whole diff: the findings above are of a part of it, and this counts as no review.",
+    "нет папки {folder} для отчета": "there is no folder {folder} for the report",
     "в {repo} нет ветки или коммита {base}": "{repo} has no branch or commit {base}",
     "Codex не закончил ревью за {minutes} мин": "Codex did not finish the review in {minutes} min",
     "есть незакоммиченные правки: ревью относится к коммитам, сначала закоммить их":
