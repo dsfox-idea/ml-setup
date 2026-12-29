@@ -30,19 +30,17 @@ import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hook_config import HookConfig, other_vendor_review  # noqa: E402
+from codex_review import BLOCKER, COMPLETE, codex_review  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import SHELL_TOOLS, CodexReviewer, LimitReached, ReviewPrompt, ShellCommand, hidden_commands, posix_spelling, program_name, reads_powershell, run, run_tree  # noqa: E402
+from review_common import SHELL_TOOLS, LimitReached, ShellCommand, hidden_commands, posix_spelling, program_name, reads_powershell, run  # noqa: E402
 from review_evidence import EvidenceError, Repository, ReviewerChoice, gate_dir  # noqa: E402
 from review_gate import DEADLINE, OTHER_OPTIONS, PUSH_OPTIONS, UNREADABLE, UNRESOLVED_PUSH, GhApiCall, ProtectedBranches, ask, command_of, deny, gh_actions, git_arguments, hidden_topic, matches_branch, protected_push, push_positional, push_switches, repository_slug, topic_question, unreadable, unresolved, within  # noqa: E402
 
@@ -50,12 +48,6 @@ MAX_LINES = 500  # added and removed in one commit, all files together
 REASON = re.compile(r"^Large-Commit:[ \t]*\S", re.MULTILINE)
 # Programs that may read what the push prints: none of them makes a commit.
 READERS = {"tail", "head", "cat", "grep", "rg", "wc", "tee", "echo", "printf", "true"}
-REVIEW_SECONDS = 1800
-# A finding starts its line with the priority; the text of a finding may quote another one.
-BLOCKER = re.compile(r'^[\s>*-]*(?:\d+[.)]\s*)?[*_]*\[P[01]\]|"priority"\s*:\s*[01]\b', re.MULTILINE)
-# Codex may stop short and still exit 0: it is asked to end a review of the whole diff with these words,
-# a sentence of their own ("I cannot say REVIEW COMPLETE" is none).
-COMPLETE = re.compile(r"(?:^|[.!?:]\s+)\W*REVIEW COMPLETE\W*$", re.MULTILINE)
 
 
 def ls_remote(protected: ProtectedBranches, directory: Path, *arguments: str) -> subprocess.CompletedProcess:
@@ -399,31 +391,6 @@ def refusals(payload: dict, protected: ProtectedBranches, branches: NotOwned, hi
     return problems(push, branch, protected)
 
 
-def codex_review(outgoing: Outgoing) -> str:
-    """Codex's report on the outgoing commits; RuntimeError when there is none."""
-    if not other_vendor_review() and not ReviewerChoice.codex_alone():
-        raise RuntimeError(tr("отдавать код другому вендору не разрешено (ответ меняется в setup, раздел «Ревью кода»)"))
-    if not CodexReviewer.available():
-        raise RuntimeError(tr("Codex не установлен или в него не выполнен вход"))
-    with tempfile.TemporaryDirectory() as folder:
-        report = Path(folder) / "review.md"
-        instructions = ("Review the diff yourself: start no other reviewer and no review skill. " + tr(ReviewPrompt.SCALE)
-                        + " If you read the whole diff, end the overall explanation with the words REVIEW COMPLETE; if you could not, say why instead")
-        command = [shutil.which("codex") or "codex", "exec", "review", "--base", outgoing.fetched,
-                   "-c", "model_reasoning_effort=medium", "-c", "sandbox_mode=read-only",
-                   "-c", "developer_instructions=" + json.dumps(instructions, ensure_ascii=False),
-                   "-o", str(report)]
-        try:
-            result = run_tree(command, "", REVIEW_SECONDS, {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1"},
-                              outgoing.root)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(tr("Codex не закончил ревью за {minutes} мин", minutes=REVIEW_SECONDS // 60)) from None
-        text = report.read_text(encoding="utf-8").strip() if report.is_file() else ""
-        if result.returncode != 0 or not (COMPLETE.search(text) or BLOCKER.search(text)):
-            raise LimitReached.error("codex", result.returncode, (result.stderr or result.stdout or text).strip())
-        return text
-
-
 def ready(directory: Path, to: str | None) -> tuple[Outgoing, str]:
     """The outgoing commits and their digest, before a review is made or recorded."""
     outgoing = Outgoing.of(directory, to)
@@ -440,7 +407,9 @@ def review(directory: Path, to: str | None = None) -> int:
     head = outgoing.repository.head()
     option = f" --to {to}" if to else ""
     try:
-        report = codex_review(outgoing)
+        report = codex_review(outgoing.root, outgoing.fetched)
+        if not (COMPLETE.search(report) or BLOCKER.search(report)):
+            raise LimitReached.error("codex", 0, report)
     except (RuntimeError, OSError) as error:
         print(tr("Ревью Codex не состоялось: {error}", error=error), file=sys.stderr)
         if isinstance(error, LimitReached):

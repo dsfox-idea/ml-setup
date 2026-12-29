@@ -7,6 +7,7 @@ through an optional `vcs_workplace.py` beside this file (see VcsRegistry).
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import json
 import os
@@ -1706,6 +1707,20 @@ class ReviewPrompt:
                                     description=description[:DESCRIPTION_CHARS + EARLIER_CHARS], patch=patch)
 
 
+def on_disk(folder: Path) -> Path:
+    """`folder` as the disk has it. macOS takes a path in another letter case, or through /System/Volumes/Data, and resolve()
+    leaves it so."""
+    if sys.platform != "darwin":
+        return folder.resolve()
+    import fcntl  # not on Windows
+
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        return Path(os.fsdecode(fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0")))
+    finally:
+        os.close(descriptor)
+
+
 def codex_config() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
 
@@ -1720,6 +1735,7 @@ class CodexReviewer:
 
     def __init__(self, workdir: Path, prompt: ReviewPrompt | None = None, model: str | None = None):
         self.workdir = workdir
+        self.temp: Path | None = None  # see own_temp
         self.prompt = prompt or ReviewPrompt.inline()
         configured = self.configured_models()
         self.model = model or configured.get("review_model")
@@ -1879,8 +1895,8 @@ class CodexReviewer:
         """The reviewed code's own .codex (its MCP servers run outside the sandbox) stays off for this run: a throwaway copy
         has the trust of the repository it was made from. The trust the person saved does not change. Codex compares real
         paths and reads the folders above too."""
-        folder = cwd.resolve()
-        trust = ",".join(f'{json.dumps(str(place), ensure_ascii=False)}={{trust_level="untrusted"}}' for place in (folder, *folder.parents))
+        places = {place: None for folder in (cwd.resolve(), on_disk(cwd)) for place in (folder, *folder.parents)}
+        trust = ",".join(f'{json.dumps(str(place), ensure_ascii=False)}={{trust_level="untrusted"}}' for place in places)
         # In a folder without trust Codex asks before most commands, and nobody answers here: the sandbox alone limits them.
         return ["-c", 'approval_policy="never"', "-c", f"projects={{{trust}}}"]
 
@@ -1891,20 +1907,39 @@ class CodexReviewer:
         places = git_places(cwd) if sandbox == "workspace-write" else None
         return ["--add-dir", str(places[0])] if places else []
 
+    def own_temp(self, cwd: Path, sandbox: str) -> tuple[list[str], dict[str, str]]:
+        """Codex may write to the whole temp folder, and the person's working copy or its git directory can lie there: a proof
+        would reach them past its own copy, and git run there later obeys what it finds. (options, environment) of a run that
+        has a folder of its own for temporary files instead, the same for the review and the rerun of its proofs; nothing
+        where the repository is elsewhere."""
+        places = git_places(cwd) if sandbox == "workspace-write" else None
+        persons = git_places(self.workdir) if places else None
+        shared = {Path(name).resolve() for name in (tempfile.gettempdir(), "/tmp", os.environ.get("TMPDIR")) if name}
+        closed = [places[2], *([persons[0]] if persons else [])] if places else []
+        if not any(path.resolve().is_relative_to(temp) for path in closed for temp in shared):
+            return [], {}
+        if self.temp is None:
+            self.temp = Path(tempfile.mkdtemp(prefix="review-temp-")).resolve()
+            atexit.register(shutil.rmtree, self.temp, ignore_errors=True)
+        return (["-c", "sandbox_workspace_write.exclude_slash_tmp=true", "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+                 "--add-dir", str(self.temp)], {name: str(self.temp) for name in ("TMPDIR", "TEMP", "TMP")})
+
     def _exec(self, prompt: str, schema: Path, sandbox: str, cwd: Path, timeout: float | None = None,
               effort: str | None = None, records_reads: bool = True) -> dict:
         with tempfile.TemporaryDirectory() as temp:
             answer = Path(temp) / "answer.json"
+            temp_options, temp_environment = self.own_temp(cwd, sandbox)
             command = [
                 # The full path: on Windows an npm install leaves codex.cmd, which CreateProcess does not find as "codex".
                 shutil.which("codex") or "codex", "exec", *(["-m", self.model] if self.model else []),
                 "-c", f'model_reasoning_effort="{effort or self.EFFORT}"',
                 "-s", sandbox, "--skip-git-repo-check", "--ephemeral", "--color", "never",
                 *self.sandbox_options(), *self.distrust(cwd),
-                "-C", str(cwd), *self.top_of(cwd, sandbox), *(["--add-dir", str(self.writable)] if getattr(self, "writable", None) else []),
+                "-C", str(cwd), *self.top_of(cwd, sandbox), *temp_options, *(["--add-dir", str(self.writable)] if getattr(self, "writable", None) else []),
                 "--output-schema", str(schema), "-o", str(answer), "--json", "-",
             ]
-            environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+            environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1",
+                           **temp_environment}
             result = run_tree(command, prompt, timeout or self.TIMEOUT, environment)
             # The proof rerun is another Codex: what it opens is not what the reviewer followed.
             for read in SkillReads.parse(result.stdout if isinstance(result.stdout, str) and records_reads else ""):
@@ -2398,6 +2433,10 @@ class ReviewSandbox:
         temp = Path(tempfile.gettempdir()).resolve()
         for leftover in [*temp.glob("review-worktree-*.discarded"), *temp.glob("review-scratch-*.discarded")]:
             shutil.rmtree(leftover, ignore_errors=True)
+        for leftover in temp.glob("review-temp-*"):  # CodexReviewer.own_temp of a run that was killed
+            with contextlib.suppress(FileNotFoundError):  # a review that ends now removes its own
+                if time.time() - leftover.stat().st_mtime > self.STALE:
+                    shutil.rmtree(leftover, ignore_errors=True)
         gone = False
         for line in run(["git", "worktree", "list", "--porcelain"], self.root, 60).stdout.splitlines():
             folder = Path(line[len("worktree "):]) if line.startswith("worktree ") else None

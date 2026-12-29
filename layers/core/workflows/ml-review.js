@@ -48,6 +48,16 @@ const FINDINGS = {
   },
   required: ['findings'],
 }
+// {{#other_vendor_review}}Codex can fail where the agent that runs it does not: an empty list would pass for a clean review.
+const CODEX_FINDINGS = {
+  ...FINDINGS,
+  properties: {
+    ...FINDINGS.properties,
+    absent: { type: 'string', description: 'why Codex cannot review now: not installed, not signed in, out of its limit' },
+    failed: { type: 'string', description: 'any other reason why there is no whole review' },
+  },
+}
+// {{/other_vendor_review}}
 const GROUPS = {
   type: 'object',
   properties: {
@@ -104,16 +114,21 @@ const reviewers = DIMENSIONS.map(d => () => agent(
   { phase: 'Review', label: `review:${d.key}`, schema: FINDINGS }))
 // {{#other_vendor_review}}The setup leaves this out where the person let no other vendor review their code.
 reviewers.push(() => agent(
-  'Another model reviews the same change, when Codex is there. Run `codex login status`; if it fails, return no ' +
-  'findings. Otherwise run, with a 30 minute limit: `codex exec review --base ' + scope.base + ' -c ' +
-  'model_reasoning_effort=medium -c sandbox_mode=read-only -c developer_instructions="Review the diff yourself: ' +
-  'start no other reviewer and no review skill" -o <a file outside the repository>`, read that file and return ' +
-  'its findings in the schema (priority as it says, P2 when it says none). Change nothing in the repository.',
-  { phase: 'Review', label: 'review:codex', schema: FINDINGS, effort: 'low' }))
+  'Another model reviews the same change, when Codex is there. Run this command, which may take 30 minutes: ' +
+  // The setup writes the paths of this machine into the line, with quotes when they need them.
+  `python3 ~/.claude/hooks/codex_review.py --base ${scope.base} -o <a file outside the repository>` +
+  ' . When it ends with 0, read the file and return its findings in the schema (priority as it says, P2 when it says ' +
+  'none). When it says that Codex is not installed, not signed in or out of its limit, return no findings and that in ' +
+  'absent: the other reviewers do without it. After any other end return the findings it printed and its reason in ' +
+  'failed. After a whole review leave both out. Change nothing in the repository.',
+  { phase: 'Review', label: 'review:codex', schema: CODEX_FINDINGS, effort: 'low' }))
 // {{/other_vendor_review}}
 const answers = await parallel(reviewers)
 // Every reviewer must answer; the Codex one answers with no findings when Codex is not there.
-const missing = answers.filter(answer => !answer).length
+const missing = answers.filter(answer => !answer || answer.failed).length
+const note = answers.filter(Boolean).map(({ absent, failed }) => failed || absent).filter(Boolean)
+  .map(reason => `no whole review by Codex: ${reason}`).join('; ')
+if (note) log(note)
 // One name for a file however the reviewer wrote it: ./a.py and /home/x/repo/a.py are a.py of the scope.
 const named = file => {
   const plain = file.replace(/\\/g, '/').replace(/^\.\//, '')
@@ -186,4 +201,4 @@ log(`${findings.length} of ${merged.length} findings upheld`)
 // A skeptic that did not answer leaves its finding undecided: the review is not complete.
 const complete = missing === 0 && verified.filter(Boolean).length === merged.length
   && verified.filter(Boolean).every(finding => !finding.votesMissing)
-return { complete, base: scope.base, findings, refuted: dropped.length, dropped }
+return { complete, base: scope.base, findings, refuted: dropped.length, dropped, ...(note ? { note } : {}) }

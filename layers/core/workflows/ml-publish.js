@@ -143,4 +143,4 @@ const byHand = Boolean(pr && pr.manual)
 const sent = Boolean(pr && !pr.error && (byHand ? pr.host.trim() && !/(^|\.)github\.com$/i.test(pr.host.trim()) : pr.url))
 return { published: sent, url: pr ? pr.url : '', error: pr ? pr.error || (sent ? '' : 'no PR was opened') : 'no answer',
   ...(sent && byHand ? { next: `the branch is pushed; open the merge request by hand, its text is in ${pr.body}` } : {}),
-  findings }
+  ...(review.note ? { note: review.note } : {}), findings }
