@@ -950,9 +950,14 @@ class CodexHomeTest(InstallerBase):
                     "~/.codex/skills/browser/browser.py", (self.home / "codex home/skills/browser/browser.py").as_posix()})
                 command = re.search(r"`B` below stands for `python3 ([^`]+)`", self.read("codex home/skills/browser/SKILL.md"))[1]
                 self.assertIn(shlex.split(command)[0], pattern[1], "the command the skill gives")
+                self.assertEqual(len(pattern[1]), 4)
         with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.home / "codex home")}):
             self.uninstall()
         self.assertFalse((self.home / path).exists())
+
+    def test_the_command_rules_of_another_layer_stay_as_written(self):
+        rule = 'prefix_rule(pattern = ["python3", "~/.claude/hooks/tool.py"], decision = "forbidden")\n'
+        self.assertEqual(self.layout.full_paths(rule), rule)
 
     def test_the_texts_stay_as_written_for_the_usual_folder(self):
         text = "python3 ~/.codex/hooks/env_keys.py <file>, ~/.codex/skills/a/SKILL.md, ~/.codex-other/x"

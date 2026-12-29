@@ -119,11 +119,10 @@ class OsLayout:
 
         return AGENT_PATH.sub(spelled, text)
 
-    def both_spellings(self, text: str) -> str:
-        """`text`, a file of Codex command rules, with the paths of the agents' folders also written in full: a rule compares
-        words, and an agent writes either form."""
+    def full_paths(self, text: str) -> str:
+        """`text`, a file of Codex command rules, with the agents' folders in place of "<claude_dir>/..." and "<codex_dir>/..."."""
         folders = {"claude": self.claude_dir, "codex": self.codex_dir}
-        return re.sub(r'"~/\.(claude|codex)(/[^"]+)"', lambda match: f"{match.group(0)}, " + json.dumps(
+        return re.sub(r'"<(claude|codex)_dir>(/[^"]+)"', lambda match: json.dumps(
             folders[match.group(1)].as_posix() + match.group(2), ensure_ascii=False), text)
 
     def _windows_commands(self, text: str) -> str:

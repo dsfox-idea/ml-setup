@@ -309,7 +309,7 @@ class LayerStack:
                 if source.suffix in COMMAND_SUFFIXES:
                     data = layout.runnable(data.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
                 if source.suffix == ".rules":
-                    data = layout.both_spellings(data.decode("utf-8")).encode("utf-8")
+                    data = layout.full_paths(data.decode("utf-8")).encode("utf-8")
                 if destination in contents:
                     contents[destination] = contents[destination].rstrip(b"\n") + b"\n\n" + data
                 else:
