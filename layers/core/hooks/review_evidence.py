@@ -80,11 +80,11 @@ class Repository:
         for adapter in VcsRegistry.adapters():
             try:
                 result = run(adapter.root_command, self.path, 30)
+                line = result.stdout.strip()
+                if result.returncode == 0 and line and Path(line).is_dir() and adapter.takes(Path(line)):
+                    return adapter, Path(line)
             except (OSError, subprocess.SubprocessError):
                 continue
-            line = result.stdout.strip()
-            if result.returncode == 0 and line and Path(line).is_dir():
-                return adapter, Path(line)
         raise EvidenceError(f"{self.path} is not a working copy of a known version control system")
 
     def head(self) -> str:

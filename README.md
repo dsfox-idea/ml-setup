@@ -318,6 +318,50 @@ a run past `timeout` seconds makes the step a warning that names the command, th
 printed; the other commands and the setup go on. The commands run again on every install
 and are not undone by uninstall, so they must be safe to rerun.
 
+`mcp_servers` lists MCP servers for both agents:
+
+```json
+"mcp_servers": [
+  {"name": "wiki", "url": "https://mcp.{{domain}}/wiki", "token_env": "WORK_TOKEN", "label": "wiki: the knowledge base"},
+  {"name": "deploy", "command": ["python", "{{layer}}/mcp/deploy.py"], "choice": "auto", "needs": ["kubectl"]}
+]
+```
+
+A server has either `url` or `command` (written as `run` above). The setup asks about it together with its own servers,
+or with `"choice": "auto"` connects it unasked where the programs of `needs` are; `check` tries it, and it goes away with
+the layer or with uninstall. One with the name of a server of the setup replaces it (a mirror of `context7`); `github` is taken.
+`token_env` is the name of the environment variable with the token of an https address. Only the name is written: Claude Code
+and Codex read the value where they start, and `check` says when the variable is not set. Claude Code gives no server
+the variables of its own and of cloud credentials (`ANTHROPIC_API_KEY`, `NPM_TOKEN`): use a name of your own.
+
+A layer can also open requests on its git hosting. It installs `vcs_workplace.py` beside the hooks (`claude:hooks/` and
+`codex:hooks/` in `files`) with an adapter for the repositories whose origin is on one of `hosts`:
+
+```python
+from review_common import HostingAdapter, run
+
+
+class Forge(HostingAdapter):
+    names, hosts = ("forge",), ("git.example.com",)
+
+    def ready(self, root):  # optional; asked before the tests and the review
+        if run(["forge", "auth", "status"], root).returncode != 0:
+            raise RuntimeError("sign in: forge auth login")
+
+    def request(self, root, branch, default, title, body):
+        """Opens a request of the pushed branch, or updates the open one; returns its address. `body` is a file."""
+        return self._checked(run(["forge", "request", "--from", branch, "--to", default, "--title", title,
+                                  "--body-file", str(body)], root), "forge request")
+
+
+def adapters():
+    return [Forge()]
+```
+
+`review_evidence.py publish` then pushes the branch and opens the request; `merge`, `backlog`, `pr_number` and `pr_source`
+are refused until the adapter has them (`VcsAdapter` in `review_common.py` says what each does). Without an adapter the
+branch is sent and the person gets the link.
+
 `layers/pstack` is an optional layer in this repository: four engineering skills for Claude Code adapted from
 pstack (Lauren Tan's skills from cursor/plugins, mirrored at [backnotprop/pstack](https://github.com/backnotprop/pstack); MIT,
 `skills/LICENSE-pstack`), all started by hand:

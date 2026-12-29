@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -3457,6 +3458,27 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class SampleVcs(review_common.VcsAdapter):
+    names = ("vcsx",)
+    root_command = ["vcsx", "root"]
+
+
+class SampleHosting(review_common.HostingAdapter):
+    """What a layer writes for its hosting."""
+
+    names, hosts = ("forge",), ("git.example.test",)
+
+    def __init__(self, signed_in: bool = True):
+        self.signed_in = signed_in
+
+    def ready(self, root):
+        if not self.signed_in:
+            raise RuntimeError("sign in to forge")
+
+    def request(self, root, branch, default, title, body):
+        return f"https://{self.hosts[0]}/o/r/requests/{branch}-{default}-{title}"
+
+
 class HostingTest(HermeticTest):
     """What GitAdapter learns of origin: its main branch, and whether gh makes PRs there."""
 
@@ -3558,6 +3580,58 @@ class HostingTest(HermeticTest):
                     mock.patch.object(review_common.GitAdapter, "_signed_in", staticmethod(lambda name: name == "ghe.example.test")):
                 git("remote", "set-url", "origin", url, cwd=work)
                 self.assertEqual(self.adapter._pr_host(work), host)
+
+    def workplace(self, *adapters) -> None:
+        module = types.ModuleType("vcs_workplace")
+        module.adapters = lambda: list(adapters)
+        self.enterContext(mock.patch.dict(sys.modules, {"vcs_workplace": module}))
+        self.enterContext(mock.patch.object(review_common, "ssh_hostname", {"work": "git.example.test"}.get))
+
+    def test_a_hosting_of_a_layer_takes_the_repositories_of_its_hosts_only(self):
+        other = SampleVcs()
+        self.workplace(other, SampleHosting())
+        self.assertEqual([type(adapter) for adapter in review_common.VcsRegistry.adapters()], [SampleHosting, review_common.GitAdapter, SampleVcs])
+        work = self.copy("main", "main")
+        for url, vcs in (("https://git.example.test/o/r.git", "forge"), ("ssh://git@GIT.example.test:2222/a/b/r.git", "forge"),
+                         ("git@work:o/r.git", "forge"), ("https://github.com/o/r.git", "git"), ("https://git.example.test.evil.example/o/r.git", "git"),
+                         ("https://evil.example/git.example.test/r.git", "git"), ("/srv/git.example.test/r.git", "git")):
+            with self.subTest(url=url):
+                git("remote", "set-url", "origin", url, cwd=work)
+                repository = review_evidence.Repository(work)
+                self.assertEqual((repository.vcs, len(repository.head())), (vcs, 40))
+        git("remote", "remove", "origin", cwd=work)
+        self.assertEqual(review_evidence.Repository(work).vcs, "git")
+
+    def test_a_hosting_of_a_layer_opens_the_request_and_gh_is_not_called(self):
+        work, real, ran = self.copy("main", "main"), review_common.run, []
+        self.workplace(SampleHosting())
+        git("remote", "set-url", "origin", "https://git.example.test/o/r.git", cwd=work)
+        git("remote", "set-head", "origin", "main", cwd=work)
+        adapter = review_evidence.Repository(work).adapter
+
+        def run(args, cwd, timeout=300, env=None):
+            ran.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "") if "push" in args else real(args, cwd, timeout, env)
+
+        with mock.patch.object(review_common, "run", run):
+            adapter.ready_to_publish(work)
+            self.assertTrue(adapter.opens_pr(work))
+            self.assertEqual(adapter.publish(work, "title", self.top / "body.md"), "https://git.example.test/o/r/requests/feature-main-title")
+            self.assertEqual(real(["git", "config", "branch.feature.ml-setup-published"], work).stdout.strip(), "true")
+            for refused in (lambda: adapter.merge(work, "7"), lambda: adapter.backlog(work, "t", self.top / "body.md")):
+                with self.assertRaisesRegex(NotImplementedError, "forge"):
+                    refused()
+            self.assertIsNone(adapter.pr_number(work, "7"), "a number of a request nobody can read")
+            self.assertIsNone(adapter.match(["gh", "pr", "create"], work))
+        self.assertEqual([args for args in ran if args[0] == "gh"], [])
+        self.assertEqual(len([args for args in ran if "push" in args]), 1)
+        self.assertIsInstance(review_common.VcsRegistry.for_name("gh"), review_common.GitAdapter)
+
+    def test_the_program_of_a_hosting_is_asked_for_before_the_work(self):
+        work = self.copy("main", "main")
+        git("remote", "set-head", "origin", "main", cwd=work)
+        with self.assertRaisesRegex(RuntimeError, "sign in to forge"):
+            SampleHosting(signed_in=False).ready_to_publish(work)
 
     def test_the_link_of_the_server_is_found_in_its_answer(self):
         for line, link, *remote in (
