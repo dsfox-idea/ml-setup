@@ -349,8 +349,9 @@ ENGLISH = {
     "ветку полностью: git push --force <remote> <ветка>:<ветка>.":
         "Forced push blocked: the command does not show that it stays off the main branch. Run it alone and name the branch in "
         "full: git push --force <remote> <branch>:<branch>.",
-    "Напиши команду без переменных и подстановок, иначе не видно, что она делает.":
-        "Write the command without variables and substitutions, otherwise nobody sees what it does.",
+    "Добавь тему отдельной командой, без переменных и подстановок: иначе вопрос человеку не покажет всего, что она делает.":
+        "Add the topic with a command of its own, without variables and substitutions: otherwise the question to the person does "
+        "not show all it does.",
     "`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь "
     "путь и текст запроса прямо в команду (`-f query='...'`).":
         "`gh api` with a path or query from a variable, a file or stdin is blocked: the gate cannot see what it "

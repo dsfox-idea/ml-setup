@@ -250,10 +250,12 @@ class ReviewGateTest(HermeticTest):
             for command in ("git push", "git push origin feature", "git push -u origin HEAD", "git push origin fix:feature"):
                 with self.subTest(command=command):
                     self.assertIn("publish", self.decide(command)["hookSpecificOutput"]["permissionDecisionReason"])
-            for command in ("git push --force-with-lease=refs/heads/topic origin topic feature", "git push origin +topic feature"):
+            for command in ("git push --force-with-lease=refs/heads/topic origin topic feature", "git push origin +topic feature",
+                            "git push --force-with-lease=topic:abc123 origin feature"):
                 with self.subTest(command=command):
                     self.assertTrue(self.denied(self.decide(command)), "feature goes out as usual, whatever is forced beside it")
-            for command in ("git push --force origin feature", "git push origin +feature", "git push --force-with-lease"):
+            for command in ("git push --force origin feature", "git push origin +feature", "git push --force-with-lease",
+                            "git push --force-with-lease=feature:abc123 origin feature", "git push --force-with-lease=refs/heads/feature origin"):
                 with self.subTest(command=command):
                     self.assertEqual(self.decide(command)["hookSpecificOutput"]["permissionDecision"], "ask")
             self.assertIsNone(self.decide("git push origin other"))
@@ -297,6 +299,16 @@ class ReviewGateTest(HermeticTest):
             with self.subTest(command=command):
                 self.assertTrue(self.denied(self.decide(command)))
         self.assertFalse(self.denied(self.decide("gh api graphql -f query='mutation { updateTopics(input: {}) { x } }'")))
+
+    def test_one_question_names_everything_the_yes_allows(self):
+        answer = self.decide("git stash drop; gh repo edit --add-topic agent-direct-push")["hookSpecificOutput"]
+        self.assertEqual(answer["permissionDecision"], "ask")
+        self.assertIn("stash drop", answer["permissionDecisionReason"])
+        self.assertIn("agent-direct-push", answer["permissionDecisionReason"])
+
+    def test_an_exempt_repository_lets_no_topic_through_beside_a_write(self):
+        command = "gh api graphql -f query='mutation { updateTopics(input: {}) { x } createRef(input: {}) { x } }'"
+        self.assertTrue(self.denied(self.decide(command, branches=Branches(exempt={"origin"}))))
 
     def test_a_forced_push_that_may_reach_main_is_no_question(self):
         for command in ("git push --mirr -f origin", "git push --delete --force origin main", "git push -fd origin main",

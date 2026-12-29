@@ -189,6 +189,11 @@ class PushTest(MainPushBase):
                     decision = main_push.decide({"tool_name": tool, "tool_input": {"command": command}, "cwd": str(self.repo), **extra})
                     self.assertEqual(decision["hookSpecificOutput"]["permissionDecision"], expected)
 
+    def test_one_question_names_everything_the_yes_allows(self):
+        reason = self.refusal("git push --force origin feature; gh repo edit --add-topic agent-direct-push")
+        self.assertIn("Принудительная", reason)
+        self.assertIn("agent-direct-push", reason)
+
     def test_no_branch_takes_a_forced_push(self):
         for command in ("git push origin feature --force", "git push -uf origin feature", "git push -4f origin feature", "git push --force-with-lease origin feature",
                         "git push -u origin +feature", "git push --mirror origin"):

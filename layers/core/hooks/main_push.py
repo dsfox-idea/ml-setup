@@ -274,10 +274,10 @@ class Question(str):
 def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | None:
     """What no review makes acceptable, and a push of any form but the plain one: where it goes is told by git's rules,
     and this check follows only the simple ones. A Question only when nothing on the line is refused."""
-    question = None
+    questions = []
     actions = {action for action, _slug, _host, _directory in gh_actions(command, cwd)}
     if "topic" in actions:
-        question = Question(topic_question())
+        questions.append(topic_question())
     if "hidden topic" in actions:
         return hidden_topic()
     if "unresolved" in actions:
@@ -310,7 +310,7 @@ def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | No
         configured = protected._config(directory, f"remote.{remote}.push", "--get-all")
         refs = named or configured
         if "f" in flags or any(word.startswith("--forc") for word in switches) or any(ref.startswith("+") for ref in refs):
-            question = Question(tr("Принудительная отправка переписывает историю ветки: только с согласия человека."))
+            questions.append(tr("Принудительная отправка переписывает историю ветки: только с согласия человека."))
         if "d" in flags or any(word.startswith("--de") for word in switches):
             # Nothing is written, so protected_push does not see it.
             if any(unresolved(ref) or any(matches_branch(ref, main) for main in protected.names(directory, remote)) for ref in refs):
@@ -320,7 +320,7 @@ def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | No
         short = [ref for ref in named if ":" not in ref and not ref.startswith("refs/tags/")]
         if short and (configured or protected._config(directory, "push.default")[:1] in (["upstream"], ["tracking"])):
             return tr("Push остановлен: настройки git могут отправить {ref} в другую ветку. Назови ее в команде: {ref}:<ветка>", ref=short[0])
-    return question
+    return Question("\n".join(dict.fromkeys(questions))) if questions else None
 
 
 def main_branch(command: str, cwd: Path, protected: ProtectedBranches) -> str | None:

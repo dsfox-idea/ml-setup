@@ -399,8 +399,10 @@ def published_branch_push(command: str, cwd: Path) -> str | None:
         if any(word in ("--dry-run", "-n", "--delete", "-d") for word in arguments):
             continue
         # A lease with a value forces the branch it names only: the others go out as usual.
-        if forced([word for word in arguments if not (word.startswith("--force-w") and "=" in word)]):
+        leases = [word for word in arguments if word.startswith("--force-w") and "=" in word]
+        if forced([word for word in arguments if word not in leases]):
             continue
+        leased = {word.partition("=")[2].split(":", 1)[0].removeprefix("refs/heads/") for word in leases}
         named = [word for word in arguments if not word.startswith("-")][1:]
         refspecs = [spec for spec in named if not spec.startswith("+")]
         if named and not refspecs:
@@ -413,7 +415,7 @@ def published_branch_push(command: str, cwd: Path) -> str | None:
                     answer = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], push_directory, 10)
                     source = answer.stdout.strip() if answer.returncode == 0 else ""
                 name = source.removeprefix("refs/heads/")
-                if name and run(["git", "config", "--get", f"branch.{name}.ml-setup-published"], push_directory,
+                if name and name not in leased and run(["git", "config", "--get", f"branch.{name}.ml-setup-published"], push_directory,
                                 10).stdout.strip() == "true":
                     return name
             except (OSError, subprocess.SubprocessError):
@@ -1166,7 +1168,7 @@ class GhApiCall:
         return match.group(1) if match and "{" not in match.group(1) else None
 
     def action(self) -> str | None:
-        """"topic", "merge", "write", "unresolved" or None."""
+        """"topic", "hidden topic", "merge", "write", "unresolved" or None."""
         # A topic write replaces the whole list, and its value can come from a file, stdin or a variable: the person is
         # asked about every one, whatever the command spells out.
         if self.method != "GET" and re.search(r"(?:^|/)(?:repos/[^/\s]+/[^/\s]+|repositories/[^/\s]+)/topics/?(?:\?|$)",
@@ -1177,12 +1179,13 @@ class GhApiCall:
             body = " ".join(self.words)
             if self.MERGE_MUTATIONS.search(body):
                 return "merge"
+            topics = re.search(r"\bupdateTopics\b", body)
             if self.WRITE_MUTATIONS.search(body):
-                return "write"
+                return "hidden topic" if topics else "write"  # a write may be exempt, a topic beside it never is
             if any(self._hidden_query(field) for field in self.fields):
                 return "unresolved"
             # Last: the person is asked about a topic, and one request may hold a refused mutation too.
-            return "topic" if re.search(r"\bupdateTopics\b", body) else None
+            return "topic" if topics else None
         if self.method == "GET":
             return None
         if self.MERGE_PATHS.search(self.path):
@@ -1347,15 +1350,16 @@ def decide_reading(payload: dict, protected) -> dict | None:
     rewrite = history_rewrite(command, cwd, protected)
     if rewrite == "push --force" and unclear_force(command, cwd, protected):
         return deny(tr("Принудительный push заблокирован: по команде не видно, что он не попадет в основную ветку. Запусти его отдельно и назови ветку полностью: git push --force <remote> <ветка>:<ветка>."))
+    questions = []
     if rewrite:
-        return ask(payload, tr("PUB-2: git {operation} переписывает историю или выбрасывает правки — только с согласия человека. Обратимый путь: git revert.", operation=rewrite))
+        questions.append(tr("PUB-2: git {operation} переписывает историю или выбрасывает правки — только с согласия человека. Обратимый путь: git revert.", operation=rewrite))
     if any(action == "topic" for action, _slug, _host, _directory in actions):
-        return ask(payload, topic_question())
-    return None
+        questions.append(topic_question())
+    return ask(payload, "\n".join(questions)) if questions else None  # one yes answers them all, so all are shown
 
 
 def hidden_topic() -> str:
-    return topic_question() + " " + tr("Напиши команду без переменных и подстановок, иначе не видно, что она делает.")
+    return topic_question() + " " + tr("Добавь тему отдельной командой, без переменных и подстановок: иначе вопрос человеку не покажет всего, что она делает.")
 
 
 def topic_question() -> str:

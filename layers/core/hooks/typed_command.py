@@ -16,11 +16,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_text import tr  # noqa: E402
 
-# `! git push` in backticks, or alone on its line. Not `!important`, `!x` or a negation inside a longer script line.
-# A program, a path or a PowerShell cmdlet (Get-Location).
+# `! git push` in backticks, or alone on its line. Code has `!` too, so without a space after it (`!isReady || x`, a line
+# of .gitignore) only programs a person is asked to run count, and a negated check of a script (`! grep -q x f`) never does.
+KNOWN = r"(?:git|gh|glab|gcloud|aws|az|npm|npx|pnpm|yarn|uv|pip|python3?|node|claude|codex|docker|ssh|sudo|brew|winget|bash|pwsh|powershell)"
 PROGRAM = r"(?:[a-z.~/][\w./\\~-]*|[A-Za-z]:[\\/][\w./\\~-]*|[A-Z][A-Za-z]*-[A-Z]\w*)"
-COMMAND = rf"![ \t]*{PROGRAM}[ \t]+[^`\n]+|![ \t]+{PROGRAM}[ \t]*"
-TYPED = re.compile(rf"`(?:{COMMAND})`|^[ \t>]*(?:{COMMAND})$", re.MULTILINE)
+CHECKS = r"(?!(?:grep|egrep|rg|test|command|cmp|diff|which|type)\b)"
+COMMAND = rf"!{KNOWN}[ \t]+[^`\n]+|![ \t]+{CHECKS}{PROGRAM}(?:[ \t]+[^`\n]*)?"
+TYPED = re.compile(rf"(?<![^\s(\[{{«\"'*_:])`(?:{COMMAND})`|^[ \t>]*(?:{COMMAND})$", re.MULTILINE)
 
 
 def decide(payload: dict) -> dict | None:

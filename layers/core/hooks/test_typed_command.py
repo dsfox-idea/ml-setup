@@ -40,7 +40,8 @@ class TypedCommandTest(HermeticTest):
         self.assertFalse(self.asked("`! git push -u origin main`", stop_hook_active=True))
 
     def test_other_messages_end_the_turn(self):
-        for message in ("Done! git push went through.", "`!important` wins", "`! <command>` runs a command", "![shot](a.png)", "! Note that main moved",
+        for message in ("Done! git push went through.", "`!important` wins", "`! <command>` runs a command", "![shot](a.png)", "`!user && redirect()` guards it", "`!isReady || x`",
+                        "`! grep -q x f` fails", "```\n*.log\n!docs/keep me\n```", "Run `a`! then run `b`", "! Note that main moved",
                         "`git push -u origin main` is refused", "```sh\nif ! grep -q x file; then\n  exit 1\nfi\n```", "", "Готово!"):
             with self.subTest(message=message):
                 self.assertFalse(self.asked(message))
