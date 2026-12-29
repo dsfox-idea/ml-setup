@@ -134,6 +134,7 @@ class SetupCommand:
         stack = self.stack(profile)
         package = package_digest(stack) if package_digest() == started else ""
         wizard.layer_answers(profile, stack.layers[1:], sections)
+        stack.mcp_servers(stack.renderer(profile.template_vars(), profile.layer_answers))  # an address that is none stops it here
         self.prompter.show(wizard.summary(profile))
         if not self.options.yes and not self.options.dry_run and not self.prompter.confirm("apply", tr("Применить?"), True):
             self.prompter.show(tr("Ничего не изменено."))

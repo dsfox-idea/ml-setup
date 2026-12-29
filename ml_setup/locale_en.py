@@ -469,6 +469,9 @@ ENGLISH = {
         "check the network and repeat the check; if that does not help, run setup",
     " или сними {name} в разделе «MCP-серверы»": " or untick {name} in the section \"MCP servers\"",
     "MCP {name} выключен в {agent}": "MCP {name} is turned off in {agent}",
+    "MCP {name}: не задана переменная {variable} с токеном": "MCP {name}: the variable {variable} with its token is not set",
+    "задай {variable} там, откуда запускаешь агента, и повтори проверку":
+        "set {variable} where you start the agent from and repeat the check",
     "включи его в {agent}: {name}": "turn it on in {agent}: {name}",
     "ответ не по протоколу MCP": "the answer is not one of the MCP protocol",
     "список плагинов Claude не читается": "the list of Claude plugins cannot be read",

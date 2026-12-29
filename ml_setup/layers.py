@@ -13,6 +13,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .i18n import SOURCE as SOURCE_LANGUAGE
 from .oslayout import OsLayout
@@ -117,6 +118,66 @@ class LayerCommand:
         return cls(item["title"], tuple(run), timeout, tuple(ok), tuple(agents))
 
 
+@dataclass(frozen=True)
+class LayerServer:
+    """An MCP server a layer gives both agents, beside those of mcp/catalog.json: an address, or a command as in
+    LayerCommand.run. `token_env` names the variable that holds the token of an address; its value is never read here.
+    `offered`: the person may leave it out; `auto`: it is connected where the programs of `needs` are."""
+
+    name: str
+    url: str = ""
+    command: tuple[str, ...] = ()
+    token_env: str = ""
+    choice: str = "offered"
+    needs: tuple[str, ...] = ()
+    label: str = ""
+
+    KEYS = ("name", "url", "command", "token_env", "choice", "needs", "label")
+    HERE = ("localhost", "127.0.0.1", "::1")
+
+    @classmethod
+    def parse(cls, item, manifest: Path) -> "LayerServer":
+        item = item if isinstance(item, dict) else {}
+        texts = [item.get(key, "") for key in ("url", "token_env", "label")]
+        command, needs, choice = item.get("command", []), item.get("needs", []), item.get("choice", "offered")
+        if not (set(item) <= set(cls.KEYS) and all(isinstance(text, str) for text in texts)
+                and all(isinstance(words, list) and all(isinstance(word, str) and word for word in words) for words in (command, needs))
+                and isinstance(item.get("name"), str) and re.fullmatch(r"[A-Za-z0-9_-]+", item["name"])
+                and bool(texts[0]) != bool(command) and choice in ("offered", "auto")
+                and (not texts[1] or texts[0] and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", texts[1]))):
+            raise LayerError(f"{manifest}: an MCP server needs a name of letters, digits, - and _, either url or command (a list of "
+                             f"strings), token_env (the name of a variable) only with url, choice offered or auto, and needs as a "
+                             f"list of programs; wrong in {item.get('name')!r} (keys: {', '.join(map(str, item)) or 'none'})")
+        if item["name"].lower() == "github":
+            raise LayerError(f"{manifest}: the MCP server github is the setup's own, give yours another name")
+        return cls(item["name"], texts[0], tuple(command), texts[1], choice, tuple(needs), texts[2])
+
+    def entry(self, render=lambda text: text) -> dict:
+        """As an entry of mcp/catalog.json; `render` fills in the layer's values."""
+        entry = {"name": self.name, "choice": self.choice, "needs": list(self.needs), "label": self.label or self.name}
+        if self.command:
+            # An agent's list of servers does not tell an empty word from none.
+            return {**entry, "command": [word for word in map(render, self.command) if word]}
+        return {**entry, "url": render(self.url), "token_env": self.token_env}
+
+    def check(self, entry: dict) -> None:
+        """LayerError when the values made no server of the entry."""
+        if self.command:
+            if not entry["command"]:
+                raise LayerError(f"the MCP server {self.name}: its command is empty")
+            return
+        url = entry["url"]
+        try:
+            parts = urlsplit(url)
+            known = parts.scheme in ("http", "https") and bool(parts.hostname) and parts.port != 0 and not re.search(r"\s", url)
+        except ValueError:
+            known = False
+        if not known:
+            raise LayerError(f"the MCP server {self.name}: {url!r} is no http(s) address")
+        if self.token_env and parts.scheme == "http" and parts.hostname not in self.HERE:
+            raise LayerError(f"the MCP server {self.name}: a token goes to an https address only, not to {url}")
+
+
 @dataclass
 class Layer:
     root: Path
@@ -134,6 +195,7 @@ class Layer:
     finale: str = ""
     # Programs the layer runs at the end of an install (not on uninstall or a mode switch): they must be safe to rerun.
     commands: list["LayerCommand"] = field(default_factory=list)
+    mcp_servers: list["LayerServer"] = field(default_factory=list)
 
     MANIFEST = "layer.json"
 
@@ -147,7 +209,7 @@ class Layer:
         except ValueError as error:
             raise LayerError(f"{manifest}: {error}") from error
         known = {"name", "vars", "questions", "rules", "files", "hooks", "settings", "hook_config", "supersedes", "finale",
-                 "commands"}
+                 "commands", "mcp_servers"}
         unknown = sorted(set(data) - known)
         if unknown or not isinstance(data.get("name"), str):
             raise LayerError(f"{manifest}: needs a name; unknown keys {unknown}")
@@ -167,6 +229,7 @@ class Layer:
             supersedes=[str(name) for name in data.get("supersedes", [])],
             finale=str(data.get("finale", "")),
             commands=[LayerCommand.parse(item, manifest) for item in data.get("commands", [])],
+            mcp_servers=[LayerServer.parse(item, manifest) for item in data.get("mcp_servers", [])],
         )
         layer._check_paths()
         return layer
@@ -253,6 +316,24 @@ class LayerStack:
         """Every layer's commands in order, without those for an agent not chosen."""
         return [(layer, command) for layer in self.layers for command in layer.commands
                 if all(agent in agents for agent in command.requires_agents)]
+
+    def mcp_servers(self, renderer: "Renderer | None" = None) -> list[dict]:
+        """The servers of every layer as entries of the catalogue. Without `renderer`: for the question which ones to
+        connect, before the layers' own questions are answered."""
+        entries = []
+        for layer in self.layers:
+            if renderer is None:
+                entries += [server.entry() for server in layer.mcp_servers]
+                continue
+            values = Renderer({**renderer.values, "layer": layer.root.as_posix()}, renderer.lists - {"layer"})
+            for server in layer.mcp_servers:
+                try:
+                    entry = server.entry(lambda text, name=server.name: values.render(text, f"the MCP server {name}"))
+                    server.check(entry)
+                except LayerError as error:
+                    raise LayerError(f"{layer.root / Layer.MANIFEST}: {error}") from error
+                entries.append(entry)
+        return entries
 
     def finale(self) -> Path | None:
         """The animation of the last layer that gives one."""

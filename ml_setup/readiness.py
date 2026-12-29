@@ -262,8 +262,12 @@ class ReadinessCheck:
     def _servers(self, area: Area) -> None:
         servers: dict[tuple[str, str, str], tuple[McpServer, bool]] = {}  # two agents may give one command other variables
         github = self.profile.github_mcp and self.environment.has("gh") and self.environment.gh_logged_in
-        always = [entry["name"] for entry in McpCatalog().entries if entry["choice"] != "auto" and (github or entry["choice"] != "github")
+        # The core's own catalogue stays apart (_as_installed): an address or a command of a layer may hold an answer of
+        # the person's.
+        catalog = McpCatalog(self.stack.mcp_servers(self.stack.renderer(self.profile.template_vars(), self.profile.layer_answers)))
+        always = [entry["name"] for entry in catalog.entries if entry["choice"] != "auto" and (github or entry["choice"] != "github")
                   and entry["name"] not in self.profile.skipped_mcp]
+        missing: dict[tuple[str, str], None] = {}  # (server, the variable its token is read from)
         for agent in self.profile.agents:
             if not self.environment.has(agent):
                 continue  # named among the programs already; its servers and plugins come with it
@@ -280,10 +284,16 @@ class ReadinessCheck:
                                                  tr("включи его в {agent}: {name}", name=name, agent=AGENT_TITLES[agent])))
                 elif name in recorded:  # otherwise the person kept a server of their own under this name
                     server = registered[name].expanded() if agent == "claude" else registered[name]
+                    if server.token_env and not os.environ.get(server.token_env):
+                        missing[(name, server.token_env)] = None
+                        continue
                     servers.setdefault((name, server.signature(), json.dumps(server.env, sort_keys=True)),
                                        (server, self._as_installed(registered[name], agent)))
         trials = {key: self._pool.submit(self._greet, *server) for key, server in servers.items()}
-        offered = McpCatalog().offered()
+        area.problems += [Problem(tr("MCP {name}: не задана переменная {variable} с токеном", name=name, variable=variable),
+                                  tr("задай {variable} там, откуда запускаешь агента, и повтори проверку", variable=variable))
+                          for name, variable in missing]
+        offered = catalog.offered()
         for key, trial in trials.items():
             reason = trial.result()
             if reason:
@@ -316,7 +326,8 @@ class ReadinessCheck:
                 status, greeted = self.runner.post(server.url, message, timeout=ANSWER, until=answered)
             except (OSError, ValueError, HTTPException) as error:  # the text may name the address, which may hold a key
                 return cut(str(getattr(error, "reason", "") or error)) if quote else type(error).__name__
-            if greeted or status == 401:  # 401: it is there and wants a sign-in
+            # 401: it is there and wants a sign-in; one with a token may say 403, the token is not sent from here.
+            if greeted or status == 401 or (status == 403 and server.token_env):
                 return ""
             return tr("ответ не по протоколу MCP") if status < 300 else f"HTTP {status}"
 

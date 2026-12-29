@@ -95,7 +95,10 @@ class FakeRunner(CommandRunner):
         if argv[1:4] == ["plugin", "marketplace", "list"]:
             return mock.Mock(returncode=0, stdout="\n".join(self.marketplaces), stderr="")
         if argv[1:4] == ["mcp", "list", "--json"]:
-            data = [{"name": name, "transport": {"url": value}} for name, value in self.codex_servers.items()]
+            text = self.codex_config.read_text(encoding="utf-8") if self.codex_config.is_file() else ""
+            tokens = {name: table.get("bearer_token_env_var") for name, table in tomllib.loads(text).get("mcp_servers", {}).items()}
+            data = [{"name": name, "transport": {"url": value, "bearer_token_env_var": tokens.get(name)}}
+                    for name, value in self.codex_servers.items()]
             return mock.Mock(returncode=0, stdout=json.dumps(data), stderr="")
         return None
 
@@ -172,8 +175,10 @@ class FakeRunner(CommandRunner):
         path = self.claude_json
         data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         if "--transport" in argv:
-            name, url = argv[-2], argv[-1]
+            name, url = argv[7:9]
             entry = {"type": "http", "url": url}
+            if argv[9:10] == ["--header"]:  # last: the option takes every word after it
+                entry["headers"] = dict([argv[10].split(": ", 1)])
         else:
             separator = argv.index("--")
             name, command = argv[separator - 1], argv[separator + 1:]

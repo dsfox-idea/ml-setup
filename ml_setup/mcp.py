@@ -7,8 +7,9 @@ import json
 import logging
 import os
 import re
+import shutil
 import tomllib
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from .steps import describe
 log = logging.getLogger("ml_setup")
 REPOSITORY = Path(__file__).resolve().parent.parent
 CATALOG = REPOSITORY / "mcp" / "catalog.json"
+BEARER = re.compile(r"Bearer \$\{([A-Za-z_]\w*)\}")  # the header Claude Code fills in from the environment
 VARIABLE = re.compile(r"\$\{([A-Za-z_]\w*)(?::-([^}]*))?\}")
 
 
@@ -33,6 +35,7 @@ class McpServer:
     command: tuple[str, ...] = ()
     env: dict[str, str] = field(default_factory=dict, repr=False, compare=False)  # of a registered server; may hold a secret
     enabled: bool = field(default=True, compare=False)
+    token_env: str = ""  # the variable the agent reads the token of `url` from
 
     def expanded(self) -> "McpServer":
         """With ${VAR} and ${VAR:-default} filled in, as Claude Code does before it starts a server."""
@@ -42,16 +45,19 @@ class McpServer:
                        env={name: fill(value) for name, value in self.env.items()})
 
     def signature(self) -> str:
-        return self.url or " ".join(self.command)
+        return f"{self.url} ${self.token_env}" if self.url and self.token_env else self.url or " ".join(self.command)
 
 
 class McpCatalog:
-    def __init__(self, path: Path = CATALOG):
-        self.entries: list[dict] = json.loads(path.read_text(encoding="utf-8"))
+    """The setup's servers and those of the layers (LayerStack.mcp_servers): a later one replaces its namesake."""
 
-    def offered(self) -> list[str]:
-        """The servers the person can leave out."""
-        return [entry["name"] for entry in self.entries if entry["choice"] == "offered"]
+    def __init__(self, added: Iterable[dict] = ()):
+        entries = [*json.loads(CATALOG.read_text(encoding="utf-8")), *added]
+        self.entries: list[dict] = list({entry["name"]: entry for entry in entries}.values())
+
+    def offered(self) -> dict[str, str]:
+        """The servers the person can leave out, with what a layer says of its own."""
+        return {entry["name"]: entry.get("label", "") for entry in self.entries if entry["choice"] == "offered"}
 
     def desired(self, environment: Environment, github: bool, hook_python: Path,
                 github_binary: Path | None, wrapper_dir: Path, skipped: Collection[str] = ()) -> list[McpServer]:
@@ -63,10 +69,10 @@ class McpCatalog:
                 continue
             if choice == "offered" and entry["name"] in skipped:
                 continue
-            if choice == "auto" and not all(environment.has(tool) for tool in entry.get("needs", [])):
+            if choice == "auto" and not all(environment.has(tool) or shutil.which(tool) for tool in entry.get("needs", [])):
                 continue
             if "url" in entry:
-                servers.append(McpServer(entry["name"], url=entry["url"]))
+                servers.append(McpServer(entry["name"], url=entry["url"], token_env=entry.get("token_env", "")))
             elif "wrapper" in entry:
                 if github_binary is None:
                     continue
@@ -75,6 +81,8 @@ class McpCatalog:
                 command = list(entry["command"])
                 if windows and command[0] == "npx":
                     command = ["cmd", "/c", *command]
+                if command[0] == "python":  # of a layer
+                    command[0] = str(hook_python)
                 servers.append(McpServer(entry["name"], command=tuple(command)))
         return servers
 
@@ -99,9 +107,11 @@ class McpInstaller:
 
     @staticmethod
     def _server(name: str, data: dict, enabled: bool = True) -> McpServer:
-        env = data.get("env")
+        env, headers = data.get("env"), data.get("headers")
+        token = BEARER.fullmatch(str(headers.get("Authorization"))) if isinstance(headers, dict) else None  # Claude Code
         return McpServer(name, data.get("url") or None, tuple(filter(None, [data.get("command"), *(data.get("args") or [])])),
-                         env if isinstance(env, dict) else {}, enabled)
+                         env if isinstance(env, dict) else {}, enabled,
+                         token[1] if token else str(data.get("bearer_token_env_var") or ""))
 
     def registered(self) -> dict[str, McpServer] | None:
         """The servers as the agent has them; None when the list could not be read."""
@@ -151,7 +161,7 @@ class McpInstaller:
                 continue
             if current is not None:
                 # Only the program or URL is shown: the arguments of someone's own server may hold a secret.
-                shown = current if current.startswith("http") else (current.split() or ["?"])[0]
+                shown = (current.split() or ["?"])[0]
                 if server.name not in owned and not self.prompter.confirm(
                         f"mcp_conflict:{server.name}",
                         tr("У {agent} уже есть свой MCP-сервер {name} ({shown}). Заменить версией сетапа? При удалении сетапа твой вариант не вернется.", agent=self.agent, name=server.name, shown=shown), False):
@@ -219,7 +229,8 @@ class McpInstaller:
         cli = self._cli()
         if self.agent == "claude":
             if server.url:
-                argv = [cli, "mcp", "add", "--scope", "user", "--transport", "http", server.name, server.url]
+                argv = [cli, "mcp", "add", "--scope", "user", "--transport", "http", server.name, server.url,
+                        *(["--header", f"Authorization: Bearer ${{{server.token_env}}}"] if server.token_env else [])]
             else:
                 argv = [cli, "mcp", "add", "--scope", "user", server.name, "--", *server.command]
         elif server.url:
@@ -242,12 +253,15 @@ class McpInstaller:
             tables = tomllib.loads(text).get("mcp_servers", {})
         except tomllib.TOMLDecodeError as error:
             raise ValueError(tr("{path} не разбирается как TOML ({error}): исправь его или убери и запусти setup снова", path=path, error=error)) from error
-        if isinstance(tables, dict) and isinstance(tables.get(server.name), dict) and tables[server.name].get("url") == server.url:
+        there = tables.get(server.name) if isinstance(tables, dict) else None
+        if isinstance(there, dict) and self._server(server.name, there).signature() == server.signature():
             log.info("codex: [mcp_servers.%s] is already in %s", server.name, path)
             return False
         if text and not text.endswith("\n"):
             text += "\n"
         text += f"\n[mcp_servers.{server.name}]\nurl = {json.dumps(server.url)}\n"
+        if server.token_env:
+            text += f"bearer_token_env_var = {json.dumps(server.token_env)}\n"
         if path.is_file() and self.backups is not None:
             self.backups.save(path, self.environment.layout.home)
         self.journal.write_text(path, text)
