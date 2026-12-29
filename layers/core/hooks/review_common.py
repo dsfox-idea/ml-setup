@@ -1707,6 +1707,20 @@ class ReviewPrompt:
                                     description=description[:DESCRIPTION_CHARS + EARLIER_CHARS], patch=patch)
 
 
+def on_disk(folder: Path) -> Path:
+    """`folder` as the disk has it. macOS takes a path in another letter case, or through /System/Volumes/Data, and resolve()
+    leaves it so."""
+    if sys.platform != "darwin":
+        return folder.resolve()
+    import fcntl  # not on Windows
+
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        return Path(os.fsdecode(fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024)).rstrip(b"\0")))
+    finally:
+        os.close(descriptor)
+
+
 def codex_config() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
 
@@ -1881,8 +1895,8 @@ class CodexReviewer:
         """The reviewed code's own .codex (its MCP servers run outside the sandbox) stays off for this run: a throwaway copy
         has the trust of the repository it was made from. The trust the person saved does not change. Codex compares real
         paths and reads the folders above too."""
-        folder = cwd.resolve()
-        trust = ",".join(f'{json.dumps(str(place), ensure_ascii=False)}={{trust_level="untrusted"}}' for place in (folder, *folder.parents))
+        places = {place: None for folder in (cwd.resolve(), on_disk(cwd)) for place in (folder, *folder.parents)}
+        trust = ",".join(f'{json.dumps(str(place), ensure_ascii=False)}={{trust_level="untrusted"}}' for place in places)
         # In a folder without trust Codex asks before most commands, and nobody answers here: the sandbox alone limits them.
         return ["-c", 'approval_policy="never"', "-c", f"projects={{{trust}}}"]
 
@@ -1894,13 +1908,15 @@ class CodexReviewer:
         return ["--add-dir", str(places[0])] if places else []
 
     def own_temp(self, cwd: Path, sandbox: str) -> tuple[list[str], dict[str, str]]:
-        """Codex may write to the whole temp folder, and a repository can lie there: a proof would reach its git directory
-        past the copy, and git run there later obeys what it finds. (options, environment) of a run that has a folder of
-        its own for temporary files instead, the same for the review and the rerun of its proofs; nothing where the
-        repository is elsewhere."""
+        """Codex may write to the whole temp folder, and the person's working copy or its git directory can lie there: a proof
+        would reach them past its own copy, and git run there later obeys what it finds. (options, environment) of a run that
+        has a folder of its own for temporary files instead, the same for the review and the rerun of its proofs; nothing
+        where the repository is elsewhere."""
         places = git_places(cwd) if sandbox == "workspace-write" else None
+        persons = git_places(self.workdir) if places else None
         shared = {Path(name).resolve() for name in (tempfile.gettempdir(), "/tmp", os.environ.get("TMPDIR")) if name}
-        if not places or not any(places[2].resolve().is_relative_to(temp) for temp in shared):
+        closed = [places[2], *([persons[0]] if persons else [])] if places else []
+        if not any(path.resolve().is_relative_to(temp) for path in closed for temp in shared):
             return [], {}
         if self.temp is None:
             self.temp = Path(tempfile.mkdtemp(prefix="review-temp-")).resolve()
@@ -2417,6 +2433,9 @@ class ReviewSandbox:
         temp = Path(tempfile.gettempdir()).resolve()
         for leftover in [*temp.glob("review-worktree-*.discarded"), *temp.glob("review-scratch-*.discarded")]:
             shutil.rmtree(leftover, ignore_errors=True)
+        for leftover in temp.glob("review-temp-*"):  # CodexReviewer.own_temp of a run that was killed
+            if time.time() - leftover.stat().st_mtime > self.STALE:
+                shutil.rmtree(leftover, ignore_errors=True)
         gone = False
         for line in run(["git", "worktree", "list", "--porcelain"], self.root, 60).stdout.splitlines():
             folder = Path(line[len("worktree "):]) if line.startswith("worktree ") else None

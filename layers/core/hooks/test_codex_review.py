@@ -26,11 +26,18 @@ class CodexReviewTest(HermeticTest):
     def setUp(self):
         self.repo = (self.test_home / "a repo").resolve()
         (self.repo / "pkg").mkdir(parents=True)
-        for arguments in (("init", "-q", "-b", "main"), ("commit", "-q", "--allow-empty", "-m", "base")):
-            subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.org", *arguments], cwd=self.repo, check=True)
+        self.git("init", "-q", "-b", "main")
+        self.git("commit", "-q", "--allow-empty", "-m", "base")
+        self.base = self.git("rev-parse", "HEAD")
+        self.git("checkout", "-q", "-b", "topic")
+        self.git("commit", "-q", "--allow-empty", "-m", "change")
         self.report = self.test_home / "report.md"
         self.commands: list[list[str]] = []
         allow_other_vendor()
+
+    def git(self, *arguments: str) -> str:
+        return subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@example.org", *arguments], cwd=self.repo, check=True,
+                              capture_output=True, text=True).stdout.strip()
 
     def review(self, *arguments: str, text: str = CLEAN, code: int = 0, stderr: str = "", available: bool = True,
                fails: Exception | None = None) -> tuple[int, str, str]:
@@ -51,7 +58,7 @@ class CodexReviewTest(HermeticTest):
         code, said, _ = self.review()
         self.assertEqual((code, said.strip(), self.report.read_text(encoding="utf-8").strip()), (0, CLEAN, CLEAN))
         command = self.commands[0]
-        self.assertEqual(command[1:5], ["exec", "review", "--base", "main"])
+        self.assertEqual(command[1:5], ["exec", "review", "--base", self.base])
         self.assertIn("sandbox_mode=read-only", command)
 
     def test_the_reviewed_code_gives_codex_no_settings(self):
@@ -62,6 +69,40 @@ class CodexReviewTest(HermeticTest):
         self.assertLessEqual({str(self.repo), str(self.repo / "pkg")}, set(projects))
         self.assertEqual({entry["trust_level"] for entry in projects.values()}, {"untrusted"})
         self.assertIn('approval_policy="never"', given, "without trust Codex would ask before it reads the diff")
+        self.assertTrue(any("CLAUDE.md, AGENTS.md" in setting for setting in given), "and it reads no AGENTS.md there by itself")
+
+    @unittest.skipUnless(sys.platform == "darwin", "a path in another letter case")
+    def test_another_spelling_of_the_folder_is_not_trusted_either(self):
+        """Seen live with `codex mcp list`: Codex compares the path as the disk has it, and the saved trust stayed in force."""
+        other = self.repo.with_name("A REPO")
+        if not other.is_dir():
+            self.skipTest("a disk that tells the letter case")
+        self.review("--repo", str(other))
+        said = next(word for word in self.commands[0] if word.startswith("projects="))
+        self.assertIn(str(self.repo), tomllib.loads(said)["projects"])
+
+    def test_a_review_that_stopped_short_counts_as_none_and_shows_its_findings(self):
+        code, said, reason = self.review(text="- [P1] It loses data — a.py:1")
+        self.assertEqual(code, 2)
+        self.assertIn("It loses data", said)
+        self.assertIn("не весь", reason)
+
+    def test_a_tag_named_like_the_base_does_not_hide_the_commits(self):
+        self.git("tag", "main")
+        self.assertEqual(self.review()[0], 0)
+        self.assertIn(self.base, self.commands[0])
+
+    def test_commits_of_the_base_made_later_are_not_the_change(self):
+        self.git("checkout", "-q", "main")
+        self.git("commit", "-q", "--allow-empty", "-m", "later")
+        self.git("checkout", "-q", "topic")
+        self.review()
+        self.assertIn(self.base, self.commands[0])
+
+    def test_nothing_to_review_is_no_clean_review(self):
+        code, _, reason = self.review("--base", "topic")
+        self.assertEqual((code, self.commands), (2, []))
+        self.assertIn("нет коммитов", reason)
 
     def test_no_review_says_why_and_writes_no_report(self):
         cases = {"не выполнен вход": dict(available=False), "30 мин": dict(fails=subprocess.TimeoutExpired("codex", 1800)),

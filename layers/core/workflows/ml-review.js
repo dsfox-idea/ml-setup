@@ -48,6 +48,12 @@ const FINDINGS = {
   },
   required: ['findings'],
 }
+// {{#other_vendor_review}}Codex can fail where the agent that runs it does not: an empty list would pass for a clean review.
+const CODEX_FINDINGS = {
+  ...FINDINGS,
+  properties: { ...FINDINGS.properties, failed: { type: 'string', description: 'why there was no whole review; empty after one' } },
+}
+// {{/other_vendor_review}}
 const GROUPS = {
   type: 'object',
   properties: {
@@ -108,12 +114,14 @@ reviewers.push(() => agent(
   // The setup writes the paths of this machine into the line, with quotes when they need them.
   `python3 ~/.claude/hooks/codex_review.py --base ${scope.base} -o <a file outside the repository>` +
   ' . When it ends with 0, read the file and return its findings in the schema (priority as it says, P2 when it says ' +
-  'none). When it says that Codex is not installed or not signed in, return no findings. Change nothing in the repository.',
-  { phase: 'Review', label: 'review:codex', schema: FINDINGS, effort: 'low' }))
+  'none). When it says that Codex is not installed or not signed in, return no findings. After any other end return the ' +
+  'findings it printed and its reason in failed. Change nothing in the repository.',
+  { phase: 'Review', label: 'review:codex', schema: CODEX_FINDINGS, effort: 'low' }))
 // {{/other_vendor_review}}
 const answers = await parallel(reviewers)
 // Every reviewer must answer; the Codex one answers with no findings when Codex is not there.
-const missing = answers.filter(answer => !answer).length
+const missing = answers.filter(answer => !answer || answer.failed).length
+for (const answer of answers) if (answer && answer.failed) log(`Codex made no whole review: ${answer.failed}`)
 // One name for a file however the reviewer wrote it: ./a.py and /home/x/repo/a.py are a.py of the scope.
 const named = file => {
   const plain = file.replace(/\\/g, '/').replace(/^\.\//, '')

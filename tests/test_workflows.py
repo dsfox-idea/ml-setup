@@ -136,6 +136,14 @@ class WorkflowBehaviourTest(HermeticTest):
         complete = f"(p, o) => o.phase === 'Scope' ? {SCOPE} : {{findings: []}}"
         self.assertTrue(self.run_script("ml-review", complete)["result"]["complete"])
 
+    def test_a_codex_that_made_no_whole_review_leaves_it_incomplete_and_keeps_its_findings(self):
+        answer = (f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.label === 'review:codex' ? {{failed: 'out of its limit', findings: "
+                  "[{priority: 'P1', file: 'a.py', line: 1, title: 'lost data', body: 'x'}]} : o.phase === 'Review' ? {findings: []} : "
+                  "{refuted: false, reason: 'read'}")
+        result = self.run_script("ml-review", answer)["result"]
+        self.assertFalse(result["complete"])
+        self.assertEqual([finding["title"] for finding in result["findings"]], ["lost data"])
+
     def test_findings_on_neighbouring_lines_are_checked_apart(self):
         answer = (f"(p, o) => o.phase === 'Scope' ? {SCOPE} : o.phase === 'Review' ? (o.label === 'review:correctness' ? "
                   "{findings: [{priority: 'P1', file: 'a.py', line: 10, title: 'false alarm', body: 'x'}, "

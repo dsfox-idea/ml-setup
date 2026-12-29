@@ -5,7 +5,8 @@ under review may be somebody else's, so the folder is not trusted for this run (
 
     codex_review.py --base BRANCH [-o FILE] [--repo DIR]
 
-Prints the report, and writes it to FILE. Exit code 0: the review took place. 2: it did not, and the reason is printed.
+Prints the report, and writes it to FILE. Exit code 0: the whole change was reviewed. 2: it was not, and the reason is printed;
+the findings of a review that stopped short are printed as well.
 The review of the fast mode (main_push.py review) is the same one.
 """
 
@@ -37,7 +38,9 @@ COMPLETE = re.compile(r"(?:^|[.!?:]\s+)\W*REVIEW COMPLETE\W*$", re.MULTILINE)
 
 
 def codex_review(root: Path, base: str) -> str:
-    """Codex's report on the commits of `root` since `base`; RuntimeError when there is none."""
+    """Codex's report on the commits of `root` since `base`; RuntimeError when there is none. A report with P0-P1 may be of a
+    part of the diff (COMPLETE says which)."""
+    os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")  # Windows: no codex.cmd of the reviewed code
     if not other_vendor_review() and not ReviewerChoice.codex_alone():
         raise RuntimeError(tr("отдавать код другому вендору не разрешено (ответ меняется в setup, раздел «Ревью кода»)"))
     if not CodexReviewer.available():
@@ -45,6 +48,8 @@ def codex_review(root: Path, base: str) -> str:
     with tempfile.TemporaryDirectory() as folder:
         report = Path(folder) / "review.md"
         instructions = ("Review the diff yourself: start no other reviewer and no review skill. " + tr(ReviewPrompt.SCALE)
+                        # Codex reads no AGENTS.md of a folder without trust.
+                        + " " + tr(ReviewPrompt.PROJECT_RULES)
                         + " If you read the whole diff, end the overall explanation with the words REVIEW COMPLETE; if you could not, say why instead")
         command = [shutil.which("codex") or "codex", "exec", "review", "--base", base,
                    "-c", "model_reasoning_effort=medium", "-c", "sandbox_mode=read-only", *CodexReviewer.distrust(root),
@@ -60,6 +65,23 @@ def codex_review(root: Path, base: str) -> str:
         return text
 
 
+def start_of(repo: Path, base: str) -> str:
+    """The commit the change starts from. The branch comes before a tag of the same name, which could hide the commits."""
+    def git(*arguments: str) -> str:
+        return run(["git", *arguments], repo, 30).stdout.strip()
+
+    found = next(filter(None, (git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{commit}}")
+                               for name in (f"refs/heads/{base}", f"refs/remotes/{base}", base))), "")
+    if not found:
+        raise RuntimeError(tr("в {repo} нет ветки или коммита {base}", repo=repo, base=base))
+    start = git("merge-base", found, "HEAD")
+    if not start:
+        raise RuntimeError(tr("нет общей базы с {default}", default=base))
+    if start == git("rev-parse", "HEAD"):
+        raise RuntimeError(tr("нет коммитов, которых еще нет в {base}", base=base))
+    return start
+
+
 def main(arguments: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="codex_review.py", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", required=True, help="the branch or commit the change is compared with")
@@ -68,11 +90,7 @@ def main(arguments: list[str]) -> int:
     options = parser.parse_args(arguments)
     forget_git_context()
     try:
-        # Codex reviews something else when it does not find the base.
-        found = run(["git", "rev-parse", "--verify", "--quiet", "--end-of-options", f"{options.base}^{{commit}}"], options.repo, 30)
-        if found.returncode != 0:
-            raise RuntimeError(tr("в {repo} нет ветки или коммита {base}", repo=options.repo, base=options.base))
-        report = codex_review(options.repo.resolve(), options.base)
+        report = codex_review(options.repo.resolve(), start_of(options.repo, options.base))
         if options.output:
             options.output.write_text(report + "\n", encoding="utf-8")
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
@@ -81,6 +99,9 @@ def main(arguments: list[str]) -> int:
             print(tr("Лимит Codex исчерпан: сообщи об этом человеку."), file=sys.stderr)
         return 2
     print(report)
+    if not COMPLETE.search(report):
+        print(tr("Codex прочитал не весь дифф: находки выше верны только для его части, ревью не засчитано."), file=sys.stderr)
+        return 2
     return 0
 
 
