@@ -163,8 +163,11 @@ class UnittestDiscovery:
 
     @classmethod
     def found_none(cls, exit_code: int, output: str) -> bool:
-        """No test of the narrowed run exists, which is not the same as a setUpClass that failed before any test."""
-        return exit_code == cls.NO_TESTS and "NO TESTS RAN" in output
+        """No test of the narrowed run exists, which is not the same as a setUpClass that failed before any test. Before
+        Python 3.12 such a run ends well."""
+        return (exit_code == cls.NO_TESTS and "NO TESTS RAN" in output
+                or exit_code == 0 and re.findall(r"^Ran (\d+) tests? in ", output, re.MULTILINE)[-1:] == ["0"])
+
     FLAGS = {"-v", "--verbose", "-q", "--quiet", "-f", "--failfast", "-c", "--catch", "-b", "--buffer", "--locals"}
     VALUED = {"-s": "start", "--start-directory": "start", "-p": "pattern", "--pattern": "pattern",
               "-t": "top", "--top-level-directory": "top"}

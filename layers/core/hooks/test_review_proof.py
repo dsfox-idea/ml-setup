@@ -778,6 +778,30 @@ class TestsFailOnBaseTest(HermeticTest):
         runner = [sys.executable, "-m", "unittest", "discover", "-s", "."]
         self.assertEqual(commands, [[*runner, "-k", "*test_helpers.*"], runner])
 
+    def test_an_empty_run_of_an_older_python_runs_the_whole_suite_too(self):
+        """Before Python 3.12 unittest ends with 0 when it finds no test, and that is no pass on the base."""
+        old = "\n" + "-" * 70 + "\nRan 0 tests in 0.000s\n\nOK\n"  # as Python 3.9 prints it
+        user = "import unittest\nfrom m import f\nfrom test_helpers import VALUE\n\n\nclass T(unittest.TestCase):\n    def test_f(self):\n        self.assertEqual(f(), VALUE)\n"
+        self.commit({"m.py": "def f():\n    return 1\n", "test_m.py": user, "test_helpers.py": "VALUE = 1\n"})
+        git("push", "-q", "origin", "HEAD:main", cwd=self.work)
+        git("fetch", "-q", cwd=self.work)
+        self.commit({"m.py": "def f():\n    return 2\n", "test_helpers.py": "VALUE = 2\n"})
+        real = review_evidence.BaseRun._run
+
+        def older(argv, folder, timeout, top=None):
+            code, output = real(argv, folder, timeout, top)
+            return (0, old) if "NO TESTS RAN" in output else (code, output)
+        with mock.patch.object(review_evidence.BaseRun, "_run", staticmethod(older)):
+            self.assertEqual(self.run_tests().problems, [])
+
+    def test_only_a_run_that_found_no_test_is_an_empty_one(self):
+        for code, output, empty in ((5, "Ran 0 tests in 0.1s\n\nNO TESTS RAN\n", True), (0, "Ran 0 tests in 0.1s\n\nOK\n", True),
+                                    (1, "Ran 0 tests in 0.1s\n\nFAILED (errors=1)\n", False),  # setUpClass, before 3.12
+                                    (5, "Ran 0 tests in 0.1s\n\nFAILED (errors=1)\n", False),
+                                    (0, "Ran 0 tests in 0.1s\n\nOK\nRan 3 tests in 0.1s\n\nOK\n", False), (0, "", False)):
+            with self.subTest(code=code, output=output):
+                self.assertEqual(review_evidence.UnittestDiscovery.found_none(code, output), empty)
+
     def test_other_runners_and_a_runner_with_its_own_filter_run_whole_on_the_base(self):
         self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2)})
         for runner in ([sys.executable, "-m", "unittest", "test_m"], [sys.executable, "-m", "unittest", "discover", "-s", ".", "-k", "test_f"]):

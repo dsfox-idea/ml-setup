@@ -308,6 +308,8 @@ class LayerStack:
                     data = renderer.render(data.decode("utf-8"), f"{layer.name}/{source.relative_to(layer.root)}").encode("utf-8")
                 if source.suffix in COMMAND_SUFFIXES:
                     data = layout.runnable(data.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape")
+                if source.suffix == ".rules":
+                    data = layout.both_spellings(data.decode("utf-8")).encode("utf-8")
                 if destination in contents:
                     contents[destination] = contents[destination].rstrip(b"\n") + b"\n\n" + data
                 else:

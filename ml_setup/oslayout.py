@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -117,6 +118,13 @@ class OsLayout:
             return match.group(0) if folder == self.home / f".{match.group(1)}" else shlex.quote(folder.as_posix() + match.group(2))
 
         return AGENT_PATH.sub(spelled, text)
+
+    def both_spellings(self, text: str) -> str:
+        """`text`, a file of Codex command rules, with the paths of the agents' folders also written in full: a rule compares
+        words, and an agent writes either form."""
+        folders = {"claude": self.claude_dir, "codex": self.codex_dir}
+        return re.sub(r'"~/\.(claude|codex)(/[^"]+)"', lambda match: f"{match.group(0)}, " + json.dumps(
+            folders[match.group(1)].as_posix() + match.group(2), ensure_ascii=False), text)
 
     def _windows_commands(self, text: str) -> str:
         def spelled(match: re.Match) -> str:

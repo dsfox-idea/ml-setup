@@ -933,6 +933,27 @@ class CodexHomeTest(InstallerBase):
                     for text in (rules, self.read(".claude/phases/review.md")):
                         self.assertNotIn("~/.codex/", text)
 
+    def test_a_new_site_of_the_browser_is_asked_for_in_every_mode(self):
+        """Of the rules that match Codex takes the strictest: an approval of the whole browser command does not cover `allow`."""
+        path = "codex home/rules/ml-setup-browser.rules"
+        for mode in ("classic", "native", "fast"):
+            with self.subTest(mode=mode), mock.patch.dict(os.environ, {"CODEX_HOME": str(self.home / "codex home")}):
+                profile = self.profile(["claude", "codex"], workplace=False)
+                profile.mode = profile.codex_mode = mode
+                self.install(profile)
+                rules = []
+                exec(self.read(path), {"prefix_rule": lambda pattern, decision: rules.append((pattern, decision))})  # the file reads as Python
+                (pattern, decision), = rules
+                self.assertEqual((decision, pattern[0], pattern[2]), ("prompt", ["python3", "python"], "allow"))
+                self.assertEqual(set(pattern[1]), {
+                    "~/.claude/skills/browser/browser.py", (self.home / ".claude/skills/browser/browser.py").as_posix(),
+                    "~/.codex/skills/browser/browser.py", (self.home / "codex home/skills/browser/browser.py").as_posix()})
+                command = re.search(r"`B` below stands for `python3 ([^`]+)`", self.read("codex home/skills/browser/SKILL.md"))[1]
+                self.assertIn(shlex.split(command)[0], pattern[1], "the command the skill gives")
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(self.home / "codex home")}):
+            self.uninstall()
+        self.assertFalse((self.home / path).exists())
+
     def test_the_texts_stay_as_written_for_the_usual_folder(self):
         text = "python3 ~/.codex/hooks/env_keys.py <file>, ~/.codex/skills/a/SKILL.md, ~/.codex-other/x"
         self.assertEqual(self.layout.runnable(text), text)

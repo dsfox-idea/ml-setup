@@ -1,0 +1,3 @@
+# A new site for the person's browser is asked for each time, also where the browser's command as a whole is allowed: of the
+# rules that match, Codex takes the strictest.
+prefix_rule(pattern = [["python3", "python"], ["~/.claude/skills/browser/browser.py", "~/.codex/skills/browser/browser.py"], "allow"], decision = "prompt")
