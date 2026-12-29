@@ -324,6 +324,7 @@ class SwitchToClassicTest(ClosedBase):
             self.assertEqual(self.mode("classic")[0], 0)
         self.assertTrue(self.runner.ran("checkout", PINNED_COMMIT))
 
+    @unittest.skipIf(os.name == "nt", "a shell profile is a matter of macOS and Linux")
     def test_a_switch_that_was_killed_after_statem_is_finished_by_the_next_one(self):
         self.runner.closed = False
         with mock.patch.dict(os.environ, {"SHELL": "/bin/sh"}):
@@ -334,6 +335,7 @@ class SwitchToClassicTest(ClosedBase):
             self.assertEqual(self.mode("classic")[0], 0)
         self.assertIn(".local/bin", self.read(".profile"))
 
+    @unittest.skipIf(os.name == "nt", "a shell profile is a matter of macOS and Linux")
     def test_a_new_terminal_finds_the_statem_the_switch_installed(self):
         self.runner.closed = False
         with mock.patch.dict(os.environ, {"SHELL": "/bin/sh"}):

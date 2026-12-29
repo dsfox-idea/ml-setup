@@ -133,6 +133,7 @@ class SideBySideTest(HermeticTest):
 
     def test_a_test_that_hangs_is_stopped_with_its_children_at_the_limit(self):
         mark = self.test_home / "mark"
+        child = f"import time; time.sleep(6); open({str(mark)!r}, 'w')"
         started = time.monotonic()
         result = self.run_suites(self.suite("hangs", f"""
             import subprocess
@@ -140,8 +141,7 @@ class SideBySideTest(HermeticTest):
 
             class T(unittest.TestCase):
                 def test_a(self):
-                    child = "import time; time.sleep(6); open({str(mark)!r}, 'w')"
-                    subprocess.run([sys.executable, "-c", child])
+                    subprocess.run([sys.executable, "-c", {child!r}])
         """), limit=3)
         self.assertLess(time.monotonic() - started, 6)
         self.assertEqual(len(result.errors), 1, self.output)

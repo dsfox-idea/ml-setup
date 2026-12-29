@@ -100,7 +100,7 @@ class WorkflowBehaviourTest(HermeticTest):
         with tempfile.TemporaryDirectory() as folder:
             for value, expected in (("yes", 1), ("", 0)):
                 text = Renderer({"other_vendor_review": value}, {}).render((WORKFLOWS / "ml-review.js").read_text(encoding="utf-8"), "ml-review")
-                Path(folder, "ml-review.js").write_text(text, encoding="utf-8")
+                Path(folder, "ml-review.js").write_text(text, encoding="utf-8", newline="\n")
                 with self.subTest(value=value), mock.patch.object(sys.modules[__name__], "WORKFLOWS", Path(folder)):
                     ran = self.run_script("ml-review", f"(p, o) => o.phase === 'Scope' ? {SCOPE} : {{findings: []}}")
                     self.assertEqual(len([prompt for prompt in ran["prompts"] if "codex" in prompt]), expected)
