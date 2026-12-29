@@ -24,7 +24,7 @@ from ml_setup.profile import MODES, Profile  # noqa: E402
 from ml_setup.wizard import Wizard  # noqa: E402
 
 # What starts the other vendor or lets the agent do it.
-COMMANDS = re.compile(r"codex exec|codex login|claude -p|Codex ↔ Claude|Codex, Claude|Codex when signed in|в Codex я разрешаю|I allow")
+COMMANDS = re.compile(r"codex exec|codex_review|codex login|claude -p|Codex ↔ Claude|Codex, Claude|Codex when signed in|в Codex я разрешаю|I allow")
 
 
 class Texts:

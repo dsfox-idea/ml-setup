@@ -104,11 +104,11 @@ const reviewers = DIMENSIONS.map(d => () => agent(
   { phase: 'Review', label: `review:${d.key}`, schema: FINDINGS }))
 // {{#other_vendor_review}}The setup leaves this out where the person let no other vendor review their code.
 reviewers.push(() => agent(
-  'Another model reviews the same change, when Codex is there. Run `codex login status`; if it fails, return no ' +
-  'findings. Otherwise run, with a 30 minute limit: `codex exec review --base ' + scope.base + ' -c ' +
-  'model_reasoning_effort=medium -c sandbox_mode=read-only -c developer_instructions="Review the diff yourself: ' +
-  'start no other reviewer and no review skill" -o <a file outside the repository>`, read that file and return ' +
-  'its findings in the schema (priority as it says, P2 when it says none). Change nothing in the repository.',
+  'Another model reviews the same change, when Codex is there. Run this command, which may take 30 minutes: ' +
+  // The setup writes the paths of this machine into the line, with quotes when they need them.
+  `python3 ~/.claude/hooks/codex_review.py --base ${scope.base} -o <a file outside the repository>` +
+  ' . When it ends with 0, read the file and return its findings in the schema (priority as it says, P2 when it says ' +
+  'none). When it says that Codex is not installed or not signed in, return no findings. Change nothing in the repository.',
   { phase: 'Review', label: 'review:codex', schema: FINDINGS, effort: 'low' }))
 // {{/other_vendor_review}}
 const answers = await parallel(reviewers)

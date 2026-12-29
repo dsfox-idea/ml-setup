@@ -2275,6 +2275,33 @@ class ReviewedCodeSettingsTest(HermeticTest):
         self.assertIn({"approval_policy": "never"}, given, "without trust Codex would ask before it runs a proof")
         self.assertEqual(command[command.index("-s") + 1], "workspace-write")
 
+    def test_a_repository_in_the_temp_folder_is_closed_to_the_proofs_of_codex(self):
+        """Seen live with `codex sandbox`: the whole temp folder is open to a command, the .git of a repository in it too."""
+        def options(sandbox: str = "workspace-write", temp: Path | None = None) -> tuple[list[str], dict, Path | None]:
+            reviewer = review_common.CodexReviewer(cwd)
+            with mock.patch.object(review_common.tempfile, "gettempdir", return_value=str(temp or self.repo.parent)), \
+                    mock.patch.object(review_common, "run_tree", side_effect=RuntimeError("stop")) as run_tree:
+                for _ in range(2):  # the review and the rerun of its proofs
+                    with self.assertRaisesRegex(RuntimeError, "stop"):
+                        reviewer._exec("p", Path("s.json"), sandbox, cwd)
+            self.assertEqual(run_tree.call_args_list[0].args[3], run_tree.call_args_list[1].args[3], "a proof finds the files of the review")
+            return run_tree.call_args.args[0], run_tree.call_args.args[3], reviewer.temp
+
+        elsewhere = self.repo.parent / "elsewhere"
+        elsewhere.mkdir()
+        with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
+            command, environment, temp = options()
+            for key in ("exclude_slash_tmp", "exclude_tmpdir_env_var"):
+                self.assertIn(f"sandbox_workspace_write.{key}=true", command)
+            self.assertIn(("--add-dir", str(temp)), list(zip(command, command[1:])))
+            self.assertEqual({environment[name] for name in ("TMPDIR", "TEMP", "TMP")}, {str(temp)})
+            self.assertTrue(temp.is_dir())
+            self.assertFalse([word for word in options("read-only")[0] if "sandbox_workspace_write" in word])
+            with mock.patch.object(review_common, "git_places", return_value=(cwd, cwd, Path(os.sep, "home", "repo", ".git"))):
+                command, _, temp = options(temp=elsewhere)
+            self.assertFalse([word for word in command if "sandbox_workspace_write" in word])
+            self.assertIsNone(temp)
+
     def test_a_folder_outside_git_is_not_trusted_either(self):
         """Codex compares real paths, and takes settings of the folders above as well."""
         folder = self.repo.parent / "plain" / "deep"

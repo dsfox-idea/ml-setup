@@ -16,6 +16,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_support import HermeticTest, allow_other_vendor  # noqa: E402
 
+import codex_review  # noqa: E402
 import hook_config  # noqa: E402
 import hook_text  # noqa: E402
 import main_push  # noqa: E402
@@ -501,8 +502,8 @@ class ReviewTest(MainPushBase):
                 Path(command[command.index("-o") + 1]).write_text(report, encoding="utf-8")
             return subprocess.CompletedProcess(command, code, "", stderr)
         stack = contextlib.ExitStack()
-        stack.enter_context(mock.patch.object(main_push, "run_tree", run_tree))
-        stack.enter_context(mock.patch.object(main_push.CodexReviewer, "available", staticmethod(lambda: available)))
+        stack.enter_context(mock.patch.object(codex_review, "run_tree", run_tree))
+        stack.enter_context(mock.patch.object(codex_review.CodexReviewer, "available", staticmethod(lambda: available)))
         return stack
 
     def test_a_review_without_blockers_opens_the_push(self):
@@ -514,12 +515,14 @@ class ReviewTest(MainPushBase):
         command, cwd = self.commands[0]
         self.assertEqual(command[command.index("--base") + 1], self.git("rev-parse", "refs/remotes/origin/main"))
         self.assertEqual(Path(cwd).resolve(), self.repo.resolve())
+        said = next(tomllib.loads(word)["projects"] for word in command if word.startswith("projects="))
+        self.assertEqual(said[str(self.repo.resolve())]["trust_level"], "untrusted", "its MCP servers would start outside the sandbox")
         self.assertEqual(self.refusal(), "")
 
     def test_codex_reviews_only_its_own_code_where_no_other_vendor_may_see_it(self):
         self.commit("change", {"a.py": "x = 1\n"})
         refused = contextlib.ExitStack()
-        for module in (main_push, review_evidence):
+        for module in (codex_review, review_evidence):
             refused.enter_context(mock.patch.object(module, "other_vendor_review", return_value=False))
         found = refused.enter_context(mock.patch.object(review_evidence.shutil, "which", return_value="/usr/bin/claude"))
         with refused, self.codex():
@@ -577,7 +580,7 @@ class ReviewTest(MainPushBase):
                              ("an edit", lambda: (self.repo / "a.py").write_text("x = 9\n", encoding="utf-8"))):
             with self.subTest(change=name):
                 self.commit("change", {"a.py": f"x = '{name}'\n"})
-                with mock.patch.object(main_push, "codex_review", lambda _outgoing, change=change: change() and None or CLEAN):
+                with mock.patch.object(main_push, "codex_review", lambda *_, change=change: change() and None or CLEAN):
                     self.assertEqual(self.run_command("review")[0], 2)
                 self.git("restore", "a.py")
                 self.assertIn("main_push.py review", self.refusal())
@@ -588,7 +591,7 @@ class ReviewTest(MainPushBase):
             self.run_command("review")
         self.assertEqual(self.refusal(), "")
         edited = (self.repo / "a.py").write_text
-        with mock.patch.object(main_push, "codex_review", lambda _outgoing: edited("x = 9\n", encoding="utf-8") and BLOCKED):
+        with mock.patch.object(main_push, "codex_review", lambda *_: edited("x = 9\n", encoding="utf-8") and BLOCKED):
             self.assertEqual(self.run_command("review")[0], 1)
         self.git("restore", "a.py")
         self.assertIn("main_push.py review", self.refusal())
@@ -653,7 +656,7 @@ class ReviewTest(MainPushBase):
 
     def test_a_review_out_of_time_names_the_replacement(self):
         self.commit("change", {"a.py": "x = 1\n"})
-        with self.codex(), mock.patch.object(main_push, "run_tree", side_effect=subprocess.TimeoutExpired("codex", 1800)):
+        with self.codex(), mock.patch.object(codex_review, "run_tree", side_effect=subprocess.TimeoutExpired("codex", 1800)):
             code, output = self.run_command("review")
         self.assertEqual(code, 2)
         self.assertIn("30", output)

@@ -7,6 +7,7 @@ through an optional `vcs_workplace.py` beside this file (see VcsRegistry).
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import json
 import os
@@ -1720,6 +1721,7 @@ class CodexReviewer:
 
     def __init__(self, workdir: Path, prompt: ReviewPrompt | None = None, model: str | None = None):
         self.workdir = workdir
+        self.temp: Path | None = None  # see own_temp
         self.prompt = prompt or ReviewPrompt.inline()
         configured = self.configured_models()
         self.model = model or configured.get("review_model")
@@ -1891,20 +1893,37 @@ class CodexReviewer:
         places = git_places(cwd) if sandbox == "workspace-write" else None
         return ["--add-dir", str(places[0])] if places else []
 
+    def own_temp(self, cwd: Path, sandbox: str) -> tuple[list[str], dict[str, str]]:
+        """Codex may write to the whole temp folder, and a repository can lie there: a proof would reach its git directory
+        past the copy, and git run there later obeys what it finds. (options, environment) of a run that has a folder of
+        its own for temporary files instead, the same for the review and the rerun of its proofs; nothing where the
+        repository is elsewhere."""
+        places = git_places(cwd) if sandbox == "workspace-write" else None
+        shared = {Path(name).resolve() for name in (tempfile.gettempdir(), "/tmp", os.environ.get("TMPDIR")) if name}
+        if not places or not any(places[2].resolve().is_relative_to(temp) for temp in shared):
+            return [], {}
+        if self.temp is None:
+            self.temp = Path(tempfile.mkdtemp(prefix="review-temp-")).resolve()
+            atexit.register(shutil.rmtree, self.temp, ignore_errors=True)
+        return (["-c", "sandbox_workspace_write.exclude_slash_tmp=true", "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+                 "--add-dir", str(self.temp)], {name: str(self.temp) for name in ("TMPDIR", "TEMP", "TMP")})
+
     def _exec(self, prompt: str, schema: Path, sandbox: str, cwd: Path, timeout: float | None = None,
               effort: str | None = None, records_reads: bool = True) -> dict:
         with tempfile.TemporaryDirectory() as temp:
             answer = Path(temp) / "answer.json"
+            temp_options, temp_environment = self.own_temp(cwd, sandbox)
             command = [
                 # The full path: on Windows an npm install leaves codex.cmd, which CreateProcess does not find as "codex".
                 shutil.which("codex") or "codex", "exec", *(["-m", self.model] if self.model else []),
                 "-c", f'model_reasoning_effort="{effort or self.EFFORT}"',
                 "-s", sandbox, "--skip-git-repo-check", "--ephemeral", "--color", "never",
                 *self.sandbox_options(), *self.distrust(cwd),
-                "-C", str(cwd), *self.top_of(cwd, sandbox), *(["--add-dir", str(self.writable)] if getattr(self, "writable", None) else []),
+                "-C", str(cwd), *self.top_of(cwd, sandbox), *temp_options, *(["--add-dir", str(self.writable)] if getattr(self, "writable", None) else []),
                 "--output-schema", str(schema), "-o", str(answer), "--json", "-",
             ]
-            environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+            environment = {**os.environ, **HookConfig().review_child_env(), "REVIEW_CHILD": "1", "PYTHONDONTWRITEBYTECODE": "1",
+                           **temp_environment}
             result = run_tree(command, prompt, timeout or self.TIMEOUT, environment)
             # The proof rerun is another Codex: what it opens is not what the reviewer followed.
             for read in SkillReads.parse(result.stdout if isinstance(result.stdout, str) and records_reads else ""):
