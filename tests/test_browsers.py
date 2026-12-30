@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -52,6 +53,13 @@ class BrowserArgumentsTest(HermeticTest):
         self.assertIsNone(self.arguments("linux"))
 
 
+    def test_the_browser_of_an_earlier_run_is_told_from_the_persons_arguments(self):
+        for named in ((), browsers.EDGE, browsers.OWN, ("--executable-path", "/usr/bin/chromium")):
+            self.assertEqual(browsers.without_browser((*browsers.PACKAGE, *named)), browsers.PACKAGE)
+        for own in (("--browser", "firefox"), ("--isolated",), ("--config", "/x.json")):
+            self.assertEqual(browsers.without_browser((*browsers.PACKAGE, *own)), (*browsers.PACKAGE, *own))
+
+
 @unittest.skipIf(os.name == "nt", "a simulated Linux machine")
 class PlaywrightInstallTest(InstallerBase):
     def setUp(self):
@@ -93,7 +101,26 @@ class PlaywrightInstallTest(InstallerBase):
             self.assertEqual(self.downloads(), [list(browsers.LIBRARIES)])
             self.runner.fail_on = ("--with-deps",)
             self.assertEqual([w for w in self.install(self.profile(["codex"], False)).warnings if "playwright" in w], [])
-        self.assertEqual(self.downloads()[-1], list(browsers.DOWNLOAD))
+            self.assertEqual(self.downloads()[-1], list(browsers.DOWNLOAD))
+            # The browser is there, its libraries are not: the administrator is asked again until they are.
+            program = self.cache / "chromium-1" / "chrome-linux" / "chrome"
+            program.parent.mkdir(parents=True)
+            program.touch()
+            (self.cache / "chromium-1" / "INSTALLATION_COMPLETE").touch()
+            probe = self.runner.probe
+            for told, wanted in (("libnss3.so => not found", browsers.LIBRARIES), ("libnss3.so => /lib/libnss3.so", browsers.DOWNLOAD)):
+                with mock.patch.object(self.runner, "probe", lambda argv, *rest, told=told, **options: subprocess.CompletedProcess(argv, 0, told, "")
+                                       if argv == ["ldd", str(program)] else probe(argv, *rest, **options)):
+                    self.install(self.profile(["codex"], False))
+                self.assertEqual(self.downloads()[-1], list(wanted), told)
+
+    def test_npx_is_started_by_its_path(self):
+        """Windows finds no npx.cmd by the bare name."""
+        environment = self.environment()
+        environment.tools["npx"] = "C:/node/npx.cmd"
+        with mock.patch.object(self, "environment", return_value=environment):
+            self.install(self.profile(["codex"], False))
+        self.assertEqual(self.downloads(), [["C:/node/npx.cmd", *browsers.DOWNLOAD[1:]]])
 
     def test_a_browser_of_the_machine_is_taken_and_a_later_chrome_replaces_it(self):
         with mock.patch.object(browsers, "browser_arguments", return_value=("--browser", "msedge")), \

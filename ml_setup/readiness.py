@@ -11,10 +11,11 @@ import re
 import shutil
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, wait
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from http.client import HTTPException
 from pathlib import Path
 
+from .browsers import without_browser
 from .i18n import tr
 from .installer import AGENT_TITLES, LOGIN_HINTS, LOGIN_TITLES, Installer, package_digest
 from .layers import LayerStack
@@ -312,8 +313,11 @@ class ReadinessCheck:
         if server.env or server.name in self.ledger.mcp_adopted.get(agent, []):
             return False
         binary = Path(server.command[-1]) if server.command else None  # of the GitHub server: the install chose it
-        return any(server.name == own.name and server.signature() == own.signature() for own in McpCatalog().desired(
-            self.environment, True, self.installer.hook_python, binary, self.layout.data_dir / "mcp"))
+        if any(entry.get("browser") and entry["name"] == server.name for entry in McpCatalog().entries):
+            server = replace(server, command=without_browser(server.command))
+        installed = McpCatalog().desired(self.environment, True, self.installer.hook_python, binary, self.layout.data_dir / "mcp")
+        return any(server.name == own.name and server.signature() == replace(own, command=without_browser(own.command)).signature()
+                   for own in installed)
 
     def _greet(self, server: McpServer, quote: bool) -> str:
         """Why the server does not answer the protocol's first message, or playwright as the setup registers it opens no
@@ -343,7 +347,10 @@ class ReadinessCheck:
             return tr("ответ не по протоколу MCP") if status < 300 else f"HTTP {status}"
 
         try:
-            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:  # Playwright writes what it saw there
+            # Playwright writes what it saw into its folder. Under the home folder: of a package.json in /tmp, where anybody can
+            # put one, npx would take the registry.
+            with tempfile.TemporaryDirectory(dir=next(filter(Path.is_dir, (self.layout.data_dir, self.layout.home))), prefix="check.",
+                                             ignore_cleanup_errors=True) as folder:
                 trial = self.runner.trial([*server.command, *(["--headless", "--isolated"] if browser else [])], message + "\n",
                                           timeout=FIRST_START, env={**os.environ, **server.env},
                                           cwd=Path(folder) if browser else self.layout.home, until=answered)

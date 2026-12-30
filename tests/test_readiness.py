@@ -22,6 +22,7 @@ from ml_setup import cli, readiness  # noqa: E402
 from ml_setup.detect import AgentLogin  # noqa: E402
 from ml_setup.installer import Installer, package_digest  # noqa: E402
 from ml_setup.layers import Layer, LayerStack  # noqa: E402
+from ml_setup.mcp import McpServer  # noqa: E402
 from ml_setup.readiness import Area, Problem, Readiness, ReadinessCheck  # noqa: E402
 from ml_setup.report import EXIT_DONE  # noqa: E402
 from ml_setup.runner import CommandError, CommandRunner, Trial  # noqa: E402
@@ -34,7 +35,7 @@ for line in sys.stdin:
     asked = json.loads(line)
     if asked.get("method") == "tools/call":
         assert asked["params"] == {"name": "browser_navigate", "arguments": {"url": "about:blank"}} and "--headless" in sys.argv
-        assert not os.listdir()
+        assert not os.listdir() and os.getcwd().startswith(os.path.dirname(os.path.realpath(sys.argv[0])))  # under the home folder
         failed = sys.argv[1] != "works"
         text = "### Error\\nError: no browser\\nhere" if failed else "### Page"
         print(json.dumps({"jsonrpc": "2.0", "id": asked["id"], "result": {"content": [{"type": "text", "text": text}], "isError": failed}}), flush=True)
@@ -324,6 +325,14 @@ class ReadinessTest(InstallerBase):
                 self.assertIn("поставь Chrome или Chromium и запусти setup", hint)
             self.playwright(sys.executable, "-I", str(path), "works")
             self.assertEqual(self.left(), [])
+
+    def test_a_browser_that_is_gone_since_the_install_leaves_the_server_the_setups(self):
+        self.ready()
+        check = ReadinessCheck(self.installer, self.chosen, self.stack)
+        package = ("npx", "-y", "@playwright/mcp@latest")
+        for arguments, own in (((), True), (("--browser", "msedge"), True), (("--executable-path", "/opt/gone"), True), (("--browser", "firefox"), False)):
+            with mock.patch("ml_setup.mcp.browser_arguments", return_value=None):
+                self.assertEqual(check._as_installed(McpServer("playwright", command=(*package, *arguments)), "claude"), own, arguments)
 
     def test_what_a_server_of_the_person_prints_is_not_shown(self):
         """Changed by hand under the setup's name: with a key among its arguments, its variables or in its address."""

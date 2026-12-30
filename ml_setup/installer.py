@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .agent_folders import holds
 from .browsers import DOWNLOAD as BROWSER_DOWNLOAD
-from .browsers import LIBRARIES, browser_arguments, downloaded
+from .browsers import LIBRARIES, browser_arguments, downloaded, lacks_libraries
 from .i18n import tr
 from .detect import Environment
 from .files import Backups, FileWriter, ManagedBlock, ReplaceQuestion
@@ -420,13 +420,14 @@ class Installer:
         self.prompter.show(tr("Браузера на основе Chromium нет, скачиваю его для playwright…"))
         before, packages = downloaded(self.layout), self.toolchain.packages
         ways = [(BROWSER_DOWNLOAD, False)]
-        if not before and self.layout.is_linux and packages.manager == "apt-get" and packages.allowed:
+        if (self.layout.is_linux and packages.manager == "apt-get" and packages.allowed
+                and (not before or lacks_libraries(self.layout, self.runner))):
             # Playwright knows the libraries of Debian and Ubuntu only, puts them in before the browser and asks for the
             # administrator itself: a run cut short there leaves no browser, so the next one does it all again.
             ways.insert(0, (LIBRARIES, True))
         for command, interactive in ways:  # without the administrator the browser comes alone: the libraries may be there
             try:
-                self.runner.run(list(command), interactive=interactive)
+                self.runner.run([self.environment.tools.get("npx") or "npx", *command[1:]], interactive=interactive)
                 break
             except (CommandError, OSError) as error:
                 failed = error

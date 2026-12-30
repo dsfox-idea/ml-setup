@@ -8,9 +8,11 @@ import shutil
 from pathlib import Path
 
 from .oslayout import OsLayout
+from .runner import CommandRunner
 
 PACKAGE = ("npx", "-y", "@playwright/mcp@latest")
 DOWNLOAD = (*PACKAGE, "install-browser", "chrome-for-testing")
+EDGE = ("--browser", "msedge")
 OWN = ("--browser", "chromium")  # what DOWNLOAD brings
 LIBRARIES = (*PACKAGE, "install-browser", "--with-deps", "chrome-for-testing")
 # Browsers built on Chromium, in the order they are taken: (macOS application, Windows folder and program, Linux programs).
@@ -52,17 +54,33 @@ def browser_arguments(layout: OsLayout) -> tuple[str, ...] | None:
     if any(map(present, chrome)):
         return ()
     if any(map(present, edge)):
-        return ("--browser", "msedge")
+        return EDGE
     other = next(filter(present, others), None)
     return ("--executable-path", str(other)) if other else None
 
 
-def downloaded(layout: OsLayout) -> set[str]:
-    """The builds of Chromium Playwright has downloaded."""
+def without_browser(command: tuple[str, ...]) -> tuple[str, ...]:
+    """The server's command without the browser a run of the setup named: the machine may have another one since."""
+    named = command[-2:] in (EDGE, OWN) or command[-2:-1] == ("--executable-path",)
+    return command[:-2] if named else command
+
+
+def _downloads(layout: OsLayout) -> Path:
     folder = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
     if not folder:
         cache = (layout.home / "Library" / "Caches" if layout.is_macos
                  else Path(os.environ.get("LOCALAPPDATA") or layout.home / "AppData" / "Local") if layout.is_windows
                  else Path(os.environ.get("XDG_CACHE_HOME") or layout.home / ".cache"))
         folder = cache / "ms-playwright"
-    return {path.parent.name for path in Path(folder).glob("chromium-*/INSTALLATION_COMPLETE")}
+    return Path(folder)
+
+
+def downloaded(layout: OsLayout) -> set[str]:
+    """The builds of Chromium Playwright has downloaded."""
+    return {path.parent.name for path in _downloads(layout).glob("chromium-*/INSTALLATION_COMPLETE")}
+
+
+def lacks_libraries(layout: OsLayout, runner: CommandRunner) -> bool:
+    """Whether a downloaded Chromium misses a library of the system: an earlier run may have had no administrator."""
+    told = (runner.probe(["ldd", str(program)]) for program in _downloads(layout).glob("chromium-*/chrome-linux*/chrome"))
+    return any("not found" in result.stdout for result in told if result)
