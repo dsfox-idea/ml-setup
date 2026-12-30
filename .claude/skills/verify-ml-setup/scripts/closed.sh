@@ -62,6 +62,7 @@ MIRRORS = {
     "assets.mirror.example": ("release-assets.githubusercontent.com", ""),
     "git.mirror.example": ("github.com", ""),
     "browsers.mirror.example": ("cdn.playwright.dev", ""),
+    "storage.mirror.example": ("storage.googleapis.com", ""),
 }
 OPEN = re.compile(r"(?:.*\.)?debian\.org")
 
@@ -85,7 +86,8 @@ def response(flow: http.HTTPFlow) -> None:
     # A mirror names itself: what it hands on must not lead to a closed address.
     if "location" in flow.response.headers:
         flow.response.headers["location"] = flow.response.headers["location"].replace(
-            "https://release-assets.githubusercontent.com/", "https://assets.mirror.example/")
+            "https://release-assets.githubusercontent.com/", "https://assets.mirror.example/").replace(
+            "https://storage.googleapis.com/", "https://storage.mirror.example/")
     if flow.metadata.get("mirror") == "pypi.mirror.example":
         flow.response.text = flow.response.text.replace("https://files.pythonhosted.org/", "https://files.mirror.example/")
 GATE

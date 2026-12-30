@@ -139,6 +139,31 @@ class PlaywrightInstallTest(InstallerBase):
         self.assertIn("playwright", self.runner.codex_servers)
         self.assertTrue(any("Браузер для playwright не готов" in warning and "simulated failure" in warning for warning in installer.warnings), installer.warnings)
 
+    def test_a_failure_is_told_once_and_taken_back_by_a_retry(self):
+        installer = self.install(self.profile(["codex"], False))
+        for failures, told in ((1, 1), (1, 1), (0, 0)):
+            self.runner.fail_on = ("install-browser",) if failures else None
+            installer._step_mcp(self.profile(["codex"], False))
+            self.assertEqual(len([warning for warning in installer.warnings if "Браузер для playwright" in warning]), told)
+
+    def test_the_download_reads_no_settings_of_the_folder_the_setup_was_started_from(self):
+        folders, real = [], self.runner.run
+
+        def run(argv, **options):
+            if "install-browser" in argv:
+                folders.append(options.get("cwd"))
+            return real(argv, **options)
+        with mock.patch.object(self.runner, "run", run):
+            self.install(self.profile(["codex"], False))
+        self.assertEqual(folders, [self.layout.data_dir])
+        self.assertTrue(self.layout.data_dir.is_dir())
+
+    def test_a_playwright_of_the_person_needs_no_browser_of_ours(self):
+        self.runner.codex_commands["playwright"] = "npx @playwright/mcp@latest --browser firefox"
+        self.install(self.profile(["codex"], False), {})
+        self.assertIn("firefox", self.registered())
+        self.assertEqual(self.downloads(), [])
+
     def test_an_unticked_server_downloads_nothing(self):
         profile = self.profile(["codex"], False)
         profile.skipped_mcp = ["playwright"]

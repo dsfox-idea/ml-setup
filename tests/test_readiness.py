@@ -334,6 +334,14 @@ class ReadinessTest(InstallerBase):
             with mock.patch("ml_setup.mcp.browser_arguments", return_value=None):
                 self.assertEqual(check._as_installed(McpServer("playwright", command=(*package, *arguments)), "claude"), own, arguments)
 
+    def test_a_server_with_time_to_end_clears_away_what_it_made(self):
+        script, left = self.home / "server.py", self.home / "profile"
+        script.write_text("import pathlib, sys\nleft = pathlib.Path(sys.argv[1])\nleft.touch()\nprint('ready', flush=True)\n"
+                          "sys.stdin.read()\nleft.unlink()\n", encoding="utf-8")
+        for grace, stays in ((0, True), (30, False)):
+            trial = CommandRunner().trial([sys.executable, "-I", str(script), str(left)], "\n", timeout=30, until="ready\n".__eq__, grace=grace)
+            self.assertEqual((trial.answered, left.exists()), (True, stays))
+
     def test_what_a_server_of_the_person_prints_is_not_shown(self):
         """Changed by hand under the setup's name: with a key among its arguments, its variables or in its address."""
         self.ready()

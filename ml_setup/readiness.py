@@ -36,6 +36,7 @@ CHECK_TITLE = "Проверка готовности"
 SETUP = "запусти setup"
 FIRST_START = 120  # the first `npx` of a server downloads it
 ANSWER = 20
+BROWSER_END = 10  # then the browser is closed and its temporary profile removed; past it both are left to the system
 # What an agent sends its hooks, in its most harmless form; hooks decide about real commands, so this one is `true`.
 EVENTS = {
     "UserPromptSubmit": {"prompt": "hello"}, "SessionStart": {"source": "startup"}, "Stop": {"stop_hook_active": False},
@@ -353,7 +354,8 @@ class ReadinessCheck:
                                              ignore_cleanup_errors=True) as folder:
                 trial = self.runner.trial([*server.command, *(["--headless", "--isolated"] if browser else [])], message + "\n",
                                           timeout=FIRST_START, env={**os.environ, **server.env},
-                                          cwd=Path(folder) if browser else self.layout.home, until=answered)
+                                          cwd=Path(folder) if browser else self.layout.home, until=answered,
+                                          grace=BROWSER_END if browser else 0)
         except CommandError as error:
             return describe(error)
         except Exception as error:  # noqa: BLE001 - its text may hold the command; the other servers are still told about

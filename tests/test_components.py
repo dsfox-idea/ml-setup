@@ -48,6 +48,12 @@ class CommandRunnerTest(HermeticTest):
     def python(self, code: str) -> list[str]:
         return [sys.executable, "-I", "-c", code]
 
+    def test_the_reason_of_a_node_program_is_not_hidden_behind_its_stack(self):
+        script = "print('Error: Failed to download Chrome, caused by\\nError: code=1\\n' + '    at Object.f (/x/y.js:1:2)\\n' * 50); raise SystemExit(1)"
+        with self.assertRaises(CommandError) as failed:
+            CommandRunner().run([sys.executable, "-c", script])
+        self.assertTrue(str(failed.exception).endswith(": Error: Failed to download Chrome, caused by\nError: code=1"), failed.exception)
+
     def test_a_command_waiting_for_input_gets_end_of_input_at_once(self):
         output = CommandRunner().run(self.python("import sys; print(repr(sys.stdin.read()))"), timeout=20)
         self.assertEqual(output.strip(), "''")
