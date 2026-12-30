@@ -847,9 +847,10 @@ class ReadOnlyTest(InstallerBase):
         pack.parent.chmod(0o500)
         above = self.layout.statem_source.parent
         above.chmod(0o755)
+        rights = above.stat().st_mode
         Journal(self.ledger, self.home, False).remove(self.layout.statem_source)
         self.assertFalse(self.layout.statem_source.exists())
-        self.assertEqual(above.stat().st_mode & 0o077, 0 if os.name == "nt" else 0o055, "the folder above keeps its rights")
+        self.assertEqual(above.stat().st_mode, rights, "the folder above keeps its rights")
         self.assertFalse(outside.stat().st_mode & 0o200, "a file behind a link is not touched")
 
     def test_what_an_uninstall_left_of_the_clone_stops_no_install(self):
