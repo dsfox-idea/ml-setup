@@ -74,6 +74,12 @@ def runnable(text: str) -> str:
     return CLAUDE_PATH.sub(lambda match: shlex.quote(folder.as_posix() + match.group(1)), text)
 
 
+def quoted(path: str) -> str:
+    """The path as one word of a PowerShell line: `$` and a backtick act inside double quotes.
+    ml_setup.oslayout.quoted is its twin."""
+    return "'" + path.replace("'", "''") + "'" if re.search("[$`]", path) else f'"{path}"'
+
+
 def _started(text: str) -> str:
     if not HOOK_COMMAND.search(text):
         return text
@@ -87,7 +93,7 @@ def _started(text: str) -> str:
         python, script = Path(sys.executable).as_posix(), (claude_dir() / "hooks" / match.group(1)).as_posix()
         if BARE_PATH.fullmatch(python + script):
             return f"{python} {script}"
-        return f'uv run --no-project --python "{python}" python "{script}"'  # PowerShell runs no quoted first word
+        return f"uv run --no-project --python {quoted(python)} python {quoted(script)}"  # PowerShell runs no quoted first word
 
     return HOOK_COMMAND.sub(spelled, text)
 

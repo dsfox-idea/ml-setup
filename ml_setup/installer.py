@@ -19,12 +19,12 @@ from .layers import LayerError, LayerStack, Renderer
 from .ledger import Journal, Ledger, digest
 from .mcp import REPOSITORY as MCP_REPOSITORY
 from .mcp import McpCatalog, McpInstaller
-from .oslayout import OsLayout
+from .oslayout import OsLayout, quoted
 from .plugins import MARKETPLACE, NATIVE_PLUGINS, PLAN_PANE, PluginInstaller
 from .profile import MODES, Profile
 from .prompter import Prompter
 from .runner import DOWNLOAD, CommandError, CommandRunner
-from .settings import HookEntry, HookTable, JsonDocument, SettingKeys, runs_script
+from .settings import HookEntry, HookTable, JsonDocument, SettingKeys, runs_script, script_of
 from .shell_path import ShellPath
 from .skill_listing import SkillListing
 from .skills import ExternalSkills
@@ -704,15 +704,20 @@ class Installer:
         # native and fast: the agent's own plan mode, task list and permissions replace the core hooks, except those
         # that name the mode; a layer's hooks (a search guard, a publish gate) have nothing in their place and stay.
         mode = profile.mode_of(agent)
-        python = self.layout.codex_hook_python() if agent == "codex" else f'"{self.hook_python.as_posix()}"'
-        return [HookEntry(hook.event, hook.matcher, f'{python} -X utf8 -I -S "{(directory / hook.script).as_posix()}"', hook.timeout)
+        python = self.layout.codex_hook_python() if agent == "codex" else quoted(self.hook_python.as_posix())
+        powershell = agent == "codex" and self.layout.is_windows  # Claude Code on Windows runs its hooks in Git Bash
+
+        def command(script: str) -> str:
+            return f"{python} -X utf8 -I -S {quoted((directory / script).as_posix(), powershell)}"
+
+        return [HookEntry(hook.event, hook.matcher, command(hook.script), hook.timeout)
                 for layer, hook in stack.hooks(profile.agents) if hook.agent == agent
                 and mode in (hook.modes or (("classic",) if layer.name == "core" else MODES))]
 
     @staticmethod
     def script_paths(entries: list[HookEntry]) -> list[str]:
         """The script each hook runs: a hook installed by hand with another Python runs the same script."""
-        return [entry.command.rsplit('"', 2)[-2] for entry in entries]
+        return [script_of(entry.command) for entry in entries]
 
     def _replace_hooks(self, table: HookTable, agent: str, previous: list[dict], entries: list[HookEntry],
                        superseded: list[str] = (), kept: list[str] = ()) -> None:

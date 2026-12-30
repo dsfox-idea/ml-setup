@@ -59,11 +59,23 @@ class HookEntry:
         return cls(data["event"], data.get("matcher", ""), data["command"], int(data.get("timeout", 10)))
 
 
+def plain_quotes(command: str) -> str:
+    """The command with a `'` inside single quotes as itself: PowerShell doubles it, sh spells it '"'"' (oslayout.quoted)."""
+    return command.replace("""'"'"'""", "'").replace("''", "'")
+
+
+def script_of(command: str) -> str:
+    """The script of a hook command the setup wrote: its last word, in quotes."""
+    if command.endswith('"'):
+        return command.rsplit('"', 2)[-2]
+    return plain_quotes(command).rpartition(" -S '")[2][:-1]
+
+
 def runs_script(hook: dict, scripts: list[str], home: Path) -> bool:
     """Whether the hook's command ends with one of these scripts, whatever the interpreter and however its path to
     the home folder is written. One that does more (`guard.sh && python3 <script>`) or gives the script to another
     (`guard.py --protect <script>`) is the person's own."""
-    command = str(hook.get("command", "")).replace("\\", "/").rstrip().rstrip("\"'")
+    command = plain_quotes(str(hook.get("command", ""))).replace("\\", "/").rstrip().rstrip("\"'")
     command = HOME.sub(lambda _match: home.as_posix(), command)
     script = next((script for script in scripts if command.endswith(script)), None)
     return script is not None and not OWN_PART.search(command[:-len(script)])
