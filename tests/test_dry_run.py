@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -112,3 +113,7 @@ class DryRunTest(ResilienceBase):
         code, done, text = self.run_cli("uninstall", dry_run=False)
         self.assertEqual(code, 0, text)
         self.assertEqual(planned, done)
+
+
+if __name__ == "__main__":
+    unittest.main()

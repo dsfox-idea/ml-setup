@@ -3,7 +3,8 @@
 General rules are numbered in CLAUDE.md, phase rules (PLAN-n, BUILD-n, ...) in phases/*.md; both refer to each
 other by number, so a renumbering that misses a reference silently changes its meaning. The Codex rules keep the
 same numbers with gaps and are read alone, so their references must resolve inside them.
-Checked on what the layers render for several profiles, with and without a sample workplace layer.
+The rules of a mode have numbers of their own (NAT-n, FAST-n). Checked on what the layers render for several profiles in
+every mode, with and without a sample workplace layer.
 
 Run: python3 -m unittest discover -s tests
 """
@@ -13,7 +14,7 @@ from __future__ import annotations
 import re
 import tempfile
 import unittest
-from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 
 import sys
@@ -25,7 +26,7 @@ from test_support import HermeticTest  # noqa: E402
 
 from ml_setup.layers import Layer, LayerStack  # noqa: E402
 from ml_setup.oslayout import OsLayout  # noqa: E402
-from ml_setup.profile import Profile  # noqa: E402
+from ml_setup.profile import MODES, Profile  # noqa: E402
 
 PHASE_PREFIXES = {"plan": "PLAN", "build": "BUILD", "review": "REV", "publish": "PUB", "corporate": "CORP"}
 
@@ -38,11 +39,11 @@ AND = "\u0438"
 ELLIPSIS = "\u2026"
 CYRILLIC = "[\u0400-\u04ff]"
 
-PHASE_ID = r"(?:PLAN|BUILD|REV|PUB|CORP)-\d+"
-RULE_ID = rf"(?:{PHASE_ID}|\d+)"
+NAMED_ID = r"(?:PLAN|BUILD|REV|PUB|CORP|NAT|FAST)-\d+"  # of a phase or of a mode
+RULE_ID = rf"(?:{NAMED_ID}|\d+)"
 SEPARATOR = rf"(?:\s*,\s*|\s+(?:{AND}|and)\s+|\s*(?:{ELLIPSIS}|\.\.\.)\s*)"
 NUMBERED_REFERENCE = re.compile(rf"{RULE_STEM}\s+({RULE_ID}(?:{SEPARATOR}{RULE_ID})*)\b")
-STANDALONE_PHASE_ID = re.compile(rf"\b{PHASE_ID}\b")
+STANDALONE_ID = re.compile(rf"\b{NAMED_ID}\b")
 DEFINITION = re.compile(rf"^\s*({RULE_ID})\.\s", re.M)
 
 
@@ -62,9 +63,21 @@ class RuleText:
         for number, line in enumerate(self.text.splitlines(), start=1):
             body = DEFINITION.sub("", line, count=1)
             ids = [rule_id for match in NUMBERED_REFERENCE.finditer(body) for rule_id in re.findall(RULE_ID, match.group(1))]
-            ids += STANDALONE_PHASE_ID.findall(body)
+            ids += STANDALONE_ID.findall(body)
             found += [(number, rule_id) for rule_id in dict.fromkeys(ids)]
         return found
+
+    def misnumbered(self) -> list[str]:
+        """The prefixes ("" for the general rules) whose numbers repeat or go back."""
+        numbers: dict[str, list[int]] = {}
+        for rule_id in self.definitions():
+            prefix, _, number = rule_id.rpartition("-")
+            numbers.setdefault(prefix, []).append(int(number))
+        return [prefix for prefix, found in numbers.items() if found != sorted(set(found))]
+
+    def references_by_rule(self) -> dict[str, list[str]]:
+        return {rule.group(1): sorted({rule_id for _number, rule_id in RuleText(self.path, line).references()})
+                for line in self.text.splitlines() if (rule := DEFINITION.match(line))}
 
     def dangling(self, known: set[str]) -> list[str]:
         return [f"{self.path.name}:{number}: {rule_id}" for number, rule_id in self.references() if rule_id not in known]
@@ -89,6 +102,7 @@ class ReferenceParserTest(HermeticTest):
         self.assertEqual(self.references(f"{self.rule('u')} 36, {self.rule('om')} 13"), ["36", "13"])
         self.assertEqual(self.references(f"{self.rule('a')} PUB-1, 9, PUB-3 {AND} 37."), ["PUB-1", "9", "PUB-3", "37"])
         self.assertEqual(self.references(f"(PUB-4{ELLIPSIS}PUB-12)"), ["PUB-4", "PUB-12"])
+        self.assertEqual(self.references(f"NAT-7. {self.rule('o')} NAT-4, FAST-2{ELLIPSIS}FAST-4"), ["NAT-4", "FAST-2", "FAST-4"])
 
     def test_english_forms(self):
         self.assertEqual(self.references("(rule 23)"), ["23"])
@@ -100,6 +114,11 @@ class ReferenceParserTest(HermeticTest):
         self.assertEqual(self.references(f"38. {self.rule('o')}"), [])
         self.assertEqual(self.references(f"BUILD-4. {self.rule('a')} code"), [])
         self.assertEqual(self.references(f"{self.rule('o')} system prompt"), [])
+
+    def test_a_number_that_repeats_or_goes_back_is_named(self):
+        for text, named in (("1. a\n3. b\nNAT-1. c\nNAT-2. d", []), ("NAT-1. a\nNAT-1. b", ["NAT"]),
+                            ("1. a\nPUB-2. b\nPUB-1. c", ["PUB"]), ("2. a\n2. b", [""])):
+            self.assertEqual(RuleText(Path("sample.md"), text).misnumbered(), named, text)
 
 
 SCENARIOS = {
@@ -122,15 +141,15 @@ SCENARIOS = {
 
 
 class Rendered:
-    """What the layers write for one profile: the rules of each agent and the phase files."""
+    """What the layers write for one profile in one mode: the rules of each agent and the phase files."""
 
-    def __init__(self, profile: Profile, extra: list[Path]):
+    def __init__(self, profile: Profile, extra: list[Path], mode: str = "classic"):
         stack = LayerStack([Layer.load(REPOSITORY / "layers" / "core"), *[Layer.load(path) for path in extra]],
                            profile.language)
         renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
         layout = OsLayout(Path(tempfile.gettempdir()).resolve() / "rule-references-home", "linux")
-        self.claude = RuleText(Path("CLAUDE.md"), stack.rules_text(renderer, "claude"))
-        self.codex = RuleText(Path("AGENTS.md"), stack.rules_text(renderer, "codex"))
+        self.claude = RuleText(Path(f"CLAUDE.md ({mode}, {profile.language})"), stack.rules_text(renderer, "claude", mode))
+        self.codex = RuleText(Path(f"AGENTS.md ({mode}, {profile.language})"), stack.rules_text(renderer, "codex", mode))
         files = stack.files(layout, renderer)
         phase_dir = layout.resolve("claude:phases/x").parent
         self.phases = {path.stem: RuleText(path, data.decode("utf-8")) for path, data in files.items() if path.parent == phase_dir}
@@ -140,7 +159,8 @@ class Rendered:
 class RuleReferencesTest(HermeticTest):
     @staticmethod
     def scenarios() -> list[Rendered]:
-        return [Rendered(profile, extra) for profile, extra in SCENARIOS.values()]
+        return [Rendered(replace(profile, other_vendor_review=vendor), extra, mode)
+                for profile, extra in SCENARIOS.values() for mode in MODES for vendor in (True, False)]
 
     @staticmethod
     def known(rendered: Rendered) -> set[str]:
@@ -151,11 +171,11 @@ class RuleReferencesTest(HermeticTest):
             self.assertNotIn("{{", rendered.all_text)
 
     # A removed rule leaves its number unused, so references to the rules that stay keep their meaning.
-    def test_general_rules_are_numbered_in_order(self):
+    def test_the_rules_of_an_agent_are_numbered_in_order(self):
         for rendered in self.scenarios():
-            numbers = [int(number) for number in rendered.claude.definitions()]
-            self.assertTrue(numbers)
-            self.assertEqual(numbers, sorted(set(numbers)))
+            for text in (rendered.claude, rendered.codex):
+                self.assertTrue(text.definitions(), text.path.name)
+                self.assertEqual(text.misnumbered(), [], text.path.name)
 
     def test_each_phase_file_numbers_its_own_prefix_in_order(self):
         for rendered in self.scenarios():
@@ -164,8 +184,7 @@ class RuleReferencesTest(HermeticTest):
                 ids = text.definitions()
                 self.assertTrue(ids, name)
                 self.assertTrue(all(rule_id.startswith(f"{prefix}-") for rule_id in ids), name)
-                numbers = [int(rule_id.split("-")[1]) for rule_id in ids]
-                self.assertEqual(numbers, sorted(set(numbers)), name)
+                self.assertEqual(text.misnumbered(), [], name)
 
     def test_references_in_claude_rules_and_phase_files_resolve(self):
         for rendered in self.scenarios():
@@ -176,9 +195,8 @@ class RuleReferencesTest(HermeticTest):
     def test_codex_rules_resolve_inside_themselves_and_keep_the_numbers(self):
         for rendered in self.scenarios():
             mirrored = rendered.codex.definitions()
-            self.assertEqual([rule_id for rule_id, count in Counter(mirrored).items() if count > 1], [])
             self.assertEqual(rendered.codex.dangling(set(mirrored)), [])
-            self.assertEqual(sorted(set(mirrored) - self.known(rendered)), [])
+            self.assertEqual(sorted(set(mirrored) - self.known(rendered)), [], rendered.codex.path.name)
 
     # Rules whose Codex text once drifted from Claude's into the opposite behaviour: they must stay word for word.
     SAME_TEXT = ("13", "23", "29", "PUB-2", "PUB-3")
@@ -215,25 +233,14 @@ class RuleReferencesTest(HermeticTest):
 
     def test_english_rules_say_what_the_russian_ones_say(self):
         """The same rules, numbers and references in both languages: a rule added to one must reach the other."""
-        russian, english = Rendered(*SCENARIOS["core, male"]), Rendered(*SCENARIOS["core, English, male"])
-        self.assertEqual([rule for rule in russian.claude.definitions() if rule != "42"], english.claude.definitions())
-        self.assertEqual([rule for rule in russian.codex.definitions() if rule != "42"], english.codex.definitions())
-        self.assertEqual(russian.phases.keys(), english.phases.keys())
-        for name in russian.phases:
-            self.assertEqual(russian.phases[name].definitions(), english.phases[name].definitions(), name)
-        for ru_text, en_text in [(russian.claude, english.claude), (russian.codex, english.codex),
-                                 *[(russian.phases[name], english.phases[name]) for name in russian.phases]]:
-            references = {}
-            for text in (ru_text, en_text):
-                found = {}
-                for line in text.text.splitlines():
-                    rule = re.match(rf"^\s*({RULE_ID})\.\s", line)
-                    if rule:
-                        holder = RuleText(text.path, line)
-                        found[rule.group(1)] = sorted({rule_id for _number, rule_id in holder.references()})
-                references[text is en_text] = {rule: ids for rule, ids in found.items() if rule != "42"}
-            self.assertEqual(references[False], references[True], ru_text.path.name)
-
+        for mode in MODES:
+            russian, english = (Rendered(*SCENARIOS[name], mode) for name in ("core, male", "core, English, male"))
+            self.assertEqual(russian.phases.keys(), english.phases.keys())
+            for ru_text, en_text in [(russian.claude, english.claude), (russian.codex, english.codex),
+                                     *[(russian.phases[name], english.phases[name]) for name in russian.phases]]:
+                self.assertEqual([rule for rule in ru_text.definitions() if rule != "42"], en_text.definitions(), ru_text.path.name)
+                references = {rule: ids for rule, ids in ru_text.references_by_rule().items() if rule != "42"}
+                self.assertEqual(references, en_text.references_by_rule(), ru_text.path.name)
 
 
 class OutdatedPromptingTest(HermeticTest):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 
 from test_support import HermeticTest
@@ -92,3 +93,7 @@ class EnvKeysTest(HermeticTest):
         result = self.run_on(None)
         self.assertEqual(result.returncode, 1)
         self.assertIn(".env", result.stdout + result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

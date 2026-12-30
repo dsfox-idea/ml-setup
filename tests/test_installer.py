@@ -1364,6 +1364,7 @@ class PartialRunTest(InstallerBase):
         self.install(profile)
         self.assertNotIn("task-pane@ml-setup", self.updates())
         self.assertNotIn("task-pane@elsewhere", self.updates())
+        self.assertFalse(self.runner.ran("plugin", "install", "task-pane@ml-setup"), "a second plugin of the same name")
 
     def test_statem_that_does_not_import_is_installed_again(self):
         from ml_setup.statem import PINNED_COMMIT

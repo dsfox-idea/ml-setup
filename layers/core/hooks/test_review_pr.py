@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -543,3 +544,7 @@ class InPlaceTest(OnRequestTest):
         self.assertEqual(code, 1)
         self.assertIn("moved to another commit", err)
         self.assertEqual(self.adapter.calls[-1], ("restore", "saved-branch"))
+
+
+if __name__ == "__main__":
+    unittest.main()
