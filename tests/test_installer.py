@@ -53,7 +53,7 @@ class FakeRunner(CommandRunner):
         self.home = home
         self.commands: list[list[str]] = []
         self.codex_commands: dict[str, str] = {}
-        self.marketplaces: set[str] = set()
+        self.marketplaces: dict[str, str] = {}  # name -> its folder
         self.fail_on: tuple[str, ...] | None = None
 
     @staticmethod
@@ -95,7 +95,8 @@ class FakeRunner(CommandRunner):
             enabled = json.loads(path.read_text(encoding="utf-8")).get("enabledPlugins", {}) if path.is_file() else {}
             return mock.Mock(returncode=0, stdout=json.dumps([{"id": name, "enabled": on} for name, on in enabled.items()]), stderr="")
         if argv[1:4] == ["plugin", "marketplace", "list"]:
-            return mock.Mock(returncode=0, stdout="\n".join(self.marketplaces), stderr="")
+            listed = [{"name": name, "source": "directory", "path": folder} for name, folder in self.marketplaces.items()]
+            return mock.Mock(returncode=0, stdout=json.dumps(listed), stderr="")
         if argv[1:4] == ["mcp", "list", "--json"]:
             text = self.codex_config.read_text(encoding="utf-8") if self.codex_config.is_file() else ""
             tokens = {name: table.get("bearer_token_env_var") for name, table in tomllib.loads(text).get("mcp_servers", {}).items()}
@@ -118,9 +119,9 @@ class FakeRunner(CommandRunner):
             raise CommandError(f"{' '.join(argv)} exited with 1: simulated failure")
         agent = Path(argv[0]).name
         if argv[1:4] == ["plugin", "marketplace", "add"]:
-            self.marketplaces.add("ml-setup")
+            self.marketplaces["ml-setup"] = argv[4]
         elif argv[1:4] == ["plugin", "marketplace", "remove"]:
-            self.marketplaces.discard(argv[-1])
+            self.marketplaces.pop(argv[-1], None)
         elif argv[1:3] == ["plugin", "install"]:
             self._plugin(argv[3], True)
             self._installed_version(argv[3])
@@ -1262,7 +1263,7 @@ class RestoreTest(InstallerBase):
         (self.home / ".claude.json").write_text(json.dumps({"mcpServers": {"context7": {"type": "http", "url": "https://mcp.context7.com/mcp"}}}))
         settings = {"enabledPlugins": {"bg-watch@ml-setup": True}}
         (self.home / ".claude/settings.json").write_text(json.dumps(settings), encoding="utf-8")
-        self.runner.marketplaces.add("ml-setup")
+        self.runner.marketplaces["ml-setup"] = str(REPOSITORY / "plugins")
         self.install(self.profile(["claude"], workplace=False))
         self.uninstall()
         self.assertIn("context7", json.loads(self.read(".claude.json"))["mcpServers"])
@@ -1523,6 +1524,129 @@ class PartialRunTest(InstallerBase):
         self.runner.probe = probe
         self.install(self.profile(["claude"], workplace=False))
         self.assertTrue(self.runner.ran("pip", "install"))
+
+
+class MovedMarketplaceTest(InstallerBase):
+    """Claude Code keeps the marketplace by the folder the setup ran from; that folder may move or go."""
+
+    HERE = str(REPOSITORY / "plugins")
+    RECONNECTED = "маркетплейс плагинов ml-setup подключен из новой папки: прежней больше нет"
+
+    def setUp(self):
+        super().setUp()
+        self.claude = self.profile(["claude"], workplace=False)
+        self.install(self.claude)
+        self.runner.commands.clear()
+
+    def copy_of_the_setup(self) -> Path:
+        folder = self.home / "copy" / "plugins"
+        (folder / ".claude-plugin").mkdir(parents=True)
+        shutil.copy(REPOSITORY / "plugins/.claude-plugin/marketplace.json", folder / ".claude-plugin")
+        return folder
+
+    def test_the_same_folder_is_not_connected_again(self):
+        result = self.install(self.claude)
+        self.assertFalse(self.runner.ran("marketplace", "add"))
+        self.assertNotIn(self.RECONNECTED, result.changes)
+
+    def test_a_folder_that_is_gone_gives_way_to_the_one_the_setup_runs_from(self):
+        native = dataclasses.replace(self.claude, mode="native")  # turns bg-watch off, and it stays installed
+        self.install(native)
+        plugins = self.settings()["enabledPlugins"]
+        self.assertIs(plugins["bg-watch@ml-setup"], False)
+        self.runner.marketplaces["ml-setup"] = str(self.home / "gone" / "plugins")
+        self.assertIn(self.RECONNECTED, self.install(native).changes)
+        self.assertEqual(self.runner.marketplaces, {"ml-setup": self.HERE})
+        self.assertFalse(self.runner.ran("marketplace", "remove"), "it would take the plugins and their settings")
+        self.assertFalse(self.runner.ran("plugin", "install"))
+        self.assertEqual(self.settings()["enabledPlugins"], plugins)
+        self.assertNotIn(self.RECONNECTED, self.install(native).changes)
+        self.uninstall()
+        self.assertEqual(self.runner.marketplaces, {})
+
+    def test_a_folder_left_without_the_marketplace_counts_as_gone(self):
+        folder = self.home / "emptied" / "plugins"
+        folder.mkdir(parents=True)
+        self.runner.marketplaces["ml-setup"] = str(folder)
+        self.install(self.claude)
+        self.assertEqual(self.runner.marketplaces, {"ml-setup": self.HERE})
+
+    def test_another_copy_that_is_there_stays(self):
+        folder = str(self.copy_of_the_setup())
+        self.runner.marketplaces["ml-setup"] = folder
+        self.install(self.claude)
+        self.assertEqual(self.runner.marketplaces, {"ml-setup": folder})
+
+    def test_a_folder_that_cannot_be_read_stays(self):
+        folder = self.copy_of_the_setup()
+        self.runner.marketplaces["ml-setup"] = str(folder)
+        stat = Path.stat
+
+        def refused(path, **options):
+            if path == folder / ".claude-plugin" / "marketplace.json":
+                raise PermissionError(13, "Permission denied", str(path))
+            return stat(path, **options)
+
+        with mock.patch.object(Path, "stat", refused):
+            self.install(self.claude)
+        self.assertEqual(self.runner.marketplaces, {"ml-setup": str(folder)})
+
+    def listing(self, as_json: str, as_text: str) -> None:
+        """Claude Code answers `marketplace list` with these."""
+        probe = self.runner.probe
+
+        def answer(argv, *args, **options):
+            if argv[1:4] == ["plugin", "marketplace", "list"]:
+                return mock.Mock(returncode=0, stdout=as_json if "--json" in argv else as_text, stderr="")
+            return probe(argv, *args, **options)
+
+        self.runner.probe = answer
+
+    def test_a_marketplace_that_is_no_folder_stays(self):
+        self.listing(json.dumps([{"name": "ml-setup", "source": "github", "repo": "someone/ml-setup"}]), "")
+        self.install(self.claude)
+        self.assertFalse(self.runner.ran("marketplace", "add"))
+
+    def test_the_name_in_the_path_of_another_marketplace_is_not_the_marketplace(self):
+        self.listing(json.dumps([{"name": "mine", "source": "directory", "path": "/work/ml-setup/mine"}]), "mine /work/ml-setup/mine")
+        self.install(self.claude)
+        self.assertTrue(self.runner.ran("marketplace", "add", self.HERE))
+
+    def test_a_claude_code_without_json_is_read_by_the_name(self):
+        self.listing("error: unknown option '--json'", "ml-setup  Source: Directory")
+        self.install(self.claude)
+        self.assertFalse(self.runner.ran("marketplace", "add"))
+        self.listing("error: unknown option '--json'", "No marketplaces configured")
+        self.install(self.claude)
+        self.assertTrue(self.runner.ran("marketplace", "add", self.HERE))
+
+    def test_a_marketplace_the_person_had_stays_theirs_when_its_folder_changes(self):
+        self.uninstall()
+        self.runner.marketplaces["ml-setup"] = str(self.home / "gone" / "plugins")
+        self.install(self.claude)
+        self.assertEqual(self.runner.marketplaces, {"ml-setup": self.HERE})
+        self.uninstall()
+        self.assertEqual(self.runner.marketplaces, {"ml-setup": self.HERE})
+
+    def test_a_failed_connection_is_made_by_the_next_run(self):
+        self.runner.marketplaces["ml-setup"] = gone = str(self.home / "gone" / "plugins")
+        self.runner.fail_on = ("plugin", "marketplace", "add")
+        try:
+            self.install(self.claude)
+        except SetupStopped:
+            pass
+        self.assertEqual(self.runner.marketplaces, {"ml-setup": gone})
+        self.install(self.claude)
+        self.assertEqual(self.runner.marketplaces, {"ml-setup": self.HERE})
+
+    def test_a_dry_run_plans_the_connection(self):
+        self.runner.marketplaces["ml-setup"] = gone = str(self.home / "gone" / "plugins")
+        runner = CommandRunner(dry_run=True)
+        runner.probe, runner.which = self.runner.probe, self.runner.which
+        installer = Installer(self.environment(), runner, AnswersPrompter({}), self.ledger)
+        installer.install(self.claude, LayerStack([Layer.load(REPOSITORY / "layers" / "core")], self.claude.language))
+        self.assertIn(self.RECONNECTED, installer.changes)
+        self.assertEqual(self.runner.marketplaces, {"ml-setup": gone})
 
 
 class DryRunWithoutToolsTest(InstallerBase):
