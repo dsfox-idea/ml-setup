@@ -62,6 +62,9 @@ class FaultyRunner(FakeRunner):
         if self.count == self.fault_at:
             self.commands.append(list(argv))
             raise FAULTS[self.fault](argv)
+        if argv[1:2] == ["clone"]:
+            (Path(argv[-1]) / ".git").mkdir(parents=True)
+            (Path(argv[-1]) / "SKILL.md").write_text("---\nname: fake\n---\n")
         return super().run(argv, **kwargs)
 
 

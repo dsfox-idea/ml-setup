@@ -162,10 +162,6 @@ class SetupCommand:
                                         package=package)
         except SetupStopped as stop:
             stopped, results = stop, stop.results
-        finally:
-            # What was written must be on record even when a later step fails, or a rerun takes it for the person's.
-            if not self.runner.dry_run:
-                self.ledger.save(self.layout.config_dir)
         report = Report(results, self.log_path, stopped, self.runner.dry_run, self.runner.planned, installer.warnings)
         if not self.runner.dry_run:
             status = {EXIT_DONE: "done", EXIT_PARTIAL: "partial"}.get(report.exit_code, "stopped")

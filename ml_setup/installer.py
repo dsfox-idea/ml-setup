@@ -823,7 +823,6 @@ class Installer:
         self.ledger.claude_hooks, self.ledger.replaced_hooks["claude"] = after[0], after[1]
         record.clear()
         record.update(after[2])
-        self.journal.save()  # the file is written: the record says so before anything else can stop the run
 
     def _direct_push_repos(self) -> list[str]:
         """`direct_push_repos` of the person's hooks.json (the review gate reads the same list): repositories that keep

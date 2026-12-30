@@ -194,6 +194,28 @@ class KilledRunTest(ResilienceBase):
         self.assertGreater(len(files), 40)
         self.assertEqual([name for name in unrecorded if name in files], [])
 
+    def test_what_a_step_did_is_on_record_on_disk_when_the_step_is_over(self):
+        self.fresh()
+        steps = []
+
+        def on_disk() -> dict:
+            return dataclasses.asdict(Ledger.load(self.layout.config_dir))
+
+        def installer_step(installer, key, action, **options):
+            step = made(installer, key, action, **options)
+
+            def run():
+                result = step.run()
+                steps.append((key, on_disk() == dataclasses.asdict(installer.ledger)))
+                return result
+            return dataclasses.replace(step, action=run)
+
+        made = Installer._step
+        with mock.patch.object(Installer, "_step", installer_step):
+            self.run_setup(FaultyRunner(self.home))
+        self.assertGreater(len(steps), 8)
+        self.assertEqual([key for key, saved in steps if not saved], [])
+
     def test_an_install_killed_at_any_write_is_undone_by_uninstall(self):
         _, uninstalled, points, _ = self.reference()
         for at in points:
@@ -321,6 +343,16 @@ class KilledCommandTest(ResilienceBase):
                 refused += code == 1
                 self.assertTrue(code == 1 or whole, f"switched after a kill at {killed}")
         self.assertGreater(refused, 1)
+
+    def test_a_switch_killed_after_the_new_answers_is_reported_as_unfinished(self):
+        self.installed()
+        writes = self.command("mode", "native")[1].writes
+        answers = max(at for at, write in enumerate(writes, 1) if Profile.FILE in write)
+        self.installed()
+        self.command("mode", "native", at=answers + 1)
+        self.assertEqual(Profile.load(self.layout.config_dir).mode, "native")
+        self.assertEqual(self.command("status")[0], cli.EXIT_STOPPED)
+        self.assertEqual((self.command("mode", "native")[0], self.command("status")[0]), (0, 0))
 
     def files(self) -> dict[str, bytes]:
         return {str(path): path.read_bytes() for path in (self.home / ".claude").rglob("*")
