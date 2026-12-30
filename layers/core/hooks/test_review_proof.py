@@ -2342,9 +2342,9 @@ class ReviewedCodeSettingsTest(HermeticTest):
             link = folder
         said = __import__("tomllib").loads(review_common.CodexReviewer.distrust(link)[-1])["projects"]
         self.assertLessEqual({folder, folder.parent, self.repo.parent}, {Path(name) for name in said})
-        self.assertEqual(review_common.claude_sandbox(self.repo.parent), review_common.CLAUDE_SANDBOX)
+        self.assertEqual(review_common.claude_sandbox(self.repo.parent, self.repo.parent), review_common.CLAUDE_SANDBOX)
 
-    def test_the_proofs_of_claude_do_not_write_to_the_git_directory(self):
+    def test_the_proofs_of_claude_write_neither_to_the_git_directory_nor_to_the_persons_copy(self):
         calls = []
 
         def ask(self, prompt, schema):
@@ -2356,22 +2356,31 @@ class ReviewedCodeSettingsTest(HermeticTest):
         with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd, \
                 mock.patch.object(review_common.SandboxSupport, "claude", return_value=None), \
                 mock.patch.object(review_common.HeadlessClaude, "ask", ask):
-            reviewer = review_common.ClaudeReviewer(cwd)
+            reviewer = review_common.ClaudeReviewer(self.repo / "pkg")
             answer = reviewer.review_and_prove("req", "diff", cwd)
             reviewer.recheck(answer["findings"], cwd)
             top, own = (Path(self.git("rev-parse", "--path-format=absolute", option, cwd=cwd)) for option in ("--show-toplevel", "--git-dir"))
         self.assertEqual(len(calls), 3, "the review, the rerun of its proofs and the proofs of an earlier round")
         for settings in calls:
             closed = {Path(path) for path in settings["sandbox"]["filesystem"]["denyWrite"]}
-            self.assertEqual(closed, {top / ".git", own, self.repo / ".git"})
+            self.assertEqual(closed, {top / ".git", own, self.repo / ".git", self.repo})
             self.assertTrue(settings["sandbox"]["enabled"])
+
+    def test_a_copy_for_the_proofs_inside_the_persons_own_stays_writable(self):
+        """A temp folder inside the repository."""
+        inside = self.repo / "tmp"
+        inside.mkdir()
+        with mock.patch.object(tempfile, "tempdir", str(inside)), ReviewSandbox(self.repo, self.repo, GitAdapter()) as cwd:
+            closed = [Path(path) for path in review_common.claude_sandbox(cwd, self.repo)["sandbox"]["filesystem"]["denyWrite"]]
+        self.assertIn(self.repo / ".git", closed)
+        self.assertNotIn(self.repo, closed)
 
     def test_a_git_file_the_proofs_plant_does_not_open_the_git_directory(self):
         with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
-            before = review_common.claude_sandbox(cwd)
+            before = review_common.claude_sandbox(cwd, self.repo)
             for text in ("garbage", f"gitdir: {self.repo.parent / 'evil'}"):
                 (cwd / ".git").write_text(text)
-                self.assertEqual(review_common.claude_sandbox(cwd), before)
+                self.assertEqual(review_common.claude_sandbox(cwd, self.repo), before)
             (cwd / ".git").unlink()
 
     @unittest.skipIf(os.name == "nt", "a shell script as the program")
@@ -2429,7 +2438,7 @@ class ReviewedCodeSettingsTest(HermeticTest):
         with ReviewSandbox(self.repo, self.repo / "pkg", GitAdapter()) as cwd:
             for answer in (subprocess.CompletedProcess([], 128, "", "fatal: broken"), subprocess.CompletedProcess([], 0, "one line\n", "")):
                 with mock.patch.object(review_common, "run", return_value=answer), self.assertRaisesRegex(RuntimeError, "git rev-parse"):
-                    review_common.claude_sandbox(cwd)
+                    review_common.claude_sandbox(cwd, self.repo)
 
             def old(args, *rest):  # git before 2.31 gives an option it does not know back as a line
                 result = real([word for word in args if not word.startswith("--path-format")], *rest)
@@ -2437,7 +2446,7 @@ class ReviewedCodeSettingsTest(HermeticTest):
                 return result
 
             with mock.patch.object(review_common, "run", old):
-                closed = review_common.claude_sandbox(cwd)["sandbox"]["filesystem"]["denyWrite"]
+                closed = review_common.claude_sandbox(cwd, self.repo)["sandbox"]["filesystem"]["denyWrite"]
         self.assertIn(self.repo / ".git", [Path(path) for path in closed])
 
 
