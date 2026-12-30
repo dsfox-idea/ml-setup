@@ -19,7 +19,7 @@ anything. The launcher installs the newest release, tested on Windows before it 
 | Review gate (`review_gate.py`), the same in Claude Code and Codex, deciding from the command line alone: a `git push` to main, master or the remote's default branch is refused (code goes there only through a PR); `gh pr create`, `gh pr ready` and `gh pr merge` (or a merge through `gh api`) are refused with a pointer to `review_evidence.py publish` and `merge`; writing code or refs through `gh api` is refused. `publish` asks for `gh` and its sign-in before the tests and the review; when origin is on another hosting (GitLab, Bitbucket, Gitea) it sends the branch and gives you the link and the text for the merge request, and the merge is yours. A GitHub Enterprise server counts as GitHub once `gh` is signed in to it. Repositories listed as `owner/name` in `direct_push_repos` of a layer's `hook_config`, or carrying the GitHub topic `agent-direct-push` (only with your consent), keep pushing to their default branch | yes | yes |
 | Claude reviewer model: `review_model` and `review_effort` (`low`…`max`) in a layer's `hook_config`, which the setup writes to `hooks.json` in the configuration folder (default `claude-opus-5-5`, `high`); set a model other than the one that writes the code | yes | when Claude Code is installed |
 | Publication (`review_evidence.py publish --tests "<runner>"`): the suites side by side on HEAD and on the base (there, for `python -m unittest discover`, only the changed test modules), the review of the diff against the task's spec (or `--description`), and, with no open P0–P1, a push of the working branch and a ready PR (an open one is updated) whose description carries the P2/P3 follow-ups. A commit of tests alone does not spend the second round: the open P0–P1 stay until the code is fixed or they are disputed. `review_evidence.py merge N` merges only a PR whose head, as GitHub has it, has those receipts | yes | yes |
-| MCP: context7, playwright (the wizard asks about both; an unticked one is not connected); GitHub (via `gh`, without the tools that write files, delete a repository or merge PRs; in Claude Code permission rules refuse them, and ask before a merge, with a GitHub server of your own too); gopls (when Go is installed) | yes | yes |
+| MCP: context7, playwright (the wizard asks about both; an unticked one is not connected; playwright takes the [browser](#the-browser-of-playwright) the machine has); GitHub (via `gh`, without the tools that write files, delete a repository or merge PRs; in Claude Code permission rules refuse them, and ask before a merge, with a GitHub server of your own too); gopls (when Go is installed) | yes | yes |
 | The person's own browser on macOS (the `browser` skill): the agent opens a page with the person's sign-ins, reads it, runs JavaScript on it and closes its tab, through AppleScript, without an MCP server. Chromium browsers and Safari; `browser` (a bundle id) in a layer's `hook_config` picks one, otherwise it is the system's default. `open` opens only known sites: those of `browser_hosts` in a layer's `hook_config` (`.example.com` covers its subdomains) and those added with `allow`, which always asks the person in Claude Code. `js` goes through the usual permission checks, a plain read of cookies is refused, and only tabs the skill opened are closed | yes | yes |
 | Rarely used skills: a skill in `~/.claude/skills` not called for 30 days (Claude Code's own `skillUsage` counters) is listed to Claude by name only (`skillOverrides`: `name-only`), so its description stops taking room in every request; Claude still calls it by name, and the next run gives a skill called again its description back. Your own `skillOverrides` and the setup's own skills stay as they are; a wizard question turns it off | yes | — |
 | Plugins, in the setup's language (option `language`, also in `/config`): `bg-watch` (a side pane with background tasks; classic only), `task-pane` (the steps left in the current task with their status and the StateM node; Claude keeps it current through its `task_plan` tool and is reminded when the list falls behind), Go and Rust language servers when installed | yes | — |
@@ -105,6 +105,14 @@ setup asks what to do: retry, skip (optional steps only) or stop. Without a term
 optional step that fails is skipped and a required one stops the setup. What was done stays done and on record;
 the next run continues without asking the same questions again.
 
+### The browser of playwright
+
+The server drives Chrome, else Edge, else another browser built on Chromium (Chromium, Brave, Vivaldi), with a
+profile of its own: it sees none of your tabs and sign-ins. On a machine without any the setup has Playwright download Chromium;
+on Debian and Ubuntu, with administrator rights, the libraries it needs too. On another Linux where they are missing, install
+Chrome or the distribution's Chromium and run the setup again. That Chromium belongs to one version of Playwright: when `check`
+says no page opens, a run of the setup downloads the right one. An uninstall leaves it in Playwright's cache.
+
 ### Closed networks
 
 Whatever is already on the machine is not downloaded: a program you installed your own way is taken as it is. What the setup
@@ -119,6 +127,7 @@ downloads itself follows the settings its tools already have; it has no mirror s
 | github.com (StateM and the Codex skill) | `git config --global url.https://git.example.com/.insteadOf https://github.com/` |
 | claude.ai (Claude Code) | `registry=` in `~/.npmrc`: npm then downloads it |
 | chatgpt.com (Codex) | Linux: the same `~/.npmrc`; macOS: the settings of Homebrew; Windows: install Codex first |
+| Playwright's CDN (Chromium, only where no such browser is installed) | `PLAYWRIGHT_DOWNLOAD_HOST`, or install Chrome, Edge or Chromium first |
 | nodejs.org | `NVM_NODEJS_ORG_MIRROR`, with the folders of `https://nodejs.org/dist`; no name and password in the address |
 | Homebrew, winget, the packages of a Linux distribution, NodeSource, cli.github.com | the settings of the package manager, or install the program first |
 
@@ -199,7 +208,7 @@ of a working copy waits for an approved plan. Finish or close them first.
 
 `check` also runs at the end of every install. It asks a new terminal for the programs, asks each program for its version
 and each account for its sign-in, starts the setup's own hooks with a harmless event in a temporary home, sends the first
-message of the protocol to every MCP server of the setup, and looks at the Claude Code plugins and the Linux sandbox. Hooks of
+message of the protocol to every MCP server of the setup, has playwright open an empty page without a window, and looks at the Claude Code plugins and the Linux sandbox. Hooks of
 other layers are only looked for. The verdict is one line, `✔ Ready to work` or `⚠ Left: ...`, with the commands that fix it
 below. `check` exits with 0 when everything works and with 1 when something is left; an install keeps its own exit code. It
 sends no request to a model, so it spends no limits and "ready" means signed in. The first start of a server through
@@ -390,7 +399,7 @@ uv run --no-project --python 3.12 python -m unittest discover -k test_name      
 Changes are verified locally with the `verify-ml-setup` skill (`.claude/skills/verify-ml-setup`): both suites
 and a dry run on macOS, and in a Linux VM, for a fresh user each time, an install with the network closed off
 that must stop with a report, the install that continues it, `check`, a rerun that must change nothing, `status` and
-`uninstall`. Its `scripts/clean.sh` runs the README command in empty containers of five Linux families, and `scripts/closed.sh` the setup in
+`uninstall`. Its `scripts/clean.sh` runs the README command in empty containers of six Linux families, and `scripts/closed.sh` the setup in
 containers without a way out. On Windows the same runs in a Windows VM over SSH (its `scripts/windows.sh`: both suites, a hook
 started as the setup registers it, the install). That VM runs for a release only: `.githooks/release vX.Y.Z` puts
 the suites through it on `origin/main`'s commit (starting the VM itself, `git config verify.windowsVm`, UTM) and tags

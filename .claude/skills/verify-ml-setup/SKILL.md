@@ -53,7 +53,7 @@ VERIFY_WINDOWS=<user>@<host> .claude/skills/verify-ml-setup/scripts/windows.sh a
 
 `linux.sh` scenarios: `unit` (unit and hook tests), `offline` (install with the network closed off must stop
 with a verdict and a hint), `install` (install, `check`, a rerun that changes nothing, `status`, `uninstall`), `all`.
-`clean.sh` runs the README command in Docker containers that have nothing: Fedora, AlmaLinux, openSUSE, Alpine, Debian.
+`clean.sh` runs the README command in Docker containers that have nothing: Ubuntu, Fedora, AlmaLinux, openSUSE, Alpine, Debian.
 `closed.sh` installs in Docker containers without a way out: behind a proxy with mirrors only, and with no network at all.
 Each is one feature of `features/`; read the feature file before claiming it works.
 

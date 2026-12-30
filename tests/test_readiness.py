@@ -22,10 +22,26 @@ from ml_setup import cli, readiness  # noqa: E402
 from ml_setup.detect import AgentLogin  # noqa: E402
 from ml_setup.installer import Installer, package_digest  # noqa: E402
 from ml_setup.layers import Layer, LayerStack  # noqa: E402
+from ml_setup.mcp import McpServer  # noqa: E402
 from ml_setup.readiness import Area, Problem, Readiness, ReadinessCheck  # noqa: E402
 from ml_setup.report import EXIT_DONE  # noqa: E402
 from ml_setup.runner import CommandError, CommandRunner, Trial  # noqa: E402
 from test_support import HermeticTest  # noqa: E402
+
+# Playwright: greets always, and opens a page only with a browser, a hidden one, in a folder it may write to.
+PLAYWRIGHT = """
+import json, os, sys
+for line in sys.stdin:
+    asked = json.loads(line)
+    if asked.get("method") == "tools/call":
+        assert asked["params"] == {"name": "browser_navigate", "arguments": {"url": "about:blank"}} and "--headless" in sys.argv
+        assert not os.listdir() and os.getcwd().startswith(os.path.dirname(os.path.realpath(sys.argv[0])))  # under the home folder
+        failed = sys.argv[1] != "works"
+        text = "### Error\\nError: no browser\\nhere" if failed else "### Page"
+        print(json.dumps({"jsonrpc": "2.0", "id": asked["id"], "result": {"content": [{"type": "text", "text": text}], "isError": failed}}), flush=True)
+    elif "id" in asked:
+        print(json.dumps({"jsonrpc": "2.0", "id": asked["id"], "result": {}}), flush=True)
+"""
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 # A server as the protocol has it: a line that is no answer first, then the answer; it runs on until its input ends.
@@ -277,7 +293,7 @@ class ReadinessTest(InstallerBase):
         own = mock.patch.object(ReadinessCheck, "_as_installed", return_value=True)
         own.start()
         self.addCleanup(own.stop)
-        advice = "проверь сеть и повтори проверку; не поможет — запусти setup или сними playwright в разделе «MCP-серверы»"
+        advice = "проверь сеть и повтори проверку; не поможет — поставь Chrome или Chromium и запусти setup или сними playwright в разделе «MCP-серверы»"
         broken = self.home / "broken.py"
         with mock.patch.object(readiness, "FIRST_START", 2):
             broken.write_text(SILENT, encoding="utf-8")
@@ -291,6 +307,40 @@ class ReadinessTest(InstallerBase):
         what = self.left()[0][0]
         self.assertIn("no-such-program", what)
         self.assertNotIn("secret-argument", what)
+
+    def test_playwright_that_opens_no_page_is_left_with_its_reason(self):
+        self.ready()
+        path = self.home / "browser.py"
+        path.write_text(PLAYWRIGHT, encoding="utf-8")
+        self.playwright(sys.executable, "-I", str(path), "no browser")
+        self.assertEqual(self.left(), [], "a server the person changed is greeted only")
+        with mock.patch.object(ReadinessCheck, "_as_installed", return_value=True):
+            self.assertEqual(self.left()[0][0], "MCP playwright: Error: no browser here")
+            for said, reason in ((f"spawn {path} ENOENT", "в системе нет библиотеки glibc"),
+                                 ("closed. [err] /chrome: error while loading shared libraries: libnss3.so: cannot open", "в системе нет библиотеки libnss3.so"),
+                                 ("closed. Chromium sandboxing failed!", "система не дает работать его песочнице")):
+                path.write_text(PLAYWRIGHT.replace("no browser", said), encoding="utf-8")
+                what, hint = self.left()[0]
+                self.assertEqual(what, f"MCP playwright: браузер не запускается, {reason}")
+                self.assertIn("поставь Chrome или Chromium и запусти setup", hint)
+            self.playwright(sys.executable, "-I", str(path), "works")
+            self.assertEqual(self.left(), [])
+
+    def test_a_browser_that_is_gone_since_the_install_leaves_the_server_the_setups(self):
+        self.ready()
+        check = ReadinessCheck(self.installer, self.chosen, self.stack)
+        package = ("npx", "@playwright/mcp@latest")
+        for arguments, own in (((), True), (("--browser", "msedge"), True), (("--executable-path", "/opt/gone"), True), (("--browser", "firefox"), False)):
+            with mock.patch("ml_setup.mcp.browser_arguments", return_value=None):
+                self.assertEqual(check._as_installed(McpServer("playwright", command=(*package, *arguments)), "claude"), own, arguments)
+
+    def test_a_server_with_time_to_end_clears_away_what_it_made(self):
+        script, left = self.home / "server.py", self.home / "profile"
+        script.write_text("import pathlib, sys\nleft = pathlib.Path(sys.argv[1])\nleft.touch()\nprint('ready', flush=True)\n"
+                          "sys.stdin.read()\nleft.unlink()\n", encoding="utf-8")
+        for grace, stays in ((0, True), (30, False)):
+            trial = CommandRunner().trial([sys.executable, "-I", str(script), str(left)], "\n", timeout=30, until="ready\n".__eq__, grace=grace)
+            self.assertEqual((trial.answered, left.exists()), (True, stays))
 
     def test_what_a_server_of_the_person_prints_is_not_shown(self):
         """Changed by hand under the setup's name: with a key among its arguments, its variables or in its address."""

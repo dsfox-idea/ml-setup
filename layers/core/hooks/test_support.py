@@ -31,7 +31,8 @@ HOME_VARIABLES = ("HOME", "USERPROFILE")
 FOLDER_VARIABLES = {"APPDATA": "AppData/Roaming", "LOCALAPPDATA": "AppData/Local", "XDG_CONFIG_HOME": ".config",
                     "XDG_DATA_HOME": ".local/share", "XDG_STATE_HOME": ".local/state", "XDG_CACHE_HOME": ".cache",
                     "CODEX_HOME": ".codex"}
-INHERITED = ("REVIEW_CHILD", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_ENTRYPOINT", "CLAUDECODE", "CODEX_THREAD_ID", "STATEM_STATE_DIR", "STATEM_RUN_ID")
+INHERITED = ("REVIEW_CHILD", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_ENTRYPOINT", "CLAUDECODE", "CODEX_THREAD_ID", "STATEM_STATE_DIR", "STATEM_RUN_ID",
+             "PLAYWRIGHT_BROWSERS_PATH")
 
 
 def allow_other_vendor() -> None:
@@ -102,6 +103,10 @@ class HermeticTest(unittest.TestCase):
             for name in [name for name in os.environ if name.startswith("GIT_")]:
                 os.environ.pop(name)
             stack.enter_context(mock.patch("shutil.which", which))
+            browsers = sys.modules.get("ml_setup.browsers")
+            if browsers is not None:  # looked for by their full paths, not on PATH
+                present = browsers.present
+                stack.enter_context(mock.patch.object(browsers, "present", lambda path: path.resolve().is_relative_to(temp) and present(path)))
             # The language a run chose stays for the process: each test starts from the code's own.
             i18n = sys.modules.get("ml_setup.i18n")
             if i18n is not None:

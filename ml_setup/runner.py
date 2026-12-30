@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import os
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -38,6 +39,7 @@ class CommandError(RuntimeError):
         self.command, self.reason = command, reason
 
 
+STACK = re.compile(r"^ +at .*\n?", re.MULTILINE)  # of a Node.js program: it stands after the reason and hides it
 LONGEST_LINE = 1_000_000  # characters of one line, and of the errors kept
 
 
@@ -103,9 +105,10 @@ class CommandRunner:
             return subprocess.CompletedProcess(argv, returncode, output.read().decode(errors="replace"), "")
 
     def trial(self, argv: list[str], text: str, *, timeout: float, env: dict[str, str] | None = None, cwd: Path | None = None,
-              until: Callable[[str], bool] | None = None) -> Trial:
+              until: Callable[[str], bool] | None = None, grace: float = 0) -> Trial:
         """Starts the program with `text` as its input and stops it with its children: when it ends, when a line of its
-        output satisfies `until` (a server runs on after its answer), or past `timeout`."""
+        output satisfies `until` (a server runs on after its answer), or past `timeout`. After its answer it has `grace`
+        seconds to end by itself when its input does, and to clear away what it made."""
         group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
         with tempfile.TemporaryFile() as errors:
             try:
@@ -153,7 +156,10 @@ class CommandRunner:
                     answered = until is not None and until(line)
                 if not answered:
                     code = process.wait(timeout=max(0.01, deadline - time.monotonic()))
-            except (queue.Empty, subprocess.TimeoutExpired):
+                elif grace:
+                    process.stdin.close()
+                    process.wait(timeout=grace)
+            except (queue.Empty, subprocess.TimeoutExpired, OSError):
                 pass
             finally:
                 over.set()
@@ -217,7 +223,7 @@ class CommandRunner:
         if not secret_output:
             log.debug("output of %s:\n%s", shown, output[-4000:])
         if returncode not in ok:
-            tail = tr("(вывод скрыт)") if secret_output else output.strip()[-800:]
+            tail = tr("(вывод скрыт)") if secret_output else STACK.sub("", output).strip()[-800:]
             raise CommandError(tr("{shown} завершилась с кодом {returncode}: {tail}", shown=shown, returncode=returncode, tail=tail), shown,
                                tr("код {returncode}: {tail}", returncode=returncode, tail=tail) if tail else tr("код {returncode}", returncode=returncode))
         return output

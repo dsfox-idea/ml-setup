@@ -377,8 +377,15 @@ ENGLISH = {
     "Какие MCP-серверы подключить агентам?": "Which MCP servers to connect to the agents?",
     "context7: свежая документация библиотек; запросы уходят на mcp.context7.com":
         "context7: current documentation of libraries; the queries go to mcp.context7.com",
-    "playwright: управление браузером; скачивается из npm при первом запуске":
-        "playwright: drives a browser; downloaded from npm on its first start",
+    "playwright: управление браузером; скачивается из npm, а если нет Chrome, Edge или другого Chromium, то вместе с ним":
+        "playwright: drives a browser; downloaded from npm, together with Chromium when there is no Chrome, Edge or another Chromium",
+    "Браузера на основе Chromium нет, скачиваю его для playwright…":
+        "No browser built on Chromium here, downloading one for playwright…",
+    "скачан Chromium для playwright": "Chromium downloaded for playwright",
+    "Браузер для playwright не готов, страницы не откроются: {error}. Поставь Chrome и запусти setup снова, "
+    "или сними playwright в разделе «MCP-серверы»":
+        "The browser for playwright is not ready, no page will open: {error}. Install Chrome and run setup again, "
+        "or untick playwright in the section \"MCP servers\"",
     "  без MCP-серверов: {servers}": "  without the MCP servers: {servers}",
     "Подключить GitHub MCP? Ему нужен вход в GitHub CLI (gh): сетап предложит войти в конце.":
         "Connect GitHub MCP? It needs a GitHub CLI (gh) sign-in: the setup offers it at the end.",
@@ -467,6 +474,10 @@ ENGLISH = {
     "MCP {name} не подключен к {agent}": "MCP {name} is not connected to {agent}",
     "проверь сеть и повтори проверку; не поможет — запусти setup":
         "check the network and repeat the check; if that does not help, run setup",
+    "проверь сеть и повтори проверку; не поможет — поставь Chrome или Chromium и запусти setup":
+        "check the network and repeat the check; if that does not help, install Chrome or Chromium and run setup",
+    "браузер не запускается, в системе нет библиотеки {library}": "the browser does not start, the system has no library {library}",
+    "браузер не запускается, система не дает работать его песочнице": "the browser does not start, the system does not let its sandbox work",
     " или сними {name} в разделе «MCP-серверы»": " or untick {name} in the section \"MCP servers\"",
     "MCP {name} выключен в {agent}": "MCP {name} is turned off in {agent}",
     "в {path} уже есть [mcp_servers.{name}] с другими настройками, а codex mcp list его не показал: проверь codex mcp list и запусти setup снова":
