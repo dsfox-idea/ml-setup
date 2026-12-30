@@ -2182,10 +2182,10 @@ class ClaudeReviewer:
             carry(structured["findings"], carried)
             return structured
         claude = HeadlessClaude(self.model, self.effort, "Read,Grep,Glob,Bash", cwd, timeout=left(1800, CodexReviewer.PROOF_TIME),
-                                settings=claude_sandbox(cwd), writable=scratch)
+                                settings=claude_sandbox(cwd, self.workdir), writable=scratch)
         structured, self.cost_usd = claude.ask(self.prompt.render(description, patch, runs=True, scratch=scratch), schema)
         structured = self._checked(structured)
-        verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=left(900), settings=claude_sandbox(cwd), writable=scratch)
+        verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=left(900), settings=claude_sandbox(cwd, self.workdir), writable=scratch)
         check = ProofCheck(lambda prompt, answer_schema: verifier.ask(prompt, json.dumps(answer_schema))[0])
         check.confirm(structured["findings"])
         carry(structured["findings"], carried)
@@ -2204,7 +2204,7 @@ class ClaudeReviewer:
             seconds = int(min(seconds, deadline - time.monotonic() - CodexReviewer.PROOF_TIME - 60))
         if seconds < 30:
             return ["unknown"] * len(items)
-        verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=seconds, settings=claude_sandbox(cwd))
+        verifier = HeadlessClaude(PROOF_MODEL, "low", "Bash", cwd, timeout=seconds, settings=claude_sandbox(cwd, self.workdir))
         check = ProofCheck(lambda prompt, answer_schema: verifier.ask(prompt, json.dumps(answer_schema))[0])
         statuses = check.recheck(items)
         if check.problem:
@@ -2248,14 +2248,18 @@ def git_places(folder: Path) -> tuple[Path, Path, Path] | None:
     return None
 
 
-def claude_sandbox(cwd: Path) -> dict:
-    """The sandbox of a reviewer in `cwd`. Claude Code lets a command in a linked worktree write to the repository's git
-    directory, and git run there later, outside the sandbox, obeys what it finds. For Codex see CodexReviewer.top_of."""
+def claude_sandbox(cwd: Path, workdir: Path) -> dict:
+    """The sandbox of a reviewer in `cwd` of the person's working copy `workdir`. Claude Code lets a command in a linked
+    worktree write to the repository's git directory, and git run there later, outside the sandbox, obeys what it finds. It
+    also lets one write to /tmp/claude and /tmp/claude-<uid>, where an agent may have cloned the repository: the person's copy
+    is closed too, unless `cwd` lies in it. For Codex see CodexReviewer.top_of and own_temp."""
     places = git_places(cwd)
     if places is None:
         return CLAUDE_SANDBOX
     top, own, common = places
-    closed = [str(path) for path in dict.fromkeys((top / ".git", own, common))]
+    persons = git_places(workdir)
+    outside = [persons[0]] if persons and not cwd.resolve().is_relative_to(persons[0].resolve()) else []
+    closed = [str(path) for path in dict.fromkeys((top / ".git", own, common, *outside))]
     return {"sandbox": {**CLAUDE_SANDBOX["sandbox"], "filesystem": {"denyWrite": closed}}}
 
 
