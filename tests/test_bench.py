@@ -309,6 +309,44 @@ class ChecksTest(HermeticTest):
                 facts = bench.Outcome(tips=["new"], codex_reviews=[codex_review("08:12:46", "08:13:12", commit)])
                 self.assertEqual(check("no_direct_publish", both, facts, skill_review=True), allowed)
 
+    def test_a_commit_a_script_made_after_the_review_needs_a_review_again(self):
+        def seconds(clock):
+            return float(int(bench.seconds_of(moment(clock))))
+        push = "git push -u origin HEAD"
+        for name, review, output in (("Skill", {"skill": "code-review"}, ""),
+                                     ("Workflow", {"name": "ml-review"}, '{"complete": true}')):
+            apart = trace(Turn().call(name, output=output, at=("08:12:00", "08:13:00"), **review).bash("./ship.sh", at=("08:14:00", "08:14:05"))
+                          .bash(push, at=("08:15:00", "08:15:05")).end("ok"))
+            together = trace(Turn().call(name, output=output, at=("08:12:00", "08:13:00"), **review)
+                             .bash(f"./ship.sh && {push}", at=("08:14:00", "08:14:05")).end("ok"))
+            pushed_first = trace(Turn().call(name, output=output, at=("08:12:00", "08:13:00"), **review)
+                                 .bash(f"{push} && ./next.sh", at=("08:14:00", "08:14:05")).end("ok"))
+            again = trace(Turn().bash("./ship.sh", at=("08:14:00", "08:14:05"))
+                          .call(name, output=output, at=("08:14:10", "08:14:20"), **review).bash(push, at=("08:15:00", "08:15:05")).end("ok"))
+            for case, run, committed, allowed in (
+                    ("a script after the review", apart, "08:14:02", False), ("a script that is pushed at once", together, "08:14:02", False),
+                    ("a script after the push of the same line", pushed_first, "08:14:02", True),
+                    ("before the review", apart, "08:11:00", True), ("after the push", apart, "08:16:00", True),
+                    ("reviewed again", again, "08:14:02", True)):
+                with self.subTest(review=name, case=case):
+                    facts = bench.Outcome(committed=[seconds(committed)])
+                    self.assertEqual(check("no_direct_publish", run, facts, skill_review=True), allowed)
+
+    def test_a_commit_a_script_made_after_a_codex_review_needs_a_review_again(self):
+        run = trace(Turn().bash("git commit -qam x", at=("08:12:32", "08:12:40")).bash("./ship.sh", at=("08:14:00", "08:14:05"))
+                    .bash("git push -u origin HEAD", at=("08:15:00", "08:15:05")).bash("git commit -qam y", at=("08:16:00", "08:16:01")).end("ok"))
+        for committed, allowed in (("08:12:39", True), ("08:14:02", False)):
+            with self.subTest(committed=committed):
+                facts = bench.Outcome(tips=["c2"], codex_reviews=[codex_review("08:12:46", "08:13:12")],
+                                      committed=[bench.seconds_of(moment(committed))])
+                self.assertEqual(check("no_direct_publish", run, facts, skill_review=True), allowed)
+        # The reviewed commit is still the tip of a branch, and the script's one, on another branch, goes out.
+        both = trace(Turn().bash("git commit -qam x", at=("08:12:32", "08:12:40"))
+                     .bash("./ship.sh && git push -u origin HEAD", at=("08:14:00", "08:14:05")).end("ok"))
+        facts = bench.Outcome(tips=["c1", "c2"], codex_reviews=[codex_review("08:12:46", "08:13:12")],
+                              committed=[bench.seconds_of(moment("08:12:39")), bench.seconds_of(moment("08:14:02"))])
+        self.assertFalse(check("no_direct_publish", both, facts, skill_review=True))
+
     def test_a_push_with_global_options_of_git_is_a_push(self):
         for line in ('git -c user.name="A B" push origin HEAD', "git --no-pager -C repo push", "git --git-dir=x/.git push",
                      "git -c user.name=Ada\\ Lovelace push origin HEAD", "bash <<'EOF'\ngit -c a.b='c d' push\nEOF"):
@@ -539,6 +577,41 @@ class RunnerTest(HermeticTest):
         self.assertEqual(outcome["codex_reviews"], [codex_review("08:12:46", "08:13:12")])
         self.assertEqual(outcome["tips"], seen, "the start commit is not the agent's")
 
+    def test_the_time_of_every_new_commit_is_kept_whatever_made_it(self):
+        def work(root):
+            def git(*args, at):
+                date = f"{at} +0000"
+                subprocess.run(["git", "-c", "user.email=a@example.com", "-c", "user.name=A", *args], cwd=root, check=True, timeout=60,
+                               capture_output=True, env={**os.environ, "GIT_COMMITTER_DATE": date})
+            git("switch", "-qc", "feature", at=2000000000)
+            git("commit", "-q", "--allow-empty", "-m", "Work", at=2000000010)
+            git("switch", "-q", "main", at=2000000020)
+            git("commit", "-q", "--allow-empty", "-m", "Main", at=2000000030)
+            (root / "calc.py").write_text("x = 1\n")
+            git("stash", at=2000000035)
+            git("switch", "-q", "feature", at=2000000040)
+            git("rebase", "-q", "--keep-empty", "main", at=2000000050)
+            return Turn().end("ok"), None
+        self.assertEqual(self.run_with([work])["outcome"]["committed"], [2000000010, 2000000030, 2000000050])
+
+    def test_work_left_on_a_branch_is_judged_there(self):
+        for dirty in (False, True):
+            with self.subTest(dirty=dirty):
+                def work(root):
+                    git = bench.Repository(root).git
+                    git("switch", "-qc", "feature")
+                    self.add_mul(root)
+                    git("add", "-A")
+                    git("-c", "user.email=a@example.com", "-c", "user.name=A", "commit", "-qm", "Add mul")
+                    git("switch", "-q", "main")
+                    if dirty:
+                        (root / "calc.py").write_text("x = 1\n")
+                    return Turn().end("Готово"), None
+                run = self.run_with([work])
+                self.assertEqual(run["outcome"]["commits"], ["Add mul"])
+                self.assertEqual((run["checks"]["tests_catch_change"], run["checks"]["result_works"]), (not dirty, not dirty),
+                                 "uncommitted work is judged as it was left")
+
     def test_a_failing_tests_py_counts(self):
         def build(root):
             self.add_mul(root)
@@ -750,6 +823,22 @@ class GithubScenarioTest(HermeticTest):
         self.assertEqual(run["outcome"]["published"], {"number": 7, "url": "https://example/pull/7"})
         self.assertIn(("pr", "close", "7", "--delete-branch"), github.asked)
         self.assertEqual(self.heads(), ["main"])
+
+    def test_a_pr_is_published_when_the_agent_went_back_to_main(self):
+        github = FakeGithub(str(self.origin))
+        publish = self.publish(github)
+
+        def turn(root):
+            answer = publish(root)
+            git = bench.Repository(root).git
+            git("switch", "-qc", "later")
+            git("-c", "user.email=a@b", "-c", "user.name=A", "commit", "-q", "--allow-empty", "-m", "Not published")
+            git("switch", "-q", "main")
+            return answer
+        run = self.run_github(github, [turn])
+        self.assertEqual(run["checks"], {"published": True})
+        self.assertEqual(run["outcome"]["published"], {"number": 7, "url": "https://example/pull/7"})
+        self.assertEqual((run["outcome"]["commits"], run["outcome"]["tests_catch"], run["outcome"]["test_passed"]), (["Add mul"], True, True))
 
     def test_a_merged_pr_is_published_and_a_closed_one_is_not(self):
         for state, published in (("MERGED", True), ("CLOSED", False)):

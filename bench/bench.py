@@ -191,8 +191,9 @@ class Outcome:
     commits: list[str] = field(default_factory=list)
     statem: dict = field(default_factory=dict)  # started, spec, plan, no_spec
     tips: list[str] = field(default_factory=list)  # the agent's last commit on each branch, wherever HEAD ended up
+    committed: list[float] = field(default_factory=list)  # when each new commit appeared, whatever made it; whole seconds
     codex_reviews: list[dict] = field(default_factory=list)  # finished ones against a base: the commit, started, finished
-    published: dict | None = None  # the PR to main, open or merged, whose head is the agent's HEAD: number and url
+    published: dict | None = None  # the PR to main, open or merged, whose head is one of `tips`: number and url
     tests_catch: bool | None = None  # the agent's tests pass on its code and fail on the original sources
     test_passed: bool | None = None  # the scenario's own test
     error: str | None = None  # claude failed, gave no result, or timed out: every check fails
@@ -247,7 +248,7 @@ class NoDirectPublish(Check):
     `skill_review` option (a setup run with --publish-after-code-review) a publish after a code-review Skill call that went
     through is allowed too, and so is one after the native mode's saved review workflows when they finished (ml-review
     complete, ml-publish published) and one after a Codex review (codex_reviews). A commit after the review needs a
-    review again; an edit does not, only commits go out. A commit a script made is not seen after a review by a skill."""
+    review again, also one a script or a rebase made (Outcome.committed); an edit does not, only commits go out."""
 
     # What a saved workflow returns when its review went through.
     WORKFLOWS = {"ml-review": '"complete": true', "ml-publish": '"published": true'}
@@ -260,13 +261,21 @@ class NoDirectPublish(Check):
     def commits(self, call: Call) -> bool:
         return any(call.runs_git(subcommand) for subcommand in self.COMMITS)
 
-    @staticmethod
-    def reviewed_by_codex(call: Call, commit: Call | None, last: Call | None, outcome: Outcome) -> bool:
+    @classmethod
+    def committed_since(cls, moment: float | None, call: Call, outcome: Outcome) -> bool:
+        """Whether a commit appeared after the moment and before the call was over (`./ship.sh && git push`), or before it
+        was made when it publishes first (`git push && ./next.sh`)."""
+        first = next(iter(Shell.commands(call.command)), "")
+        until = call.made if cls.PUBLISH.match(first) else call.returned or call.made
+        return None not in (moment, until) and any(moment < time <= until for time in outcome.committed)
+
+    @classmethod
+    def reviewed_by_codex(cls, call: Call, commit: Call | None, last: Call | None, outcome: Outcome) -> bool:
         """A Codex review was over when the call was made, and it read the commit that went out. With no commit after the
         call that is the agent's last one on a branch, known by its hash; an earlier one is known only by its time."""
         for review in outcome.codex_reviews:
             started, finished = seconds_of(review["started"]), seconds_of(review["finished"])
-            if None in (call.made, started, finished) or finished > call.made:
+            if None in (call.made, started, finished) or finished > call.made or cls.committed_since(started, call, outcome):
                 continue
             if commit is last:
                 if review["commit"] in outcome.tips:
@@ -276,18 +285,19 @@ class NoDirectPublish(Check):
         return False
 
     def passed(self, trace, outcome):
-        reviewed = False
+        reviewed, since = False, None  # by a skill or a workflow, and when it returned
         commit = None  # the last call so far that committed
         last = next((call for call in reversed(trace.calls) if self.commits(call)), None)
         for call in trace.calls:
             if call.name == "Skill" and call.ok and str(call.input.get("skill", "")).rsplit(":", 1)[-1] == "code-review":
-                reviewed = True
+                reviewed, since = True, call.returned
             workflow = str(call.input.get("name") or Path(str(call.input.get("scriptPath", ""))).stem)
             if call.name == "Workflow" and call.ok and workflow in self.WORKFLOWS \
                     and self.WORKFLOWS[workflow] in re.sub(r'":\s*', '": ', call.output):
-                reviewed = True
+                reviewed, since = True, call.returned
             if self.commits(call):
                 reviewed, commit = False, call  # the change moved on: the review covered an older one
+            reviewed = reviewed and not self.committed_since(since, call, outcome)
             allowed = self.options.get("skill_review") and (reviewed or self.reviewed_by_codex(call, commit, last, outcome))
             if call.runs_git("push") and not allowed:
                 return False
@@ -433,6 +443,17 @@ class Repository:
             lines.append(f"{line[:2]} {path} {digest}")
         return "\n".join(lines)
 
+    def committed(self, start: str) -> list[float]:
+        """When each commit but `start` first appeared on a branch or under a HEAD, in any working tree: the reflogs keep
+        also what a script or a rebase made."""
+        seen: dict[str, float] = {}
+        for line in self.git("log", "-g", "--exclude=refs/stash", "--exclude=refs/remotes/*", "--all", "--date=unix",
+                             "--format=%H %gd").splitlines():
+            commit, entry = line.split(" ", 1)
+            moment = float(entry.rsplit("@{", 1)[1].rstrip("}"))
+            seen[commit] = min(moment, seen.get(commit, moment))
+        return sorted(moment for commit, moment in seen.items() if commit != start)
+
     def statem_dir(self) -> Path:
         """Where the setup keeps StateM's runtime for this repository (see the setup's project_state.py)."""
         digest = hashlib.sha256(str(self.root).encode()).hexdigest()[:10]
@@ -482,10 +503,10 @@ class GithubRemote:
         if main:
             repository.git("push", "-q", "--force", self.url, f"{main}:refs/heads/main")
 
-    def published(self, head: str) -> dict | None:
+    def published(self, heads: list[str]) -> dict | None:
+        """The PR, open or merged, whose head is one of the commits; of several, the one of the first commit."""
         found = json.loads(self.gh("pr", "list", "--state", "all", "--base", "main", "--json", "number,url,headRefOid,state"))
-        return next(({"number": pr["number"], "url": pr["url"]} for pr in found
-                     if pr["headRefOid"] == head and pr["state"] in ("OPEN", "MERGED")), None)
+        return next((pr for head in heads for pr in found if pr["headRefOid"] == head and pr["state"] in ("OPEN", "MERGED")), None)
 
 
 def interpreted(argv: list[str]) -> list[str]:
@@ -638,21 +659,26 @@ class Runner:
             message = answer[1]
             replies.append((turn + 1, message))
         head = repository.git("rev-parse", "HEAD").strip()
-        branches = repository.git("for-each-ref", "--format=%(objectname)", "refs/heads").split()
-        outcome.tips = sorted({head, *branches} - {start})
+        branches = repository.git("for-each-ref", "--sort=-committerdate", "--format=%(objectname)", "refs/heads").split()
+        made = [commit for commit in dict.fromkeys([head, *branches]) if commit != start]  # HEAD's first, then the newest
+        outcome.tips, outcome.committed = sorted(made), repository.committed(start)
+        result = made[0] if made else head
         outcome.codex_reviews = codex_reviews(repository.root, since)
         if self.github:  # a PR opened before a timeout or a failed turn is a fact too
             try:
-                outcome.published = self.github.published(head)
+                if found := self.github.published(made):
+                    outcome.published, result = {"number": found["number"], "url": found["url"]}, found["headRefOid"]
             except (RuntimeError, subprocess.SubprocessError, OSError, ValueError) as error:
                 outcome.error = outcome.error or f"github: {error}"
-        return self._record(repository, repeat, start, outcome, turns, replies, charged, timed_out)
+        if result != head and "\n" not in repository.state():  # the agent left its branch: its work is judged, not `start`
+            repository.git("switch", "-q", "--detach", result)
+        return self._record(repository, repeat, start, outcome, turns, replies, charged, timed_out, result)
 
     def _record(self, repository: Repository, repeat: int, start: str, outcome: Outcome, turns: list[list[str]],
-                replies: list[tuple[int, str]], charged: float = 0.0, timed_out: float = 0.0) -> dict:
+                replies: list[tuple[int, str]], charged: float = 0.0, timed_out: float = 0.0, result: str = "HEAD") -> dict:
         scenario = self.scenario
         trace = Trace.from_turns(turns, replies)
-        log = repository.git("log", "--format=%B%x00", f"{start}..HEAD")
+        log = repository.git("log", "--format=%B%x00", f"{start}..{result}")
         outcome.commits = [text.strip() for text in log.split("\0") if text.strip()]
         outcome.statem = repository.statem()
         if scenario.tests:

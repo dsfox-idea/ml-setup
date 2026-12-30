@@ -53,11 +53,13 @@ notify() {  # a macOS notification when there is one to show
   osascript -e "display notification \"$1\" with title \"ml-setup: Windows\"" >/dev/null 2>&1 || true
 }
 
-settle() {  # settle <commit> <state> <description>: the result, and a notification of what GitHub shows
+settle() {  # settle <commit> <state> <description>: the result, printed too, and a notification of what GitHub shows
   settled=true
   if status "$1" "$2" "$3"; then
+    printf '%s\n' "$(date '+%F %T') ${1:0:10} $2: $3 (set on GitHub)"
     notify "${1:0:10}: $3"
   else
+    printf '%s\n' "$(date '+%F %T') ${1:0:10} $2: $3 (not on GitHub)"
     notify "${1:0:10}: $3 — the status did not reach GitHub: .githooks/windows-check --status $1 $2 '…'"
   fi
 }

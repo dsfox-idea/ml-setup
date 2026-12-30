@@ -341,6 +341,26 @@ class WindowsStepTest(WindowsFixture):
             with self.subTest(environment=environment):
                 self.assertEqual(self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", **environment).returncode, code)
 
+    def test_every_run_says_how_it_ended(self):
+        self.change("setup.ps1")
+        cases = [({}, "success: The suites pass on Windows (set on GitHub)"),
+                 ({"FAKE_VM_EXIT": "1"}, "failure: The suites fail on Windows: hooks (set on GitHub)"),
+                 ({"FAKE_SSH": "255", "FAKE_GH_LOSES": "error"}, "(not on GitHub)")]
+        for environment, ending in cases:
+            with self.subTest(environment=environment):
+                last = self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", **environment).stdout.splitlines()[-1]
+                self.assertTrue(last.endswith(ending), last)
+                self.assertIn(self.head[:10], last)
+
+    def test_the_log_names_the_end_of_a_run_whose_vm_never_answered(self):
+        self.change("setup.ps1")
+        self.check(self.head, VERIFY_WINDOWS="fox@vm", FAKE_SSH="255")
+        self.assertIn("did not answer", self.final(self.head))
+        log, deadline = self.temp / "logs" / f"background-{self.head[:10]}.log", time.time() + 20
+        while "(set on GitHub)" not in log.read_text() and time.time() < deadline:  # written just after the status
+            time.sleep(0.1)
+        self.assertRegex(log.read_text(), r"error: The Windows VM did not answer in .* \(set on GitHub\)")
+
     def test_suites_that_never_started_are_an_error_not_a_failure(self):
         self.change("setup.ps1")
         self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", FAKE_VM_LOST="1")

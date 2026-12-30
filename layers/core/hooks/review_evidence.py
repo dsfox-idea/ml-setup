@@ -341,6 +341,14 @@ def show_findings(warnings: list[str], findings: list[dict]) -> None:
         print(f"#{index} {item['priority']} {item['file']}:{item['line']} — {item['title']}{f' [{mark}]' if mark else ''}\n   {item['body']}")
 
 
+def show_fixed(entries: list[dict]) -> None:
+    """Earlier findings whose proofs no longer show the defect: the reviewer did not see them, so the person reads which
+    command says so."""
+    for entry in entries:
+        print(tr("исправлена #{number} прошлого ревью (найдена в круге {since}), ревьюер ее не видел: {priority} {file} — {title}\n"
+                 "   больше не показывает дефект: {command}", **entry))
+
+
 def stated_reason(store: "ReceiptStore", head: str) -> str:
     """The last --no-behavior-change reason of a passing test run of HEAD: the reviewer must have seen it."""
     reasons = [receipt["base_run"]["reason"] for receipt in store.tests(head)
@@ -957,9 +965,7 @@ class EvidenceCommands:
         if large:
             print("! " + tr("дифф больше {split_lines} строк кода не разделен: {reason}", split_lines=SPLIT_LINES, reason=large))
         show_findings(receipt["warnings"], receipt["findings"])
-        for entry in receipt["resolved"]:
-            print(tr("исправлена после круга {round}, ревьюер ее не видел: {priority} {file} — {title}", round=entry["since"],
-                     priority=entry["priority"], file=entry["file"], title=entry["title"]))
+        show_fixed(receipt["resolved"])
         follow_ups = [item for item in receipt["findings"] if not blocks(item)]
         if number >= MAX_ROUNDS and blocking:
             print(tr("Это круг {round}: оставшиеся P0–P1 publish заведет задачами в бэклог и опубликует PR, без вопроса человеку.", round=number))
@@ -1068,11 +1074,14 @@ class EvidenceCommands:
         # An earlier round's blocker that runs clean is fixed; the numbers of the disputes and tasks follow their findings.
         fixed = [entry for entry in clean if unchecked[entry["number"]].get("since")]
         gone = {id(unchecked[entry["number"]]) for entry in fixed}
+        shown = {id(item): index for index, item in enumerate(known["findings"], 1)}  # the numbers the person saw
+        fixed = [{**entry, "number": shown[id(unchecked[entry["number"]])]} for entry in fixed]
         left = [(str(index), item) for index, item in enumerate(known["findings"], 1) if id(item) not in gone]
         known["findings"] = [item for _, item in left]
         for name in ("disputes", "filed"):
             known[name] = {str(index): known[name][old] for index, (old, _) in enumerate(left, 1) if old in known.get(name, {})}
         known["resolved"] = [*known.get("resolved", []), *fixed]
+        show_fixed(fixed)
         kept = [warning for warning in known.get("warnings", []) if settled([warning])]
         known["warnings"] = kept + [warning for warning in reviewer.warnings if warning not in kept]
         known["proof_problem"] = not settled(reviewer.warnings)
@@ -1139,7 +1148,7 @@ class EvidenceCommands:
             status = "unknown" if item.get("_skip") else next(statuses, "unknown")
             if status == "fixed":
                 fixed.append({"number": item["_number"], "priority": item["priority"], "file": item["file"],
-                              "title": item["title"], "since": item["since"]})
+                              "title": item["title"], "since": item["since"], "command": item["proof"]["command"]})
             else:
                 carried.append({**item, "_status": status})
         log(f"recheck: {len(fixed)} fixed, {sum(item['_status'] == 'open' for item in carried)} open, "

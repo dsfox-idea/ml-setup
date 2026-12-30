@@ -80,6 +80,14 @@ test('shell words: quotes, comments, here-documents, assignments and paths', asy
   expect(Nudge.milestone('& "C:\\Program Files\\GitHub CLI\\gh.exe" pr create --fill')).toBe(true)
   expect(Nudge.commits('if ($?) { git commit -m x }')).toBe(true)
   expect(Nudge.commits('if ($?) {git commit -m x}')).toBe(true)
+  for (const line of ['if ($d) { a } else { git commit -m x }', 'if ($d) {a} else{git commit -m x}',
+    'try { git commit -m x } catch { b }', 'try { a } catch { git commit -m x }', 'try { a } finally { git commit -m x }',
+    'do { git commit -m x } while ($d)', 'if a; then { git commit -m x; }; fi']) {
+    expect([line, Nudge.commits(line)]).toEqual([line, true])
+  }
+  expect(Nudge.milestone('if ($d) { a } else { gh pr create --fill }')).toBe(true)
+  expect(StatemProbe.from('if ($d) { a } else { statem goto done --run-id r }', '{"current": "done"}')).toEqual({ runId: 'r', node: 'done' })
+  expect(ShellWords.commands('echo else {a,b} try { git commit }')).toEqual([['echo', 'else', '{a,b}', 'try', '{', 'git', 'commit', '}']])
   expect(ShellWords.commands('echo "a \\"b\\"" ${x} {a,b}')).toEqual([['echo', 'a "b"', '${x}', '{a,b}']])
   expect(Nudge.commits("$out = 'git commit'")).toBe(false)
   expect(Nudge.commits('git \\\n  commit')).toBe(true)
