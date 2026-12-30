@@ -261,6 +261,14 @@ class ReviewGateTest(HermeticTest):
             self.assertIsNone(asked("forge open"))
             self.assertEqual(asked("gh pr create"), "deny", "a layer that does not load takes nothing else away")
 
+    def test_a_merge_request_on_gitlab_goes_through_publish(self):
+        for command in ("glab mr create --fill", "glab mr new -t x", "glab mr for 42", "git push -u origin feature && glab -R o/r mr create"):
+            with self.subTest(command=command):
+                self.assertTrue(self.denied(self.decide(command)))
+        for command in ("glab mr list", "glab mr view 7", "glab issue create -t x", "glab mr note 7 -m create"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command))
+
     def test_a_published_branch_takes_its_commits_through_publish(self):
         def config(args, cwd, timeout=300, env=None):
             if args[:3] == ["git", "rev-parse", "--abbrev-ref"]:

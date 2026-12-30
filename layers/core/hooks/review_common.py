@@ -1450,7 +1450,7 @@ class GitAdapter(VcsAdapter):
 
 
 class HostingAdapter(GitAdapter):
-    """A git hosting of a workplace layer, for the repositories whose origin is on one of `hosts`. The layer's
+    """A git hosting beside GitHub, for the repositories whose origin is on one of `hosts`. A layer's
     vcs_workplace.py subclasses it with `names` (the hosting's own program), `hosts`, `request` and `publishing`, the words
     after that program which open a request: review_gate.py refuses them, publish calls `request` after the tests and the
     review. `ready` checks the program before those are paid for. The rest is git's, and what gh does on GitHub is refused
@@ -1475,13 +1475,74 @@ class HostingAdapter(GitAdapter):
     pr_number, pr_source = VcsAdapter.pr_number, VcsAdapter.pr_source
 
 
+class GitLabAdapter(HostingAdapter):
+    """A GitLab server glab is signed in to: publish opens the merge request in origin's own project. Without glab or its
+    sign-in the repository is git's, and the person gets the link."""
+
+    names = ("glab",)
+    publishing = (("mr", "create"), ("mr", "new"), ("mr", "for"))
+    ADDRESS = re.compile(r"(?:https?|ssh|git\+ssh)://(?:[^@/]*@)?[^/@]+/(?P<url>.+)|[^/]*?:(?P<scp>[^/].*|/[^/].*)", re.IGNORECASE)
+
+    def takes(self, root: Path) -> bool:
+        return self._server(root) is not None
+
+    @classmethod
+    def _server(cls, root: Path) -> tuple[str, str] | None:
+        """(the server, the project on it) of origin when glab is signed in there."""
+        if shutil.which("glab") is None:
+            return None
+        remote = cls._remote(root)
+        found, hosts = cls.ADDRESS.fullmatch(remote), cls._hosts(remote)
+        if not found or not GITHUB_SSH.isdisjoint(hosts):
+            return None
+        project = (found["url"] or found["scp"]).strip("/").removesuffix(".git")
+        port = re.match(r"https?://(?:[^@/]*@)?[^/:]+(:\d+)/", remote, re.IGNORECASE)  # of ssh it is not the site's
+        if port and hosts:
+            hosts.insert(0, hosts[0] + port[1])
+        return next(((host, project) for host in hosts if cls._signed_in(host)), None)
+
+    @staticmethod
+    def _signed_in(host: str) -> bool:
+        """Tells it without the network. glab names a token of the environment for its own host only. The output is the
+        token: only whether there is one is looked at."""
+        try:
+            return bool(run(["glab", "config", "get", "token", "--host", host], Path.home(), 30).stdout.strip())
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    def request(self, root: Path, branch: str, default: str, title: str, body: Path) -> str:
+        server = self._server(root)
+        if server is None:
+            raise RuntimeError(tr("glab не вошел на сервер origin, запрос на слияние не открыть: glab auth login"))
+        host, project = server
+
+        def glab(*arguments: str) -> str:
+            # GITLAB_REPO and GITLAB_HOST of the person may name another project.
+            environment = {**{name: value for name, value in os.environ.items() if name != "GITLAB_REPO"}, "GITLAB_HOST": host}
+            return self._checked(run(["glab", "mr", *arguments, "--repo", project], root, 120, env=environment), f"glab mr {arguments[0]}")
+
+        def opened() -> dict | None:
+            listed = json.loads(glab("list", f"--source-branch={branch}", "--output=json") or "[]")
+            # A fork's request may come from a branch of the same name.
+            return next((item for item in listed if item.get("source_project_id") == item.get("target_project_id")), None)
+
+        text = (f"--title={title}", f"--description-file={body}", "--yes")
+        there = opened()
+        if there:
+            glab("update", str(int(there["iid"])), *text, *(["--ready"] if there.get("draft") else []))
+        else:
+            glab("create", f"--source-branch={branch}", f"--target-branch={default}", *text)
+            there = opened()
+        return str((there or {}).get("web_url", ""))
+
+
 class VcsRegistry:
-    """The adapters this machine has: git always, plus whatever `vcs_workplace.adapters()` returns. A layer's git
-    hosting is asked before git, which takes every repository."""
+    """The adapters this machine has: git and GitLab always, plus whatever `vcs_workplace.adapters()` returns. A git
+    hosting is asked before git, which takes every repository, a layer's one first."""
 
     @staticmethod
     def adapters() -> list[VcsAdapter]:
-        found: list[VcsAdapter] = [GitAdapter()]
+        found: list[VcsAdapter] = [GitLabAdapter(), GitAdapter()]
         try:
             import vcs_workplace  # type: ignore[import-not-found]  # written by a workplace layer
         except ImportError:

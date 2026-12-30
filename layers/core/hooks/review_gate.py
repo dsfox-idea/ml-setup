@@ -4,7 +4,7 @@ Refused, the same in both harnesses:
 - a `git push` to main, master or the remote's default branch (an empty remote may take its first branch; repositories
   in `direct_push_repos` or with the GitHub topic `agent-direct-push` are exempt);
 - `gh pr create` and `gh pr ready`: review_evidence.py publish runs the tests and the review and creates the PR;
-- the commands a layer's git hosting names as opening its requests (HostingAdapter.publishing): publish does that too;
+- the commands GitLab or a layer's git hosting names as opening requests (HostingAdapter.publishing): publish does that too;
 - `gh pr merge` and a merge through `gh api`: review_evidence.py merge checks the PR head's evidence first;
 - writing code or refs through `gh api`.
 Asked of the person with Claude Code's own prompt, refused in Codex, whose hooks cannot ask: rewriting history or dropping
@@ -1261,7 +1261,7 @@ def opens(words: list[str], start: tuple[str, ...]) -> bool:
 
 
 def hosting_request(command: str, cwd: Path) -> str | None:
-    """The program of a layer's git hosting this line opens a request with. A layer whose adapters do not load is its own
+    """The program of a git hosting (glab, one of a layer) this line opens a request with. A layer whose adapters do not load is its own
     problem: the rest of the gate goes on."""
     try:
         hostings = [adapter for adapter in VcsRegistry.adapters() if isinstance(adapter, HostingAdapter)]

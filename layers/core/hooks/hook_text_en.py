@@ -455,6 +455,8 @@ ENGLISH = {
         "Write the script to a file (Write) and run {program} -I FILE, or put it in single quotes.",
     "PR на GitHub открывает gh, а его здесь нет: поставь его (https://cli.github.com) и войди командой gh auth login":
         "gh opens a PR on GitHub, and it is not here: install it (https://cli.github.com) and sign in with gh auth login",
+    "glab не вошел на сервер origin, запрос на слияние не открыть: glab auth login":
+        "glab is not signed in to the server of origin, the merge request cannot be opened: glab auth login",
     "gh не вошел в GitHub, без этого PR не открыть: gh auth login":
         "gh is not signed in to GitHub, and no PR opens without that: gh auth login",
     "у репозитория нет remote origin: публиковать некуда, коммиты остаются здесь":
