@@ -443,7 +443,7 @@ class CodexHookCommandTest(InstallerBase):
         self.assertTrue(shells)
         for name in (*HomeNameTest.HOMES, *HomeNameTest.HOSTILE):
             entry = self.entries((self.home / name).as_posix())[0]
-            venv.create(self.layout.venv)
+            HomeNameTest.python(self.layout.venv)
             script = Path(Installer.script_paths([entry])[0])
             script.parent.mkdir(parents=True)
             script.write_text("import sys; print(sys.stdin.read().strip(), sys.flags.utf8_mode)", encoding="utf-8")
@@ -472,7 +472,9 @@ class HomeNameTest(InstallerBase):
 
     @staticmethod
     def python(venv_folder: Path) -> None:
-        venv.create(venv_folder, symlinks=os.name != "nt")
+        # venv refuses a folder with the separator of PATH in its name (`;` on Windows); nothing here puts it on PATH.
+        with mock.patch.object(os, "pathsep", "\0"):
+            venv.create(venv_folder, symlinks=os.name != "nt")
 
     def test_sh_runs_every_hook_command(self):
         platform, shell = "win32" if os.name == "nt" else "linux", self.git_bash()
@@ -506,7 +508,9 @@ class HomeNameTest(InstallerBase):
                 cli = layout.claude_dir / "statem" / "statem_cli.py"
                 cli.parent.mkdir(parents=True)
                 cli.write_text("import sys; print(sys.argv[1:])")
-                done = subprocess.run([shell, str(layout.bin_dir / "statem"), "cur", "a b"], text=True, capture_output=True, timeout=60)
+                # As a line for the shell: Git Bash takes the apostrophes out of an argument of its own without spaces.
+                line = f'{shlex.quote((layout.bin_dir / "statem").as_posix())} cur "a b"'
+                done = subprocess.run([shell, "-c", line], text=True, capture_output=True, timeout=60)
                 self.assertEqual((done.returncode, done.stdout.strip()), (0, "['cur', 'a b']"), done.stderr)
 
     def test_the_setup_reads_its_own_commands_back(self):
