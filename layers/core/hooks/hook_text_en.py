@@ -71,6 +71,8 @@ ENGLISH = {
         'the approval was not recorded: no single unfinished run {run} was found',
     'тесты `{command}` уже прошли на этом HEAD: квитанция переиспользована':
         'the tests `{command}` already passed on this HEAD: the receipt is reused',
+    "Запрос на слияние вливает человек на странице запроса: проверить тесты и ревью его последнего коммита здесь нечем. {program} для этого не используется.":
+        "The person merges a merge request, on its page: nothing here can check the tests and the review of its last commit. {program} is not used for that.",
     "Запрос на слияние публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и сам открывает запрос. Прямой вызов {program} для этого не используется.":
         "Only review_evidence.py publish --tests '<runner>' publishes a merge request: it runs the tests, gets the review and opens the request itself. {program} is not called directly for that.",
     "PR публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и создает готовый PR (открытый обновляет). Прямые gh pr create и gh pr ready не используются.":

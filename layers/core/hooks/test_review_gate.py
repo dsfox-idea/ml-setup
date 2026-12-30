@@ -259,13 +259,19 @@ class ReviewGateTest(HermeticTest):
             self.assertEqual(asked("forge " + "-v " * 2000 + "request create"), "deny", "many options hold nothing up")
             module.adapters = lambda: 1 / 0
             self.assertIsNone(asked("forge open"))
-            self.assertEqual(asked("gh pr create"), "deny", "a layer that does not load takes nothing else away")
+            for command in ("gh pr create", "glab mr create"):
+                self.assertEqual(asked(command), "deny", "a layer that does not load takes nothing else away")
 
     def test_a_merge_request_on_gitlab_goes_through_publish(self):
-        for command in ("glab mr create --fill", "glab mr new -t x", "glab mr for 42", "git push -u origin feature && glab -R o/r mr create"):
+        for command in ("glab mr create --fill", "glab mr new -t x", "glab mr for 42", "git push -u origin feature && glab -R o/r mr create",
+                        "glab mr new-for 34", "glab mr create-for 34", "glab mr for-issue 34", "glab stack sync", "glab mr update 7 --title x --ready",
+                        "glab mr update -r", "glab mr update 7 --ready=true"):
             with self.subTest(command=command):
-                self.assertTrue(self.denied(self.decide(command)))
-        for command in ("glab mr list", "glab mr view 7", "glab issue create -t x", "glab mr note 7 -m create"):
+                self.assertIn("publish", self.decide(command)["hookSpecificOutput"]["permissionDecisionReason"])
+        for command in ("glab mr merge 7 --yes", "glab mr accept 7", "glab api -X PUT projects/1/merge_requests/7/merge"):
+            with self.subTest(command=command):
+                self.assertIn("вливает человек", self.decide(command)["hookSpecificOutput"]["permissionDecisionReason"])
+        for command in ("glab mr list", "glab mr view 7", "glab mr update 7 --title ready", "glab mr rebase 7", "glab api projects/1/merge_requests/7", "glab issue create -t x", "glab mr note 7 -m create"):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command))
 

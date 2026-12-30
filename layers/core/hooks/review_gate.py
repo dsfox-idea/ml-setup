@@ -31,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hook_config import HookConfig  # noqa: E402
 from hook_text import tr  # noqa: E402
-from review_common import GIT_OPTIONS_WITH_VALUE, GITHUB, SCRIPT_BLOCK, SHELL_TOOLS, GitAdapter, HostingAdapter, ShellCommand, VcsRegistry, hidden_commands, on_github, posix_spelling, program_name, reads_powershell, run, ssh_hostname, windows_drive_path  # noqa: E402
+from review_common import GIT_OPTIONS_WITH_VALUE, GITHUB, SCRIPT_BLOCK, SHELL_TOOLS, GitAdapter, GitLabAdapter, HostingAdapter, ShellCommand, VcsRegistry, hidden_commands, on_github, posix_spelling, program_name, reads_powershell, run, ssh_hostname, windows_drive_path  # noqa: E402
 
 DEADLINE = 50  # seconds, inside the hook timeout of layer.json (tests/test_hook_budgets.py); decide_in_time's default
 
@@ -1249,6 +1249,8 @@ def opens(words: list[str], start: tuple[str, ...]) -> bool:
     ones take a value the gate does not know, so an option counts both with the next word and without it."""
     at = {0}
     for wanted in start:
+        if wanted.startswith("-"):  # an option stands anywhere behind them
+            return any(word == wanted or word.startswith(f"{wanted}=") for word in words[min(at, default=len(words)):])
         after = set()
         for index, word in enumerate(words):
             if index in at:
@@ -1260,17 +1262,23 @@ def opens(words: list[str], start: tuple[str, ...]) -> bool:
     return bool(at)
 
 
-def hosting_request(command: str, cwd: Path) -> str | None:
-    """The program of a git hosting (glab, one of a layer) this line opens a request with. A layer whose adapters do not load is its own
-    problem: the rest of the gate goes on."""
+def hosting_request(command: str, cwd: Path) -> tuple[str, bool] | None:
+    """The program of a git hosting (glab, one of a layer) this line opens or merges a request with, and whether it merges.
+    A layer whose adapters do not load is its own problem: the rest of the gate goes on."""
+    def refused(adapters: list) -> set[tuple[bool, str, tuple[str, ...]]]:
+        return {(merges, name, words) for adapter in adapters if isinstance(adapter, HostingAdapter) for name in adapter.names
+                for merges, starts in ((False, adapter.publishing), (True, adapter.merging)) for words in starts}
     try:
-        hostings = [adapter for adapter in VcsRegistry.adapters() if isinstance(adapter, HostingAdapter)]
-        opening = {(name, *words) for adapter in hostings for name in adapter.names for words in adapter.publishing}
+        starts = refused(VcsRegistry.adapters())
     except Exception:  # noqa: BLE001
-        return None
-    for words, _directory in ShellCommand(command).launched(cwd, {start[0] for start in opening}) if opening else ():
-        if any(program_name(words[0]) == name and opens(words[1:], tuple(start)) for name, *start in opening):
-            return program_name(words[0])
+        starts = refused([GitLabAdapter()])
+    for words, _directory in ShellCommand(command).launched(cwd, {name for _merges, name, _words in starts}):
+        program = program_name(words[0])
+        if program == "glab" and words[1:2] == ["api"] and any(re.search(r"merge_requests/[^/\s]+/merge\b", word) for word in words[2:]):
+            return program, True
+        for merges, name, start in starts:
+            if program == name and opens(words[1:], start):
+                return program, merges
     return None
 
 
@@ -1377,7 +1385,10 @@ def decide_reading(payload: dict, protected) -> dict | None:
         return deny(tr("PR публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и создает готовый PR (открытый обновляет). Прямые gh pr create и gh pr ready не используются."))
     if any(action == "merge" for action, _slug, _host, _directory in actions):
         return deny(tr("Мерж PR — только через review_evidence.py merge <номер>: он проверяет тесты и ревью head этого PR. В рабочих проектах — только по просьбе человека."))
-    if program := hosting_request(command, cwd):
+    if request := hosting_request(command, cwd):
+        program, merges = request
+        if merges:
+            return deny(tr("Запрос на слияние вливает человек на странице запроса: проверить тесты и ревью его последнего коммита здесь нечем. {program} для этого не используется.", program=program))
         return deny(tr("Запрос на слияние публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и сам открывает запрос. Прямой вызов {program} для этого не используется.", program=program))
     # The questions come last: a yes to one must not let through what the line is refused for.
     rewrite = history_rewrite(command, cwd, protected)

@@ -1453,11 +1453,12 @@ class HostingAdapter(GitAdapter):
     """A git hosting beside GitHub, for the repositories whose origin is on one of `hosts`. A layer's
     vcs_workplace.py subclasses it with `names` (the hosting's own program), `hosts`, `request` and `publishing`, the words
     after that program which open a request: review_gate.py refuses them, publish calls `request` after the tests and the
-    review. `ready` checks the program before those are paid for. The rest is git's, and what gh does on GitHub is refused
+    review; an option among them counts wherever it stands. `merging`: the words that merge one, refused too. `ready` checks the program before those are paid for. The rest is git's, and what gh does on GitHub is refused
     until the subclass brings it."""
 
     hosts: tuple[str, ...] = ()
     publishing: tuple[tuple[str, ...], ...] = ()
+    merging: tuple[tuple[str, ...], ...] = ()
 
     def takes(self, root: Path) -> bool:
         return not {host.lower() for host in self.hosts}.isdisjoint(self._hosts(self._remote(root)))
@@ -1480,7 +1481,12 @@ class GitLabAdapter(HostingAdapter):
     sign-in the repository is git's, and the person gets the link."""
 
     names = ("glab",)
-    publishing = (("mr", "create"), ("mr", "new"), ("mr", "for"))
+    publishing = (("mr", "create"), ("mr", "new"), ("mr", "for"), ("mr", "new-for"), ("mr", "create-for"), ("mr", "for-issue"),
+                  ("mr", "update", "--ready"), ("mr", "update", "-r"), ("stack", "sync"))
+    merging = (("mr", "merge"), ("mr", "accept"))
+    # What the person set for one server; glab takes it for any it has a sign-in to.
+    OWN = ("GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN", "GITLAB_API_HOST")
+    PROJECT = re.compile(r"[\w.-]+(?:/[\w.-]+)+")
     ADDRESS = re.compile(r"(?:https?|ssh|git\+ssh)://(?:[^@/]*@)?[^/@]+/(?P<url>.+)|[^/]*?:(?P<scp>[^/].*|/[^/].*)", re.IGNORECASE)
 
     def takes(self, root: Path) -> bool:
@@ -1496,17 +1502,26 @@ class GitLabAdapter(HostingAdapter):
         if not found or not GITHUB_SSH.isdisjoint(hosts):
             return None
         project = (found["url"] or found["scp"]).strip("/").removesuffix(".git")
-        port = re.match(r"https?://(?:[^@/]*@)?[^/:]+(:\d+)/", remote, re.IGNORECASE)  # of ssh it is not the site's
-        if port and hosts:
-            hosts.insert(0, hosts[0] + port[1])
+        if not cls.PROJECT.fullmatch(project):
+            return None
+        port = re.match(r"(https?)://(?:[^@/]*@)?[^/:]+:(\d+)/", remote, re.IGNORECASE)  # of ssh it is not the site's
+        if port and hosts and (port[1].lower(), port[2]) not in (("https", "443"), ("http", "80")):
+            hosts = [f"{hosts[0]}:{port[2]}"]  # another port is another server
         return next(((host, project) for host in hosts if cls._signed_in(host)), None)
 
-    @staticmethod
-    def _signed_in(host: str) -> bool:
-        """Tells it without the network. glab names a token of the environment for its own host only. The output is the
-        token: only whether there is one is looked at."""
+    @classmethod
+    def _environment(cls, host: str) -> dict[str, str]:
+        """glab on `host` alone. GITLAB_REPO and the server's variables of the person may name another project."""
+        person = re.sub(r"^https?://|/+$", "", os.environ.get("GITLAB_HOST") or os.environ.get("GL_HOST") or "gitlab.com").lower()
+        dropped = {"GITLAB_REPO", "GL_HOST", "GITLAB_URI", *(cls.OWN if person != host else ())}
+        return {**{name: value for name, value in os.environ.items() if name not in dropped},
+                "GITLAB_HOST": host, "GLAB_SEND_TELEMETRY": "0"}  # telemetry goes out with every command, `config get` too
+
+    @classmethod
+    def _signed_in(cls, host: str) -> bool:
+        """Tells it without the network. The output is the token: only whether there is one is looked at."""
         try:
-            return bool(run(["glab", "config", "get", "token", "--host", host], Path.home(), 30).stdout.strip())
+            return bool(run(["glab", "config", "get", "token", "--host", host], Path.home(), 30, env=cls._environment(host)).stdout.strip())
         except (OSError, subprocess.SubprocessError):
             return False
 
@@ -1517,23 +1532,27 @@ class GitLabAdapter(HostingAdapter):
         host, project = server
 
         def glab(*arguments: str) -> str:
-            # GITLAB_REPO and GITLAB_HOST of the person may name another project.
-            environment = {**{name: value for name, value in os.environ.items() if name != "GITLAB_REPO"}, "GITLAB_HOST": host}
-            return self._checked(run(["glab", "mr", *arguments, "--repo", project], root, 120, env=environment), f"glab mr {arguments[0]}")
+            # The whole address: of a bare a/b/c glab takes `a` for the server when it knows one of that name.
+            return self._checked(run(["glab", "mr", *arguments, "--repo", f"https://{host}/{project}"], root, 120,
+                                     env=self._environment(host)), f"glab mr {arguments[0]}")
 
         def opened() -> dict | None:
-            listed = json.loads(glab("list", f"--source-branch={branch}", "--output=json") or "[]")
-            # A fork's request may come from a branch of the same name.
-            return next((item for item in listed if item.get("source_project_id") == item.get("target_project_id")), None)
+            answer = glab("list", f"--source-branch={branch}", f"--target-branch={default}", "--output=json")
+            try:
+                # A fork's request may come from a branch of the same name.
+                return next(({**item, "iid": int(item["iid"])} for item in json.loads(answer or "[]")
+                             if item["source_project_id"] == item["target_project_id"]), None)
+            except (ValueError, TypeError, KeyError, AttributeError) as error:
+                raise RuntimeError(f"glab mr list: {type(error).__name__}") from error
 
         text = (f"--title={title}", f"--description-file={body}", "--yes")
         there = opened()
         if there:
-            glab("update", str(int(there["iid"])), *text, *(["--ready"] if there.get("draft") else []))
+            glab("update", str(there["iid"]), *text, *(["--ready"] if there.get("draft") else []))
         else:
             glab("create", f"--source-branch={branch}", f"--target-branch={default}", *text)
             there = opened()
-        return str((there or {}).get("web_url", ""))
+        return self._server_link(f"remote: {(there or {}).get('web_url', '')}", self._remote(root))
 
 
 class VcsRegistry:
