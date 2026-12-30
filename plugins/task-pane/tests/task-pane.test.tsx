@@ -366,6 +366,20 @@ test('the arrow and the time do not blink; the time counts minutes, a new step s
   expect(await current()).toEqual(['○ Publish', undefined])
 })
 
+test('an open pane shows each new minute without being opened again', async ($, on) => {
+  const clock = engine(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.tool.call({ tool: TOOL, steps: STEPS } as never)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const seen: (string | undefined)[] = []
+  for (let minute = 0; minute < 3; minute++) {
+    seen.push((await ui.find({ type: 'Text', text: TIME }))?.text)
+    await clock.advance(60_000)
+  }
+  await ui.unmount()
+  expect(seen).toEqual(['  <1m', '  1m', '  2m'])
+})
+
 test('the status line is written when its text changes: once a minute at most while a step runs', async ($, on) => {
   const statuses: (string | undefined)[] = []
   const clock = engine(on, undefined, statuses)

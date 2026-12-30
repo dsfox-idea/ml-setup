@@ -2949,6 +2949,11 @@ class PublishTest(HermeticTest):
         self.assertEqual(self.round_two(self.GROWN, blockers=1), 0, self.output)
         self.assertNotIn("--accept-growth", self.output)
 
+    def test_a_fix_that_shrinks_the_code_without_fewer_blockers_goes_on(self):
+        self.assertEqual(self.round_two({"m.py": "f = lambda: 2\n"}, blockers=2), 0, self.output)
+        self.assertIn(review_evidence.tr("Круг {number}: P0–P1 было {before}, стало {now}; код исправлений +{added}/−{removed} строк",
+                                         number=2, before=2, now=2, added=1, removed=2), self.output)
+
     def test_a_fix_that_grows_only_the_tests_goes_on(self):
         fix = {"m.py": "def f():\n    return 1 + 1\n", "test_m.py": self.unit_test(2) + "\n# more\n" * 30}
         self.assertEqual(self.round_two(fix, blockers=2), 0, self.output)
@@ -3473,10 +3478,6 @@ class PublishTest(HermeticTest):
                 self.assertEqual(run.called, expected == 0)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class SampleVcs(review_common.VcsAdapter):
     names = ("vcsx",)
     root_command = ["vcsx", "root"]
@@ -3683,3 +3684,7 @@ class LevelTest(HermeticTest):
     def test_an_error_on_the_safe_side_is_p2_at_most_for_the_reviewer(self):
         prompt = review_common.ReviewPrompt("c").render("the description", "the diff")
         self.assertIn("Ошибка в безопасную сторону — лишний отказ, «не проверено», просьба подтвердить иначе — тоже не выше P2", prompt)
+
+
+if __name__ == "__main__":
+    unittest.main()

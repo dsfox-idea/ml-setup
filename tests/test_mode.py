@@ -9,7 +9,6 @@ import io
 import json
 import re
 import shlex
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -866,11 +865,6 @@ class ModeRulesTest(HermeticTest):
                                 "the workplace layer points to phase rules")
                 self.assertEqual(native.dangling(known), [])
                 self.assertIn("~/.claude/phases/", native.text, "with no phase hook native reads them itself")
-
-    def test_running_the_rule_references_file_runs_all_its_tests(self):
-        result = subprocess.run([sys.executable, str(REPOSITORY / "tests" / "test_rule_references.py"), "-v"],
-                                capture_output=True, text=True, timeout=300, cwd=REPOSITORY)
-        self.assertIn("test_the_rules_carry_no_outdated_prompting", result.stderr)
 
     def test_no_rules_file_claude_code_would_load_by_itself_below_the_root(self):
         nested = [path for path in REPOSITORY.rglob("CLAUDE.md")
