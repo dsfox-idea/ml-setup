@@ -3,7 +3,7 @@ that continues it, an idempotent second run, status, uninstall.
 
     python tests/ci_e2e.py offline [ANSWERS]  # a clean runner without network: the setup stops with a report
     python tests/ci_e2e.py [ANSWERS]          # the install that continues it, a rerun, status, uninstall
-    ANSWERS: default tests/ci-answers.json (Claude Code); ci-answers-codex.json: Codex only
+    ANSWERS: default tests/ci-answers.json (Claude Code); ci-answers-codex.json: Codex only; ci-answers-both.json: both
 
 Runs the real wizard (real agent installers, MCP and plugin commands) with the answers file.
 Meant for disposable CI runners only: it changes the home directory of the user running it.
@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -85,6 +86,30 @@ def codex_servers() -> set[str]:
     return set(tomllib.loads(text(CODEX / "config.toml")).get("mcp_servers", {}))
 
 
+def claude_servers() -> set[str]:
+    return set(json.loads(text(HOME / ".claude.json") or "{}").get("mcpServers", {}))
+
+
+def shell_of(agent: str) -> list[str]:
+    """What the agent starts its hooks with: sh, on Windows Git Bash (Claude Code) and PowerShell (Codex)."""
+    if os.name != "nt":
+        return ["sh", "-c"]
+    if agent == "codex":
+        return ["powershell", "-NoProfile", "-Command"]
+    return [str(Path(shutil.which("git")).parent.parent / "bin" / "bash.exe"), "-c"]
+
+
+def check_push_refused(agent: str, hooks: Path) -> None:
+    """The installed review gate, started by its command on record, refuses a push to main."""
+    groups = json.loads(text(hooks))["hooks"]["PreToolUse"]
+    command = next(hook["command"] for group in groups for hook in group["hooks"] if "review_gate.py" in hook["command"])
+    event = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "git push origin main"}, "cwd": str(REPOSITORY)}
+    done = subprocess.run([*shell_of(agent), command], input=json.dumps(event), capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", cwd=REPOSITORY, timeout=60, check=False)
+    print(f"$ {agent}: {command} -> {done.returncode}\n{done.stdout}{done.stderr}")
+    assert re.search(r'"permissionDecision":\s*"deny"', done.stdout), f"the {agent} hook let a push to main through"
+
+
 def check_installed(agents: list[str]) -> None:
     claude_rules, codex_rules = HOME / ".claude" / "CLAUDE.md", CODEX / "AGENTS.md"
     assert (MARKER in text(claude_rules)) == ("claude" in agents), "Claude rules block does not match the agents"
@@ -97,6 +122,8 @@ def check_installed(agents: list[str]) -> None:
         data = json.loads(text(settings))
         assert data["tui"] == "fullscreen", "fullscreen layout missing"
         assert {"bg-watch@ml-setup", "task-pane@ml-setup"} <= set(data.get("enabledPlugins", {})), data.get("enabledPlugins")
+        assert {"context7", "playwright"} <= claude_servers(), f"Claude Code MCP: {claude_servers()}"
+        check_push_refused("claude", settings)
     else:
         assert not any("phase_context.py" in command for command in hook_commands(settings)), "Claude hooks without Claude"
     if "codex" in agents:
@@ -106,7 +133,7 @@ def check_installed(agents: list[str]) -> None:
         for entry in CATALOG:  # a folder of a larger repository carries that repository's license
             if entry.get("license"):
                 assert (CODEX / "skills" / entry["name"] / "LICENSE").is_file(), f"Codex skill {entry['name']} without its license"
-        assert any("review_gate.py" in command for command in hook_commands(CODEX / "hooks.json")), "Codex review gate missing"
+        check_push_refused("codex", CODEX / "hooks.json")
     for hooks in (HOME / ".claude" / "settings.json", CODEX / "hooks.json"):
         for command in hook_commands(hooks):
             if '"' in command:  # the setup's own hooks: "python" -X utf8 -I -S "script"
@@ -121,7 +148,8 @@ def check_removed() -> None:
     assert MARKER not in text(HOME / ".claude" / "CLAUDE.md"), "Claude rules block left after uninstall"
     assert MARKER not in text(CODEX / "AGENTS.md"), "Codex rules block left after uninstall"
     assert not (HOME / ".claude" / "phases" / "plan.md").exists(), "phase files left after uninstall"
-    assert not {"context7", "playwright"} & codex_servers(), f"Codex MCP left after uninstall: {codex_servers()}"
+    left = {"context7", "playwright"} & (codex_servers() | claude_servers())
+    assert not left, f"MCP servers left after uninstall: {left}"
     for skill in ("use-statem", "mode", *CATALOG_SKILLS):
         assert not any(path.is_file() for path in (CODEX / "skills" / skill).rglob("*")), f"Codex skill {skill} left after uninstall"
 

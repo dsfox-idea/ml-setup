@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -184,9 +185,8 @@ printf '%s %s\\n' "$1" "$VERIFY_COMMIT" >> "{log}"
 sleep "${FAKE_VM_SLEEP:-0}"
 for _ in {1..300}; do [[ -e "${FAKE_VM_HOLD:-}" ]] || break; sleep 0.1; done
 printf 'end %s\\n' "$VERIFY_COMMIT" >> "{log}"
-[[ -n "${FAKE_VM_CODES:-}" ]] && { set -- $FAKE_VM_CODES; echo "unit wizard $1"; echo "unit hooks $2"; exit 1; }
-if [[ "${FAKE_VM_EXIT:-0}" != 0 ]]; then echo "unit wizard 0"; echo "unit hooks 1"; exit 1; fi
-echo "unit wizard 0"; echo "unit hooks 0"
+echo "unit suites ${FAKE_VM_EXIT:-0}"
+[[ "${FAKE_VM_EXIT:-0}" == 0 ]]
 """
 
 
@@ -308,7 +308,7 @@ class WindowsStepTest(WindowsFixture):
     def test_failing_windows_suites_fail_the_status(self):
         self.change("ml_setup/x.py")
         self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", FAKE_VM_EXIT="1")
-        self.assertEqual(self.final(self.head), "failure The suites fail on Windows: hooks")
+        self.assertEqual(self.final(self.head), "failure The suites fail on Windows")
         self.assertEqual(self.check("--passed", self.head).returncode, 1)
 
     def test_a_vm_that_is_off_is_started_and_one_that_never_answers_is_an_error(self):
@@ -344,7 +344,7 @@ class WindowsStepTest(WindowsFixture):
     def test_every_run_says_how_it_ended(self):
         self.change("setup.ps1")
         cases = [({}, "success: The suites pass on Windows (set on GitHub)"),
-                 ({"FAKE_VM_EXIT": "1"}, "failure: The suites fail on Windows: hooks (set on GitHub)"),
+                 ({"FAKE_VM_EXIT": "1"}, "failure: The suites fail on Windows (set on GitHub)"),
                  ({"FAKE_SSH": "255", "FAKE_GH_LOSES": "error"}, "(not on GitHub)")]
         for environment, ending in cases:
             with self.subTest(environment=environment):
@@ -367,11 +367,10 @@ class WindowsStepTest(WindowsFixture):
         self.assertTrue(self.final(self.head).startswith("error The suites did not start"), self.statuses(self.head))
 
     def test_a_lost_connection_is_no_failure_of_the_suites(self):
-        for codes, expected in (("255 255", "error The connection to the VM was lost"), ("0 255", "error The connection to the VM was lost"),
-                                ("1 255", "failure The suites fail on Windows: wizard")):
-            with self.subTest(codes=codes):
+        for code, expected in (("255", "error The connection to the VM was lost"), ("1", "failure The suites fail on Windows")):
+            with self.subTest(code=code):
                 self.change("setup.ps1")
-                self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", FAKE_VM_CODES=codes)
+                self.check("--run", self.head, VERIFY_WINDOWS="fox@vm", FAKE_VM_EXIT=code)
                 self.assertTrue(self.final(self.head).startswith(expected), self.statuses(self.head))
 
     def test_a_stopped_run_ends_at_once_with_its_suites_and_frees_the_vm(self):
@@ -392,19 +391,40 @@ class WindowsStepTest(WindowsFixture):
         time.sleep(max(0.0, 6.5 - (time.time() - started)))
         self.assertEqual(self.vm_runs(), [f"unit {self.head}"], "the suites went on after the stop")
 
+    def windows_script(self) -> Path:
+        scripts = self.repo / ".claude" / "skills" / "verify-ml-setup" / "scripts"
+        scripts.mkdir(parents=True)
+        return Path(shutil.copy(REPOSITORY / ".claude" / "skills" / "verify-ml-setup" / "scripts" / "windows.sh", scripts))
+
+    def test_the_vm_runs_the_suites_with_the_command_of_the_pre_push_hook(self):
+        script, log = self.windows_script(), self.temp / "ssh.log"
+        ssh = Path(self.path.split(os.pathsep)[0]) / "ssh"
+        ssh.write_text(f"#!/bin/bash\nline=${{@: -1}}\nprintf '%s\\n' \"$line\" >> {log}\n"
+                       "[[ \"$line\" == *tar* ]] && cat >/dev/null\n"
+                       "[[ \"$line\" == *unittest* ]] || exit 0\necho 'FAIL: test_x (tests.X)'\nexit \"${FAKE_CODE:-0}\"\n")
+        ssh.chmod(0o755)
+        command = re.search(r"uv run .* -m unittest discover\b[^>;]*", (REPOSITORY / ".githooks" / "publication-checks").read_text())[0].strip()
+        for code in ("0", "1"):
+            log.unlink(missing_ok=True)
+            done = subprocess.run(["bash", str(script), "unit"], cwd=self.repo, capture_output=True, text=True, timeout=60,
+                                  env={**os.environ, "PATH": self.path, **self.environment, "VERIFY_WINDOWS": "fox@vm", "FAKE_CODE": code})
+            self.assertEqual(str(done.returncode), code, done.stderr)
+            self.assertIn(f"unit suites {code}", done.stdout.splitlines())
+            self.assertIn("FAIL: test_x (tests.X)", done.stdout.splitlines())
+            runs = [line for line in log.read_text().splitlines() if "unittest" in line]
+            self.assertEqual([line.rpartition("&& ")[2] for line in runs], [command])
+
     def test_a_run_stopped_while_it_copies_leaves_no_copy(self):
         """windows.sh itself, with an ssh that takes the upload and does not end."""
-        scripts, log, temp = self.repo / ".claude" / "skills" / "verify-ml-setup" / "scripts", self.temp / "ssh.log", self.temp / "tmp"
-        scripts.mkdir(parents=True)
+        script, log, temp = self.windows_script(), self.temp / "ssh.log", self.temp / "tmp"
         temp.mkdir()
-        shutil.copy(REPOSITORY / ".claude" / "skills" / "verify-ml-setup" / "scripts" / "windows.sh", scripts)
         bin_dir = Path(self.path.split(os.pathsep)[0])
         ssh, mktemp = bin_dir / "ssh", bin_dir / "mktemp"
         mktemp.write_text(f"#!/bin/bash\nmkdir {temp}/snapshot && echo {temp}/snapshot\n")  # macOS's own ignores TMPDIR
         mktemp.chmod(0o755)
         ssh.write_text(f"#!/bin/bash\nprintf '%s\\n' \"${{@: -1}}\" >> {log}\n[[ \"${{@: -1}}\" == mkdir* ]] && sleep 20\nexit 0\n")
         ssh.chmod(0o755)
-        run = subprocess.Popen(["bash", str(scripts / "windows.sh"), "unit"], cwd=self.repo, start_new_session=True,
+        run = subprocess.Popen(["bash", str(script), "unit"], cwd=self.repo, start_new_session=True,
                                env={**os.environ, "PATH": self.path, **self.environment, "VERIFY_WINDOWS": "fox@vm"},
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(run.kill)

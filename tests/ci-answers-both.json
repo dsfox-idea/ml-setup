@@ -1,0 +1,15 @@
+{
+  "language": "ru",
+  "agents": ["claude", "codex"],
+  "name": "CI Runner",
+  "personal_email": "ci@example.org",
+  "work_email": "",
+  "address_form": "neutral",
+  "github": "skip",
+  "permission_mode": "auto",
+  "login": "later",
+  "conflict": "backup",
+  "mcp_conflict": "no",
+  "mode": "classic",
+  "codex_mode": "classic"
+}
