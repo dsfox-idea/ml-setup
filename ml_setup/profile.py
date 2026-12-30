@@ -45,6 +45,8 @@ class Profile:
     skipped_steps: list[str] = field(default_factory=list)
     # MCP servers of the catalog the person does not want; one added to the catalog later is connected.
     skipped_mcp: list[str] = field(default_factory=list)
+    # Servers of the layers the person was asked about: one a layer brings later is asked about too, not just connected.
+    asked_mcp: list[str] = field(default_factory=list)
     # Whether code written in Claude Code may go to Codex for a review, and code written in Codex to Claude. None: not
     # asked yet, as in a profile from before the question; until the person answers, the code goes nowhere.
     other_vendor_review: bool | None = None

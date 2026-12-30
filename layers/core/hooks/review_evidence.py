@@ -68,6 +68,10 @@ class EvidenceError(Exception):
     """A refused request: the message says what to do instead."""
 
 
+# What an adapter's own program may end with, one of a layer too: it is missing, too slow, or it says no.
+ADAPTER_FAILED = (RuntimeError, NotImplementedError, OSError, subprocess.SubprocessError)
+
+
 class Repository:
     """A working copy of a known version control system: root, HEAD and whether tracked files are committed."""
 
@@ -80,11 +84,11 @@ class Repository:
         for adapter in VcsRegistry.adapters():
             try:
                 result = run(adapter.root_command, self.path, 30)
+                line = result.stdout.strip()
+                if result.returncode == 0 and line and Path(line).is_dir() and adapter.takes(Path(line)):
+                    return adapter, Path(line)
             except (OSError, subprocess.SubprocessError):
                 continue
-            line = result.stdout.strip()
-            if result.returncode == 0 and line and Path(line).is_dir():
-                return adapter, Path(line)
         raise EvidenceError(f"{self.path} is not a working copy of a known version control system")
 
     def head(self) -> str:
@@ -1296,7 +1300,7 @@ class EvidenceCommands:
             raise EvidenceError("publish needs --tests '<runner>' (repeat it for every suite)")
         try:
             self.repository.adapter.ready_to_publish(self.repository.root)
-        except RuntimeError as error:
+        except ADAPTER_FAILED as error:
             raise EvidenceError(str(error)) from error
         head = self.repository.head()
         # Code written past the edit gate (through the shell) reaches no PR without the person's approval either.
@@ -1382,7 +1386,7 @@ class EvidenceCommands:
             self._still(head)  # filing the tasks takes a while, and the push sends HEAD
             try:
                 url = self.repository.adapter.publish(self.repository.root, title or heading or head[:10], body_file)
-            except (RuntimeError, NotImplementedError) as error:
+            except ADAPTER_FAILED as error:
                 raise EvidenceError(str(error)) from error
         log(f"publish {head[:10]} -> {url}")
         if self.repository.adapter.opens_pr(self.repository.root):
@@ -1466,7 +1470,7 @@ class EvidenceCommands:
         """Merges the PR when its head, as the PR tool has it, has a passing test run and a review without open P0-P1."""
         try:
             head, command = self.repository.adapter.merge(self.repository.root, number)
-        except (RuntimeError, NotImplementedError) as error:
+        except ADAPTER_FAILED as error:
             raise EvidenceError(str(error)) from error
         verdict = Evidence(self.repository, self.store).verdict(("test", "review"), head=head)
         if not verdict.passed:

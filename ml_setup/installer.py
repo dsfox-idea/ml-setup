@@ -118,6 +118,7 @@ class Installer:
         self.warnings: list[str] = []
         self._command_failures: list[str] = []  # the warnings of the last attempt at the layer commands
         self._mcp_failures: list[str] = []  # the same for the MCP step
+        self._layer_servers: list[dict] = []  # MCP servers of the layers (LayerStack.mcp_servers)
         self._skill_failures: list[str] = []  # and for the skills of other repositories
         # The last run did not get to its report (stopped, or killed): its notes are repeated.
         self.continues_unfinished_run = False
@@ -207,6 +208,7 @@ class Installer:
         the main part). `package`: package_digest from when the layers were read, "" when it had changed by then."""
         self._package = package_digest(stack) if package is None else package
         self._renderer = stack.renderer(profile.template_vars(), profile.layer_answers)
+        self._layer_servers = stack.mcp_servers(self._renderer)
         self._ask = ask
         if not self.runner.dry_run:
             self.ledger.package = ""  # until this install has gone through: a stopped one leaves no package behind
@@ -937,8 +939,8 @@ class Installer:
         """Brings the setup's servers in line. `only`: look after these names and keep the rest of the setup's
         servers as they are; `without`: leave these out of the list; `keep`: never remove these here."""
         github_binary = self.toolchain.github_mcp_server(self.journal) if github else None
-        servers = McpCatalog().desired(self.environment, github, self.hook_python,
-                                       github_binary, self.layout.data_dir / "mcp", profile.skipped_mcp)
+        servers = McpCatalog(self._layer_servers).desired(
+            self.environment, github, self.hook_python, github_binary, self.layout.data_dir / "mcp", profile.skipped_mcp)
         if only is None:
             # A retry removes again what the attempt before could not: what that said no longer holds.
             self.warnings = [warning for warning in self.warnings if warning not in self._mcp_failures]

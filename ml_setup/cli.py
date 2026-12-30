@@ -34,6 +34,7 @@ from .installer import AGENT_TITLES, STEP_TITLES, Installer, package_digest
 from .finale import Finale
 from .layers import Layer, LayerError, LayerStack
 from .ledger import Ledger
+from .mcp import McpCatalog
 from .oslayout import OsLayout
 from .profile import AGENTS, LANGUAGES, MODES, Profile
 from .readiness import CHECK_TITLE, Problem, Readiness, ReadinessCheck
@@ -134,6 +135,9 @@ class SetupCommand:
         stack = self.stack(profile)
         package = package_digest(stack) if package_digest() == started else ""
         wizard.layer_answers(profile, stack.layers[1:], sections)
+        # An address that is none stops it here, before anything changes.
+        McpCatalog(stack.mcp_servers(stack.renderer(profile.template_vars(), profile.layer_answers))).desired(
+            environment, False, Path(), None, Path(), profile.skipped_mcp)
         self.prompter.show(wizard.summary(profile))
         if not self.options.yes and not self.options.dry_run and not self.prompter.confirm("apply", tr("Применить?"), True):
             self.prompter.show(tr("Ничего не изменено."))

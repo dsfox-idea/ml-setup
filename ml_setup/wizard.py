@@ -102,8 +102,6 @@ class Wizard:
             profile.agents = self.agents(always_ask=self.previous is not None)
         if "personal" in sections:
             self.personal(profile)
-        if "mcp" in sections:
-            self.mcp(profile)
         if "permissions" in sections:
             profile.permission_mode = self.prompter.choose(
                 "permission_mode",
@@ -141,7 +139,12 @@ class Wizard:
         for path in extra_layers:
             resolved = str(path.expanduser().resolve())
             if resolved not in profile.layers:
-                profile.layers.append(resolved)
+                profile.layers = [*profile.layers, resolved]  # the list of the previous profile stays as it was
+        # After the layers: a layer brings servers of its own, and so may an update of one.
+        if "mcp" in sections or not self._layer_servers(profile) <= set(profile.asked_mcp):
+            self.mcp_servers(profile)
+        if "mcp" in sections:
+            self.github_mcp(profile)
         if "steps" in sections:
             profile.skipped_steps = self.optional_steps(profile)
         profile.validate()
@@ -192,12 +195,20 @@ class Wizard:
             profile.address_form or "neutral",
         )
 
-    def mcp(self, profile: Profile) -> None:
-        offered = McpCatalog().offered()
+    @staticmethod
+    def _layer_servers(profile: Profile) -> set[str]:
+        return {server.name for path in profile.layers for server in Layer.load(Path(path)).mcp_servers if server.choice == "offered"}
+
+    def mcp_servers(self, profile: Profile) -> None:
+        added = LayerStack([Layer.load(Path(path)) for path in profile.layers], profile.language).mcp_servers()
+        offered = McpCatalog(added).offered()
         chosen = self.prompter.choose_many(
             "mcp_servers", tr("Какие MCP-серверы подключить агентам?"),
-            [(name, tr(MCP_LABELS.get(name, name))) for name in offered], [name for name in offered if name not in profile.skipped_mcp])
+            [(name, label or tr(MCP_LABELS.get(name, name))) for name, label in offered.items()], [name for name in offered if name not in profile.skipped_mcp])
         profile.skipped_mcp = [name for name in offered if name not in chosen]
+        profile.asked_mcp = sorted(self._layer_servers(profile))
+
+    def github_mcp(self, profile: Profile) -> None:
         if self.environment.gh_logged_in:
             profile.github_mcp = True
             return

@@ -923,6 +923,10 @@ class VcsAdapter:
         """The publication a command starts, or None when the command is not this system's publishing command."""
         return None
 
+    def takes(self, root: Path) -> bool:
+        """Whether this adapter looks after the working copy at `root`, which `root_command` found."""
+        return True
+
     def head_command(self) -> list[str]:
         return [self.names[0], "rev-parse", "HEAD"]
 
@@ -1066,6 +1070,9 @@ class GitAdapter(VcsAdapter):
     names = ("git", "gh")
     root_command = ["git", "rev-parse", "--show-toplevel"]
 
+    def head_command(self) -> list[str]:
+        return ["git", "rev-parse", "HEAD"]
+
     @staticmethod
     def gh_words(words: list[str]) -> tuple[list[str], str | None]:
         """A gh call's words without its -R/--repo option, and the repository the option names. gh takes the option
@@ -1141,7 +1148,7 @@ class GitAdapter(VcsAdapter):
     def _pr_host(self, root: Path) -> str | None:
         """The host whose PRs gh makes for origin: github.com, or a GitHub Enterprise server gh is signed in to. None:
         another hosting."""
-        remote = run(["git", "remote", "get-url", "origin"], root, 30).stdout.strip()
+        remote = self._remote(root)
         if on_github(remote):
             return GITHUB
         return next((host for host in self._hosts(remote) if self._signed_in(host)), None)
@@ -1151,7 +1158,8 @@ class GitAdapter(VcsAdapter):
         """The host of a remote's address, and the one ssh connects to when that is a name of ~/.ssh/config; none for a
         local path."""
         found = cls.REMOTE_HOST.match(remote)
-        if not found:
+        # Programs disagree on where the host is after a second @, a backslash, or an @ behind the path.
+        if not found or "://" in remote and not re.match(r"[^:]+://(?:[^@/?#\\]*@)?[^@/?#\\]+(?:/|$)", remote):
             return []
         named = (found.group("url") or found.group("scp")).lower()
         real = None if re.match(r"https?://", remote, re.IGNORECASE) else ssh_hostname(named)
@@ -1179,7 +1187,8 @@ class GitAdapter(VcsAdapter):
         host = self._pr_host(root)
         return run(["gh", *arguments], root, timeout, env=None if host in (None, GITHUB) else {**os.environ, "GH_HOST": host})
 
-    def _need_gh(self, root: Path) -> None:
+    def ready(self, root: Path) -> None:
+        """RuntimeError when the program that opens the PRs is not here or not signed in."""
         if self._pr_host(root) != GITHUB:
             return
         if shutil.which("gh") is None:
@@ -1193,7 +1202,7 @@ class GitAdapter(VcsAdapter):
         if not self._main_branch_known(root):
             raise RuntimeError(tr("неизвестна основная ветка origin, или ее нет в этой копии: git fetch origin && git remote set-head origin --auto"))
         self._working_branch(root)
-        self._need_gh(root)
+        self.ready(root)
 
     def _working_branch(self, root: Path) -> tuple[str, str]:
         """(the branch that goes out, the main branch it goes to)."""
@@ -1228,13 +1237,21 @@ class GitAdapter(VcsAdapter):
         return result.stdout.strip()
 
     def publish(self, root: Path, title: str, body: Path) -> str:
-        """Pushes the working branch and opens a ready PR for it, or updates the description of the open one."""
+        """Pushes the working branch and opens a PR for it where that can be done from here."""
         branch, default = self._working_branch(root)
         pushed = run(["git", "push", "-u", "origin", f"HEAD:refs/heads/{branch}"], root, 300)
         self._checked(pushed, "git push")
-        if not self.opens_pr(root):
-            self.mark_published(root, branch)
-            return self._server_link(pushed.stderr, run(["git", "remote", "get-url", "origin"], root, 30).stdout.strip())
+        address = (self.request(root, branch, default, title, body) if self.opens_pr(root)
+                   else self._server_link(pushed.stderr, self._remote(root)))
+        self.mark_published(root, branch)
+        return address
+
+    @staticmethod
+    def _remote(root: Path) -> str:
+        return run(["git", "remote", "get-url", "origin"], root, 30).stdout.strip()
+
+    def request(self, root: Path, branch: str, default: str, title: str, body: Path) -> str:
+        """Opens a ready PR of the pushed `branch` to `default`, or updates the open one; returns its address."""
         view = self._gh(root, "pr", "view", branch, "--json", "url,state,isDraft", "-q",
                         '.state + " " + (.isDraft | tostring) + " " + .url')
         state, draft, url = (view.stdout.strip().split(" ", 2) + ["", "", ""])[:3]
@@ -1242,11 +1259,9 @@ class GitAdapter(VcsAdapter):
             self._checked(self._gh(root, "pr", "edit", branch, "--title", title, "--body-file", str(body)), "gh pr edit")
             if draft == "true":  # a draft from the old two-step publication
                 self._checked(self._gh(root, "pr", "ready", branch), "gh pr ready")
-            self.mark_published(root, branch)
             return url
         created = self._checked(self._gh(root, "pr", "create", "--head", branch, "--base", default, "--title", title,
                                          "--body-file", str(body), timeout=120), "gh pr create")
-        self.mark_published(root, branch)
         return created.splitlines()[-1] if created else ""
 
     # GitLab, Bitbucket and Gitea answer a push with the page where its request is made, or with the open request.
@@ -1258,6 +1273,8 @@ class GitAdapter(VcsAdapter):
         origin counts: its host, the site above an ssh name (ssh.git.example, git.example), or the full name of a short
         one (git, git.example)."""
         homes = cls._hosts(remote)
+        if not homes and "://" in remote and not remote.lower().startswith("file:"):
+            return ""  # programs disagree on the host of this address
 
         def at_home(host: str) -> bool:
             return not homes or any(host == home or ("." in host and home.endswith(f".{host}"))
@@ -1289,7 +1306,7 @@ class GitAdapter(VcsAdapter):
     def merge(self, root: Path, number: str) -> tuple[str, list[str]]:
         if not self.opens_pr(root):
             raise RuntimeError(tr("origin не на GitHub: влей запрос {number} на сайте хостинга", number=number))
-        self._need_gh(root)
+        self.ready(root)
         head = self._checked(self._gh(root, "pr", "view", number, "--json", "headRefOid,state,url", "-q",
                                       '.headRefOid + " " + .state + " " + .url'), "gh pr view")
         oid, state, address = (head.split(" ") + ["", ""])[:3]
@@ -1333,7 +1350,7 @@ class GitAdapter(VcsAdapter):
     def origin(self, root: Path) -> str:
         """origin as gh's -R names a repository: HOST/OWNER/REPO, or the remote's address when it does not parse. GitHub
         reached through ssh under another name (port 443, an alias of ~/.ssh/config) is github.com for gh and links."""
-        remote = run(["git", "remote", "get-url", "origin"], root, 30).stdout.strip()
+        remote = self._remote(root)
         found = self.REMOTE.match(remote)
         return f"{GITHUB if on_github(remote) else found.group('host')}/{found.group('slug')}" if found else remote
 
@@ -1432,8 +1449,35 @@ class GitAdapter(VcsAdapter):
         return run(["git", "log", "--reverse", "--format=%B", f"{merge}..{head}"], root, 60).stdout.strip()
 
 
+class HostingAdapter(GitAdapter):
+    """A git hosting of a workplace layer, for the repositories whose origin is on one of `hosts`. The layer's
+    vcs_workplace.py subclasses it with `names` (the hosting's own program), `hosts`, `request` and `publishing`, the words
+    after that program which open a request: review_gate.py refuses them, publish calls `request` after the tests and the
+    review. `ready` checks the program before those are paid for. The rest is git's, and what gh does on GitHub is refused
+    until the subclass brings it."""
+
+    hosts: tuple[str, ...] = ()
+    publishing: tuple[tuple[str, ...], ...] = ()
+
+    def takes(self, root: Path) -> bool:
+        return not {host.lower() for host in self.hosts}.isdisjoint(self._hosts(self._remote(root)))
+
+    def opens_pr(self, root: Path) -> bool:
+        return True
+
+    def ready(self, root: Path) -> None:
+        pass
+
+    def request(self, root: Path, branch: str, default: str, title: str, body: Path) -> str:
+        raise NotImplementedError(f"{self.names[0]}: its adapter opens no requests")
+
+    match, pr_description, merge, backlog = VcsAdapter.match, VcsAdapter.pr_description, VcsAdapter.merge, VcsAdapter.backlog
+    pr_number, pr_source = VcsAdapter.pr_number, VcsAdapter.pr_source
+
+
 class VcsRegistry:
-    """The adapters this machine has: git always, plus whatever `vcs_workplace.adapters()` returns."""
+    """The adapters this machine has: git always, plus whatever `vcs_workplace.adapters()` returns. A layer's git
+    hosting is asked before git, which takes every repository."""
 
     @staticmethod
     def adapters() -> list[VcsAdapter]:
@@ -1442,7 +1486,9 @@ class VcsRegistry:
             import vcs_workplace  # type: ignore[import-not-found]  # written by a workplace layer
         except ImportError:
             return found
-        return found + list(vcs_workplace.adapters())
+        added = list(vcs_workplace.adapters())
+        hostings = [adapter for adapter in added if isinstance(adapter, HostingAdapter)]
+        return hostings + found + [adapter for adapter in added if adapter not in hostings]
 
     @classmethod
     def for_name(cls, name: str) -> VcsAdapter:

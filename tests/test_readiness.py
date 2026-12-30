@@ -262,7 +262,7 @@ class ReadinessTest(InstallerBase):
         script, _named = self.hook()
         script.write_text("raise SystemExit(1)\n", encoding="utf-8")
         core = self.stack.layers[0]
-        foreign = mock.Mock(hooks=core.hooks)
+        foreign = mock.Mock(hooks=core.hooks, mcp_servers=[], questions=[], vars={})
         foreign.name = "workplace"
         self.stack.layers.append(foreign)
         self.assertEqual(self.left(), [])
