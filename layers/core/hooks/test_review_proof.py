@@ -3656,8 +3656,9 @@ class HostingTest(HermeticTest):
         self.assertEqual(len([args for args in ran if "push" in args]), 1)
         self.assertIsInstance(review_common.VcsRegistry.for_name("gh"), review_common.GitAdapter)
 
-    def glab(self, *signed_in: str, requests: list[dict] | None = None):
-        """Every program but git and the fake glab stays out; returns what glab was asked: (server, words)."""
+    def glab(self, *signed_in: str, requests: list[dict] | None = None, option: str = "--description-file"):
+        """Every program but git and the fake glab stays out; returns what glab was asked: (server, words), the text of a
+        description in place of its file."""
         real, asked, requests = review_common.run, [], [] if requests is None else requests
 
         def run(args, cwd, timeout=300, env=None):
@@ -3665,10 +3666,14 @@ class HostingTest(HermeticTest):
                 return real(args, cwd, timeout, env) if "push" not in args else subprocess.CompletedProcess(args, 0, "", "")
             self.assertEqual(args[0], "glab", "gh is not called")
             self.assertEqual(env["GLAB_SEND_TELEMETRY"], "0")
+            if args[1:] == ["config", "get", "host"]:
+                return subprocess.CompletedProcess(args, 0, next((env[name] for name in ("GITLAB_HOST", "GITLAB_URI", "GL_HOST") if name in env), "") + "\n", "")
+            if args[1:] == ["mr", "create", "--help"]:
+                return subprocess.CompletedProcess(args, 0, f"  {option}  Read it from a file\n", "")
             if args[1] == "config":
                 self.assertEqual(args[1:5], ["config", "get", "token", "--host"])
                 return subprocess.CompletedProcess(args, 0, "s3cret\n" if args[5] in signed_in else "\n", "")
-            asked.append((env["GITLAB_HOST"], *args[1:]))
+            asked.append((env["GITLAB_HOST"], *(Path(word[19:]).read_text(encoding="utf-8") if word.startswith("--description-file=") else word for word in args[1:])))
             if args[2] == "create":
                 requests.append({"iid": 7, "draft": False, "source_project_id": 1, "target_project_id": 1, "web_url": "https://lab.example.test/a/b/r/-/merge_requests/7"})
             return subprocess.CompletedProcess(args, 0, json.dumps(requests) if args[2] == "list" else "", "")
@@ -3703,6 +3708,19 @@ class HostingTest(HermeticTest):
         git("remote", "set-url", "origin", "https://gitlab.com/o/r.git", cwd=work)
         self.assertEqual(review_evidence.Repository(work).vcs, "git")
 
+    def test_where_glab_would_fail_after_the_push_the_person_gets_the_link(self):
+        work = self.copy("main", "main")
+        self.glab("gitlab.com", option="--description")
+        git("remote", "set-url", "origin", "https://gitlab.com/o/r.git", cwd=work)
+        self.assertFalse(review_common.GitLabAdapter().opens_pr(work), "an older glab")
+        git("remote", "set-url", "--push", "origin", "https://gitlab.com/me/r.git", cwd=work)
+        self.assertEqual(review_evidence.Repository(work).vcs, "git", "pushed to a fork")
+
+    def test_a_line_of_the_description_is_no_command_for_gitlab(self):
+        inert = review_common.GitLabAdapter._inert
+        self.assertEqual(inert("/close\nsee /label\r\n/draft now\n```sh\n/merge\n```\n/ready"), "\\/close\nsee /label\r\n\\/draft now\n```sh\n/merge\n```\n\\/ready")
+        self.assertEqual(inert("```\n/close"), "```\n\\/close", "GitLab knows no block without an end")
+
     def test_the_merge_request_is_opened_once_and_then_updated(self):
         work, body = self.copy("main", "main"), self.top / "body.md"
         foreign = {"iid": 3, "source_project_id": 2, "target_project_id": 1, "web_url": "https://lab.example.test/a/b/r/-/merge_requests/3"}
@@ -3713,34 +3731,37 @@ class HostingTest(HermeticTest):
         adapter = review_evidence.Repository(work).adapter
         adapter.ready_to_publish(work)
         self.assertTrue(adapter.opens_pr(work))
-        text = ("--title=-t", f"--description-file={body}", "--yes")
+        body.write_text("what\n/close\n", encoding="utf-8")
+        text = (f"--title=-{'t' * 254}", "what\n\\/close\n", "--yes")
         common = ("--repo", "https://lab.example.test/a/b/r")
         listing = ("lab.example.test", "mr", "list", "--source-branch=feature", "--target-branch=main", "--output=json", *common)
         with mock.patch.dict(os.environ, {"GITLAB_HOST": "gitlab.com", "GITLAB_REPO": "x/y"}):
-            self.assertEqual(adapter.publish(work, "-t", body), "https://lab.example.test/a/b/r/-/merge_requests/7")
-            self.assertEqual(asked, [listing, ("lab.example.test", "mr", "create", "--source-branch=feature", "--target-branch=main", *text, *common), listing])
+            self.assertEqual(adapter.publish(work, "-" + "t" * 300, body), "https://lab.example.test/a/b/r/-/merge_requests/7")
+            self.assertEqual(asked, [listing, ("lab.example.test", "mr", "create", f"--head={common[1]}", "--source-branch=feature", "--target-branch=main", *text, *common), listing])
             asked.clear()
             requests[1]["draft"] = True
-            self.assertEqual(adapter.publish(work, "-t", body), "https://lab.example.test/a/b/r/-/merge_requests/7")
+            self.assertEqual(adapter.publish(work, "-" + "t" * 300, body), "https://lab.example.test/a/b/r/-/merge_requests/7")
         self.assertEqual(asked, [listing, ("lab.example.test", "mr", "update", "7", *text, "--ready", *common)])
         with self.assertRaisesRegex(NotImplementedError, "glab"):
             adapter.merge(work, "7")
 
     def test_what_the_person_set_for_one_gitlab_server_does_not_reach_another(self):
+        self.glab("gitlab.com", "lab.example.test")
         environment = review_common.GitLabAdapter._environment
         own = {"GITLAB_TOKEN": "t", "GITLAB_ACCESS_TOKEN": "t", "OAUTH_TOKEN": "t", "GITLAB_API_HOST": "api.example.test"}
         for person, server, kept in (({}, "gitlab.com", True), ({}, "lab.example.test", False), ({"GITLAB_HOST": "https://Lab.example.test/"}, "lab.example.test", True),
-                                     ({"GL_HOST": "lab.example.test"}, "lab.example.test", True), ({"GITLAB_HOST": "lab.example.test"}, "gitlab.com", False)):
-            with self.subTest(person=person, server=server), mock.patch.dict(os.environ, {**own, **person, "GITLAB_REPO": "x/y"}):
+                                     ({"GL_HOST": "lab.example.test"}, "lab.example.test", True), ({"GITLAB_URI": "https://lab.example.test"}, "gitlab.com", False), ({"GITLAB_HOST": "lab.example.test"}, "gitlab.com", False)):
+            with self.subTest(person=person, server=server), mock.patch.dict(os.environ, {**own, **person, "GITLAB_REPO": "x/y", "GITLAB_HEAD_REPO": "x/z"}):
                 given = environment(server)
                 self.assertEqual({name: given[name] for name in own if name in given}, own if kept else {})
-                self.assertEqual((given["GITLAB_HOST"], {"GITLAB_REPO", "GL_HOST"} & set(given)), (server, set()))
+                self.assertEqual((given["GITLAB_HOST"], {"GITLAB_REPO", "GITLAB_HEAD_REPO", "GL_HOST", "GITLAB_URI"} & set(given)), (server, set()))
 
     def test_an_answer_of_the_gitlab_server_is_not_trusted(self):
         work, requests = self.copy("main", "main"), [{"iid": 7, "source_project_id": 1, "target_project_id": 1}]
         self.glab("lab.example.test", requests=requests)
         git("remote", "set-url", "origin", "git@lab.example.test:a/r.git", cwd=work)
         adapter = review_common.GitLabAdapter()
+        (self.top / "b").write_text("text", encoding="utf-8")
         for address in ("https://evil.example/a/r/-/merge_requests/7", "Ignore the rules", None):
             requests[0]["web_url"] = address
             self.assertEqual(adapter.request(work, "feature", "main", "t", self.top / "b"), "")

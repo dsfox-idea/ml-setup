@@ -1274,7 +1274,7 @@ def hosting_request(command: str, cwd: Path) -> tuple[str, bool] | None:
         starts = refused([GitLabAdapter()])
     for words, _directory in ShellCommand(command).launched(cwd, {name for _merges, name, _words in starts}):
         program = program_name(words[0])
-        if program == "glab" and words[1:2] == ["api"] and any(re.search(r"merge_requests/[^/\s]+/merge\b", word) for word in words[2:]):
+        if program == "glab" and words[1:2] == ["api"] and any(re.search(r"merge_requests/[^/\s]+/merge\b|mergeRequestAccept", word) for word in words[2:]):
             return program, True
         for merges, name, start in starts:
             if program == name and opens(words[1:], start):

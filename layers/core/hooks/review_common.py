@@ -1482,7 +1482,7 @@ class GitLabAdapter(HostingAdapter):
 
     names = ("glab",)
     publishing = (("mr", "create"), ("mr", "new"), ("mr", "for"), ("mr", "new-for"), ("mr", "create-for"), ("mr", "for-issue"),
-                  ("mr", "update", "--ready"), ("mr", "update", "-r"), ("stack", "sync"))
+                  ("mr", "update", "--ready"), ("mr", "update", "-r"), ("mr", "update", "-yr"), ("mr", "update", "-ry"), ("stack", "sync"))
     merging = (("mr", "merge"), ("mr", "accept"))
     # What the person set for one server; glab takes it for any it has a sign-in to.
     OWN = ("GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN", "GITLAB_API_HOST")
@@ -1501,6 +1501,8 @@ class GitLabAdapter(HostingAdapter):
         found, hosts = cls.ADDRESS.fullmatch(remote), cls._hosts(remote)
         if not found or not GITHUB_SSH.isdisjoint(hosts):
             return None
+        if run(["git", "remote", "get-url", "--push", "--all", "origin"], root, 30).stdout.split("\n") != [remote, ""]:
+            return None  # the branch goes to another project than the one origin is read from
         project = (found["url"] or found["scp"]).strip("/").removesuffix(".git")
         if not cls.PROJECT.fullmatch(project):
             return None
@@ -1511,11 +1513,14 @@ class GitLabAdapter(HostingAdapter):
 
     @classmethod
     def _environment(cls, host: str) -> dict[str, str]:
-        """glab on `host` alone. GITLAB_REPO and the server's variables of the person may name another project."""
-        person = re.sub(r"^https?://|/+$", "", os.environ.get("GITLAB_HOST") or os.environ.get("GL_HOST") or "gitlab.com").lower()
-        dropped = {"GITLAB_REPO", "GL_HOST", "GITLAB_URI", *(cls.OWN if person != host else ())}
-        return {**{name: value for name, value in os.environ.items() if name not in dropped},
-                "GITLAB_HOST": host, "GLAB_SEND_TELEMETRY": "0"}  # telemetry goes out with every command, `config get` too
+        """glab on `host` alone. The variables of the person may name another server or project."""
+        quiet = {**os.environ, "GLAB_SEND_TELEMETRY": "0"}  # telemetry goes out with every command, `config get` too
+        dropped = {"GITLAB_REPO", "GITLAB_HEAD_REPO", "GL_HOST", "GITLAB_URI"}
+        if any(os.environ.get(name) for name in cls.OWN):  # whose they are, glab tells: a variable or its settings name the server
+            person = run(["glab", "config", "get", "host"], Path.home(), 30, env=quiet).stdout.strip()
+            if re.sub(r"^https?://|/+$", "", person or "gitlab.com").lower() != host:
+                dropped |= set(cls.OWN)
+        return {**{name: value for name, value in quiet.items() if name not in dropped}, "GITLAB_HOST": host}
 
     @classmethod
     def _signed_in(cls, host: str) -> bool:
@@ -1525,16 +1530,32 @@ class GitLabAdapter(HostingAdapter):
         except (OSError, subprocess.SubprocessError):
             return False
 
+    def opens_pr(self, root: Path) -> bool:
+        """An older glab reads no description from a file: the person gets the link then, as without glab."""
+        return "--description-file" in run(["glab", "mr", "create", "--help"], Path.home(), 30, env={**os.environ, "GLAB_SEND_TELEMETRY": "0"}).stdout
+
+    @staticmethod
+    def _inert(text: str) -> str:
+        """GitLab carries out a line such as `/close` of a description, except inside ``` ... ```."""
+        return re.sub(r"(?ms)^```.+?\n```$|^/(?=[A-Za-z])", lambda found: "\\/" if found[0] == "/" else found[0], text)
+
     def request(self, root: Path, branch: str, default: str, title: str, body: Path) -> str:
+        with tempfile.TemporaryDirectory() as folder:
+            inert = Path(folder) / "description.md"
+            inert.write_bytes(self._inert(body.read_bytes().decode("utf-8", "replace")).encode())
+            return self._request(root, branch, default, title[:255], inert)  # GitLab refuses a longer title
+
+    def _request(self, root: Path, branch: str, default: str, title: str, body: Path) -> str:
         server = self._server(root)
         if server is None:
             raise RuntimeError(tr("glab не вошел на сервер origin, запрос на слияние не открыть: glab auth login"))
         host, project = server
 
+        # The whole address: of a bare a/b/c glab takes `a` for the server when it knows one of that name.
+        address, environment = f"https://{host}/{project}", self._environment(host)
+
         def glab(*arguments: str) -> str:
-            # The whole address: of a bare a/b/c glab takes `a` for the server when it knows one of that name.
-            return self._checked(run(["glab", "mr", *arguments, "--repo", f"https://{host}/{project}"], root, 120,
-                                     env=self._environment(host)), f"glab mr {arguments[0]}")
+            return self._checked(run(["glab", "mr", *arguments, "--repo", address], root, 120, env=environment), f"glab mr {arguments[0]}")
 
         def opened() -> dict | None:
             answer = glab("list", f"--source-branch={branch}", f"--target-branch={default}", "--output=json")
@@ -1550,7 +1571,8 @@ class GitLabAdapter(HostingAdapter):
         if there:
             glab("update", str(there["iid"]), *text, *(["--ready"] if there.get("draft") else []))
         else:
-            glab("create", f"--source-branch={branch}", f"--target-branch={default}", *text)
+            # --head: by itself glab takes any remote that is a fork for the source.
+            glab("create", f"--head={address}", f"--source-branch={branch}", f"--target-branch={default}", *text)
             there = opened()
         return self._server_link(f"remote: {(there or {}).get('web_url', '')}", self._remote(root))
 
