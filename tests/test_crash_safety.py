@@ -19,6 +19,7 @@ import json
 import os
 import shutil
 import sys
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -324,3 +325,7 @@ class KilledCommandTest(ResilienceBase):
     def files(self) -> dict[str, bytes]:
         return {str(path): path.read_bytes() for path in (self.home / ".claude").rglob("*")
                 if path.is_file() and path.suffix != ".part"}
+
+
+if __name__ == "__main__":
+    unittest.main()

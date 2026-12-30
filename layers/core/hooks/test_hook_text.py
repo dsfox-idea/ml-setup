@@ -170,3 +170,7 @@ class Utf8OutputTest(HermeticTest):
     def test_a_lone_carriage_return_of_a_program_is_no_new_line(self):
         code = "import sys; sys.stdout.buffer.write(b'one\\rtwo\\n')"
         self.assertEqual(review_common.run([sys.executable, "-c", code], Path(".")).stdout, "one\rtwo\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -126,13 +126,13 @@ class HermeticTestTest(HermeticTest):
         self.assertEqual(loose, [], "derive these from test_support.HermeticTest")
 
     def test_a_test_file_started_by_itself_runs_all_its_tests(self):
-        """unittest.main() ends the program: a class below it is never made."""
-        early = []
-        for path in sorted([*(REPOSITORY / "tests").glob("test_*.py"), *HOOKS.glob("test_*.py")]):
-            blocks = [isinstance(node, ast.If) and "unittest.main" in ast.unparse(node) for node in ast.parse(path.read_text(encoding="utf-8")).body]
-            if any(blocks[:-1]):
-                early.append(path.name)
-        self.assertEqual(early, [], "move the unittest.main() block to the end of these")
+        """unittest.main() ends the program: a class below it is never made, and without it nothing runs."""
+        wrong = []
+        for path in sorted({*(REPOSITORY / "tests").glob("test_*.py"), *HOOKS.glob("test_*.py")} - {HOOKS / "test_support.py"}):
+            starts = [isinstance(node, ast.If) and "unittest.main()" in ast.unparse(node) for node in ast.parse(path.read_text(encoding="utf-8")).body]
+            if any(starts[:-1]) or not starts[-1]:
+                wrong.append(path.name)
+        self.assertEqual(wrong, [], "these need one unittest.main() block, at their end")
 
 
 if __name__ == "__main__":

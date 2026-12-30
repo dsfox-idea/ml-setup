@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 import time
+import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -226,3 +227,7 @@ class SkillListingRunTest(ResilienceBase):
         code, _steps, text = self.run_cli("install", dry_run=True)
         self.assertEqual(code, 0, text)
         self.assertEqual(self.snapshot(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -273,3 +273,7 @@ class PluginLanguageTest(ResilienceBase):
         self.pick("task-pane@ml-setup", "en")
         self.install(self.profile(["claude"], workplace=False))
         self.assertEqual(self.languages(), {"bg-watch@ml-setup": "ru", "task-pane@ml-setup": "en"})
+
+
+if __name__ == "__main__":
+    unittest.main()
