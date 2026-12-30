@@ -38,10 +38,11 @@ class StatemInstaller:
     def apply(self, writer: FileWriter) -> None:
         source = self.layout.statem_source
         dry_run = self.runner.dry_run
-        if not (source / ".git").is_dir():
+        remains = self.journal.remove_remains(source)
+        if remains or not (source / ".git").is_dir():
             if not dry_run:
                 source.parent.mkdir(parents=True, exist_ok=True)
-            if not source.exists():  # a folder of the person's there stays theirs
+            if remains or not source.exists():  # a folder of the person's there stays theirs
                 self.ledger.created(source)
                 self.journal.save()  # on record before it exists: a killed run's clone is the setup's
             self.runner.run([self.git, "clone", "--quiet", REPOSITORY_URL, str(source)], timeout=DOWNLOAD)

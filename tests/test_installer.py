@@ -32,7 +32,7 @@ from ml_setup.detect import AgentLogin, Environment  # noqa: E402
 from ml_setup.files import BLOCK_START, Backups, FileWriter  # noqa: E402
 from ml_setup.installer import Installer  # noqa: E402
 from ml_setup.layers import Layer, LayerStack  # noqa: E402
-from ml_setup.ledger import Ledger  # noqa: E402
+from ml_setup.ledger import Journal, Ledger
 from ml_setup.mcp import McpInstaller  # noqa: E402
 from ml_setup.oslayout import OsLayout  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
@@ -443,7 +443,7 @@ class CodexHookCommandTest(InstallerBase):
         self.assertTrue(shells)
         for name in (*HomeNameTest.HOMES, *HomeNameTest.HOSTILE):
             entry = self.entries((self.home / name).as_posix())[0]
-            venv.create(self.layout.venv)
+            HomeNameTest.python(self.layout.venv)
             script = Path(Installer.script_paths([entry])[0])
             script.parent.mkdir(parents=True)
             script.write_text("import sys; print(sys.stdin.read().strip(), sys.flags.utf8_mode)", encoding="utf-8")
@@ -472,7 +472,9 @@ class HomeNameTest(InstallerBase):
 
     @staticmethod
     def python(venv_folder: Path) -> None:
-        venv.create(venv_folder, symlinks=os.name != "nt")
+        # venv refuses a folder with the separator of PATH in its name (`;` on Windows); nothing here puts it on PATH.
+        with mock.patch.object(os, "pathsep", "\0"):
+            venv.create(venv_folder, symlinks=os.name != "nt")
 
     def test_sh_runs_every_hook_command(self):
         platform, shell = "win32" if os.name == "nt" else "linux", self.git_bash()
@@ -506,7 +508,9 @@ class HomeNameTest(InstallerBase):
                 cli = layout.claude_dir / "statem" / "statem_cli.py"
                 cli.parent.mkdir(parents=True)
                 cli.write_text("import sys; print(sys.argv[1:])")
-                done = subprocess.run([shell, str(layout.bin_dir / "statem"), "cur", "a b"], text=True, capture_output=True, timeout=60)
+                # As a line for the shell: Git Bash takes the apostrophes out of an argument of its own without spaces.
+                line = f'{shlex.quote((layout.bin_dir / "statem").as_posix())} cur "a b"'
+                done = subprocess.run([shell, "-c", line], text=True, capture_output=True, timeout=60)
                 self.assertEqual((done.returncode, done.stdout.strip()), (0, "['cur', 'a b']"), done.stderr)
 
     def test_the_setup_reads_its_own_commands_back(self):
@@ -822,6 +826,47 @@ class ForeignFolderTest(InstallerBase):
         self.uninstall()
         for folder in folders:
             self.assertTrue((folder / "mine.txt").is_file(), f"{folder} was taken for the setup's and removed")
+
+
+class ReadOnlyTest(InstallerBase):
+    """Git makes its packs read-only: Windows deletes no such file, other systems none in a read-only folder."""
+
+    def pack(self, clone: Path | None = None) -> Path:
+        pack = (clone or self.layout.statem_source) / ".git" / "objects" / "pack" / "pack-1.pack"
+        pack.parent.mkdir(parents=True)
+        pack.write_bytes(b"pack")
+        return pack
+
+    def test_what_is_read_only_is_removed_too_and_a_link_leads_nowhere(self):
+        pack, outside = self.pack(), self.home / "mine.txt"
+        outside.write_text("mine", encoding="utf-8")
+        outside.chmod(0o400)
+        if os.name != "nt":
+            (pack.parent / "link").symlink_to(outside)
+        pack.chmod(0o400)
+        pack.parent.chmod(0o500)
+        above = self.layout.statem_source.parent
+        above.chmod(0o755)
+        rights = above.stat().st_mode
+        Journal(self.ledger, self.home, False).remove(self.layout.statem_source)
+        self.assertFalse(self.layout.statem_source.exists())
+        self.assertEqual(above.stat().st_mode, rights, "the folder above keeps its rights")
+        self.assertFalse(outside.stat().st_mode & 0o200, "a file behind a link is not touched")
+
+    def test_what_an_uninstall_left_of_the_clone_stops_no_install(self):
+        clones = [self.layout.statem_source, self.layout.data_dir / "skills" / "code-review-skill"]
+        packs = [self.pack(clone) for clone in clones]
+        self.install(self.profile(["codex"], workplace=False))
+        for clone, pack in zip(clones, packs, strict=True):
+            self.assertTrue(self.runner.ran("clone", str(clone)), clone)
+            self.assertFalse(pack.exists())
+            self.assertIn(str(clone), self.ledger.created_paths)
+
+    def test_a_folder_with_a_file_of_the_person_is_kept(self):
+        pack = self.pack()
+        (self.layout.statem_source / "mine.txt").write_text("mine", encoding="utf-8")
+        self.install(self.profile(["claude"], workplace=False))
+        self.assertTrue(pack.exists())
 
 
 class SymlinkTest(InstallerBase):

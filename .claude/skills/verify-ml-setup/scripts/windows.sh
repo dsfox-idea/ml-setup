@@ -3,9 +3,10 @@
 #
 #   VERIFY_WINDOWS=<user>@<host> [VERIFY_WINDOWS_KEY=~/.ssh/<key>] .claude/skills/verify-ml-setup/scripts/windows.sh <scenario> [answers file]
 #
-# Scenarios: unit (both suites, as the pre-push hook runs them), hooks (a hook started the way the setup registers
+# Scenarios: unit (both suites, with the command of the pre-push hook), hooks (a hook started the way the setup registers
 # it denies a push to main in Russian, without PYTHONUTF8), install (the end-to-end script: install without network,
-# install, rerun, status, uninstall), all. Answers default to tests/ci-answers-codex.json.
+# install, a push refused by the installed hooks, rerun, status, uninstall), all. Answers default to
+# tests/ci-answers-both.json: Claude Code and Codex.
 # install runs the real wizard for the VM's user (CI=true lets ci_e2e change that home): keep the VM disposable and
 # take a UTM snapshot to roll back to.
 # The VM needs OpenSSH Server with this key, Git for Windows, Python 3.12 and uv (winget). The checkout is copied to
@@ -16,7 +17,7 @@ HOST=${VERIFY_WINDOWS:?set VERIFY_WINDOWS to <user>@<host> of the Windows VM}
 KEY=${VERIFY_WINDOWS_KEY:-$HOME/.ssh/winvm}
 SCENARIO=${1:?scenario: unit, hooks, install or all}
 case "$SCENARIO" in unit|hooks|install|all) ;; *) echo "unknown scenario $SCENARIO: unit, hooks, install or all" >&2; exit 2 ;; esac
-ANSWERS=${2:-tests/ci-answers-codex.json}
+ANSWERS=${2:-tests/ci-answers-both.json}
 STAMP=$(date +%Y%m%d-%H%M%S)
 EVIDENCE=${WINDOWS_CHECK_LOGS:-/tmp/verify-ml-setup}/$STAMP-windows
 COPY="verify-$STAMP"
@@ -61,8 +62,8 @@ in_vm() {  # runs a cmd.exe command in the copy, logs to the evidence folder, ec
 
 if [[ "$SCENARIO" == unit || "$SCENARIO" == all ]]; then
   # PYTHONUTF8 as in the pre-push hook: the wizard always runs with it (setup.ps1), the hooks with -X utf8.
-  echo "unit wizard $(in_vm unit-wizard 'set PYTHONUTF8=1&& uv run --no-project --python 3.12 python -m unittest discover -s tests')" >> "$EVIDENCE/summary.txt"
-  echo "unit hooks $(in_vm unit-hooks 'set PYTHONUTF8=1&& uv run --no-project --python 3.12 python -m unittest discover -s layers/core/hooks')" >> "$EVIDENCE/summary.txt"
+  echo "unit suites $(in_vm unit-suites 'set PYTHONUTF8=1&& uv run --no-project --python 3.12 python -m unittest discover')" >> "$EVIDENCE/summary.txt"
+  awk '/^(FAIL|ERROR): / && !seen[$0]++ && ++count <= 20' "$EVIDENCE/unit-suites.log"
 fi
 if [[ "$SCENARIO" == hooks || "$SCENARIO" == all ]]; then
   # No PYTHONUTF8: the agent starts a hook as the setup registered it, and its pipe is in the ANSI code page.

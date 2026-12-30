@@ -56,7 +56,7 @@ VERIFY_WINDOWS=${VERIFY_WINDOWS:-$(git config --get verify.windows || true)}
 [[ -n "$VERIFY_WINDOWS" ]] || { say "no Windows VM: set VERIFY_WINDOWS or git config verify.windows <user>@<host>"; exit 1; }
 export VERIFY_WINDOWS
 
-say "the suites run in the Windows VM on ${commit:0:10}; this takes about ten minutes"
+say "the suites run in the Windows VM on ${commit:0:10}; this takes about eight minutes"
 # This run has to pass: GitHub may still show an earlier pass when it did not take this run's failure. It also has to
 # show the pass, which the pre-push hook asks of a tag.
 if ! "$repository/.githooks/windows-check" --run "$commit" || ! "$repository/.githooks/windows-check" --passed "$commit"; then

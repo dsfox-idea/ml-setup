@@ -88,10 +88,11 @@ class ExternalSkills:
         if name in self.checked:
             return self.checked[name]
         source = self.layout.data_dir / "skills" / name
-        if not (source / ".git").is_dir():
+        remains = self.journal.remove_remains(source)
+        if remains or not (source / ".git").is_dir():
             if not self.runner.dry_run:
                 source.parent.mkdir(parents=True, exist_ok=True)
-            if not source.exists():  # a folder of the person's there stays theirs
+            if remains or not source.exists():  # a folder of the person's there stays theirs
                 self.ledger.created(source)  # on record before it exists: a killed run's clone is the setup's
                 self.journal.save()
             # Without file contents (blob:none) and without the branch tip's files: the checkout below fetches those

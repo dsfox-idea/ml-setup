@@ -35,7 +35,8 @@ that step and the Codex path in full. Say which hosts were unreachable in the re
   (winget). Set `VERIFY_WINDOWS=<user>@<host>` and, when the key is not `~/.ssh/winvm`, `VERIFY_WINDOWS_KEY`. Each
   run copies this checkout to `%USERPROFILE%\verify-<time>` and removes it afterwards. `hooks` starts a hook the
   way the setup registers it, without PYTHONUTF8: that is how a hook once crashed on Windows and let every command
-  through. `install` runs the real wizard for the VM's user: take a UTM snapshot before it and roll back after.
+  through. `install` runs the real wizard for the VM's user with both agents, and starts the installed gate of each with its
+  command on record: take a UTM snapshot before it and roll back after.
 
 ## Drive
 
@@ -47,7 +48,7 @@ VERIFY_LIMA_VM=<vm> .claude/skills/verify-ml-setup/scripts/linux.sh offline test
 .claude/skills/verify-ml-setup/scripts/macos.sh unit
 .claude/skills/verify-ml-setup/scripts/macos.sh dry-run
 uv run .claude/skills/verify-ml-setup/scripts/plan_form.py
-VERIFY_WINDOWS=<user>@<host> .claude/skills/verify-ml-setup/scripts/windows.sh all tests/ci-answers-codex.json
+VERIFY_WINDOWS=<user>@<host> .claude/skills/verify-ml-setup/scripts/windows.sh all
 ```
 
 `linux.sh` scenarios: `unit` (unit and hook tests), `offline` (install with the network closed off must stop

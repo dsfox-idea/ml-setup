@@ -2906,15 +2906,23 @@ class PublishTest(HermeticTest):
         self.assertEqual(self.published, [])
 
     def test_suites_run_side_by_side(self):
-        slow = "import time, unittest\n\n\nclass S(unittest.TestCase):\n    def test_s(self):\n        time.sleep(1.5)\n"
-        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2), "test_a.py": slow, "test_b.py": slow})
+        """Each suite waits for the other one of its side (f() tells HEAD from the base), however busy the machine is."""
+        met = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        slow = ("import pathlib, time, unittest\nimport m\n\n\nclass S(unittest.TestCase):\n    def test_s(self):\n"
+                f"        marks = pathlib.Path({str(met)!r})\n"
+                "        (marks / f'{m.f()}-%s').touch()\n"
+                "        until = time.monotonic() + 30\n"
+                "        while not (marks / f'{m.f()}-%s').exists() and time.monotonic() < until:\n"
+                "            time.sleep(0.05)\n"
+                "        if not (marks / f'{m.f()}-%s').exists():\n"
+                "            (marks / f'{m.f()}-%s-alone').touch()\n")
+        self.commit({"m.py": "def f():\n    return 2\n", "test_m.py": self.unit_test(2),
+                     "test_a.py": slow % ("a", "b", "b", "a"), "test_b.py": slow % ("b", "a", "a", "b")})
         runners = [[sys.executable, "-m", "unittest", "test_a"], [sys.executable, "-m", "unittest", "test_b"]]
-        started = time.monotonic()
         cli = review_evidence.EvidenceCommands(review_evidence.Repository(self.work), self.store)
         with contextlib.redirect_stdout(io.StringIO()) as out:
             code = cli.publish(runners, self.description, None, None, None, None)
-        seconds = time.monotonic() - started
-        self.assertLess(seconds, 5.5, "two suites of 1.5 s on HEAD and 1.5 s on the base each ran one after the other")
+        self.assertEqual(sorted(mark.name for mark in met.iterdir()), ["1-a", "1-b", "2-a", "2-b"])
         self.assertEqual(code, 1, "neither catches the change")
         for runner in runners:
             self.assertEqual(len([r for r in self.store.tests(review_evidence.Repository(self.work).head()) if r["command"] == runner]), 1)

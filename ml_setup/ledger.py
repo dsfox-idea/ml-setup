@@ -11,12 +11,28 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def remove_tree(root: Path) -> None:
+    """With what is read-only: Git makes its packs so, and Windows deletes no such file. What still does not go stays."""
+    def again(function, path, error) -> None:
+        if function not in (os.unlink, os.rmdir) or not isinstance(error, PermissionError):
+            return
+        try:
+            for each in ([] if Path(path) == root else [os.path.dirname(path)]) + [path]:  # nothing outside the folder changes
+                if not os.path.islink(each):
+                    os.chmod(each, os.lstat(each).st_mode | stat.S_IRWXU)
+            function(path)
+        except OSError:
+            pass
+    shutil.rmtree(root, onexc=again)
 
 
 @dataclass
@@ -102,7 +118,15 @@ class Journal:
 
     def remove(self, path: Path) -> None:
         if not self.dry_run:
-            shutil.rmtree(path, ignore_errors=True) if path.is_dir() else path.unlink(missing_ok=True)
+            remove_tree(path) if path.is_dir() else path.unlink(missing_ok=True)
+
+    def remove_remains(self, clone: Path) -> bool:
+        """Whether `clone` was a `.git` that is no repository, and nothing beside it: what an uninstall left on Windows, where
+        it could not delete Git's read-only packs, or one that was killed. An install would stop there every time."""
+        remains = (clone / ".git").is_dir() and not (clone / ".git" / "HEAD").exists() and len(list(clone.iterdir())) == 1
+        if remains:
+            self.remove(clone)
+        return remains
 
     def move(self, source: Path, target: Path) -> None:
         """In one step: the target is the source's file or still its own, never a mix. A target that is a link

@@ -87,7 +87,7 @@ stop_suites() {  # ends the running windows.sh with its children; it removes its
 }
 
 run() {  # run <commit>: the background part; its exit code is this run's result, whatever GitHub shows
-  local commit=$1 vm deadline output code failed
+  local commit=$1 vm deadline output code ended
   settled=false held_lock="" suites="" report=$(mktemp)
   trap '[[ -n "$held_lock" && "$(cat "$held_lock/pid" 2>/dev/null)" == "$$" ]] && rm -rf "$held_lock"; rm -f "$report"' EXIT
   trap 'stop_suites; [[ "$settled" == false ]] && settle "$commit" error "The Windows run was stopped: .githooks/windows-check $commit"; exit 1' TERM INT
@@ -119,14 +119,14 @@ run() {  # run <commit>: the background part; its exit code is this run's result
   suites=""
   output=$(cat "$report")
   printf '%s\n' "$output"
-  # 255 is the exit code of ssh itself: the connection was lost, which says nothing about the suite.
-  failed=$(awk '/^unit [a-z]+ [1-9][0-9]*$/ && $3 != 255 {print $2}' <<<"$output" | paste -sd, -)
+  # 255 is the exit code of ssh itself: the connection was lost, which says nothing about the suites.
+  ended=$(awk '/^unit suites [0-9]+$/ {print $3}' <<<"$output")
   if (( code == 0 )); then
     settle "$commit" success "The suites pass on Windows"
-  elif [[ -n "$failed" ]]; then
-    settle "$commit" failure "The suites fail on Windows: $failed"
-  elif grep -qE '^unit [a-z]+ 255$' <<<"$output"; then
+  elif [[ "$ended" == 255 ]]; then
     settle "$commit" error "The connection to the VM was lost: .githooks/windows-check $commit"
+  elif [[ -n "$ended" && "$ended" != 0 ]]; then
+    settle "$commit" failure "The suites fail on Windows"
   else
     settle "$commit" error "The suites did not start in the VM: .githooks/windows-check $commit"
   fi
