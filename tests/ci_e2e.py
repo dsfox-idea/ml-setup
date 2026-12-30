@@ -87,7 +87,7 @@ def codex_servers() -> set[str]:
 
 
 def claude_servers() -> set[str]:
-    return set(json.loads(text(HOME / ".claude.json") or "{}").get("mcpServers", {}))
+    return set(json.loads(text(Path(os.environ.get("CLAUDE_CONFIG_DIR") or HOME) / ".claude.json") or "{}").get("mcpServers", {}))
 
 
 def shell_of(agent: str) -> list[str]:
@@ -107,7 +107,8 @@ def check_push_refused(agent: str, hooks: Path) -> None:
     done = subprocess.run([*shell_of(agent), command], input=json.dumps(event), capture_output=True, text=True, encoding="utf-8",
                           errors="replace", cwd=REPOSITORY, timeout=60, check=False)
     print(f"$ {agent}: {command} -> {done.returncode}\n{done.stdout}{done.stderr}")
-    assert re.search(r'"permissionDecision":\s*"deny"', done.stdout), f"the {agent} hook let a push to main through"
+    assert done.returncode == 0, f"the {agent} hook failed"
+    assert json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny", f"the {agent} hook let a push to main through"
 
 
 def check_installed(agents: list[str]) -> None:
