@@ -3659,6 +3659,9 @@ class HostingTest(HermeticTest):
     def glab(self, *signed_in: str, requests: list[dict] | None = None, option: str = "--description-file"):
         """Every program but git and the fake glab stays out; returns what glab was asked: (server, words), the text of a
         description in place of its file."""
+        self.enterContext(mock.patch.dict(os.environ))
+        for name in [name for name in os.environ if name.startswith(("GITLAB_", "GL_")) or name == "OAUTH_TOKEN"]:  # of who runs the tests
+            os.environ.pop(name)
         real, asked, requests = review_common.run, [], [] if requests is None else requests
 
         def run(args, cwd, timeout=300, env=None):
