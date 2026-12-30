@@ -125,9 +125,9 @@ export class TaskPlan {
 export class ShellWords {
   // A delimiter is any word: `END-OF-TEXT` too.
   static readonly HEREDOC = /<<-?[ \t]*(['"]?)([^\s'"<>|;&()]+)\1[^\n]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g
-  // Words that run the next word as the command: shell keywords and prefixes.
+  // Words that run the next word, or the block after them, as the command: shell keywords and prefixes.
   static readonly LEADING = new Set(['if', 'then', 'elif', 'else', 'while', 'until', 'do', '!', 'time', 'env', 'command',
-    'exec', 'nohup', 'builtin'])
+    'exec', 'nohup', 'builtin', 'try', 'catch', 'finally'])
   static readonly ASSIGNMENT = /^[A-Za-z_]\w*=/
   // PowerShell's `$out = git push`: the command after it runs. No bash line starts a command this way.
   static readonly VARIABLE = /(^|[;\n{}(])[ \t]*\$[\w:.]+[ \t]*\+?=(?!=)/g
@@ -141,6 +141,8 @@ export class ShellWords {
     let word = ''
     let started = false
     let blocks = 0
+    // Nothing but such words so far (`else`): a brace opens a block here.
+    const atStart = () => (started ? [...words, word] : words).every(item => ShellWords.LEADING.has(item))
     const endWord = () => {
       if (started) words.push(word)
       word = ''
@@ -178,7 +180,8 @@ export class ShellWords {
       } else if (char === '#' && !started) {
         while (index < text.length && text[index] !== '\n') index++
         endCommand()
-      } else if (char === '{' && !started && words.length === 0) {
+      } else if (char === '{' && atStart()) {
+        endWord()
         blocks++ // a script block or a group: its first word is a command, with or without a space after the brace
       } else if (char === '}' && blocks > 0 && !word.includes('{')) {
         blocks--

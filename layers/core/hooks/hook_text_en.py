@@ -260,8 +260,10 @@ ENGLISH = {
     "копия базы {base} не вернулась к своему коммиту ({error}): прогон не засчитан, повтори test":
         "the copy of the base {base} did not get back to its commit ({error}): the run does not count, repeat test",
     "\nУже известно — не сообщай это снова:\n{listed}": "\nAlready known: do not report these again:\n{listed}",
-    "исправлена после круга {round}, ревьюер ее не видел: {priority} {file} — {title}":
-        "fixed after round {round}, not shown to the reviewer: {priority} {file} — {title}",
+    "исправлена #{number} прошлого ревью (найдена в круге {since}), ревьюер ее не видел: {priority} {file} — {title}\n"
+    "   больше не показывает дефект: {command}":
+        "fixed: #{number} of the last review (found in round {since}), not shown to the reviewer: {priority} {file} — {title}\n"
+        "   no longer shows the defect: {command}",
     "в наборе нет изменённых тестов: на базе он не запускался": "the suite has no changed tests: it did not run on the base",
     "тесты не прогонялись на коде базы (квитанция старше этой проверки): запусти test снова":
         "the tests did not run on the base's code (the receipt is older than this check): run test again",

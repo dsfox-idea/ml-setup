@@ -1348,6 +1348,13 @@ class ReviewRoundsTest(HermeticTest):
         self.assertEqual(receipt["filed"], {"1": task}, "a task follows its finding")
         self.assertEqual([item["title"] for item in receipt["findings"]], ["disputed"])
         self.assertEqual((receipt["disputes"], [item["title"] for item in receipt["resolved"]]), ({"1": "the caller checks it"}, ["fixed"]))
+        self.assertIn(self.fixed_line(1, "fixed", "python3 -m unittest fixed"), self.output, "by the number it was shown under")
+
+    @staticmethod
+    def fixed_line(number: int, title: str, command: str) -> str:
+        return review_evidence.tr("исправлена #{number} прошлого ревью (найдена в круге {since}), ревьюер ее не видел: {priority} {file} — {title}\n"
+                                  "   больше не показывает дефект: {command}",
+                                  number=number, since=1, priority="P1", file="a.py", title=title, command=command)
 
     def blocker_of_round_one(self, status: str) -> None:
         self.commit("b.py", "first = 1\n")
@@ -1365,8 +1372,7 @@ class ReviewRoundsTest(HermeticTest):
         self.assertIn("- P2 a.py a nicety", self.calls[1][0], "what is open is named, once, by its title")
         self.assertEqual(self.receipt()["findings"], [])
         self.assertEqual([(entry["title"], entry["since"]) for entry in self.receipt()["resolved"]], [("a blocker", 1)])
-        self.assertIn(review_evidence.tr("исправлена после круга {round}, ревьюер ее не видел: {priority} {file} — {title}",
-                                         round=1, priority="P1", file="a.py", title="a blocker"), self.output)
+        self.assertIn(self.fixed_line(1, "a blocker", "python3 -m unittest test_b"), self.output)
 
     def test_a_blocker_still_shown_by_its_proof_stays_confirmed_with_its_round(self):
         self.blocker_of_round_one("open")
