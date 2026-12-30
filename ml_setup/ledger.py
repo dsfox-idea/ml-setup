@@ -11,12 +11,26 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def remove_read_only(function, path, _error) -> None:
+    """For shutil.rmtree: Git makes its packs read-only, and Windows deletes no such file. What still does not go stays."""
+    if function not in (os.unlink, os.rmdir):
+        return
+    try:
+        for each in (os.path.dirname(path), path):
+            if not os.path.islink(each):
+                os.chmod(each, stat.S_IRWXU)
+        function(path)
+    except OSError:
+        pass
 
 
 @dataclass
@@ -102,7 +116,7 @@ class Journal:
 
     def remove(self, path: Path) -> None:
         if not self.dry_run:
-            shutil.rmtree(path, ignore_errors=True) if path.is_dir() else path.unlink(missing_ok=True)
+            shutil.rmtree(path, onexc=remove_read_only) if path.is_dir() else path.unlink(missing_ok=True)
 
     def move(self, source: Path, target: Path) -> None:
         """In one step: the target is the source's file or still its own, never a mix. A target that is a link

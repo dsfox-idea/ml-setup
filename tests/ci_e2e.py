@@ -149,6 +149,7 @@ def check_removed() -> None:
     assert MARKER not in text(HOME / ".claude" / "CLAUDE.md"), "Claude rules block left after uninstall"
     assert MARKER not in text(CODEX / "AGENTS.md"), "Codex rules block left after uninstall"
     assert not (HOME / ".claude" / "phases" / "plan.md").exists(), "phase files left after uninstall"
+    assert not (HOME / ".local" / "share" / "statem" / "src").exists(), "the clone of StateM left after uninstall"
     left = {"context7", "playwright"} & (codex_servers() | claude_servers())
     assert not left, f"MCP servers left after uninstall: {left}"
     for skill in ("use-statem", "mode", *CATALOG_SKILLS):
