@@ -35,18 +35,10 @@ class StatemInstaller:
         started = runner.probe([str(cls.wrapper(layout)), "--help"])
         return started is not None and started.returncode == 0
 
-    @staticmethod
-    def _remains(source: Path) -> bool:
-        """A `.git` that is no repository, and nothing beside it: what an uninstall left on Windows, where it could not delete
-        Git's read-only packs, or one that was killed. Every later install stopped there."""
-        return (source / ".git").is_dir() and not (source / ".git" / "HEAD").exists() and len(list(source.iterdir())) == 1
-
     def apply(self, writer: FileWriter) -> None:
         source = self.layout.statem_source
         dry_run = self.runner.dry_run
-        remains = self._remains(source)
-        if remains:
-            self.journal.remove(source)
+        remains = self.journal.remove_remains(source)
         if remains or not (source / ".git").is_dir():
             if not dry_run:
                 source.parent.mkdir(parents=True, exist_ok=True)
