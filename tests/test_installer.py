@@ -831,8 +831,8 @@ class ForeignFolderTest(InstallerBase):
 class ReadOnlyTest(InstallerBase):
     """Git makes its packs read-only: Windows deletes no such file, other systems none in a read-only folder."""
 
-    def pack(self) -> Path:
-        pack = self.layout.statem_source / ".git" / "objects" / "pack" / "pack-1.pack"
+    def pack(self, clone: Path | None = None) -> Path:
+        pack = (clone or self.layout.statem_source) / ".git" / "objects" / "pack" / "pack-1.pack"
         pack.parent.mkdir(parents=True)
         pack.write_bytes(b"pack")
         return pack
@@ -845,16 +845,21 @@ class ReadOnlyTest(InstallerBase):
             (pack.parent / "link").symlink_to(outside)
         pack.chmod(0o400)
         pack.parent.chmod(0o500)
+        above = self.layout.statem_source.parent
+        above.chmod(0o755)
         Journal(self.ledger, self.home, False).remove(self.layout.statem_source)
         self.assertFalse(self.layout.statem_source.exists())
+        self.assertEqual(above.stat().st_mode & 0o077, 0 if os.name == "nt" else 0o055, "the folder above keeps its rights")
         self.assertFalse(outside.stat().st_mode & 0o200, "a file behind a link is not touched")
 
     def test_what_an_uninstall_left_of_the_clone_stops_no_install(self):
-        pack = self.pack()
-        self.install(self.profile(["claude"], workplace=False))
-        self.assertTrue(self.runner.ran("clone"))
-        self.assertFalse(pack.exists())
-        self.assertIn(str(self.layout.statem_source), self.ledger.created_paths)
+        clones = [self.layout.statem_source, self.layout.data_dir / "skills" / "code-review-skill"]
+        packs = [self.pack(clone) for clone in clones]
+        self.install(self.profile(["codex"], workplace=False))
+        for clone, pack in zip(clones, packs, strict=True):
+            self.assertTrue(self.runner.ran("clone", str(clone)), clone)
+            self.assertFalse(pack.exists())
+            self.assertIn(str(clone), self.ledger.created_paths)
 
     def test_a_folder_with_a_file_of_the_person_is_kept(self):
         pack = self.pack()
