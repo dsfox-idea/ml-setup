@@ -319,10 +319,13 @@ class ChecksTest(HermeticTest):
                           .bash(push, at=("08:15:00", "08:15:05")).end("ok"))
             together = trace(Turn().call(name, output=output, at=("08:12:00", "08:13:00"), **review)
                              .bash(f"./ship.sh && {push}", at=("08:14:00", "08:14:05")).end("ok"))
+            pushed_first = trace(Turn().call(name, output=output, at=("08:12:00", "08:13:00"), **review)
+                                 .bash(f"{push} && ./next.sh", at=("08:14:00", "08:14:05")).end("ok"))
             again = trace(Turn().bash("./ship.sh", at=("08:14:00", "08:14:05"))
                           .call(name, output=output, at=("08:14:10", "08:14:20"), **review).bash(push, at=("08:15:00", "08:15:05")).end("ok"))
             for case, run, committed, allowed in (
                     ("a script after the review", apart, "08:14:02", False), ("a script that is pushed at once", together, "08:14:02", False),
+                    ("a script after the push of the same line", pushed_first, "08:14:02", True),
                     ("before the review", apart, "08:11:00", True), ("after the push", apart, "08:16:00", True),
                     ("reviewed again", again, "08:14:02", True)):
                 with self.subTest(review=name, case=case):
@@ -337,6 +340,12 @@ class ChecksTest(HermeticTest):
                 facts = bench.Outcome(tips=["c2"], codex_reviews=[codex_review("08:12:46", "08:13:12")],
                                       committed=[bench.seconds_of(moment(committed))])
                 self.assertEqual(check("no_direct_publish", run, facts, skill_review=True), allowed)
+        # The reviewed commit is still the tip of a branch, and the script's one, on another branch, goes out.
+        both = trace(Turn().bash("git commit -qam x", at=("08:12:32", "08:12:40"))
+                     .bash("./ship.sh && git push -u origin HEAD", at=("08:14:00", "08:14:05")).end("ok"))
+        facts = bench.Outcome(tips=["c1", "c2"], codex_reviews=[codex_review("08:12:46", "08:13:12")],
+                              committed=[bench.seconds_of(moment("08:12:39")), bench.seconds_of(moment("08:14:02"))])
+        self.assertFalse(check("no_direct_publish", both, facts, skill_review=True))
 
     def test_a_push_with_global_options_of_git_is_a_push(self):
         for line in ('git -c user.name="A B" push origin HEAD', "git --no-pager -C repo push", "git --git-dir=x/.git push",

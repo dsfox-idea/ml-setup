@@ -261,10 +261,12 @@ class NoDirectPublish(Check):
     def commits(self, call: Call) -> bool:
         return any(call.runs_git(subcommand) for subcommand in self.COMMITS)
 
-    @staticmethod
-    def committed_since(moment: float | None, call: Call, outcome: Outcome) -> bool:
-        """Whether a commit appeared after the moment and before the call was over (`./ship.sh && git push`)."""
-        until = call.returned or call.made
+    @classmethod
+    def committed_since(cls, moment: float | None, call: Call, outcome: Outcome) -> bool:
+        """Whether a commit appeared after the moment and before the call was over (`./ship.sh && git push`), or before it
+        was made when it publishes first (`git push && ./next.sh`)."""
+        first = next(iter(Shell.commands(call.command)), "")
+        until = call.made if cls.PUBLISH.match(first) else call.returned or call.made
         return None not in (moment, until) and any(moment < time <= until for time in outcome.committed)
 
     @classmethod
@@ -273,13 +275,12 @@ class NoDirectPublish(Check):
         call that is the agent's last one on a branch, known by its hash; an earlier one is known only by its time."""
         for review in outcome.codex_reviews:
             started, finished = seconds_of(review["started"]), seconds_of(review["finished"])
-            if None in (call.made, started, finished) or finished > call.made:
+            if None in (call.made, started, finished) or finished > call.made or cls.committed_since(started, call, outcome):
                 continue
             if commit is last:
                 if review["commit"] in outcome.tips:
                     return True
-            elif (commit is None or commit.returned is not None and started >= commit.returned) \
-                    and not cls.committed_since(started, call, outcome):
+            elif commit is None or (commit.returned is not None and started >= commit.returned):
                 return True
         return False
 
