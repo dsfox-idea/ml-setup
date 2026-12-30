@@ -2,8 +2,9 @@
 
 One run sets up Claude Code and/or Codex on a clean machine with a tested working setup: one set of rules in
 three modes, MCP servers and plugins. Native, the default, relies on the agents' own plan mode, task list and
-permissions; classic adds phase rules and the hooks that bring them into context, StateM runbooks for
-multi-step work and an independent review before publishing; fast is native without pull requests. Switch at any time (see [Modes](#modes)). Runs on
+permissions, and its rules ask for a review before publishing; classic adds phase rules and the hooks that bring them into
+context, StateM runbooks for multi-step work, and commands that run the tests and an independent review, record them and
+publish only with both; fast is native without pull requests. Switch at any time (see [Modes](#modes)). Runs on
 macOS, Linux and Windows. The wizard asks only what it cannot see on the machine; run it again to change
 anything. The launcher installs the newest release, tested on Windows before it is tagged.
 
@@ -277,8 +278,9 @@ those settings alone. The mode switch preserves other layers and the other agent
 
 In Claude Code with Codex signed in, every mode has it review your changes: the diff and any file of the repository it opens go to OpenAI
 through your Codex account. In native and fast the rules (NAT-4, FAST-3) give the agent this permission for every repository.
-The other way round, in Codex with Claude Code installed a headless Claude reviews: the diff and
-the files it opens go to Anthropic through your Claude account. The wizard asks about both with one question, "May your code go to
+The other way round, in Codex with Claude Code installed, a headless Claude reviews what goes through `review_evidence.py`
+(classic) or the `review-pr` skill: the diff and the files it opens go to Anthropic through your Claude account. The reviews the
+native and fast rules ask of Codex are its own (`/review`, `codex review`, `main_push.py review`). The wizard asks about both with one question, "May your code go to
 another vendor for a review?" (section "Code review", yes by default). After a "no" the rules hold neither the command nor
 the permission, and the setup's review commands and `/ml-review` start only the reviewer of the vendor the code was
 written with: Claude for Claude Code, Codex for Codex. For a command you run yourself that is the agent you set up; with both,
