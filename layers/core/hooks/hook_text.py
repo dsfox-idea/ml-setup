@@ -75,9 +75,11 @@ def runnable(text: str) -> str:
 
 
 def quoted(path: str) -> str:
-    """The path as one word of a PowerShell line: `$` and a backtick act inside double quotes.
-    ml_setup.oslayout.quoted is its twin."""
-    return "'" + path.replace("'", "''") + "'" if re.search("[$`]", path) else f'"{path}"'
+    """The path as one word of a PowerShell line: `$`, a backtick and typographic double quotes act inside double quotes,
+    and any single quote, a typographic one too, ends a string in single ones. ml_setup.oslayout.quoted is its twin."""
+    if not re.search('["\u201c\u201d\u201e$`]', path):
+        return f'"{path}"'
+    return "'" + re.sub("['\u2018\u2019\u201a\u201b]", r"\g<0>\g<0>", path) + "'"
 
 
 def _started(text: str) -> str:

@@ -16,16 +16,18 @@ from pathlib import Path
 HOOK_COMMAND = re.compile(r"python3? ~/\.(claude|codex)/hooks/(\w+\.py)")
 AGENT_PATH = re.compile(r"~/\.(claude|codex)(/[\w./-]*\w)")
 BARE_PATH = re.compile(r"[\w./:~-]+")
-# What a shell acts on inside double quotes.
+# What a shell acts on inside double quotes. PowerShell also takes typographic quotes for quotes, double and single ones.
 EXPANDED = re.compile(r'["$`\\]')
+EXPANDED_POWERSHELL = re.compile(r'["\u201c\u201d\u201e$`]')
+POWERSHELL_QUOTE = "['\u2018\u2019\u201a\u201b]"
 
 
 def quoted(path: str, powershell: bool = False) -> str:
     """The path as one word of a command line of sh, or of PowerShell: in double quotes, which every shell reads, unless
     it has a character that acts there (`$` in C:/Users/Ann$Lee). hooks/hook_text.quoted is its twin for PowerShell."""
-    if not EXPANDED.search(path):
+    if not (EXPANDED_POWERSHELL if powershell else EXPANDED).search(path):
         return f'"{path}"'
-    return "'" + path.replace("'", "''") + "'" if powershell else shlex.quote(path)
+    return "'" + re.sub(POWERSHELL_QUOTE, r"\g<0>\g<0>", path) + "'" if powershell else shlex.quote(path)
 
 
 def python3_runs() -> bool:

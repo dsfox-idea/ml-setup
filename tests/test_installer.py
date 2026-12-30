@@ -24,6 +24,7 @@ from unittest import mock
 REPOSITORY = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPOSITORY))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
+import hook_text  # noqa: E402
 from test_support import HermeticTest  # noqa: E402
 
 from ml_setup import oslayout  # noqa: E402
@@ -440,7 +441,7 @@ class CodexHookCommandTest(InstallerBase):
     def test_powershell_runs_the_command_and_passes_its_input(self):
         shells = [found for found in map(shutil.which, self.real_programs) if found]
         self.assertTrue(shells)
-        for name in HomeNameTest.HOMES:
+        for name in (*HomeNameTest.HOMES, *HomeNameTest.HOSTILE):
             entry = self.entries((self.home / name).as_posix())[0]
             venv.create(self.layout.venv)
             script = Path(Installer.script_paths([entry])[0])
@@ -459,7 +460,9 @@ class HomeNameTest(InstallerBase):
 
     real_programs = ("sh", "git")
     entries = CodexHookCommandTest.entries
-    HOMES = ("Ann$Lee", "Ann`Lee", "Ann Lee", "O'Brien $x", "O'Brien", "ann")
+    HOMES = ("Ann$Lee", "Ann`Lee", "Ann Lee", "O'Brien $x", "O'Brien", "ann", "O\u2019Brien $x", "Ann \u201cL\u201d", "a''b", "a''b\u2019$'")
+    # PowerShell takes typographic quotes for quotes: the name would end the string and go on as a command.
+    HOSTILE = ("A$\u2019; echo INJECTED; echo \u2019", "A\u201d; echo INJECTED; echo \u201c")
 
     def git_bash(self) -> str | None:
         """What runs Claude Code's hooks: sh, on Windows Git's own (its folder is not on PATH)."""
@@ -475,7 +478,7 @@ class HomeNameTest(InstallerBase):
         platform, shell = "win32" if os.name == "nt" else "linux", self.git_bash()
         if shell is None:
             self.skipTest("no sh on this machine")
-        for name in self.HOMES:
+        for name in (*self.HOMES, *self.HOSTILE):
             for agent in ("claude",) if platform == "win32" else ("claude", "codex"):
                 with self.subTest(home=name, agent=agent):
                     home = self.home / name
@@ -492,7 +495,7 @@ class HomeNameTest(InstallerBase):
         shell = self.git_bash()
         if shell is None:
             self.skipTest("no sh on this machine")
-        for name in self.HOMES:
+        for name in (*self.HOMES, *self.HOSTILE):
             with self.subTest(home=name):
                 layout = OsLayout(self.home / name, "win32" if os.name == "nt" else "linux")
                 ledger = Ledger()
@@ -517,6 +520,18 @@ class HomeNameTest(InstallerBase):
                         self.assertTrue(runs_script({"command": entry.command}, [script], Path(home)))
                         self.assertTrue(runs_script({"command": f'"/usr/bin/python3" "{script}"'}, [script], Path(home)), "as before")
                         self.assertFalse(runs_script({"command": f"guard.sh && {entry.command}"}, [script], Path(home)))
+
+    def test_a_hook_of_another_folder_is_the_persons(self):
+        """`''` is one apostrophe only inside PowerShell's single quotes: here it names the folder O''Brien."""
+        script = "/home/O'Brien/.claude/hooks/g.py"
+        for command in ("python3 \"/home/O''Brien/.claude/hooks/g.py\"", "python3 '/home/O''Brien/.claude/hooks/g.py'"):
+            with self.subTest(command=command):
+                self.assertFalse(runs_script({"command": command}, [script], Path("/home/O'Brien")))
+
+    def test_the_hooks_quote_a_path_for_powershell_as_the_setup_does(self):
+        for name in (*self.HOMES, *self.HOSTILE):
+            with self.subTest(home=name):
+                self.assertEqual(hook_text.quoted(name), oslayout.quoted(name, powershell=True))
 
     def test_powershell_is_given_single_quotes_only_where_double_ones_expand(self):
         for name, spelled in (("Ann$Lee", "'C:/Users/Ann$Lee"), ("Ann`Lee", "'C:/Users/Ann`Lee"), ("O'Brien $x", "'C:/Users/O''Brien $x"),
