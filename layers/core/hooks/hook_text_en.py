@@ -71,6 +71,8 @@ ENGLISH = {
         'the approval was not recorded: no single unfinished run {run} was found',
     'тесты `{command}` уже прошли на этом HEAD: квитанция переиспользована':
         'the tests `{command}` already passed on this HEAD: the receipt is reused',
+    "Запрос на слияние вливает человек на странице запроса: проверить тесты и ревью его последнего коммита здесь нечем. {program} для этого не используется.":
+        "The person merges a merge request, on its page: nothing here can check the tests and the review of its last commit. {program} is not used for that.",
     "Запрос на слияние публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и сам открывает запрос. Прямой вызов {program} для этого не используется.":
         "Only review_evidence.py publish --tests '<runner>' publishes a merge request: it runs the tests, gets the review and opens the request itself. {program} is not called directly for that.",
     "PR публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и создает готовый PR (открытый обновляет). Прямые gh pr create и gh pr ready не используются.":
@@ -455,6 +457,8 @@ ENGLISH = {
         "Write the script to a file (Write) and run {program} -I FILE, or put it in single quotes.",
     "PR на GitHub открывает gh, а его здесь нет: поставь его (https://cli.github.com) и войди командой gh auth login":
         "gh opens a PR on GitHub, and it is not here: install it (https://cli.github.com) and sign in with gh auth login",
+    "glab не вошел на сервер origin, запрос на слияние не открыть: glab auth login":
+        "glab is not signed in to the server of origin, the merge request cannot be opened: glab auth login",
     "gh не вошел в GitHub, без этого PR не открыть: gh auth login":
         "gh is not signed in to GitHub, and no PR opens without that: gh auth login",
     "у репозитория нет remote origin: публиковать некуда, коммиты остаются здесь":
