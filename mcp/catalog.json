@@ -1,6 +1,6 @@
 [
   {"name": "context7", "url": "https://mcp.context7.com/mcp", "choice": "offered"},
-  {"name": "playwright", "command": ["npx", "@playwright/mcp@latest"], "needs": ["node"], "choice": "offered"},
+  {"name": "playwright", "command": ["npx", "@playwright/mcp@latest"], "browser": true, "needs": ["node"], "choice": "offered"},
   {"name": "github", "wrapper": "github_mcp.py", "needs": ["gh"], "choice": "github"},
   {"name": "gopls", "command": ["gopls", "mcp"], "needs": ["gopls"], "choice": "auto"}
 ]

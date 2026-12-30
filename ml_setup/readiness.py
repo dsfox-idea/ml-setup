@@ -44,6 +44,9 @@ EVENTS = {
 KEPT_VARIABLES = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "USER", "USERNAME")
 GREETING = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
     "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "ml-setup", "version": "1"}}}
+# To playwright: whether its browser starts shows only when a page is opened.
+PAGE = ({"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "browser_navigate", "arguments": {"url": "about:blank"}}})
 
 
 @dataclass(frozen=True)
@@ -294,11 +297,13 @@ class ReadinessCheck:
                                   tr("задай {variable} там, откуда запускаешь агента, и повтори проверку", variable=variable))
                           for name, variable in missing]
         offered = catalog.offered()
+        browser = {entry["name"] for entry in catalog.entries if entry.get("browser")}
         for key, trial in trials.items():
             reason = trial.result()
             if reason:
                 area.problems.append(Problem(f"MCP {key[0]}: {reason}",
-                                             tr("проверь сеть и повтори проверку; не поможет — запусти setup")
+                                             (tr("проверь сеть и повтори проверку; не поможет — поставь Chrome или Chromium и запусти setup")
+                                              if key[0] in browser else tr("проверь сеть и повтори проверку; не поможет — запусти setup"))
                                              + (tr(" или сними {name} в разделе «MCP-серверы»", name=key[0]) if key[0] in offered else "")))
         area.detail = ", ".join(sorted({key[0] for key in servers})) or tr("нет")
 
@@ -311,15 +316,21 @@ class ReadinessCheck:
             self.environment, True, self.installer.hook_python, binary, self.layout.data_dir / "mcp"))
 
     def _greet(self, server: McpServer, quote: bool) -> str:
-        """Why the server does not answer the protocol's first message; empty when it does."""
-        message = json.dumps(GREETING)
+        """Why the server does not answer the protocol's first message, or playwright as the setup registers it opens no
+        page; empty when all is well."""
+        browser = quote and any(entry.get("browser") and entry["name"] == server.name for entry in McpCatalog().entries)
+        messages = [GREETING, *(PAGE if browser else [])]
+        message, last, replies = "\n".join(map(json.dumps, messages)), messages[-1]["id"], []
 
         def answered(line: str) -> bool:
             try:
                 reply = json.loads(line)
             except ValueError:
                 return False
-            return isinstance(reply, dict) and reply.get("id") == GREETING["id"] and "result" in reply
+            if not (isinstance(reply, dict) and reply.get("id") == last and "result" in reply):
+                return False
+            replies.append(reply["result"])
+            return True
 
         if server.url:
             try:
@@ -332,13 +343,30 @@ class ReadinessCheck:
             return tr("ответ не по протоколу MCP") if status < 300 else f"HTTP {status}"
 
         try:
-            trial = self.runner.trial(list(server.command), message + "\n", timeout=FIRST_START, env={**os.environ, **server.env},
-                                      cwd=self.layout.home, until=answered)
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:  # Playwright writes what it saw there
+                trial = self.runner.trial([*server.command, *(["--headless", "--isolated"] if browser else [])], message + "\n",
+                                          timeout=FIRST_START, env={**os.environ, **server.env},
+                                          cwd=Path(folder) if browser else self.layout.home, until=answered)
         except CommandError as error:
             return describe(error)
         except Exception as error:  # noqa: BLE001 - its text may hold the command; the other servers are still told about
             return type(error).__name__
+        if browser and replies and replies[0].get("isError"):
+            said = " ".join(str(part.get("text", "")) for part in replies[0].get("content", []) if isinstance(part, dict))
+            return self._no_page(said)
         return "" if trial.answered else trial.reason(FIRST_START, quote=quote)
+
+    @staticmethod
+    def _no_page(said: str) -> str:
+        """Why playwright opened no page: the few words that matter are deep in the log of the browser it quotes."""
+        library = re.search(r"error while loading shared libraries: ([^\s:]+)", said)
+        loader = re.search(r"spawn (\S+) ENOENT", said)  # of a file that is there: its loader is not, as on Alpine
+        missing = library[1] if library else "glibc" if loader and Path(loader[1]).is_file() else ""
+        if missing:
+            return tr("браузер не запускается, в системе нет библиотеки {library}", library=missing)
+        if "Chromium sandboxing failed" in said:  # as root, or where the system forbids it
+            return tr("браузер не запускается, система не дает работать его песочнице")
+        return cut(" ".join(said.removeprefix("### Error").split()))
 
     def _plugins(self, area: Area) -> None:
         if not self.environment.has("claude"):

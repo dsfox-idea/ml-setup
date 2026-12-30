@@ -23,7 +23,7 @@ STEP_LABELS = {"plugins": "Плагины Claude Code (bg-watch, task-pane, LSP)
                "gh": "Установка GitHub CLI (без нее GitHub MCP не подключится)",
                "layer_commands": "Команды слоев (программы, которые слой ставит в конце)"}
 MCP_LABELS = {"context7": "context7: свежая документация библиотек; запросы уходят на mcp.context7.com",
-              "playwright": "playwright: управление браузером; скачивается из npm при первом запуске"}
+              "playwright": "playwright: управление браузером; скачивается из npm, а если нет Chrome, Edge или другого Chromium, то вместе с ним"}
 SECTIONS = [
     ("agents", "Агенты (Claude Code / Codex)"),
     ("personal", "Имя, почты, обращение"),

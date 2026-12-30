@@ -13,6 +13,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from .browsers import OWN, browser_arguments
 from .i18n import tr
 from .detect import Environment
 from .changes import Change, ChangeKind
@@ -86,6 +87,9 @@ class McpCatalog:
                 servers.append(McpServer(entry["name"], command=(str(hook_python), str(wrapper_dir / entry["wrapper"]), str(github_binary))))
             else:
                 command = list(entry["command"])
+                if entry.get("browser"):
+                    found = browser_arguments(environment.layout)
+                    command += OWN if found is None else found
                 if windows and command[0] == "npx":
                     command = ["cmd", "/c", *command]
                 if command[0] == "python":  # of a layer

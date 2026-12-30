@@ -61,6 +61,7 @@ MIRRORS = {
     "python.mirror.example": ("github.com", "/astral-sh/python-build-standalone/releases/download"),
     "assets.mirror.example": ("release-assets.githubusercontent.com", ""),
     "git.mirror.example": ("github.com", ""),
+    "browsers.mirror.example": ("cdn.playwright.dev", ""),
 }
 OPEN = re.compile(r"(?:.*\.)?debian\.org")
 
@@ -117,6 +118,7 @@ export SSL_CERT_FILE=$bundle NODE_EXTRA_CA_CERTS=$bundle
 git config --global url.https://git.mirror.example/.insteadOf https://github.com/
 export UV_DEFAULT_INDEX=https://pypi.mirror.example/simple UV_PYTHON_INSTALL_MIRROR=https://python.mirror.example
 export NVM_NODEJS_ORG_MIRROR=https://node.mirror.example ML_SETUP_URL=https://git.mirror.example/ml-setup.git
+export PLAYWRIGHT_DOWNLOAD_HOST=https://browsers.mirror.example
 printf 'registry=https://npm.mirror.example/\nhttps-proxy=%s\ncafile=%s\n' "$https_proxy" "$bundle" > .npmrc
 
 git clone --quiet "$ML_SETUP_URL" ml-setup

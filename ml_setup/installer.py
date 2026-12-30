@@ -12,6 +12,8 @@ import shlex
 from pathlib import Path
 
 from .agent_folders import holds
+from .browsers import DOWNLOAD as BROWSER_DOWNLOAD
+from .browsers import LIBRARIES, browser_arguments, downloaded
 from .i18n import tr
 from .detect import Environment
 from .files import Backups, FileWriter, ManagedBlock, ReplaceQuestion
@@ -82,7 +84,8 @@ def mcp_summary(changes: list[Change]) -> str:
         if match:
             agent, name = match.groups()
             agents.setdefault(agent, []).append(change.kind.value + name)
-    return "; ".join(f"{agent}: {' '.join(names)}" for agent, names in agents.items())
+    return "; ".join([*(f"{agent}: {' '.join(names)}" for agent, names in agents.items()),
+                      *(change for change in changes if not MCP_CHANGE.match(change))])
 
 
 # The steps' titles by key, in the code's language: a stopped run keeps the key and is named in the language of
@@ -404,8 +407,34 @@ class Installer:
     def _step_mcp(self, profile: Profile) -> StepResult:
         # GitHub MCP is its own step after the logins, which also removes it; here it is only kept.
         github = self._github_names()
+        self._playwright_browser(profile)
         changes = self._changes_during(lambda: self._apply_mcp(profile, github=False, without=github, keep=github))
         return self._result(changes, tr("уже подключены"), mcp_summary(changes))
+
+    def _playwright_browser(self, profile: Profile) -> None:
+        """A browser for the playwright server on a machine without one. Asked of Playwright on every run: its next version
+        wants another build, and one that is there is not downloaded again. The rest of the setup goes on without it."""
+        entry = next((entry for entry in McpCatalog(self._layer_servers).entries if entry.get("browser")), None)
+        if entry is None or entry["name"] in profile.skipped_mcp or browser_arguments(self.layout) is not None:
+            return
+        self.prompter.show(tr("Браузера на основе Chromium нет, скачиваю его для playwright…"))
+        before, packages = downloaded(self.layout), self.toolchain.packages
+        ways = [(BROWSER_DOWNLOAD, False)]
+        if not before and self.layout.is_linux and packages.manager == "apt-get" and packages.allowed:
+            # Playwright knows the libraries of Debian and Ubuntu only, puts them in before the browser and asks for the
+            # administrator itself: a run cut short there leaves no browser, so the next one does it all again.
+            ways.insert(0, (LIBRARIES, True))
+        for command, interactive in ways:  # without the administrator the browser comes alone: the libraries may be there
+            try:
+                self.runner.run(list(command), interactive=interactive)
+                break
+            except (CommandError, OSError) as error:
+                failed = error
+        else:
+            self.warnings.append(tr("Браузер для playwright не готов, страницы не откроются: {error}. Поставь Chrome и запусти setup снова, "
+                                    "или сними playwright в разделе «MCP-серверы»", error=describe(failed)))
+        if downloaded(self.layout) != before:
+            self.changes.append(Change(ChangeKind.ADDED, tr("скачан Chromium для playwright")))
 
     def _step_github_mcp(self, profile: Profile) -> StepResult:
         github = self._github_names()
