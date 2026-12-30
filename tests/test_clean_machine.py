@@ -297,6 +297,18 @@ class OfficialNodeTest(HermeticTest):
         self.assertEqual((bin_dir / "npx").read_bytes(), b"newer")
         self.assertEqual([path.name for path in (self.test_home / ".local" / "share" / "ml-setup").iterdir()], ["node"])
 
+    def test_the_folder_is_on_record_before_it_is_there(self):
+        real, recorded = os.replace, {}
+
+        def replace(source, target):
+            recorded[str(target)] = Ledger.load(self.test_home / "config").created_paths
+            return real(source, target)
+
+        node = self.node()
+        with mock.patch.object(os, "replace", replace):
+            node.install(self.journal())
+        self.assertEqual(recorded[str(node.folder)], [str(node.folder)])
+
     def test_a_wrong_checksum_installs_nothing_and_claims_nothing(self):
         journal = self.journal()
         with self.assertRaisesRegex(ToolchainError, "контрольная сумма"):

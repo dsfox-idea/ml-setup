@@ -24,11 +24,12 @@ from unittest import mock
 REPOSITORY = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPOSITORY))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "layers" / "core" / "hooks"))
+import hook_text  # noqa: E402
 from test_support import HermeticTest  # noqa: E402
 
 from ml_setup import oslayout  # noqa: E402
 from ml_setup.detect import AgentLogin, Environment  # noqa: E402
-from ml_setup.files import BLOCK_START  # noqa: E402
+from ml_setup.files import BLOCK_START, Backups, FileWriter  # noqa: E402
 from ml_setup.installer import Installer  # noqa: E402
 from ml_setup.layers import Layer, LayerStack  # noqa: E402
 from ml_setup.ledger import Ledger  # noqa: E402
@@ -38,6 +39,7 @@ from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
 from ml_setup.runner import CommandError, CommandRunner, Trial  # noqa: E402
 from ml_setup.settings import runs_script  # noqa: E402
+from ml_setup.statem import StatemInstaller  # noqa: E402
 from ml_setup.steps import SetupStopped, Status  # noqa: E402
 
 WORKPLACE = REPOSITORY / "tests" / "fixtures" / "workplace-layer"
@@ -439,7 +441,7 @@ class CodexHookCommandTest(InstallerBase):
     def test_powershell_runs_the_command_and_passes_its_input(self):
         shells = [found for found in map(shutil.which, self.real_programs) if found]
         self.assertTrue(shells)
-        for name in ("ann", "Ann Lee"):
+        for name in (*HomeNameTest.HOMES, *HomeNameTest.HOSTILE):
             entry = self.entries((self.home / name).as_posix())[0]
             venv.create(self.layout.venv)
             script = Path(Installer.script_paths([entry])[0])
@@ -450,6 +452,96 @@ class CodexHookCommandTest(InstallerBase):
                     done = subprocess.run([shell, "-NoProfile", "-Command", entry.command], input="payload", text=True,
                                           encoding="utf-8", errors="replace", capture_output=True, timeout=60)
                     self.assertEqual((done.returncode, done.stdout.strip()), (0, "payload 1"), done.stderr)
+
+
+class HomeNameTest(InstallerBase):
+    """A home folder may hold characters a shell acts on inside double quotes: `$Lee` of C:/Users/Ann$Lee was expanded
+    to nothing and the hook did not start."""
+
+    real_programs = ("sh", "git")
+    entries = CodexHookCommandTest.entries
+    HOMES = ("Ann$Lee", "Ann`Lee", "Ann Lee", "O'Brien $x", "O'Brien", "ann", "O\u2019Brien $x", "Ann \u201cL\u201d", "a''b", "a''b\u2019$'")
+    # PowerShell takes typographic quotes for quotes: the name would end the string and go on as a command.
+    HOSTILE = ("A$\u2019; echo INJECTED; echo \u2019", "A\u201d; echo INJECTED; echo \u201c")
+
+    def git_bash(self) -> str | None:
+        """What runs Claude Code's hooks: sh, on Windows Git's own (its folder is not on PATH)."""
+        git = shutil.which("git")
+        own = Path(git).parent.parent / "bin" / "bash.exe" if git and os.name == "nt" else Path("/none")
+        return str(own) if own.is_file() else shutil.which("sh")
+
+    @staticmethod
+    def python(venv_folder: Path) -> None:
+        venv.create(venv_folder, symlinks=os.name != "nt")
+
+    def test_sh_runs_every_hook_command(self):
+        platform, shell = "win32" if os.name == "nt" else "linux", self.git_bash()
+        if shell is None:
+            self.skipTest("no sh on this machine")
+        for name in (*self.HOMES, *self.HOSTILE):
+            for agent in ("claude",) if platform == "win32" else ("claude", "codex"):
+                with self.subTest(home=name, agent=agent):
+                    home = self.home / name
+                    entry = self.entries(home.as_posix(), platform, agent)[0]
+                    if not self.layout.venv.exists():
+                        self.python(self.layout.venv)
+                    script = Path(Installer.script_paths([entry])[0])
+                    script.parent.mkdir(parents=True)
+                    script.write_text("import sys; print(sys.stdin.read().strip(), sys.flags.utf8_mode)", encoding="utf-8")
+                    done = subprocess.run([shell, "-c", entry.command], input="payload", text=True, capture_output=True, timeout=60)
+                    self.assertEqual((done.returncode, done.stdout.strip()), (0, "payload 1"), done.stderr)
+
+    def test_the_statem_command_starts(self):
+        shell = self.git_bash()
+        if shell is None:
+            self.skipTest("no sh on this machine")
+        for name in (*self.HOMES, *self.HOSTILE):
+            with self.subTest(home=name):
+                layout = OsLayout(self.home / name, "win32" if os.name == "nt" else "linux")
+                ledger = Ledger()
+                writer = FileWriter(ledger, AnswersPrompter({}), Backups(self.home / "backups"), layout.home, dry_run=False)
+                StatemInstaller(layout, FakeRunner(layout.home), ledger, "uv", "git").apply(writer)
+                shutil.rmtree(layout.statem_venv, ignore_errors=True)
+                self.python(layout.statem_venv)
+                cli = layout.claude_dir / "statem" / "statem_cli.py"
+                cli.parent.mkdir(parents=True)
+                cli.write_text("import sys; print(sys.argv[1:])")
+                done = subprocess.run([shell, str(layout.bin_dir / "statem"), "cur", "a b"], text=True, capture_output=True, timeout=60)
+                self.assertEqual((done.returncode, done.stdout.strip()), (0, "['cur', 'a b']"), done.stderr)
+
+    def test_the_setup_reads_its_own_commands_back(self):
+        for name in self.HOMES:
+            for platform, agent in (("win32", "codex"), ("win32", "claude"), ("linux", "codex"), ("linux", "claude")):
+                home = f"C:/Users/{name}" if platform == "win32" else f"/home/{name}"
+                for entry in self.entries(home, platform, agent):
+                    with self.subTest(command=entry.command):
+                        script = Installer.script_paths([entry])[0]
+                        self.assertTrue(script.startswith(f"{home}/.{agent}/hooks/"), script)
+                        self.assertTrue(runs_script({"command": entry.command}, [script], Path(home)))
+                        self.assertTrue(runs_script({"command": f'"/usr/bin/python3" "{script}"'}, [script], Path(home)), "as before")
+                        self.assertFalse(runs_script({"command": f"guard.sh && {entry.command}"}, [script], Path(home)))
+
+    def test_a_hook_of_another_folder_is_the_persons(self):
+        """`''` is one apostrophe only inside PowerShell's single quotes: here it names the folder O''Brien."""
+        script = "/home/O'Brien/.claude/hooks/g.py"
+        for command in ("python3 \"/home/O''Brien/.claude/hooks/g.py\"", "python3 '/home/O''Brien/.claude/hooks/g.py'"):
+            with self.subTest(command=command):
+                self.assertFalse(runs_script({"command": command}, [script], Path("/home/O'Brien")))
+
+    def test_the_hooks_quote_a_path_for_powershell_as_the_setup_does(self):
+        for name in (*self.HOMES, *self.HOSTILE):
+            with self.subTest(home=name):
+                self.assertEqual(hook_text.quoted(name), oslayout.quoted(name, powershell=True))
+
+    def test_powershell_is_given_single_quotes_only_where_double_ones_expand(self):
+        for name, spelled in (("Ann$Lee", "'C:/Users/Ann$Lee"), ("Ann`Lee", "'C:/Users/Ann`Lee"), ("O'Brien $x", "'C:/Users/O''Brien $x"),
+                              ("Ann Lee", '"C:/Users/Ann Lee'), ("O'Brien", '"C:/Users/O\'Brien')):
+            with self.subTest(home=name):
+                command = self.entries(f"C:/Users/{name}")[0].command
+                self.assertTrue(command.startswith(f"& {spelled}/.local/share/ml-setup/venv/Scripts/python.exe{spelled[0]} -X utf8 -I -S {spelled}/.codex/hooks/"), command)
+                line = self.layout.runnable("python3 ~/.claude/hooks/env_keys.py --add X")
+                self.assertEqual(line, f"uv run --no-project --python {spelled}/.local/share/ml-setup/venv/Scripts/python.exe{spelled[0]} "
+                                       f"python {spelled}/.claude/hooks/env_keys.py{spelled[0]} --add X")
 
 
 class SupersededHookTest(InstallerBase):

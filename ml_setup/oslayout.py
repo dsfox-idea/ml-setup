@@ -16,6 +16,18 @@ from pathlib import Path
 HOOK_COMMAND = re.compile(r"python3? ~/\.(claude|codex)/hooks/(\w+\.py)")
 AGENT_PATH = re.compile(r"~/\.(claude|codex)(/[\w./-]*\w)")
 BARE_PATH = re.compile(r"[\w./:~-]+")
+# What a shell acts on inside double quotes. PowerShell also takes typographic quotes for quotes, double and single ones.
+EXPANDED = re.compile(r'["$`\\]')
+EXPANDED_POWERSHELL = re.compile(r'["\u201c\u201d\u201e$`]')
+POWERSHELL_QUOTE = "['\u2018\u2019\u201a\u201b]"
+
+
+def quoted(path: str, powershell: bool = False) -> str:
+    """The path as one word of a command line of sh, or of PowerShell: in double quotes, which every shell reads, unless
+    it has a character that acts there (`$` in C:/Users/Ann$Lee). hooks/hook_text.quoted is its twin for PowerShell."""
+    if not (EXPANDED_POWERSHELL if powershell else EXPANDED).search(path):
+        return f'"{path}"'
+    return "'" + re.sub(POWERSHELL_QUOTE, r"\g<0>\g<0>", path) + "'" if powershell else shlex.quote(path)
 
 
 def python3_runs() -> bool:
@@ -138,7 +150,7 @@ class OsLayout:
             if BARE_PATH.fullmatch(python + script):
                 return f"{python} {script}"
             # PowerShell takes a quoted first word for a string, not for a command: uv starts the same Python.
-            return f'uv run --no-project --python "{python}" python "{script}"'
+            return f"uv run --no-project --python {quoted(python, powershell=True)} python {quoted(script, powershell=True)}"
 
         return HOOK_COMMAND.sub(spelled, text)
 
@@ -147,8 +159,8 @@ class OsLayout:
         which takes a quoted first word for a string and refuses the line; a bare path works in cmd too."""
         python = self.venv_python(self.venv).as_posix()
         if not self.is_windows:
-            return f'"{python}"'
-        return python if BARE_PATH.fullmatch(python) else f'& "{python}"'
+            return quoted(python)
+        return python if BARE_PATH.fullmatch(python) else f"& {quoted(python, powershell=True)}"
 
     def resolve(self, target: str) -> Path:
         """`claude:phases/x.md`, `codex:AGENTS.md`, `config:hooks.json`, `home:.local/bin/x` -> absolute path."""

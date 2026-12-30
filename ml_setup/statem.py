@@ -9,7 +9,7 @@ from .i18n import tr
 from .changes import Change, ChangeKind
 from .files import FileWriter
 from .ledger import Journal, Ledger
-from .oslayout import OsLayout
+from .oslayout import OsLayout, quoted
 from .runner import DOWNLOAD, CommandRunner
 
 log = logging.getLogger("ml_setup")
@@ -67,5 +67,5 @@ class StatemInstaller:
         if self.layout.is_windows:
             writer.write(self.layout.bin_dir / "statem.cmd", f'@"{python}" "{cli}" %*\r\n'.encode())
         # On Windows too: Git Bash, where the agents run most commands, does not find statem.cmd by the name `statem`.
-        writer.write(self.layout.bin_dir / "statem", f'#!/bin/sh\nexec "{python.as_posix()}" "{cli.as_posix()}" "$@"\n'.encode(),
+        writer.write(self.layout.bin_dir / "statem", f'#!/bin/sh\nexec {quoted(python.as_posix())} {quoted(cli.as_posix())} "$@"\n'.encode(),
                      executable=True)

@@ -22,7 +22,7 @@ from ml_setup import files  # noqa: E402
 from ml_setup.detect import AgentLogin, Environment  # noqa: E402
 from ml_setup.files import BLOCK_END, BLOCK_START, Backups, FileWriter, ManagedBlock  # noqa: E402
 from ml_setup.layers import Layer, LayerError, LayerStack, Question, Renderer  # noqa: E402
-from ml_setup.ledger import Ledger  # noqa: E402
+from ml_setup.ledger import Journal, Ledger  # noqa: E402
 from ml_setup.oslayout import OsLayout  # noqa: E402
 from ml_setup.profile import Profile  # noqa: E402
 from ml_setup.prompter import AnswersPrompter  # noqa: E402
@@ -551,6 +551,17 @@ class FileWriterTest(TempDirTest):
         self.writer({}, ledger).remove_unowned(set())
         self.assertEqual(path.read_text(encoding="utf-8"), "mine")
 
+    def test_the_persons_choice_to_keep_a_file_outlives_a_kill(self):
+        """`pending` on disk would let the next uninstall delete the file as a half-done write of the setup's."""
+        path, config = self.root / "a.md", self.root / "config"
+        path.write_text("mine", encoding="utf-8")
+        ledger = Ledger(pending=[str(path)])
+        ledger.save(config)
+        FileWriter(ledger, AnswersPrompter({"conflict:a.md": "keep"}), Backups(self.root / "backups"), self.root, dry_run=False,
+                   journal=Journal(ledger, config, False)).write(path, b"setup's")
+        self.writer({}, Ledger.load(config)).remove_unowned(set())  # a new process: it knows what is on disk
+        self.assertEqual(path.read_text(encoding="utf-8"), "mine")
+
     def test_folders_a_removal_empties_go_but_not_near_home(self):
         skills = self.root / ".codex" / "skills"
         dropped, kept = skills / "dropped" / "references" / "a.md", skills / "kept" / "SKILL.md"
@@ -781,6 +792,16 @@ class WindowsInstallerTest(HermeticTest):
 
 
 class GithubMcpPathTest(TempDirTest):
+    def test_the_server_is_on_record_before_it_is_there(self):
+        from ml_setup.runner import CommandRunner
+        from ml_setup.toolchain import Toolchain
+
+        layout, ledger, recorded = OsLayout(self.root, "linux"), Ledger(), []
+        toolchain = Toolchain(Environment(layout), CommandRunner(), AnswersPrompter({}))
+        toolchain._github_mcp_release = lambda: recorded.extend(Ledger.load(layout.config_dir).created_paths)
+        toolchain.github_mcp_server(Journal(ledger, layout.config_dir, False))
+        self.assertEqual(recorded, [str(self.root / ".local/share/ml-setup/bin/github-mcp-server")])
+
     @unittest.skipUnless(sys.platform == "win32", "only Windows finds a program under another spelling of its suffix")
     def test_the_server_keeps_the_path_it_was_registered_with(self):
         from ml_setup.runner import CommandRunner

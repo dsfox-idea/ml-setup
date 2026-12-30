@@ -9,6 +9,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .oslayout import POWERSHELL_QUOTE
+
 log = logging.getLogger("ml_setup")
 MISSING = object()
 # The home folder as a shell expands it at the start of a word: ~/, $HOME/, ${HOME}/, the last two in double quotes too.
@@ -59,11 +61,28 @@ class HookEntry:
         return cls(data["event"], data.get("matcher", ""), data["command"], int(data.get("timeout", 10)))
 
 
+# How the setup starts the script of a hook, up to the script in single quotes (oslayout.quoted).
+SINGLE_QUOTED = " -X utf8 -I -S '"
+
+
+def script_of(command: str) -> str:
+    """The script of a hook command the setup wrote: its last word, in quotes."""
+    if command.endswith('"'):
+        return command.rsplit('"', 2)[-2]
+    script = command.rpartition(SINGLE_QUOTED)[2][:-1]
+    if command[:1] in "\"'":  # sh; PowerShell gets no quoted first word
+        return script.replace("""'"'"'""", "'")
+    return re.sub(f"({POWERSHELL_QUOTE})\\1", r"\1", script)
+
+
 def runs_script(hook: dict, scripts: list[str], home: Path) -> bool:
     """Whether the hook's command ends with one of these scripts, whatever the interpreter and however its path to
     the home folder is written. One that does more (`guard.sh && python3 <script>`) or gives the script to another
     (`guard.py --protect <script>`) is the person's own."""
-    command = str(hook.get("command", "")).replace("\\", "/").rstrip().rstrip("\"'")
+    command = str(hook.get("command", "")).rstrip()
+    if SINGLE_QUOTED in command and command.endswith("'"):
+        command = command.rpartition(SINGLE_QUOTED)[0] + SINGLE_QUOTED + script_of(command)
+    command = command.replace("\\", "/").rstrip("\"'")
     command = HOME.sub(lambda _match: home.as_posix(), command)
     script = next((script for script in scripts if command.endswith(script)), None)
     return script is not None and not OWN_PART.search(command[:-len(script)])

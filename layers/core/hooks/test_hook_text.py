@@ -133,6 +133,11 @@ class HookCommandTest(HermeticTest):
         else:
             self.assertIn("python3 ~/.claude/hooks/review_evidence.py test", message)
 
+    def test_a_path_of_a_windows_message_is_not_expanded_by_powershell(self):
+        for path, spelled in (("C:/Users/Ann Lee/x.py", '"C:/Users/Ann Lee/x.py"'), ("C:/Users/Ann$Lee/x.py", "'C:/Users/Ann$Lee/x.py'"),
+                              ("C:/Users/O'Brien `x/x.py", "'C:/Users/O''Brien `x/x.py'")):
+            with self.subTest(path=path):
+                self.assertEqual(hook_text.quoted(path), spelled)
 
     @unittest.skipIf(os.name == "nt", "Windows never takes python3")
     def test_without_python3_a_message_names_the_python_of_the_hooks(self):
