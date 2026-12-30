@@ -329,7 +329,7 @@ class ReadinessTest(InstallerBase):
     def test_a_browser_that_is_gone_since_the_install_leaves_the_server_the_setups(self):
         self.ready()
         check = ReadinessCheck(self.installer, self.chosen, self.stack)
-        package = ("npx", "-y", "@playwright/mcp@latest")
+        package = ("npx", "@playwright/mcp@latest")
         for arguments, own in (((), True), (("--browser", "msedge"), True), (("--executable-path", "/opt/gone"), True), (("--browser", "firefox"), False)):
             with mock.patch("ml_setup.mcp.browser_arguments", return_value=None):
                 self.assertEqual(check._as_installed(McpServer("playwright", command=(*package, *arguments)), "claude"), own, arguments)
