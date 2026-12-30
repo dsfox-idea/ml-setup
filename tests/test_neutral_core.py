@@ -25,6 +25,7 @@ HOSTS = {
     "downloads.claude.ai": "the Claude Code installer",
     "code.claude.com": "the Claude Code documentation",
     "chatgpt.com": "the Codex installer",
+    "gitlab.com": "the server glab works with when the person names none",
     "nodejs.org": "Node.js",
     "deb.nodesource.com": "Node.js packages",
     "mcp.context7.com": "the context7 MCP server",
