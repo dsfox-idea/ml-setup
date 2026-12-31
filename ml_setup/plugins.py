@@ -4,19 +4,22 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
 
 from .i18n import tr
 from .detect import Environment
 from .changes import Change, ChangeKind
 from .ledger import Journal, Ledger
-from .runner import QUICK, CommandError, CommandRunner
+from .runner import DOWNLOAD, QUICK, CommandError, CommandRunner
 
 log = logging.getLogger("ml_setup")
 REPOSITORY = Path(__file__).resolve().parent.parent
 MARKETPLACE_DIR = REPOSITORY / "plugins"
 MARKETPLACE = "ml-setup"
 OFFICIAL = "claude-plugins-official"
+OFFICIAL_SOURCE = "anthropics/claude-plugins-official"
+NO_OFFICIAL = "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"  # Claude Code's own: the person does not want it
 NATIVE_PLUGINS = (f"task-pane@{MARKETPLACE}",)  # the native mode uses these of the marketplace; classic uses them all
 # Denies ExitPlanMode and shows the plan in a pane of its own, so Claude Code's approval form never opens. task-pane
 # replaced the copy this repository had; the one of another marketplace is turned off.
@@ -106,7 +109,8 @@ class PluginInstaller:
                     for item in json.loads(result.stdout)}
         except (ValueError, KeyError, TypeError, AttributeError):  # a Claude Code that prints no JSON: only the name can be told
             result = self.runner.probe(listing)
-            return {MARKETPLACE: None} if result and MARKETPLACE in result.stdout else {}
+            # A whole word: the name may also stand inside another name or a path.
+            return {name: None for name in (MARKETPLACE, OFFICIAL) if result and name in result.stdout.split()}
 
     @staticmethod
     def _moved(folder: Path | None) -> bool:
@@ -120,6 +124,23 @@ class PluginInstaller:
         except OSError:
             pass
         return False
+
+    @staticmethod
+    def _official_declined() -> bool:
+        return os.environ.get(NO_OFFICIAL, "").lower() not in ("", "0", "false", "no", "off")
+
+    def _connect_official(self) -> bool:
+        """Claude Code connects its marketplace when its first session starts, and the setup runs before that. Not on
+        record: Claude Code has it anyway, and removing it would take the plugins the person installed from it."""
+        if self._official_declined():
+            return False
+        try:
+            self.runner.run([self._claude(), "plugin", "marketplace", "add", OFFICIAL_SOURCE], timeout=DOWNLOAD)
+        except CommandError as error:
+            log.warning("marketplace %s is not connected: %s", OFFICIAL, error)
+            return False
+        self.changes.append(Change(ChangeKind.ADDED, tr("маркетплейс плагинов {marketplace} подключен", marketplace=OFFICIAL)))
+        return True
 
     def _try(self, argv: list[str], what: str) -> bool:
         try:
@@ -157,6 +178,8 @@ class PluginInstaller:
                 self.changes.append(Change(ChangeKind.REMOVED, tr("плагин {plugin} удален", plugin=plugin)))
             self.ledger.plugins.remove(plugin)
         self.ledger.plugins_adopted = [plugin for plugin in self.ledger.plugins_adopted if plugin in desired or plugin in kept]
+        official = True if OFFICIAL in known else None  # None: nobody needed it yet
+        without_source = []
         for plugin in desired:
             name = plugin.split("@", 1)[0]
             elsewhere = sorted(other for other in installed if other.split("@", 1)[0] == name and other != plugin)
@@ -184,6 +207,11 @@ class PluginInstaller:
                                                     "маркетплейс {marketplace} подключен из другой копии",
                                                     name=name, installed=now or "?", version=version, marketplace=MARKETPLACE))
             else:
+                if plugin.endswith(f"@{OFFICIAL}"):
+                    official = self._connect_official() if official is None else official
+                    if not official:
+                        without_source.append(name)
+                        continue
                 ours = plugin in self.ledger.plugins
                 if not ours:
                     self.ledger.plugins.append(plugin)
@@ -195,6 +223,13 @@ class PluginInstaller:
                 self.changes.append(Change(ChangeKind.ADDED, tr("плагин {plugin} установлен", plugin=plugin)))
             if plugin not in self.ledger.plugins:
                 self.ledger.plugins.append(plugin)
+        if without_source:
+            names = ", ".join(without_source)
+            self.warnings.append(
+                tr("плагины не поставлены: {plugins}. Их маркетплейс {marketplace} отключен переменной {variable}",
+                   plugins=names, marketplace=OFFICIAL, variable=NO_OFFICIAL) if self._official_declined() else
+                tr("плагины не поставлены: {plugins}. Маркетплейс {marketplace} не подключился; проверь сеть и запусти setup снова",
+                   plugins=names, marketplace=OFFICIAL))
 
     def remove_all(self) -> None:
         """A plugin that could not be removed stays on record with its marketplace: the next run removes them."""
