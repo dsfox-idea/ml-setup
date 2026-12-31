@@ -437,6 +437,22 @@ class ShellCommand:
             text = text[:start] + " " + text[end:]
         return text
 
+    @classmethod
+    def inputs(cls, text: str) -> tuple[list[str], list[str]]:
+        """What the line hands its commands on their input: the texts of `<<EOF` and `<<<`, and the files behind `<`."""
+        texts = [re.sub(r"(?m)^\t+", "", match.group(0)[match.end(3) - match.start():]) for match in cls.HEREDOC.finditer(text)]
+        line = cls.without_comments(cls.HEREDOC.sub(lambda match: match.group(3), text))
+        literal, files = cls.literal_positions(line), []
+        for match in cls.REDIRECTION.finditer("".join("x" if index in literal else char for index, char in enumerate(line))):
+            sign, operand = re.fullmatch(r"(\d*[<>&|]+)[ \t]*(.*)", line[match.start():match.end()], re.DOTALL).groups()
+            if sign.lstrip("0123456789") in ("<", "<<<"):
+                try:
+                    operand = " ".join(shlex.split(operand))
+                except ValueError:
+                    pass  # not a word a shell reads: taken as it stands
+                (texts if sign.endswith("<<<") else files).append(operand)
+        return texts, files
+
     @staticmethod
     def starts_comment(text: str, index: int) -> bool:
         """Whether a `#` at `index`, outside quotes, starts a comment: it starts a word."""
@@ -1533,6 +1549,25 @@ class GitLabAdapter(HostingAdapter):
     def opens_pr(self, root: Path) -> bool:
         """An older glab reads no description from a file: the person gets the link then, as without glab."""
         return "--description-file" in run(["glab", "mr", "create", "--help"], Path.home(), 30, env={**os.environ, "GLAB_SEND_TELEMETRY": "0"}).stdout
+
+    DRAFT = re.compile(r"\s*(?:\[draft\]|\(draft\)|draft:)", re.IGNORECASE)  # a title that begins so is a draft's
+    QUICK_ACTION = re.compile(r"/(merge|ready|title)(?:[ \t].*)?", re.IGNORECASE)
+
+    @classmethod
+    def quick_action(cls, text: str) -> str | None:
+        """The line of a comment or a description that GitLab carries out and that merges a request or makes it ready.
+        `/draft` is none: since GitLab 16 it does not take the draft state away."""
+        lines = text.replace("\r\n", "\n").split("\n")
+        last = max((index for index, line in enumerate(lines) if line == "```"), default=-1)
+        fenced = False
+        for index, line in enumerate(lines):
+            if fenced:
+                fenced = line != "```"
+            elif line.startswith("```") and index < last:
+                fenced = True
+            elif (found := cls.QUICK_ACTION.fullmatch(line)) and not (found[1].lower() == "title" and cls.DRAFT.match(line[len("/title"):])):
+                return f"/{found[1].lower()}"
+        return None
 
     @staticmethod
     def _inert(text: str) -> str:
