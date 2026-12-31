@@ -1561,26 +1561,43 @@ class GitLabAdapter(HostingAdapter):
     DRAFT = re.compile(r"\s*(?:\[draft\]|\(draft\)|draft:)", re.IGNORECASE)  # a title that begins so is a draft's
     QUICK_ACTION = re.compile(r"/(merge|ready|title)(?:[ \t].*)?", re.IGNORECASE)
 
+    FENCE = re.compile(r" {0,3}(`{3,})([^`]*)")
+
+    @classmethod
+    def _lines(cls, text: str) -> list[tuple[str, bool]]:
+        """The lines of a comment or a description, and whether each stands in a block of code, where GitLab carries out
+        nothing. A block without an end is none."""
+        lines, fences = text.split("\n"), []
+        for line in lines:
+            found = cls.FENCE.fullmatch(line)
+            fences.append((len(found[1]), not found[2].strip()) if found else (0, False))
+        ends = [0]  # the longest closing fence from each line on
+        for length, closes in reversed(fences):
+            ends.append(max(ends[-1], length if closes else 0))
+        ends.reverse()
+        walked, opened = [], 0
+        for index, (line, (length, closes)) in enumerate(zip(lines, fences)):
+            walked.append((line, bool(opened)))
+            if opened:
+                opened = 0 if closes and length >= opened else opened
+            elif length and ends[index + 1] >= length:
+                opened = length
+        return walked
+
     @classmethod
     def quick_action(cls, text: str) -> str | None:
         """The line of a comment or a description that GitLab carries out and that merges a request or makes it ready.
         `/draft` is none: since GitLab 16 it does not take the draft state away."""
-        lines = text.replace("\r\n", "\n").split("\n")
-        last = max((index for index, line in enumerate(lines) if line.rstrip() == "```"), default=-1)
-        fenced = False
-        for index, line in enumerate(lines):
-            if fenced:
-                fenced = line.rstrip() != "```"
-            elif line.startswith("```") and "`" not in line[3:] and index < last:
-                fenced = True
-            elif (found := cls.QUICK_ACTION.fullmatch(line)) and not (found[1].lower() == "title" and cls.DRAFT.match(line[len("/title"):])):
+        for line, code in cls._lines(text.replace("\r", "")):
+            found = None if code else cls.QUICK_ACTION.fullmatch(line)
+            if found and not (found[1].lower() == "title" and cls.DRAFT.match(line[len("/title"):])):
                 return f"/{found[1].lower()}"
         return None
 
-    @staticmethod
-    def _inert(text: str) -> str:
+    @classmethod
+    def _inert(cls, text: str) -> str:
         """GitLab carries out a line such as `/close` of a description, except inside ``` ... ```."""
-        return re.sub(r"(?ms)^```.+?\n```$|^/(?=[A-Za-z])", lambda found: "\\/" if found[0] == "/" else found[0], text)
+        return "\n".join(line if code else re.sub(r"^/(?=[A-Za-z])", r"\\/", line) for line, code in cls._lines(text))
 
     def request(self, root: Path, branch: str, default: str, title: str, body: Path) -> str:
         with tempfile.TemporaryDirectory() as folder:

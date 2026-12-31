@@ -255,7 +255,8 @@ class PushTest(MainPushBase):
             with self.subTest(command=command):
                 self.assertIn("gh api", self.refusal(command))
         self.assertTrue(self.refusal('gh api -X PUT "$path"'))
-        for command in ("gh api graphql -f query='mutation { updateTopics(input: {}) { x } createPullRequest(input: {}) { y } }'",
+        for command in ('gh api -X POST "repos/me/$REPO/pulls" -f base=main -f head=x',
+                        "gh api graphql -f query='mutation { updateTopics(input: {}) { x } createPullRequest(input: {}) { y } }'",
                         "gh api graphql -f query='mutation { createPullRequest(input: {}) { y } }' --input q.json",
                         'gh api graphql -f query="mutation { createPullRequest(input: {}) { x } $MORE }"'):
             with self.subTest(command=command):

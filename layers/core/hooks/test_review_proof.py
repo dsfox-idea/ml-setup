@@ -3731,6 +3731,8 @@ class HostingTest(HermeticTest):
         inert = review_common.GitLabAdapter._inert
         self.assertEqual(inert("/close\nsee /label\r\n/draft now\n```sh\n/merge\n```\n/ready"), "\\/close\nsee /label\r\n\\/draft now\n```sh\n/merge\n```\n\\/ready")
         self.assertEqual(inert("```\n/close"), "```\n\\/close", "GitLab knows no block without an end")
+        self.assertEqual(inert("```a``` is done\n/merge\n```\nb\n```"), "```a``` is done\n\\/merge\n```\nb\n```", "a line of code opens no block")
+        self.assertEqual(inert("```\na\n ````\n/merge\n```\nb\n```"), "```\na\n ````\n\\/merge\n```\nb\n```", "a longer fence ends a block")
 
     def test_the_merge_request_is_opened_once_and_then_updated(self):
         work, body = self.copy("main", "main"), self.top / "body.md"

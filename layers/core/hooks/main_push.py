@@ -273,7 +273,7 @@ def forbidden(command: str, cwd: Path, protected: ProtectedBranches) -> str | No
     if "hidden topic" in actions:
         return hidden_topic()
     if "unresolved" in actions:
-        return tr("`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`).")
+        return tr("`{program}` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`).", program="gh api")
     if "write" in actions or any(words[1:2] == ["api"] and GhApiCall(words).action() == "merge"
                                  for words, _directory in ShellCommand(command).launched(cwd, {"gh"})):
         return tr("Запись кода или веток через `gh api` остановлена: код попадает в репозиторий через git push.")

@@ -1210,9 +1210,7 @@ class GhApiCall:
             return "merge"
         if self.WRITE_PATHS.search(self.path):
             return "write"
-        if published := self.publishes():
-            return published
-        return "unresolved" if unresolved(self.path) else None
+        return "unresolved" if unresolved(self.path) else self.publishes()
 
 
 def topic_edit(words: list[str]) -> bool:
@@ -1291,36 +1289,33 @@ class GlabApiCall(GhApiCall):
 
 
 class LineInput:
-    """What a line may pipe into a command that reads its text from there: here-documents, files behind `<`, what echo,
-    printf, cat and their like print. Read once, however many commands of the line ask."""
-
-    PRINT = {"echo", "printf", "Write-Output"}
-    SHOW = {"cat", "head", "tail", "sed", "Get-Content"}
+    """The texts a line may hand to a command of it: here-documents, files behind `<`, and what its programs may print,
+    which is their words and the files they name. Read once, however many commands of the line ask."""
 
     def __init__(self, command: str, cwd: Path):
         self.command, self.cwd = command, cwd
 
     @functools.cached_property
-    def _here(self) -> tuple[list[str], list[str]]:
+    def here(self) -> tuple[list[str], list[str]]:
         return ShellCommand.inputs(self.command)
 
     @functools.cached_property
-    def _piped(self) -> list[str]:
-        return self.printed(self.command, self.cwd)
+    def _printed(self) -> list[str]:
+        texts, commands = [], [(self.command, self.cwd, 0)]
+        while commands:
+            command, cwd, depth = commands.pop()
+            shell = ShellCommand(command)
+            if depth < 3:
+                commands += [(body, directory, depth + 1) for body, directory in shell.nested(cwd)]
+            for words, directory in shell.programs(cwd):
+                texts.append(" ".join(word for word in words[1:] if not re.fullmatch(r"-[neE]+", word)))
+                if program_name(words[0]).lower() not in ("echo", "write-output"):  # they print their words on one line
+                    # The first word too: a quoted text alone is a command that prints it in PowerShell.
+                    texts += [*words, *(self.read(name, directory) for name in words[1:])]
+        return texts
 
     def texts(self, directory: Path) -> list[str]:
-        return [*self._here[0], *(self.read(name, directory) for name in self._here[1]), *self._piped]
-
-    @classmethod
-    def printed(cls, command: str, cwd: Path) -> list[str]:
-        texts = []
-        for words, directory in ShellCommand(command).launched(cwd, cls.PRINT | cls.SHOW):
-            program = program_name(words[0])
-            if program in cls.SHOW:
-                texts += [cls.read(name, directory) for name in words[1:]]
-            else:
-                texts += [" ".join(word for word in words[1:] if not re.fullmatch(r"-[neE]+", word)), *(words[1:] if program == "printf" else [])]
-        return texts
+        return [*self.here[0], *(self.read(name, directory) for name in self.here[1]), *self._printed]
 
     @staticmethod
     def read(name: str, directory: Path, limit: int = 1_000_000) -> str:
@@ -1341,7 +1336,6 @@ class RequestEdit:
     makes it ready), "merge", "command" (GitLab carries out a line of the text sent) or "title" (the new title is no
     draft's; whether the request was a draft the line does not say)."""
 
-    STDIN = ("-", "/dev/stdin")
     UPDATE_VALUES = {"--assignee", "--attach", "--description", "--description-file", "--label", "--merge-after", "--milestone",
                      "--re-request-review", "--repo", "--reviewer", "--state", "--target-branch", "--title", "--unlabel"}
     UPDATE_SHORT_VALUES = "adlmtuR"
@@ -1360,32 +1354,40 @@ class RequestEdit:
             return None
         texts = [text for word in arguments for text in
                  ((word, word.partition("=")[2], re.sub(r"^-[A-Za-z]+(?=\$?/)", "", word)) if word.startswith("-") else (word,))]
-        texts += [text for word in arguments if "$(" in word or "`" in word for text in LineInput.printed(word, self.directory)]
         for word, following in zip(arguments, [*arguments[1:], ""]):
             name, _equals, value = word.partition("=")
             if name == "--description-file":
                 texts += self._file(value or following)
-        if not opens(arguments, ("mr", "update")) and not any(re.match(r"--message\b|-[A-Za-z]*m", word) for word in arguments):
-            texts += self.line.texts(self.directory)  # without -m the comment comes from the input
+        update = opens(arguments, ("mr", "update"))
+        # Without -m the comment comes from the input.
+        if self._substituted(arguments) or not update and not any(re.match(r"--message\b|-[A-Za-z]*m", word) for word in arguments):
+            texts += self.line.texts(self.directory)
         if quick := self._quick(texts):
             return quick
-        return ("glab", "title") if opens(arguments, ("mr", "update")) and self._retitled(arguments[arguments.index("update") + 1:]) else None
+        does = self._updates(arguments[arguments.index("update") + 1:]) if update else None
+        return ("glab", does) if does else None
+
+    @staticmethod
+    def _substituted(words: list[str]) -> bool:
+        return any("$(" in word or "`" in word for word in words)
 
     @staticmethod
     def _quick(texts: list[str]) -> tuple[str, str] | None:
         # `\n`: printf, $'...' and a push option write a new line so; of $'...' the words keep the `$`.
-        return next(((name, "command") for text in texts
-                     if (name := GitLabAdapter.quick_action(text.removeprefix("$").replace("\\n", "\n")))), None)
+        return next(((name, "command") for text in texts if (name := GitLabAdapter.quick_action(
+            re.sub(r"\\r(?=\\n|$)", "", text.removeprefix("$")).replace("\\n", "\n")))), None)
 
     @staticmethod
     def _undrafts(title: str) -> bool:
         return bool(title) and not GitLabAdapter.DRAFT.match(title.removeprefix("$"))
 
     def _file(self, name: str) -> list[str]:
-        return self.line.texts(self.directory) if name in self.STDIN else [LineInput.read(name, self.directory)]
+        """The text of a file, and what the line may write into it before it is read."""
+        return [LineInput.read(name, self.directory), *self.line.texts(self.directory)]
 
-    def _retitled(self, arguments: list[str]) -> bool:
-        """Whether `glab mr update` sends a title that is no draft's: its own, or a commit's (--fill)."""
+    def _updates(self, arguments: list[str]) -> str | None:
+        """"title" when `glab mr update` sends one that is no draft's: its own, or a commit's (--fill); "create" when `-r`
+        stands among joined options."""
         title, filled, index = "", False, 0
         while index < len(arguments):
             word, following = arguments[index], arguments[index + 1] if index + 1 < len(arguments) else ""
@@ -1393,13 +1395,15 @@ class RequestEdit:
             if word.startswith("--"):
                 name, equals, value = word.partition("=")
                 if name in ("--draft", "--wip") and value.lower() not in ("false", "f", "0"):
-                    return False  # glab puts `Draft:` before whatever title goes out
+                    return None  # glab puts `Draft:` before whatever title goes out
                 filled = filled or name in ("--fill", "--fill-title")
                 if name in self.UPDATE_VALUES and not equals:
                     value, index = following, index + 1
                 title = value if name == "--title" else title
             elif word.startswith("-"):
                 for position, char in enumerate(word[1:], 2):
+                    if char == "r":
+                        return "create"
                     filled = filled or char == "f"
                     if char in self.UPDATE_SHORT_VALUES:
                         value = word[position:].removeprefix("=")
@@ -1407,7 +1411,7 @@ class RequestEdit:
                             value, index = following, index + 1
                         title = value if char == "t" else title
                         break
-        return self._undrafts(title) if title else filled
+        return "title" if (self._undrafts(title) if title else filled) else None
 
     @classmethod
     def _values(cls, name: str, value) -> list[tuple[str, str]]:
@@ -1435,8 +1439,12 @@ class RequestEdit:
         found = parse_qsl(call.path.partition("?")[2])
         for field in call.fields:
             name, _equals, value = ("", "", field) if field.startswith("@") else field.partition("=")
-            for text in self._file(value[1:]) if value.startswith("@") else [value, *LineInput.printed(value, self.directory)]:
-                found += self._values(name, text)
+            if value.startswith("@"):
+                found += self._values(name, LineInput.read(value[1:], self.directory))
+            else:
+                found += self._values(name, value)
+            if value.startswith("@") or self._substituted([value]):
+                found += [pair for text in self.line.texts(self.directory) for pair in self._values("", text)]
         return found
 
     def _api(self, call: GlabApiCall) -> tuple[str, str] | None:
@@ -1444,7 +1452,12 @@ class RequestEdit:
         if any(re.search(r"merge_requests/[^/\s]+/merge\b|mergeRequestAccept", word) for word in call.words):
             return program, "merge"
         path = call.path.partition("?")[0].rstrip("/")
-        if call.method == "GET" or not (call.is_graphql() or "merge_requests" in path or unresolved(path)):
+        if call.method == "GET":
+            return None
+        if (unresolved(path) and re.fullmatch(r"[^/]+|.*merge_requests/[^/]+/[^/]*[$`].*", path, re.DOTALL)) or (
+                call.is_graphql() and any(self._unseen(field) for field in call.fields)):
+            return program, "hidden"
+        if not call.is_graphql() and "merge_requests" not in path:
             return None
         if "merge_trains/" in path:
             return program, "merge"
@@ -1467,6 +1480,13 @@ class RequestEdit:
                 titles += [given.get(variable, value.lstrip('" ')) for value, variable in re.findall(r"\btitle\s*:((?:\s*\$(\w+))?[^\n]*)", query)]
         return self._quick(texts) or ((program, "title") if any(map(self._undrafts, titles)) else None)
 
+    def _unseen(self, field: str) -> bool:
+        """A GraphQL query the line does not show: from a variable, or a file that cannot be read and is not written here."""
+        name = field.partition("@")[2] if field.startswith(("@", "query=@")) else None
+        if name is None:
+            return GhApiCall._hidden_query(field)
+        return not LineInput.read(name, self.directory) and not any(self.line.here) and name not in ("-", "/dev/stdin")
+
     def _push(self) -> tuple[str, str] | None:
         """GitLab opens, renames and merges a request by the options of a push (`-o merge_request.create`)."""
         subcommand, arguments, _directory = git_arguments(self.words, self.directory)
@@ -1484,7 +1504,7 @@ class RequestEdit:
                 return f"git push -o merge_request.{name}", does
         if quick := self._quick([options.get("description", "")]):
             return quick
-        return ("git push", "title") if "draft" not in options and self._undrafts(options.get("title", "")) else None
+        return ("git push", "title") if self._undrafts(options.get("title", "")) else None  # GitLab writes it over the draft option's
 
 
 def hosting_request(command: str, cwd: Path) -> tuple[str, str] | None:
@@ -1499,7 +1519,9 @@ def hosting_request(command: str, cwd: Path) -> tuple[str, str] | None:
     except Exception:  # noqa: BLE001
         starts = refused([GitLabAdapter()])
     title, line = None, LineInput(command, cwd)
-    for words, directory in ShellCommand(command).launched(cwd, {"git", *(name for _does, name, _words in starts)}):
+    shell = ShellCommand(command)
+    # Two searches: in `sudo -u git glab mr merge` the user is no program.
+    for words, directory in [*shell.launched(cwd, {name for _does, name, _words in starts}), *shell.launched(cwd, {"git"})]:
         program = program_name(words[0])
         found = next(((name, does) for does, name, start in starts if program == name and opens(words[1:], start)), None)
         if not found and program in ("git", "glab"):
@@ -1596,7 +1618,7 @@ def decide_reading(payload: dict, protected) -> dict | None:
     if any(action == "hidden topic" for action, _slug, _host, _directory in actions):
         return deny(hidden_topic())
     if any(action == "unresolved" for action, _slug, _host, _directory in actions):
-        return deny(tr("`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`)."))
+        return deny(tr("`{program}` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`).", program="gh api"))
 
     def exempt(slug: str | None, host: str, directory: Path) -> bool:
         if not slug:
@@ -1618,6 +1640,8 @@ def decide_reading(payload: dict, protected) -> dict | None:
         return deny(tr("Запрос на слияние вливает человек на странице запроса: проверить тесты и ревью его последнего коммита здесь нечем. {program} для этого не используется.", program=program))
     if does == "create":
         return deny(tr("Запрос на слияние публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и сам открывает запрос. Прямой вызов {program} для этого не используется.", program=program))
+    if does == "hidden":
+        return deny(tr("`{program}` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`).", program=program))
     if does == "command":
         return deny(tr("В тексте для GitLab есть строка с {action}: он выполнит ее как команду. Готовым запрос делает только review_evidence.py publish, вливает его человек, а заголовок меняет glab mr update --title. Чтобы упомянуть команду, поставь ее внутрь фразы.", action=program))
     # The questions come last: a yes to one must not let through what the line is refused for.

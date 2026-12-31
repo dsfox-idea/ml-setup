@@ -296,6 +296,7 @@ class ReviewGateTest(HermeticTest):
                         "git push -uo mr.create origin feature", "git push origin feature --push-option=merge_request.create",
                         "git push --push-option merge_request.create -o merge_request.draft origin feature",
                         "git -c push.pushOption=merge_request.create push origin feature", "git push -o $'merge_request.create' origin feature", "gh pr revert 5",
+                        "glab mr update 7 -rd 'New text'", "glab mr update 7 -yrt 'Draft: x'",
                         "glab api graphql -f query='mutation { a: mergeRequestSetDraft(input: {iid: \"7\", draft: true}) { errors } b: mergeRequestSetDraft(input: {iid: \"8\", draft: false}) { errors } }'"):
             with self.subTest(command=command):
                 decision, reason = self.told(command)
@@ -325,6 +326,22 @@ class ReviewGateTest(HermeticTest):
                 self.assertEqual(self.told(command, folder)[0], "allow")
                 self.assertLess(time.monotonic() - started, 10, command[:40])
 
+    def test_a_call_that_hides_what_it_does_to_a_request_is_refused(self):
+        for command in ('glab api graphql -f query="$Q"', "glab api graphql -F query=@missing.graphql", 'glab api graphql -f query="$(./make-query)"', 'glab api -X POST "$URL"',
+                        'glab api -X PUT "projects/1/merge_requests/7/$ACTION"', 'glab api "$URL" -f title=x -f source_branch=feature'):
+            with self.subTest(command=command):
+                decision, reason = self.told(command)
+                self.assertEqual(decision, "deny")
+                self.assertIn("`glab api` с путем", reason)
+        for command in ('glab api "$URL"', 'glab api -X PUT "projects/$ID/merge_requests/$IID" -f labels=x', 'glab api "projects/$ID/merge_requests/7/notes" -f body=ok',
+                        'glab api "projects/$ID/issues/$N/notes" -f body=ok'):
+            with self.subTest(command=command):
+                self.assertEqual(self.told(command)[0], "allow")
+
+    def test_the_user_a_command_runs_as_is_no_program(self):
+        for command in ("sudo -u git glab mr merge 7", "sudo -u git glab mr create --fill", "sudo -u glab git push -o merge_request.create origin feature"):
+            self.assertEqual(self.told(command)[0], "deny", command)
+
     def test_a_request_on_gitlab_is_merged_by_the_person_however_it_is_asked_for(self):
         for command in ("git push -o merge_request.auto_merge origin feature", "git push -o merge_request.merge_when_pipeline_succeeds origin feature",
                         "glab api -X POST projects/1/merge_trains/merge_requests/7"):
@@ -347,7 +364,7 @@ class ReviewGateTest(HermeticTest):
                             "glab mr update 7 --description-file body.md", "glab mr update 7 --description-file=body.md", "cd /tmp && glab mr note 7 < '" + folder + "/body.md'",
                             "glab api projects/1/merge_requests/7/notes -f body=/ready", "glab api -X PUT projects/1/merge_requests/7 -f description=/merge",
                             "glab api -X POST 'projects/1/merge_requests/7/notes?body=%2Fmerge'", "glab api projects/1/merge_requests/7/notes -F body=@body.md",
-                            "glab api -X POST projects/1/merge_requests/7/notes --input body.json", 'glab api "$URL" -f body=/ready',
+                            "glab api -X POST projects/1/merge_requests/7/notes --input body.json",
                             "echo '{\"body\": \"/ready\"}' | glab api -X POST projects/1/merge_requests/7/discussions --input -",
                             "glab api graphql -f query='mutation { createNote(input: {noteableId: \"x\", body: \"ok\\n/ready\"}) { errors } }'",
                             "glab api graphql -f query='mutation($b: String!) { createNote(input: {body: $b}) { errors } }' -f b=/merge",
@@ -356,14 +373,24 @@ class ReviewGateTest(HermeticTest):
                             "glab api -X POST projects/1/merge_requests/7/notes --input - <<'EOF'\n{\"body\": \"/ready\"}\nEOF", "bash -c 'glab mr note 7 < body.md'",
                             "bash -c 'glab mr note 7 <<< /ready'", "glab mr note 7 <\\\n body.md", 'glab mr note 7 -m "$(head -5 body.md)"', "cd docs && cat note.md | glab mr note 7",
                             "cd docs && glab mr note 7 < note.md", "cat body.md | glab mr update 7 --description-file -", "glab mr note 7 -m '```a``` is done\n/ready\n```\nb\n```'",
+                            "glab mr note 7 -m '```\na\n  ```\n/ready\n```\nb\n```'", "glab mr note 7 -m '```\na\n````\n/ready\n```\nb\n```'",
+                            "glab mr note 7 -m \"$(cat <<'EOF'\nChecked.\n/ready\nEOF\n)\"", "glab mr update 7 -d \"$(cat <<'EOF'\n/merge\nEOF\n)\"", 'glab mr note 7 -m "$(<body.md)"',
+                            "glab api projects/1/merge_requests/7/notes -f body=\"$(cat <<'EOF'\n/ready\nEOF\n)\"",
+                            "cat > new.md <<'EOF'\n/ready\nEOF\nglab mr update 7 --description-file new.md", "echo /ready > new.md && glab api projects/1/merge_requests/7/notes -F body=@new.md",
+                            "glab mr note 7 -m $'Checked.\\r\\n/ready\\r\\n'", "jq -Rs '{body: .}' body.md | glab api -X POST projects/1/merge_requests/7/notes --input -",
+                            "jq -n --arg b /ready '{body: $b}' | glab api -X POST projects/1/merge_requests/7/notes --input -",
                             "glab mr note 7 -m '```\na\n``` \n/ready\n```\nb\n```'", "git push -o merge_request.description='Adds cache\\n/ready' origin feature"):
                 with self.subTest(command=command):
                     decision, reason = self.told(command, folder)
                     self.assertEqual(decision, "deny")
                     self.assertIn("выполнит ее как команду", reason)
+            for command in ("Get-Content body.md | glab mr note 7", "gc body.md | glab mr note 7", "Write-Output /ready | glab mr note 7", "'/ready' | glab mr note 7",
+                            "@'\nChecked.\n/ready\n'@ | glab mr note 7"):
+                with self.subTest(powershell=command):
+                    self.assertIn("выполнит ее как команду", self.told(command, folder, tool_name="PowerShell")[1])
             for command in ("glab mr note 7 -m 'Write /ready when it is done, or /merge'", "glab mr note 7 -m '/merge_requests/7 is the old one'", "glab mr note 7 -m '/draft'",
                             "glab mr note 7 -m 'a=/ready'", "glab mr note 7 -m '/title Draft: Add cache'", "glab mr note 7 < plain.md", "glab mr note 7 < missing.md",
-                            "glab mr note 7 -m \"it's\" < '", "glab mr note 7 -m \"$BODY\"", "glab mr view 7", "echo /ready", "glab mr note 7 -m ok && echo /ready", "cat body.md; glab mr update 7 --label x", "glab issue note 7 -m /ready",
+                            "glab mr note 7 -m \"it's\" < '", "glab mr note 7 -m \"$BODY\"", 'glab mr note 7 -m "Fixed in $(git rev-parse HEAD)"', "echo 'see /ready' | glab mr note 7", "glab mr note 7 -m '````\n```\n/ready\n````'", "glab mr view 7", "echo /ready", "glab mr note 7 -m ok && echo /ready", "cat body.md; glab mr update 7 --label x", "glab issue note 7 -m /ready",
                             "glab api projects/1/issues/7/notes -f body=/ready", "glab api projects/1/merge_requests/7/notes -f body='Fixed in abc'",
                             "git push -o merge_request.description='Adds /ready' origin feature"):
                 with self.subTest(command=command):
@@ -375,7 +402,7 @@ class ReviewGateTest(HermeticTest):
                         "glab mr update 7 --title x --draft=false", "glab mr update 7 -d draft --title x", "glab api -X PUT projects/1/merge_requests/7 -f title=x",
                         "glab api -X PUT 'projects/1/merge_requests/7?title=x'", "echo '{\"title\": \"x\"}' | glab api -X PUT projects/1/merge_requests/7 --input -",
                         "glab api graphql -f query='mutation { mergeRequestUpdate(input: {iid: \"7\", title: \"x\"}) { errors } }'",
-                        "git push -o merge_request.title='Add cache' origin feature"):
+                        "git push -o merge_request.title='Add cache' origin feature", "git push -o merge_request.title=x -o merge_request.draft origin feature"):
             with self.subTest(command=command):
                 decision, reason = self.told(command)
                 self.assertEqual(decision, "ask")
@@ -383,9 +410,9 @@ class ReviewGateTest(HermeticTest):
                 self.assertEqual(self.told(command, turn_id="1")[0], "deny", "a hook cannot ask in Codex")
         for command in ("glab mr update 7 --title 'Draft: Add cache'", "glab mr update 7 -t '[draft] Add cache'", "glab mr update 7 --draft --title x", "glab mr update 7 --title x --wip",
                         "glab mr update 7 --fill --draft", "glab mr update 7 --fill-description", "glab mr update 7 --label title", "glab mr update 7 -d 'New title'",
-                        "glab mr update 7 --fill --title 'Draft: x'", "glab mr update 7 --title $'Draft: x'",
+                        "glab mr update 7 --fill --title 'Draft: x'", "glab mr update 7 --title $'Draft: x'", "glab api -X PUT projects/1/merge_requests/7 -f title=\"Draft: $(date)\"",
                         "glab api graphql -f query='mutation($t: String!) { mergeRequestUpdate(input: {iid: \"7\", title: $t}) { errors } }' -f t='Draft: x'", "glab api -X PUT projects/1/merge_requests/7 -f title='Draft: x'",
-                        "glab api -X PUT projects/1/merge_requests/7 -f labels=x", "git push -o merge_request.title=x -o merge_request.draft origin feature",
+                        "glab api -X PUT projects/1/merge_requests/7 -f labels=x", 
                         "glab api graphql -f query='mutation { mergeRequestUpdate(input: {iid: \"7\", title: \"Draft: x\"}) { mergeRequest { title } } }'"):
             with self.subTest(command=command):
                 self.assertEqual(self.told(command)[0], "allow")

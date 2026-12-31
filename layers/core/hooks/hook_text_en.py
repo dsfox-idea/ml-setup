@@ -362,9 +362,9 @@ ENGLISH = {
     "Добавь тему отдельной командой, без переменных и подстановок: иначе вопрос человеку не покажет всего, что она делает.":
         "Add the topic with a command of its own, without variables and substitutions: otherwise the question to the person does "
         "not show all it does.",
-    "`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь "
+    "`{program}` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь "
     "путь и текст запроса прямо в команду (`-f query='...'`).":
-        "`gh api` with a path or query from a variable, a file or stdin is blocked: the gate cannot see what it "
+        "`{program}` with a path or query from a variable, a file or stdin is blocked: the gate cannot see what it "
         "changes. Put the path and the query text into the command itself (`-f query='...'`).",
     "Запись кода или веток через `gh api` заблокирована: код попадает в репозиторий через push рабочей ветки и PR.":
         "Writing code or branches through `gh api` is blocked: code reaches the repository through a push of a "
