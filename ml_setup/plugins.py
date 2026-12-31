@@ -97,9 +97,29 @@ class PluginInstaller:
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return False
 
-    def _known_marketplaces(self) -> str:
-        result = self.runner.probe([self._claude(), "plugin", "marketplace", "list"])
-        return result.stdout if result else ""
+    def _marketplaces(self) -> dict[str, Path | None]:
+        """The marketplaces Claude Code knows, each with its folder when it reads one."""
+        listing = [self._claude(), "plugin", "marketplace", "list"]
+        result = self.runner.probe([*listing, "--json"])
+        try:
+            return {item["name"]: Path(item["path"]) if item.get("source") == "directory" and item.get("path") else None
+                    for item in json.loads(result.stdout)}
+        except (ValueError, KeyError, TypeError, AttributeError):  # a Claude Code that prints no JSON: only the name can be told
+            result = self.runner.probe(listing)
+            return {MARKETPLACE: None} if result and MARKETPLACE in result.stdout else {}
+
+    @staticmethod
+    def _moved(folder: Path | None) -> bool:
+        """The marketplace is no longer in the folder on record; one that cannot be read may still be there."""
+        if folder is None:
+            return False
+        try:
+            (folder / ".claude-plugin" / "marketplace.json").stat()
+        except (FileNotFoundError, NotADirectoryError):
+            return True
+        except OSError:
+            pass
+        return False
 
     def _try(self, argv: list[str], what: str) -> bool:
         try:
@@ -112,12 +132,19 @@ class PluginInstaller:
 
     def apply(self) -> None:
         desired = self.desired()
-        if MARKETPLACE not in self._known_marketplaces():
+        known = self._marketplaces()
+        add = [self._claude(), "plugin", "marketplace", "add", str(MARKETPLACE_DIR)]
+        if MARKETPLACE not in known:
             if MARKETPLACE not in self.ledger.marketplaces:
                 self.ledger.marketplaces.append(MARKETPLACE)
             self.journal.save()  # on record before it is added: a killed run's marketplace is the setup's
-            self.runner.run([self._claude(), "plugin", "marketplace", "add", str(MARKETPLACE_DIR)], timeout=QUICK)
+            self.runner.run(add, timeout=QUICK)
             self.changes.append(Change(ChangeKind.ADDED, tr("маркетплейс плагинов {marketplace} подключен", marketplace=MARKETPLACE)))
+        elif self._moved(known[MARKETPLACE]):
+            # Added again, it gets the new folder and its plugins stay as they are; `remove` would take them and their settings.
+            self.runner.run(add, timeout=QUICK)
+            self.changes.append(Change(ChangeKind.UPDATED, tr("маркетплейс плагинов {marketplace} подключен из новой папки: прежней больше нет",
+                                                              marketplace=MARKETPLACE)))
         installed = self._installed()
         # The native mode turns the plugins it does not use off in settings.json; they stay installed and on record.
         kept = {plugin for plugin in self.ledger.plugins if plugin.endswith(f"@{MARKETPLACE}")} if self.native else set()
@@ -182,7 +209,7 @@ class PluginInstaller:
                 value.update(had=False, previous=None)  # the plugin is gone, and its value before with it
         kept = [marketplace for marketplace in self.ledger.marketplaces
                 if any(plugin.endswith(f"@{marketplace}") for plugin in left)]
-        known = self._known_marketplaces()
+        known = self._marketplaces()
         for marketplace in self.ledger.marketplaces:
             if marketplace in known and marketplace not in kept:
                 self._try([self._claude(), "plugin", "marketplace", "remove", marketplace], tr("убрать маркетплейс {marketplace}", marketplace=marketplace))
