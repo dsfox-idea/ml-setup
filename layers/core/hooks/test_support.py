@@ -32,7 +32,7 @@ FOLDER_VARIABLES = {"APPDATA": "AppData/Roaming", "LOCALAPPDATA": "AppData/Local
                     "XDG_DATA_HOME": ".local/share", "XDG_STATE_HOME": ".local/state", "XDG_CACHE_HOME": ".cache",
                     "CODEX_HOME": ".codex"}
 INHERITED = ("REVIEW_CHILD", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_ENTRYPOINT", "CLAUDECODE", "CODEX_THREAD_ID", "STATEM_STATE_DIR", "STATEM_RUN_ID",
-             "PLAYWRIGHT_BROWSERS_PATH")
+             "PLAYWRIGHT_BROWSERS_PATH", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL")
 
 
 def allow_other_vendor() -> None:

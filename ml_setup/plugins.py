@@ -109,7 +109,8 @@ class PluginInstaller:
                     for item in json.loads(result.stdout)}
         except (ValueError, KeyError, TypeError, AttributeError):  # a Claude Code that prints no JSON: only the name can be told
             result = self.runner.probe(listing)
-            return {name: None for name in (MARKETPLACE, OFFICIAL) if result and name in result.stdout}
+            # A whole word: the name may also stand inside another name or a path.
+            return {name: None for name in (MARKETPLACE, OFFICIAL) if result and name in result.stdout.split()}
 
     @staticmethod
     def _moved(folder: Path | None) -> bool:

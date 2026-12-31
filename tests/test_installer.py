@@ -1616,7 +1616,7 @@ class MovedMarketplaceTest(InstallerBase):
         self.assertTrue(self.runner.ran("marketplace", "add", self.HERE))
 
     def test_a_claude_code_without_json_is_read_by_the_name(self):
-        self.listing("error: unknown option '--json'", "ml-setup  Source: Directory")
+        self.listing("error: unknown option '--json'", "  ❯ ml-setup\n    Source: Folder (/work/plugins)")
         self.install(self.claude)
         self.assertFalse(self.runner.ran("marketplace", "add"))
         self.listing("error: unknown option '--json'", "No marketplaces configured")
@@ -1692,6 +1692,19 @@ class LanguagePluginTest(InstallerBase):
         self.install(self.claude)
         self.assertFalse(self.runner.ran(*self.ADD))
         self.assertEqual(self.language_plugins(), self.PLUGINS)
+
+    def test_the_name_inside_another_name_or_a_path_is_not_the_marketplace(self):
+        probe = self.runner.probe
+        text = "  ❯ claude-plugins-official-mirror\n    Source: Folder (/work/claude-plugins-official)"
+
+        def without_json(argv, *args, **options):
+            if argv[1:4] == ["plugin", "marketplace", "list"]:
+                return mock.Mock(returncode=0, stdout="unknown option" if "--json" in argv else text, stderr="")
+            return probe(argv, *args, **options)
+
+        self.runner.probe = without_json
+        self.install(self.claude)
+        self.assertTrue(self.runner.ran(*self.ADD))
 
     def test_a_machine_without_the_servers_gets_no_marketplace(self):
         self.runner.which = lambda name: None
