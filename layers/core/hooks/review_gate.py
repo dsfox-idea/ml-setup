@@ -1454,7 +1454,7 @@ class RequestEdit:
         path = call.path.partition("?")[0].rstrip("/")
         if call.method == "GET":
             return None
-        if (unresolved(path) and re.fullmatch(r"[^/]+|.*merge_requests/[^/]+/[^/]*[$`].*", path, re.DOTALL)) or (
+        if (unresolved(path) and re.fullmatch(r"[^/]+|.*(?:projects|merge_requests)/[^/]+/[^/]*[$`][^/]*", path, re.DOTALL)) or (
                 call.is_graphql() and any(self._unseen(field) for field in call.fields)):
             return program, "hidden"
         if not call.is_graphql() and "merge_requests" not in path:
@@ -1465,7 +1465,12 @@ class RequestEdit:
             return program, "create"
         sent = self._sent(call)
         texts = [text for _name, text in sent]
-        titles = [text for name, text in sent if name == "title"] if not call.is_graphql() and re.search(r"merge_requests/[^/]+$", path) else []
+        titles = []
+        if not call.is_graphql() and re.search(r"merge_requests/[^/]+$", path):
+            titles = [text for name, text in sent if name == "title"]
+            if "@-" in call.fields and not any(text.lstrip()[:1] == "{" and self._values("", text) != [("", text)]
+                                               for text in self.line.texts(self.directory)):
+                titles.append("?")  # another program writes the body: whether it names a title is not seen
         if call.is_graphql():
             query = "\n".join(texts)
             if re.search(r"\bmergeRequestAccept\b", query):
@@ -1477,7 +1482,9 @@ class RequestEdit:
             if re.search(r"\bmergeRequestUpdate\b", query):
                 titles = [text for name, text in sent if name == "title"]
                 given = dict(sent)
-                titles += [given.get(variable, value.lstrip('" ')) for value, variable in re.findall(r"\btitle\s*:((?:\s*\$(\w+))?[^\n]*)", query)]
+                # `$title: String!` declares a variable and names no title.
+                titles += [given.get(variable, "?") if variable else value
+                           for variable, value in re.findall(r'(?<!\$)\btitle\s*:\s*(?:\$(\w+)|"*\s*([^"]*))', query)]
         return self._quick(texts) or ((program, "title") if any(map(self._undrafts, titles)) else None)
 
     def _unseen(self, field: str) -> bool:

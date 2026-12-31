@@ -327,7 +327,7 @@ class ReviewGateTest(HermeticTest):
                 self.assertLess(time.monotonic() - started, 10, command[:40])
 
     def test_a_call_that_hides_what_it_does_to_a_request_is_refused(self):
-        for command in ('glab api graphql -f query="$Q"', "glab api graphql -F query=@missing.graphql", 'glab api graphql -f query="$(./make-query)"', 'glab api -X POST "$URL"',
+        for command in ('glab api -X POST "projects/1/$RESOURCE" -f title=x', 'glab api graphql -f query="$Q"', "glab api graphql -F query=@missing.graphql", 'glab api graphql -f query="$(./make-query)"', 'glab api -X POST "$URL"',
                         'glab api -X PUT "projects/1/merge_requests/7/$ACTION"', 'glab api "$URL" -f title=x -f source_branch=feature'):
             with self.subTest(command=command):
                 decision, reason = self.told(command)
@@ -402,6 +402,10 @@ class ReviewGateTest(HermeticTest):
                         "glab mr update 7 --title x --draft=false", "glab mr update 7 -d draft --title x", "glab api -X PUT projects/1/merge_requests/7 -f title=x",
                         "glab api -X PUT 'projects/1/merge_requests/7?title=x'", "echo '{\"title\": \"x\"}' | glab api -X PUT projects/1/merge_requests/7 --input -",
                         "glab api graphql -f query='mutation { mergeRequestUpdate(input: {iid: \"7\", title: \"x\"}) { errors } }'",
+                        "jq -n --arg title 'Add cache' '{title: $title}' | glab api -X PUT projects/1/merge_requests/7 --input -",
+                        "glab api graphql -f query='mutation { mergeRequestUpdate(input: {iid: \"7\", title:\n  \"x\"}) { errors } }'",
+                        "glab api graphql -f query='mutation { a: mergeRequestUpdate(input: {title: \"Draft: x\"}) { errors } b: mergeRequestUpdate(input: {title: \"x\"}) { errors } }'",
+                        "glab api graphql -f query='mutation($t: String!) { mergeRequestUpdate(input: {iid: \"7\", title: $t}) { errors } }' -f t=x",
                         "git push -o merge_request.title='Add cache' origin feature", "git push -o merge_request.title=x -o merge_request.draft origin feature"):
             with self.subTest(command=command):
                 decision, reason = self.told(command)
@@ -410,7 +414,8 @@ class ReviewGateTest(HermeticTest):
                 self.assertEqual(self.told(command, turn_id="1")[0], "deny", "a hook cannot ask in Codex")
         for command in ("glab mr update 7 --title 'Draft: Add cache'", "glab mr update 7 -t '[draft] Add cache'", "glab mr update 7 --draft --title x", "glab mr update 7 --title x --wip",
                         "glab mr update 7 --fill --draft", "glab mr update 7 --fill-description", "glab mr update 7 --label title", "glab mr update 7 -d 'New title'",
-                        "glab mr update 7 --fill --title 'Draft: x'", "glab mr update 7 --title $'Draft: x'", "glab api -X PUT projects/1/merge_requests/7 -f title=\"Draft: $(date)\"",
+                        "glab mr update 7 --fill --title 'Draft: x'", "glab mr update 7 --title $'Draft: x'", "echo '{\"labels\": \"x\"}' | glab api -X PUT projects/1/merge_requests/7 --input -",
+                        "glab api graphql -f query='mutation($title: String!) { mergeRequestUpdate(input: {iid: \"7\", title: $title}) { errors } }' -f title='Draft: x'", "glab api -X PUT projects/1/merge_requests/7 -f title=\"Draft: $(date)\"",
                         "glab api graphql -f query='mutation($t: String!) { mergeRequestUpdate(input: {iid: \"7\", title: $t}) { errors } }' -f t='Draft: x'", "glab api -X PUT projects/1/merge_requests/7 -f title='Draft: x'",
                         "glab api -X PUT projects/1/merge_requests/7 -f labels=x", 
                         "glab api graphql -f query='mutation { mergeRequestUpdate(input: {iid: \"7\", title: \"Draft: x\"}) { mergeRequest { title } } }'"):
