@@ -53,7 +53,7 @@ class FakeRunner(CommandRunner):
         self.home = home
         self.commands: list[list[str]] = []
         self.codex_commands: dict[str, str] = {}
-        self.marketplaces: dict[str, str] = {}  # name -> its folder
+        self.marketplaces: dict[str, str] = {}  # name -> its folder, or its GitHub repository
         self.fail_on: tuple[str, ...] | None = None
 
     @staticmethod
@@ -95,7 +95,8 @@ class FakeRunner(CommandRunner):
             enabled = json.loads(path.read_text(encoding="utf-8")).get("enabledPlugins", {}) if path.is_file() else {}
             return mock.Mock(returncode=0, stdout=json.dumps([{"id": name, "enabled": on} for name, on in enabled.items()]), stderr="")
         if argv[1:4] == ["plugin", "marketplace", "list"]:
-            listed = [{"name": name, "source": "directory", "path": folder} for name, folder in self.marketplaces.items()]
+            listed = [{"name": name, "source": "directory", "path": source} if Path(source).is_absolute() else
+                      {"name": name, "source": "github", "repo": source} for name, source in self.marketplaces.items()]
             return mock.Mock(returncode=0, stdout=json.dumps(listed), stderr="")
         if argv[1:4] == ["mcp", "list", "--json"]:
             text = self.codex_config.read_text(encoding="utf-8") if self.codex_config.is_file() else ""
@@ -119,10 +120,12 @@ class FakeRunner(CommandRunner):
             raise CommandError(f"{' '.join(argv)} exited with 1: simulated failure")
         agent = Path(argv[0]).name
         if argv[1:4] == ["plugin", "marketplace", "add"]:
-            self.marketplaces["ml-setup"] = argv[4]
+            self.marketplaces["claude-plugins-official" if argv[4] == "anthropics/claude-plugins-official" else "ml-setup"] = argv[4]
         elif argv[1:4] == ["plugin", "marketplace", "remove"]:
             self.marketplaces.pop(argv[-1], None)
         elif argv[1:3] == ["plugin", "install"]:
+            if argv[3].partition("@")[2] not in self.marketplaces:
+                raise CommandError(f"{' '.join(argv)} exited with 1: That marketplace hasn't been added.")
             self._plugin(argv[3], True)
             self._installed_version(argv[3])
         elif argv[1:3] == ["plugin", "update"]:
@@ -1647,6 +1650,88 @@ class MovedMarketplaceTest(InstallerBase):
         installer.install(self.claude, LayerStack([Layer.load(REPOSITORY / "layers" / "core")], self.claude.language))
         self.assertIn(self.RECONNECTED, installer.changes)
         self.assertEqual(self.runner.marketplaces, {"ml-setup": gone})
+
+
+class LanguagePluginTest(InstallerBase):
+    """Go and Rust plugins come from Claude Code's own marketplace, which a machine that never opened it does not have."""
+
+    OFFICIAL = "claude-plugins-official"
+    PLUGINS = ["gopls-lsp@claude-plugins-official", "rust-analyzer-lsp@claude-plugins-official"]
+    ADD = ("marketplace", "add", "anthropics/claude-plugins-official")
+
+    def setUp(self):
+        super().setUp()
+        self.claude = self.profile(["claude"], workplace=False)
+        self.runner.which = lambda name: f"/usr/bin/{name}" if name in ("gopls", "rust-analyzer") else None
+
+    def language_plugins(self) -> list[str]:
+        return [plugin for plugin in self.settings()["enabledPlugins"] if plugin.endswith(self.OFFICIAL)]
+
+    def warned(self, installer: Installer) -> list[str]:
+        return [warning for warning in installer.warnings if "lsp" in warning]
+
+    def test_the_first_run_connects_the_marketplace_and_installs_them(self):
+        first = self.install(self.claude)
+        self.assertEqual(self.language_plugins(), self.PLUGINS)
+        self.assertEqual(self.warned(first), [])
+        self.assertIn(f"маркетплейс плагинов {self.OFFICIAL} подключен", first.changes)
+        self.runner.commands.clear()
+        self.install(self.claude)
+        self.assertFalse(self.runner.ran(*self.ADD))
+        self.assertFalse(self.runner.ran("plugin", "install"))
+
+    def test_uninstall_takes_the_plugins_and_leaves_the_marketplace(self):
+        self.install(self.claude)
+        self.runner._plugin("theirs@claude-plugins-official", True)
+        self.uninstall()
+        self.assertEqual(self.language_plugins(), ["theirs@claude-plugins-official"])
+        self.assertEqual(list(self.runner.marketplaces), [self.OFFICIAL])
+
+    def test_a_marketplace_that_is_there_is_not_added(self):
+        self.runner.marketplaces[self.OFFICIAL] = "anthropics/claude-plugins-official"
+        self.install(self.claude)
+        self.assertFalse(self.runner.ran(*self.ADD))
+        self.assertEqual(self.language_plugins(), self.PLUGINS)
+
+    def test_a_machine_without_the_servers_gets_no_marketplace(self):
+        self.runner.which = lambda name: None
+        self.install(self.claude)
+        self.assertFalse(self.runner.ran(*self.ADD))
+
+    def test_a_plugin_kept_from_another_source_needs_no_marketplace(self):
+        self.runner.which = lambda name: "/usr/bin/gopls" if name == "gopls" else None
+        self.runner._plugin("gopls-lsp@elsewhere", True)
+        self.install(self.claude)
+        self.assertFalse(self.runner.ran(*self.ADD))
+
+    def test_without_the_network_one_warning_names_them_and_the_next_run_installs_them(self):
+        self.runner.fail_on = self.ADD
+        first = self.install(self.claude)
+        self.assertEqual(self.language_plugins(), [])
+        self.assertEqual(len(self.warned(first)), 1, first.warnings)
+        self.assertIn("gopls-lsp, rust-analyzer-lsp", self.warned(first)[0])
+        self.assertFalse(set(self.PLUGINS) & set(self.ledger.plugins))
+        self.assertIn("task-pane@ml-setup", self.ledger.plugins)
+        self.assertEqual(self.warned(self.install(self.claude)), [])
+        self.assertEqual(self.language_plugins(), self.PLUGINS)
+
+    def test_a_person_who_turned_the_marketplace_off_does_not_get_it(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1"}):
+            result = self.install(self.claude)
+        self.assertFalse(self.runner.ran(*self.ADD))
+        self.assertEqual(len(self.warned(result)), 1, result.warnings)
+        self.assertIn("CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL", self.warned(result)[0])
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "0"}):
+            self.install(self.claude)
+        self.assertEqual(self.language_plugins(), self.PLUGINS)
+
+    def test_a_dry_run_plans_it(self):
+        runner = CommandRunner(dry_run=True)
+        runner.probe, runner.which = self.runner.probe, self.runner.which
+        installer = Installer(self.environment(), runner, AnswersPrompter({}), Ledger())
+        installer.install(self.claude, LayerStack([Layer.load(REPOSITORY / "layers" / "core")], self.claude.language))
+        self.assertIn(f"маркетплейс плагинов {self.OFFICIAL} подключен", installer.changes)
+        self.assertEqual(self.runner.marketplaces, {})
 
 
 class DryRunWithoutToolsTest(InstallerBase):

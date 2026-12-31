@@ -178,6 +178,10 @@ ENGLISH = {
     "маркетплейс плагинов {marketplace} подключен": "plugin marketplace {marketplace} connected",
     "маркетплейс плагинов {marketplace} подключен из новой папки: прежней больше нет":
         "plugin marketplace {marketplace} connected from its new folder: the former one is gone",
+    "плагины не поставлены: {plugins}. Маркетплейс {marketplace} не подключился; проверь сеть и запусти setup снова":
+        "plugins not installed: {plugins}. The marketplace {marketplace} did not connect; check the network and run setup again",
+    "плагины не поставлены: {plugins}. Их маркетплейс {marketplace} отключен переменной {variable}":
+        "plugins not installed: {plugins}. Their marketplace {marketplace} is turned off by the variable {variable}",
     "удалить плагин {plugin}": "remove plugin {plugin}",
     "убрать маркетплейс {marketplace}": "remove marketplace {marketplace}",
     "плагин {name} уже стоит из другого источника ({source}), оставлен он":
