@@ -75,6 +75,10 @@ ENGLISH = {
         "The person merges a merge request, on its page: nothing here can check the tests and the review of its last commit. {program} is not used for that.",
     "Запрос на слияние публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и сам открывает запрос. Прямой вызов {program} для этого не используется.":
         "Only review_evidence.py publish --tests '<runner>' publishes a merge request: it runs the tests, gets the review and opens the request itself. {program} is not called directly for that.",
+    "В тексте для GitLab есть строка с {action}: он выполнит ее как команду. Готовым запрос делает только review_evidence.py publish, вливает его человек, а заголовок меняет glab mr update --title. Чтобы упомянуть команду, поставь ее внутрь фразы.":
+        "The text for GitLab has a line with {action}: GitLab carries it out as a command. Only review_evidence.py publish makes a request ready, the person merges it, and glab mr update --title changes the title. To mention the command, put it inside a sentence.",
+    "Новый заголовок запроса на слияние не начинается с «Draft:»: если запрос был черновиком, он станет готовым без тестов и ревью. Разрешай, только если это не черновик.":
+        "The new title of the merge request does not begin with \"Draft:\": if the request was a draft, it becomes ready without tests and a review. Allow it only when it is no draft.",
     "PR публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и создает готовый PR (открытый обновляет). Прямые gh pr create и gh pr ready не используются.":
         "Only review_evidence.py publish --tests '<runner>' publishes a PR: it runs the tests, gets the review and creates a ready PR (or updates the open one). Direct gh pr create and gh pr ready are not used.",
     'publish остановлен:':
@@ -358,9 +362,9 @@ ENGLISH = {
     "Добавь тему отдельной командой, без переменных и подстановок: иначе вопрос человеку не покажет всего, что она делает.":
         "Add the topic with a command of its own, without variables and substitutions: otherwise the question to the person does "
         "not show all it does.",
-    "`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь "
+    "`{program}` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь "
     "путь и текст запроса прямо в команду (`-f query='...'`).":
-        "`gh api` with a path or query from a variable, a file or stdin is blocked: the gate cannot see what it "
+        "`{program}` with a path or query from a variable, a file or stdin is blocked: the gate cannot see what it "
         "changes. Put the path and the query text into the command itself (`-f query='...'`).",
     "Запись кода или веток через `gh api` заблокирована: код попадает в репозиторий через push рабочей ветки и PR.":
         "Writing code or branches through `gh api` is blocked: code reaches the repository through a push of a "

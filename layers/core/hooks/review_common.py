@@ -395,7 +395,7 @@ class ShellCommand:
     """
 
     PUNCTUATION = "();<>|&\n"
-    HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*\n)(?:.*?\n)?[ \t]*\2[ \t]*(?=\n|$)", re.DOTALL)
+    HEREDOC = re.compile(r"<<-?[ \t]*\\?(['\"]?)([\w.-]+)\1([^\n]*\n)(?:.*?\n)?[ \t]*\2[ \t]*(?=\n|$)", re.DOTALL)
 
     @classmethod
     def is_separator(cls, token: str) -> bool:
@@ -436,6 +436,30 @@ class ShellCommand:
         for start, end in reversed(cut):
             text = text[:start] + " " + text[end:]
         return text
+
+    @classmethod
+    def inputs(cls, text: str, depth: int = 0) -> tuple[list[str], list[str]]:
+        """What the line hands its commands on their input: the texts of `<<EOF` and `<<<`, and the files behind `<`."""
+        texts = [re.sub(r"(?m)^\t+", "", match.group(0)[match.end(3) - match.start():].rpartition("\n")[0])
+                 for match in cls.HEREDOC.finditer(text)]
+        line = cls.without_line_continuations(cls.without_comments(cls.HEREDOC.sub(lambda match: match.group(3), text)))
+        literal, files = cls.literal_positions(line), []
+        for match in cls.REDIRECTION.finditer("".join("x" if index in literal else char for index, char in enumerate(line))):
+            sign, operand = re.fullmatch(r"(\d*[<>&|]+)[ \t]*(.*)", line[match.start():match.end()], re.DOTALL).groups()
+            if sign.lstrip("0123456789") in ("<", "<<<"):
+                try:
+                    operand = " ".join(shlex.split(operand))
+                except ValueError:
+                    pass  # not a word a shell reads: taken as it stands
+                (texts if sign.endswith("<<<") else files).append(operand)
+        shell = cls(line)
+        for words in shell.commands() if depth < 3 else ():
+            program = cls.program(words)
+            body = shell._nested_body(cls._shell_behind_wrappers(program)) if program else None
+            if body:  # `bash -c '...'`: its redirections stand inside the quotes
+                for found, more in zip((texts, files), cls.inputs(body, depth + 1)):
+                    found += more
+        return texts, files
 
     @staticmethod
     def starts_comment(text: str, index: int) -> bool:
@@ -1534,10 +1558,46 @@ class GitLabAdapter(HostingAdapter):
         """An older glab reads no description from a file: the person gets the link then, as without glab."""
         return "--description-file" in run(["glab", "mr", "create", "--help"], Path.home(), 30, env={**os.environ, "GLAB_SEND_TELEMETRY": "0"}).stdout
 
-    @staticmethod
-    def _inert(text: str) -> str:
+    DRAFT = re.compile(r"\s*(?:\[draft\]|\(draft\)|draft:)", re.IGNORECASE)  # a title that begins so is a draft's
+    QUICK_ACTION = re.compile(r"/(merge|ready|title)(?:[ \t].*)?", re.IGNORECASE)
+
+    FENCE = re.compile(r" {0,3}(`{3,})([^`]*)")
+
+    @classmethod
+    def _lines(cls, text: str) -> list[tuple[str, bool]]:
+        """The lines of a comment or a description, and whether each stands in a block of code, where GitLab carries out
+        nothing. A block without an end is none."""
+        lines, fences = text.split("\n"), []
+        for line in lines:
+            found = cls.FENCE.fullmatch(line)
+            fences.append((len(found[1]), not found[2].strip()) if found else (0, False))
+        ends = [0]  # the longest closing fence from each line on
+        for length, closes in reversed(fences):
+            ends.append(max(ends[-1], length if closes else 0))
+        ends.reverse()
+        walked, opened = [], 0
+        for index, (line, (length, closes)) in enumerate(zip(lines, fences)):
+            walked.append((line, bool(opened)))
+            if opened:
+                opened = 0 if closes and length >= opened else opened
+            elif length and ends[index + 1] >= length:
+                opened = length
+        return walked
+
+    @classmethod
+    def quick_action(cls, text: str) -> str | None:
+        """The line of a comment or a description that GitLab carries out and that merges a request or makes it ready.
+        `/draft` is none: since GitLab 16 it does not take the draft state away."""
+        for line, code in cls._lines(text.replace("\r", "")):
+            found = None if code else cls.QUICK_ACTION.fullmatch(line)
+            if found and not (found[1].lower() == "title" and cls.DRAFT.match(line[len("/title"):])):
+                return f"/{found[1].lower()}"
+        return None
+
+    @classmethod
+    def _inert(cls, text: str) -> str:
         """GitLab carries out a line such as `/close` of a description, except inside ``` ... ```."""
-        return re.sub(r"(?ms)^```.+?\n```$|^/(?=[A-Za-z])", lambda found: "\\/" if found[0] == "/" else found[0], text)
+        return "\n".join(line if code else re.sub(r"^/(?=[A-Za-z])", r"\\/", line) for line, code in cls._lines(text))
 
     def request(self, root: Path, branch: str, default: str, title: str, body: Path) -> str:
         with tempfile.TemporaryDirectory() as folder:

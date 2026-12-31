@@ -5,10 +5,12 @@ Refused, the same in both harnesses:
   in `direct_push_repos` or with the GitHub topic `agent-direct-push` are exempt);
 - `gh pr create` and `gh pr ready`: review_evidence.py publish runs the tests and the review and creates the PR;
 - the commands GitLab or a layer's git hosting names as opening requests (HostingAdapter.publishing): publish does that too;
+- the other ways to a request that is open, ready or merged: `gh api`, `glab api`, the push options `merge_request.*`, and
+  a line of a GitLab comment or description that GitLab carries out (`/ready`, `/merge`);
 - `gh pr merge` and a merge through `gh api`: review_evidence.py merge checks the PR head's evidence first;
 - writing code or refs through `gh api`.
 Asked of the person with Claude Code's own prompt, refused in Codex, whose hooks cannot ask: rewriting history or dropping
-work, and adding repository topics. What is refused on the same line stays refused.
+work, adding repository topics, and a merge request's new title without `Draft:`. What is refused on the same line stays refused.
 Everything else passes. The line alone decides, except a push to a default branch, which may ask git and GitHub
 whether the repository is exempt or the remote is empty. A crash lets the command through with a warning: the gate
 must not stop ordinary work because of its own bug.
@@ -17,6 +19,7 @@ must not stop ordinary work because of its own bug.
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import os
 import re
@@ -26,6 +29,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import parse_qsl
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -1098,6 +1102,8 @@ class GhApiCall:
     MERGE_PATHS = re.compile(r"pulls/[^/\s]+/merge\b")
     WRITE_PATHS = re.compile(r"(?:^|/)(?:merges|merge-upstream|git/refs(?:/|$)|contents/)")
     MERGE_MUTATIONS = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b")
+    CREATE_PATHS = re.compile(r"(?:^|/)(?:repos/[^/\s]+/[^/\s]+|repositories/[^/\s]+)/pulls/?(?:\?|$)")
+    CREATE_MUTATIONS = re.compile(r"\b(?:createPullRequest|revertPullRequest)\b")
     WRITE_MUTATIONS = re.compile(r"\b(?:mergeBranch|createCommitOnBranch|updateRefs?|createRef|deleteRef)\b")
     FIELD_OPTIONS = {"-f", "-F", "--field", "--raw-field", "--input"}
     VALUE_OPTIONS = FIELD_OPTIONS | {"-X", "--method", "-H", "--header", "-q", "--jq", "-t", "--template", "-p",
@@ -1163,13 +1169,22 @@ class GhApiCall:
         declared = {name for header in headers for name in re.findall(r"\$(\w+)\s*:", header)}
         return any(used not in declared for used in re.findall(r"\$(\w+)", value))
 
+    def publishes(self) -> str | None:
+        """"create" or "ready" when the call opens a pull request or takes its draft state away."""
+        if not self.is_graphql():
+            return "create" if self.method == "POST" and self.CREATE_PATHS.search(self.path) else None
+        body = " ".join(self.words)
+        if not re.search(r"\bmutation\b", body):
+            return None  # a search for the name of one
+        return "create" if self.CREATE_MUTATIONS.search(body) else "ready" if re.search(r"\bmarkPullRequestReadyForReview\b", body) else None
+
     def slug(self) -> str | None:
         """`owner/name` from the path; None for gh's `{owner}/{repo}` placeholders, which mean the current repository."""
         match = re.search(r"repos/([^/\s]+/[^/\s]+)/", self.path)
         return match.group(1) if match and "{" not in match.group(1) else None
 
     def action(self) -> str | None:
-        """"topic", "hidden topic", "merge", "write", "unresolved" or None."""
+        """"topic", "hidden topic", "merge", "write", "create", "ready", "unresolved" or None."""
         # A topic write replaces the whole list, and its value can come from a file, stdin or a variable: the person is
         # asked about every one, whatever the command spells out.
         if self.method != "GET" and re.search(r"(?:^|/)(?:repos/[^/\s]+/[^/\s]+|repositories/[^/\s]+)/topics/?(?:\?|$)",
@@ -1185,6 +1200,8 @@ class GhApiCall:
                 return "hidden topic" if topics else "write"  # a write may be exempt, a topic beside it never is
             if any(self._hidden_query(field) for field in self.fields):
                 return "unresolved"
+            if published := self.publishes():
+                return "hidden topic" if topics else published
             # Last: the person is asked about a topic, and one request may hold a refused mutation too.
             return "topic" if topics else None
         if self.method == "GET":
@@ -1193,7 +1210,7 @@ class GhApiCall:
             return "merge"
         if self.WRITE_PATHS.search(self.path):
             return "write"
-        return "unresolved" if unresolved(self.path) else None
+        return "unresolved" if unresolved(self.path) else self.publishes()
 
 
 def topic_edit(words: list[str]) -> bool:
@@ -1227,8 +1244,8 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
             rest, index = plain[2:], 0
             while index < len(rest) and rest[index].startswith("-"):
                 index += 1
-            if rest[index:index + 1] in (["create"], ["new"], ["ready"], ["merge"]):  # `new` is gh's alias of create
-                found.append(({"new": "create"}.get(rest[index], rest[index]), None, default_host, directory))
+            if rest[index:index + 1] in (["create"], ["new"], ["revert"], ["ready"], ["merge"]):  # `new` is gh's alias of create; revert opens a PR
+                found.append(({"new": "create", "revert": "create"}.get(rest[index], rest[index]), None, default_host, directory))
         elif plain[1:3] == ["repo", "sync"]:
             named = [word for before, word in zip(plain[2:], plain[3:])
                      if not word.startswith("-") and before not in ("-b", "--branch", "-s", "--source")]
@@ -1241,6 +1258,8 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
             if action:
                 hostname = call.hostname if call.hostname != (os.environ.get("GH_HOST") or "github.com") else default_host
                 found.append((action, call.slug(), hostname, directory))
+                if action == "write" and (published := call.publishes()):  # an exempt repository takes the write alone
+                    found.append((published, call.slug(), hostname, directory))
     return found
 
 
@@ -1262,24 +1281,262 @@ def opens(words: list[str], start: tuple[str, ...]) -> bool:
     return bool(at)
 
 
-def hosting_request(command: str, cwd: Path) -> tuple[str, bool] | None:
-    """The program of a git hosting (glab, one of a layer) this line opens or merges a request with, and whether it merges.
+class GlabApiCall(GhApiCall):
+    """A `glab api` call: gh's options and a few more."""
+
+    FIELD_OPTIONS = GhApiCall.FIELD_OPTIONS | {"--form"}
+    VALUE_OPTIONS = GhApiCall.VALUE_OPTIONS | {"--form", "--output", "--placeholder"}
+
+
+class LineInput:
+    """The texts a line may hand to a command of it: here-documents, files behind `<`, and what its programs may print,
+    which is their words and the files they name. Read once, however many commands of the line ask."""
+
+    def __init__(self, command: str, cwd: Path):
+        self.command, self.cwd = command, cwd
+
+    @functools.cached_property
+    def here(self) -> tuple[list[str], list[str]]:
+        return ShellCommand.inputs(self.command)
+
+    @functools.cached_property
+    def _printed(self) -> list[str]:
+        texts, commands = [], [(self.command, self.cwd, 0)]
+        while commands:
+            command, cwd, depth = commands.pop()
+            shell = ShellCommand(command)
+            if depth < 3:
+                commands += [(body, directory, depth + 1) for body, directory in shell.nested(cwd)]
+            for words, directory in shell.programs(cwd):
+                texts.append(" ".join(word for word in words[1:] if not re.fullmatch(r"-[neE]+", word)))
+                if program_name(words[0]).lower() not in ("echo", "write-output"):  # they print their words on one line
+                    # The first word too: a quoted text alone is a command that prints it in PowerShell.
+                    texts += [*words, *(self.read(name, directory) for name in words[1:])]
+        return texts
+
+    def texts(self, directory: Path) -> list[str]:
+        return [*self.here[0], *(self.read(name, directory) for name in self.here[1]), *self._printed]
+
+    @staticmethod
+    def read(name: str, directory: Path, limit: int = 1_000_000) -> str:
+        """A file the line names, as far as it can be read: one the line itself writes is not there yet. GitLab takes no
+        longer text than the limit."""
+        try:
+            path = directory / windows_drive_path(os.path.expanduser(name))
+            if name and path.is_file():
+                with path.open(encoding="utf-8", errors="replace") as file:
+                    return file.read(limit)
+        except (OSError, ValueError):
+            pass
+        return ""
+
+
+class RequestEdit:
+    """What a `glab` command or the push options of a `git push` do to a merge request past publish: "create" (opens it or
+    makes it ready), "merge", "command" (GitLab carries out a line of the text sent) or "title" (the new title is no
+    draft's; whether the request was a draft the line does not say)."""
+
+    UPDATE_VALUES = {"--assignee", "--attach", "--description", "--description-file", "--label", "--merge-after", "--milestone",
+                     "--re-request-review", "--repo", "--reviewer", "--state", "--target-branch", "--title", "--unlabel"}
+    UPDATE_SHORT_VALUES = "adlmtuR"
+
+    def __init__(self, line: LineInput, words: list[str], directory: Path):
+        self.line, self.words, self.directory = line, words, directory
+
+    def found(self) -> tuple[str, str] | None:
+        """(the command to name to the agent, what it does)."""
+        if program_name(self.words[0]) == "git":
+            return self._push()
+        arguments = self.words[1:]
+        if opens(arguments, ("api",)):
+            return self._api(GlabApiCall(["glab", *arguments[arguments.index("api"):]]))
+        if not any(opens(arguments, ("mr", name)) for name in ("note", "comment", "update")):
+            return None
+        texts = [text for word in arguments for text in
+                 ((word, word.partition("=")[2], re.sub(r"^-[A-Za-z]+(?=\$?/)", "", word)) if word.startswith("-") else (word,))]
+        for word, following in zip(arguments, [*arguments[1:], ""]):
+            name, _equals, value = word.partition("=")
+            if name == "--description-file":
+                texts += self._file(value or following)
+        update = opens(arguments, ("mr", "update"))
+        # Without -m the comment comes from the input.
+        if self._substituted(arguments) or not update and not any(re.match(r"--message\b|-[A-Za-z]*m", word) for word in arguments):
+            texts += self.line.texts(self.directory)
+        if quick := self._quick(texts):
+            return quick
+        does = self._updates(arguments[arguments.index("update") + 1:]) if update else None
+        return ("glab", does) if does else None
+
+    @staticmethod
+    def _substituted(words: list[str]) -> bool:
+        return any("$(" in word or "`" in word for word in words)
+
+    @staticmethod
+    def _quick(texts: list[str]) -> tuple[str, str] | None:
+        # `\n`: printf, $'...' and a push option write a new line so; of $'...' the words keep the `$`.
+        return next(((name, "command") for text in texts if (name := GitLabAdapter.quick_action(
+            re.sub(r"\\r(?=\\n|$)", "", text.removeprefix("$")).replace("\\n", "\n")))), None)
+
+    @staticmethod
+    def _undrafts(title: str) -> bool:
+        return bool(title) and not GitLabAdapter.DRAFT.match(title.removeprefix("$"))
+
+    def _file(self, name: str) -> list[str]:
+        """The text of a file, and what the line may write into it before it is read."""
+        return [LineInput.read(name, self.directory), *self.line.texts(self.directory)]
+
+    def _updates(self, arguments: list[str]) -> str | None:
+        """"title" when `glab mr update` sends one that is no draft's: its own, or a commit's (--fill); "create" when `-r`
+        stands among joined options."""
+        title, filled, index = "", False, 0
+        while index < len(arguments):
+            word, following = arguments[index], arguments[index + 1] if index + 1 < len(arguments) else ""
+            index += 1
+            if word.startswith("--"):
+                name, equals, value = word.partition("=")
+                if name in ("--draft", "--wip") and value.lower() not in ("false", "f", "0"):
+                    return None  # glab puts `Draft:` before whatever title goes out
+                filled = filled or name in ("--fill", "--fill-title")
+                if name in self.UPDATE_VALUES and not equals:
+                    value, index = following, index + 1
+                title = value if name == "--title" else title
+            elif word.startswith("-"):
+                for position, char in enumerate(word[1:], 2):
+                    if char == "r":
+                        return "create"
+                    filled = filled or char == "f"
+                    if char in self.UPDATE_SHORT_VALUES:
+                        value = word[position:].removeprefix("=")
+                        if not value:
+                            value, index = following, index + 1
+                        title = value if char == "t" else title
+                        break
+        return "title" if (self._undrafts(title) if title else filled) else None
+
+    @classmethod
+    def _values(cls, name: str, value) -> list[tuple[str, str]]:
+        """(field, text) for a value and, when it is JSON, for every text in it."""
+        if isinstance(value, str):
+            if value.lstrip()[:1] in ("{", "["):
+                try:
+                    value = json.loads(value)
+                except (ValueError, RecursionError):
+                    return [(name, value)]
+            else:
+                return [(name, value)]
+        found, open_values = [], [(name, value)]
+        while open_values:
+            name, value = open_values.pop()
+            if isinstance(value, dict):
+                open_values += value.items()
+            elif isinstance(value, list):
+                open_values += [(name, item) for item in value]
+            elif isinstance(value, str):
+                found.append((name, value))
+        return found
+
+    def _sent(self, call: GlabApiCall) -> list[tuple[str, str]]:
+        found = parse_qsl(call.path.partition("?")[2])
+        for field in call.fields:
+            name, _equals, value = ("", "", field) if field.startswith("@") else field.partition("=")
+            if value.startswith("@"):
+                found += self._values(name, LineInput.read(value[1:], self.directory))
+            else:
+                found += self._values(name, value)
+            if value.startswith("@") or self._substituted([value]):
+                found += [pair for text in self.line.texts(self.directory) for pair in self._values("", text)]
+        return found
+
+    def _api(self, call: GlabApiCall) -> tuple[str, str] | None:
+        program = "glab api"
+        if any(re.search(r"merge_requests/[^/\s]+/merge\b|mergeRequestAccept", word) for word in call.words):
+            return program, "merge"
+        path = call.path.partition("?")[0].rstrip("/")
+        if call.method == "GET":
+            return None
+        if (unresolved(path) and re.fullmatch(r"[^/]+|.*(?:projects|merge_requests)/[^/]+/[^/]*[$`][^/]*", path, re.DOTALL)) or (
+                call.is_graphql() and any(self._unseen(field) for field in call.fields)):
+            return program, "hidden"
+        if not call.is_graphql() and "merge_requests" not in path:
+            return None
+        if "merge_trains/" in path:
+            return program, "merge"
+        if call.method == "POST" and path.endswith("merge_requests"):
+            return program, "create"
+        sent = self._sent(call)
+        texts = [text for _name, text in sent]
+        titles = []
+        if not call.is_graphql() and re.search(r"merge_requests/[^/]+$", path):
+            titles = [text for name, text in sent if name == "title"]
+            if "@-" in call.fields and not any(text.lstrip()[:1] == "{" and self._values("", text) != [("", text)]
+                                               for text in self.line.texts(self.directory)):
+                titles.append("?")  # another program writes the body: whether it names a title is not seen
+        if call.is_graphql():
+            query = "\n".join(texts)
+            if re.search(r"\bmergeRequestAccept\b", query):
+                return program, "merge"
+            if re.search(r"\bmergeRequestCreate\b", query) or (
+                    len(re.findall(r"\bmergeRequestSetDraft\b", query)) > len(re.findall(r"\bdraft\s*:\s*true\b", query))):
+                return program, "create"
+            texts += [block.strip() or line.replace('\\"', '"') for block, line in re.findall(r'"""(.*?)(?:"""|\Z)|"((?:\\.|[^"\\\n])*)"?', query, re.DOTALL)]
+            if re.search(r"\bmergeRequestUpdate\b", query):
+                titles = [text for name, text in sent if name == "title"]
+                given = dict(sent)
+                # `$title: String!` declares a variable and names no title.
+                titles += [given.get(variable, "?") if variable else value
+                           for variable, value in re.findall(r'(?<!\$)\btitle\s*:\s*(?:\$(\w+)|"*\s*([^"]*))', query)]
+        return self._quick(texts) or ((program, "title") if any(map(self._undrafts, titles)) else None)
+
+    def _unseen(self, field: str) -> bool:
+        """A GraphQL query the line does not show: from a variable, or a file that cannot be read and is not written here."""
+        name = field.partition("@")[2] if field.startswith(("@", "query=@")) else None
+        if name is None:
+            return GhApiCall._hidden_query(field)
+        return not LineInput.read(name, self.directory) and not any(self.line.here) and name not in ("-", "/dev/stdin")
+
+    def _push(self) -> tuple[str, str] | None:
+        """GitLab opens, renames and merges a request by the options of a push (`-o merge_request.create`)."""
+        subcommand, arguments, _directory = git_arguments(self.words, self.directory)
+        if subcommand != "push":
+            return None
+        values = [word.partition("=")[2] for word in self.words if word.lower().startswith("push.pushoption=")]
+        for word, following in zip(arguments, [*arguments[1:], ""]):
+            option = re.fullmatch(r"(?:--pu[a-z-]*|-[a-zA-Z46]*?o)=?(.*)", word, re.DOTALL)
+            if option:
+                values.append((option[1] or following).removeprefix("$"))
+        options = dict(option.groups() for value in values
+                       if (option := re.fullmatch(r"(?:merge_request|mr)\.([^=]+)=?(.*)", value, re.DOTALL)))
+        for name, does in (("create", "create"), ("auto_merge", "merge"), ("merge_when_pipeline_succeeds", "merge")):
+            if name in options:
+                return f"git push -o merge_request.{name}", does
+        if quick := self._quick([options.get("description", "")]):
+            return quick
+        return ("git push", "title") if self._undrafts(options.get("title", "")) else None  # GitLab writes it over the draft option's
+
+
+def hosting_request(command: str, cwd: Path) -> tuple[str, str] | None:
+    """What this line does to a request of a git hosting beside GitHub (GitLab, one of a layer), as RequestEdit.found
+    tells it; what is refused comes before a title, which the person is asked about.
     A layer whose adapters do not load is its own problem: the rest of the gate goes on."""
-    def refused(adapters: list) -> set[tuple[bool, str, tuple[str, ...]]]:
-        return {(merges, name, words) for adapter in adapters if isinstance(adapter, HostingAdapter) for name in adapter.names
-                for merges, starts in ((False, adapter.publishing), (True, adapter.merging)) for words in starts}
+    def refused(adapters: list) -> set[tuple[str, str, tuple[str, ...]]]:
+        return {(does, name, words) for adapter in adapters if isinstance(adapter, HostingAdapter) for name in adapter.names
+                for does, starts in (("create", adapter.publishing), ("merge", adapter.merging)) for words in starts}
     try:
         starts = refused(VcsRegistry.adapters())
     except Exception:  # noqa: BLE001
         starts = refused([GitLabAdapter()])
-    for words, _directory in ShellCommand(command).launched(cwd, {name for _merges, name, _words in starts}):
+    title, line = None, LineInput(command, cwd)
+    shell = ShellCommand(command)
+    # Two searches: in `sudo -u git glab mr merge` the user is no program.
+    for words, directory in [*shell.launched(cwd, {name for _does, name, _words in starts}), *shell.launched(cwd, {"git"})]:
         program = program_name(words[0])
-        if program == "glab" and words[1:2] == ["api"] and any(re.search(r"merge_requests/[^/\s]+/merge\b|mergeRequestAccept", word) for word in words[2:]):
-            return program, True
-        for merges, name, start in starts:
-            if program == name and opens(words[1:], start):
-                return program, merges
-    return None
+        found = next(((name, does) for does, name, start in starts if program == name and opens(words[1:], start)), None)
+        if not found and program in ("git", "glab"):
+            found = RequestEdit(line, words, directory).found()
+        if found and found[1] != "title":
+            return found
+        title = title or found
+    return title
 
 
 def deny(reason: str) -> dict:
@@ -1368,7 +1625,7 @@ def decide_reading(payload: dict, protected) -> dict | None:
     if any(action == "hidden topic" for action, _slug, _host, _directory in actions):
         return deny(hidden_topic())
     if any(action == "unresolved" for action, _slug, _host, _directory in actions):
-        return deny(tr("`gh api` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`)."))
+        return deny(tr("`{program}` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`).", program="gh api"))
 
     def exempt(slug: str | None, host: str, directory: Path) -> bool:
         if not slug:
@@ -1385,11 +1642,15 @@ def decide_reading(payload: dict, protected) -> dict | None:
         return deny(tr("PR публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и создает готовый PR (открытый обновляет). Прямые gh pr create и gh pr ready не используются."))
     if any(action == "merge" for action, _slug, _host, _directory in actions):
         return deny(tr("Мерж PR — только через review_evidence.py merge <номер>: он проверяет тесты и ревью head этого PR. В рабочих проектах — только по просьбе человека."))
-    if request := hosting_request(command, cwd):
-        program, merges = request
-        if merges:
-            return deny(tr("Запрос на слияние вливает человек на странице запроса: проверить тесты и ревью его последнего коммита здесь нечем. {program} для этого не используется.", program=program))
+    program, does = hosting_request(command, cwd) or ("", "")
+    if does == "merge":
+        return deny(tr("Запрос на слияние вливает человек на странице запроса: проверить тесты и ревью его последнего коммита здесь нечем. {program} для этого не используется.", program=program))
+    if does == "create":
         return deny(tr("Запрос на слияние публикует только review_evidence.py publish --tests '<раннер>': он прогоняет тесты, получает ревью и сам открывает запрос. Прямой вызов {program} для этого не используется.", program=program))
+    if does == "hidden":
+        return deny(tr("`{program}` с путем или запросом из переменной, файла или stdin заблокирован: гейт не видит, что он меняет. Подставь путь и текст запроса прямо в команду (`-f query='...'`).", program=program))
+    if does == "command":
+        return deny(tr("В тексте для GitLab есть строка с {action}: он выполнит ее как команду. Готовым запрос делает только review_evidence.py publish, вливает его человек, а заголовок меняет glab mr update --title. Чтобы упомянуть команду, поставь ее внутрь фразы.", action=program))
     # The questions come last: a yes to one must not let through what the line is refused for.
     rewrite = history_rewrite(command, cwd, protected)
     if rewrite == "push --force" and unclear_force(command, cwd, protected):
@@ -1399,6 +1660,8 @@ def decide_reading(payload: dict, protected) -> dict | None:
         questions.append(tr("PUB-2: git {operation} переписывает историю или выбрасывает правки — только с согласия человека. Обратимый путь: git revert.", operation=rewrite))
     if any(action == "topic" for action, _slug, _host, _directory in actions):
         questions.append(topic_question())
+    if does == "title":
+        questions.append(tr("Новый заголовок запроса на слияние не начинается с «Draft:»: если запрос был черновиком, он станет готовым без тестов и ревью. Разрешай, только если это не черновик."))
     return ask(payload, "\n".join(questions)) if questions else None  # one yes answers them all, so all are shown
 
 
