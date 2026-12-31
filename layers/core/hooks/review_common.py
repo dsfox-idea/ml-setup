@@ -395,7 +395,7 @@ class ShellCommand:
     """
 
     PUNCTUATION = "();<>|&\n"
-    HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*\n)(?:.*?\n)?[ \t]*\2[ \t]*(?=\n|$)", re.DOTALL)
+    HEREDOC = re.compile(r"<<-?[ \t]*\\?(['\"]?)([\w.-]+)\1([^\n]*\n)(?:.*?\n)?[ \t]*\2[ \t]*(?=\n|$)", re.DOTALL)
 
     @classmethod
     def is_separator(cls, token: str) -> bool:
@@ -438,10 +438,11 @@ class ShellCommand:
         return text
 
     @classmethod
-    def inputs(cls, text: str) -> tuple[list[str], list[str]]:
+    def inputs(cls, text: str, depth: int = 0) -> tuple[list[str], list[str]]:
         """What the line hands its commands on their input: the texts of `<<EOF` and `<<<`, and the files behind `<`."""
-        texts = [re.sub(r"(?m)^\t+", "", match.group(0)[match.end(3) - match.start():]) for match in cls.HEREDOC.finditer(text)]
-        line = cls.without_comments(cls.HEREDOC.sub(lambda match: match.group(3), text))
+        texts = [re.sub(r"(?m)^\t+", "", match.group(0)[match.end(3) - match.start():].rpartition("\n")[0])
+                 for match in cls.HEREDOC.finditer(text)]
+        line = cls.without_line_continuations(cls.without_comments(cls.HEREDOC.sub(lambda match: match.group(3), text)))
         literal, files = cls.literal_positions(line), []
         for match in cls.REDIRECTION.finditer("".join("x" if index in literal else char for index, char in enumerate(line))):
             sign, operand = re.fullmatch(r"(\d*[<>&|]+)[ \t]*(.*)", line[match.start():match.end()], re.DOTALL).groups()
@@ -451,6 +452,13 @@ class ShellCommand:
                 except ValueError:
                     pass  # not a word a shell reads: taken as it stands
                 (texts if sign.endswith("<<<") else files).append(operand)
+        shell = cls(line)
+        for words in shell.commands() if depth < 3 else ():
+            program = cls.program(words)
+            body = shell._nested_body(cls._shell_behind_wrappers(program)) if program else None
+            if body:  # `bash -c '...'`: its redirections stand inside the quotes
+                for found, more in zip((texts, files), cls.inputs(body, depth + 1)):
+                    found += more
         return texts, files
 
     @staticmethod
@@ -1558,12 +1566,12 @@ class GitLabAdapter(HostingAdapter):
         """The line of a comment or a description that GitLab carries out and that merges a request or makes it ready.
         `/draft` is none: since GitLab 16 it does not take the draft state away."""
         lines = text.replace("\r\n", "\n").split("\n")
-        last = max((index for index, line in enumerate(lines) if line == "```"), default=-1)
+        last = max((index for index, line in enumerate(lines) if line.rstrip() == "```"), default=-1)
         fenced = False
         for index, line in enumerate(lines):
             if fenced:
-                fenced = line != "```"
-            elif line.startswith("```") and index < last:
+                fenced = line.rstrip() != "```"
+            elif line.startswith("```") and "`" not in line[3:] and index < last:
                 fenced = True
             elif (found := cls.QUICK_ACTION.fullmatch(line)) and not (found[1].lower() == "title" and cls.DRAFT.match(line[len("/title"):])):
                 return f"/{found[1].lower()}"

@@ -19,6 +19,7 @@ must not stop ordinary work because of its own bug.
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import os
 import re
@@ -1168,6 +1169,15 @@ class GhApiCall:
         declared = {name for header in headers for name in re.findall(r"\$(\w+)\s*:", header)}
         return any(used not in declared for used in re.findall(r"\$(\w+)", value))
 
+    def publishes(self) -> str | None:
+        """"create" or "ready" when the call opens a pull request or takes its draft state away."""
+        if not self.is_graphql():
+            return "create" if self.method == "POST" and self.CREATE_PATHS.search(self.path) else None
+        body = " ".join(self.words)
+        if not re.search(r"\bmutation\b", body):
+            return None  # a search for the name of one
+        return "create" if self.CREATE_MUTATIONS.search(body) else "ready" if re.search(r"\bmarkPullRequestReadyForReview\b", body) else None
+
     def slug(self) -> str | None:
         """`owner/name` from the path; None for gh's `{owner}/{repo}` placeholders, which mean the current repository."""
         match = re.search(r"repos/([^/\s]+/[^/\s]+)/", self.path)
@@ -1188,12 +1198,10 @@ class GhApiCall:
             topics = re.search(r"\bupdateTopics\b", body)
             if self.WRITE_MUTATIONS.search(body):
                 return "hidden topic" if topics else "write"  # a write may be exempt, a topic beside it never is
-            if self.CREATE_MUTATIONS.search(body):
-                return "create"
-            if re.search(r"\bmarkPullRequestReadyForReview\b", body):
-                return "ready"
             if any(self._hidden_query(field) for field in self.fields):
                 return "unresolved"
+            if published := self.publishes():
+                return "hidden topic" if topics else published
             # Last: the person is asked about a topic, and one request may hold a refused mutation too.
             return "topic" if topics else None
         if self.method == "GET":
@@ -1202,8 +1210,8 @@ class GhApiCall:
             return "merge"
         if self.WRITE_PATHS.search(self.path):
             return "write"
-        if self.method == "POST" and self.CREATE_PATHS.search(self.path):
-            return "create"
+        if published := self.publishes():
+            return published
         return "unresolved" if unresolved(self.path) else None
 
 
@@ -1238,8 +1246,8 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
             rest, index = plain[2:], 0
             while index < len(rest) and rest[index].startswith("-"):
                 index += 1
-            if rest[index:index + 1] in (["create"], ["new"], ["ready"], ["merge"]):  # `new` is gh's alias of create
-                found.append(({"new": "create"}.get(rest[index], rest[index]), None, default_host, directory))
+            if rest[index:index + 1] in (["create"], ["new"], ["revert"], ["ready"], ["merge"]):  # `new` is gh's alias of create; revert opens a PR
+                found.append(({"new": "create", "revert": "create"}.get(rest[index], rest[index]), None, default_host, directory))
         elif plain[1:3] == ["repo", "sync"]:
             named = [word for before, word in zip(plain[2:], plain[3:])
                      if not word.startswith("-") and before not in ("-b", "--branch", "-s", "--source")]
@@ -1252,6 +1260,8 @@ def gh_actions(command: str, cwd: Path) -> list[tuple[str, str | None, str, Path
             if action:
                 hostname = call.hostname if call.hostname != (os.environ.get("GH_HOST") or "github.com") else default_host
                 found.append((action, call.slug(), hostname, directory))
+                if action == "write" and (published := call.publishes()):  # an exempt repository takes the write alone
+                    found.append((published, call.slug(), hostname, directory))
     return found
 
 
@@ -1280,18 +1290,64 @@ class GlabApiCall(GhApiCall):
     VALUE_OPTIONS = GhApiCall.VALUE_OPTIONS | {"--form", "--output", "--placeholder"}
 
 
+class LineInput:
+    """What a line may pipe into a command that reads its text from there: here-documents, files behind `<`, what echo,
+    printf, cat and their like print. Read once, however many commands of the line ask."""
+
+    PRINT = {"echo", "printf", "Write-Output"}
+    SHOW = {"cat", "head", "tail", "sed", "Get-Content"}
+
+    def __init__(self, command: str, cwd: Path):
+        self.command, self.cwd = command, cwd
+
+    @functools.cached_property
+    def _here(self) -> tuple[list[str], list[str]]:
+        return ShellCommand.inputs(self.command)
+
+    @functools.cached_property
+    def _piped(self) -> list[str]:
+        return self.printed(self.command, self.cwd)
+
+    def texts(self, directory: Path) -> list[str]:
+        return [*self._here[0], *(self.read(name, directory) for name in self._here[1]), *self._piped]
+
+    @classmethod
+    def printed(cls, command: str, cwd: Path) -> list[str]:
+        texts = []
+        for words, directory in ShellCommand(command).launched(cwd, cls.PRINT | cls.SHOW):
+            program = program_name(words[0])
+            if program in cls.SHOW:
+                texts += [cls.read(name, directory) for name in words[1:]]
+            else:
+                texts += [" ".join(word for word in words[1:] if not re.fullmatch(r"-[neE]+", word)), *(words[1:] if program == "printf" else [])]
+        return texts
+
+    @staticmethod
+    def read(name: str, directory: Path, limit: int = 1_000_000) -> str:
+        """A file the line names, as far as it can be read: one the line itself writes is not there yet. GitLab takes no
+        longer text than the limit."""
+        try:
+            path = directory / windows_drive_path(os.path.expanduser(name))
+            if name and path.is_file():
+                with path.open(encoding="utf-8", errors="replace") as file:
+                    return file.read(limit)
+        except (OSError, ValueError):
+            pass
+        return ""
+
+
 class RequestEdit:
     """What a `glab` command or the push options of a `git push` do to a merge request past publish: "create" (opens it or
     makes it ready), "merge", "command" (GitLab carries out a line of the text sent) or "title" (the new title is no
     draft's; whether the request was a draft the line does not say)."""
 
-    BODY = 1_000_000  # characters of a file: GitLab takes no longer description
+    STDIN = ("-", "/dev/stdin")
     UPDATE_VALUES = {"--assignee", "--attach", "--description", "--description-file", "--label", "--merge-after", "--milestone",
                      "--re-request-review", "--repo", "--reviewer", "--state", "--target-branch", "--title", "--unlabel"}
     UPDATE_SHORT_VALUES = "adlmtuR"
 
-    def __init__(self, command: str, words: list[str], directory: Path):
-        self.command, self.words, self.directory = command, words, directory
+    def __init__(self, line: LineInput, words: list[str], directory: Path):
+        self.line, self.words, self.directory = line, words, directory
 
     def found(self) -> tuple[str, str] | None:
         """(the command to name to the agent, what it does)."""
@@ -1303,46 +1359,30 @@ class RequestEdit:
         if not any(opens(arguments, ("mr", name)) for name in ("note", "comment", "update")):
             return None
         texts = [text for word in arguments for text in
-                 ((word, word.partition("=")[2], re.sub(r"^-[A-Za-z]+(?=/)", "", word)) if word.startswith("-") else (word,))]
-        if quick := self._quick([*texts, *self._inputs(), *self._description()]):
+                 ((word, word.partition("=")[2], re.sub(r"^-[A-Za-z]+(?=\$?/)", "", word)) if word.startswith("-") else (word,))]
+        texts += [text for word in arguments if "$(" in word or "`" in word for text in LineInput.printed(word, self.directory)]
+        for word, following in zip(arguments, [*arguments[1:], ""]):
+            name, _equals, value = word.partition("=")
+            if name == "--description-file":
+                texts += self._file(value or following)
+        if not opens(arguments, ("mr", "update")) and not any(re.match(r"--message\b|-[A-Za-z]*m", word) for word in arguments):
+            texts += self.line.texts(self.directory)  # without -m the comment comes from the input
+        if quick := self._quick(texts):
             return quick
         return ("glab", "title") if opens(arguments, ("mr", "update")) and self._retitled(arguments[arguments.index("update") + 1:]) else None
 
     @staticmethod
     def _quick(texts: list[str]) -> tuple[str, str] | None:
-        # `\n`: printf, $'...' and a push option write a new line so.
-        return next(((name, "command") for text in texts if (name := GitLabAdapter.quick_action(text.replace("\\n", "\n")))), None)
+        # `\n`: printf, $'...' and a push option write a new line so; of $'...' the words keep the `$`.
+        return next(((name, "command") for text in texts
+                     if (name := GitLabAdapter.quick_action(text.removeprefix("$").replace("\\n", "\n")))), None)
 
     @staticmethod
     def _undrafts(title: str) -> bool:
-        return bool(title) and not GitLabAdapter.DRAFT.match(title)
+        return bool(title) and not GitLabAdapter.DRAFT.match(title.removeprefix("$"))
 
-    def _read(self, name: str, directory: Path | None = None) -> str:
-        """A file the line names, as far as it can be read: one the line itself writes is not there yet."""
-        try:
-            path = (directory or self.directory) / windows_drive_path(os.path.expanduser(name))
-            if name and path.is_file():
-                with path.open(encoding="utf-8", errors="replace") as file:
-                    return file.read(self.BODY)
-        except (OSError, ValueError):
-            pass
-        return ""
-
-    def _inputs(self) -> list[str]:
-        """What the line may pipe into the command: here-documents, files behind `<`, what echo, printf and cat print."""
-        texts, files = ShellCommand.inputs(self.command)
-        texts += [self._read(name) for name in files]
-        for words, directory in ShellCommand(self.command).launched(self.directory, {"echo", "printf", "cat"}):
-            program = program_name(words[0])
-            if program == "cat":
-                texts += [self._read(name, directory) for name in words[1:]]
-            else:
-                texts += [" ".join(word for word in words[1:] if not re.fullmatch(r"-[neE]+", word)), *(words[1:] if program == "printf" else [])]
-        return texts
-
-    def _description(self) -> list[str]:
-        return [self._read(value or following) for word, following in zip(self.words, [*self.words[1:], ""])
-                for name, _equals, value in [word.partition("=")] if name == "--description-file"]
+    def _file(self, name: str) -> list[str]:
+        return self.line.texts(self.directory) if name in self.STDIN else [LineInput.read(name, self.directory)]
 
     def _retitled(self, arguments: list[str]) -> bool:
         """Whether `glab mr update` sends a title that is no draft's: its own, or a commit's (--fill)."""
@@ -1395,7 +1435,7 @@ class RequestEdit:
         found = parse_qsl(call.path.partition("?")[2])
         for field in call.fields:
             name, _equals, value = ("", "", field) if field.startswith("@") else field.partition("=")
-            for text in (self._inputs() if value in ("@-", "@") else [self._read(value[1:])] if value.startswith("@") else [value]):
+            for text in self._file(value[1:]) if value.startswith("@") else [value, *LineInput.printed(value, self.directory)]:
                 found += self._values(name, text)
         return found
 
@@ -1418,12 +1458,13 @@ class RequestEdit:
             if re.search(r"\bmergeRequestAccept\b", query):
                 return program, "merge"
             if re.search(r"\bmergeRequestCreate\b", query) or (
-                    re.search(r"\bmergeRequestSetDraft\b", query) and not re.search(r"\bdraft\s*:\s*true\b", query)):
+                    len(re.findall(r"\bmergeRequestSetDraft\b", query)) > len(re.findall(r"\bdraft\s*:\s*true\b", query))):
                 return program, "create"
-            texts += [block.strip() or line.replace('\\"', '"') for block, line in re.findall(r'"""(.*?)"""|"((?:\\.|[^"\\\n])*)"', query, re.DOTALL)]
+            texts += [block.strip() or line.replace('\\"', '"') for block, line in re.findall(r'"""(.*?)(?:"""|\Z)|"((?:\\.|[^"\\\n])*)"?', query, re.DOTALL)]
             if re.search(r"\bmergeRequestUpdate\b", query):
                 titles = [text for name, text in sent if name == "title"]
-                titles += [value.lstrip('" ') for value in re.findall(r"\btitle\s*:([^\n]*)", query)]
+                given = dict(sent)
+                titles += [given.get(variable, value.lstrip('" ')) for value, variable in re.findall(r"\btitle\s*:((?:\s*\$(\w+))?[^\n]*)", query)]
         return self._quick(texts) or ((program, "title") if any(map(self._undrafts, titles)) else None)
 
     def _push(self) -> tuple[str, str] | None:
@@ -1435,7 +1476,7 @@ class RequestEdit:
         for word, following in zip(arguments, [*arguments[1:], ""]):
             option = re.fullmatch(r"(?:--pu[a-z-]*|-[a-zA-Z46]*?o)=?(.*)", word, re.DOTALL)
             if option:
-                values.append(option[1] or following)
+                values.append((option[1] or following).removeprefix("$"))
         options = dict(option.groups() for value in values
                        if (option := re.fullmatch(r"(?:merge_request|mr)\.([^=]+)=?(.*)", value, re.DOTALL)))
         for name, does in (("create", "create"), ("auto_merge", "merge"), ("merge_when_pipeline_succeeds", "merge")):
@@ -1457,12 +1498,12 @@ def hosting_request(command: str, cwd: Path) -> tuple[str, str] | None:
         starts = refused(VcsRegistry.adapters())
     except Exception:  # noqa: BLE001
         starts = refused([GitLabAdapter()])
-    title = None
+    title, line = None, LineInput(command, cwd)
     for words, directory in ShellCommand(command).launched(cwd, {"git", *(name for _does, name, _words in starts)}):
         program = program_name(words[0])
         found = next(((name, does) for does, name, start in starts if program == name and opens(words[1:], start)), None)
         if not found and program in ("git", "glab"):
-            found = RequestEdit(command, words, directory).found()
+            found = RequestEdit(line, words, directory).found()
         if found and found[1] != "title":
             return found
         title = title or found
